@@ -1,0 +1,400 @@
+"""
+Region file (.mca) parser and writer for Minecraft worlds.
+
+Region files store chunks in a compact format with:
+- 4KB location table (1024 entries)
+- 4KB timestamp table (1024 entries)
+- Variable chunk data sectors
+
+Each chunk is compressed (gzip, zlib, or LZ4) and stored as NBT.
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import struct
+import zlib
+from dataclasses import dataclass
+from enum import IntEnum
+from pathlib import Path
+from typing import BinaryIO, Dict, Iterator, List, Optional, Tuple
+
+try:
+    import lz4.block as lz4_block
+    HAS_LZ4 = True
+except ImportError:
+    HAS_LZ4 = False
+
+from .nbt import parse_nbt, serialize_nbt, NBTReader, NBTWriter
+
+
+class CompressionType(IntEnum):
+    """Chunk compression types used in region files."""
+    GZIP = 1
+    ZLIB = 2
+    UNCOMPRESSED = 3
+    LZ4 = 4
+
+
+@dataclass
+class ChunkData:
+    """
+    Represents a single chunk extracted from a region file.
+    
+    Attributes:
+        x: Chunk X coordinate (0-31 within region)
+        z: Chunk Z coordinate (0-31 within region)
+        compression: Compression type used
+        compressed_data: Raw compressed chunk data
+        timestamp: Last modification timestamp
+    """
+    x: int
+    z: int
+    compression: CompressionType
+    compressed_data: bytes
+    timestamp: int
+    
+    def decompress(self) -> bytes:
+        """Decompress the chunk data."""
+        if self.compression == CompressionType.GZIP:
+            return gzip.decompress(self.compressed_data)
+        elif self.compression == CompressionType.ZLIB:
+            return zlib.decompress(self.compressed_data)
+        elif self.compression == CompressionType.UNCOMPRESSED:
+            return self.compressed_data
+        elif self.compression == CompressionType.LZ4:
+            if not HAS_LZ4:
+                raise ImportError("LZ4 support requires the 'lz4' package")
+            return lz4_block.decompress(self.compressed_data)
+        else:
+            raise ValueError(f"Unknown compression type: {self.compression}")
+    
+    def parse_nbt(self) -> Tuple[str, Dict]:
+        """Decompress and parse the chunk as NBT."""
+        decompressed = self.decompress()
+        stream = io.BytesIO(decompressed)
+        reader = NBTReader(stream)
+        return reader.read_named_tag()
+    
+    def recompress(self, data: bytes, compression: Optional[CompressionType] = None) -> bytes:
+        """
+        Recompress data using specified or original compression.
+        
+        Args:
+            data: Uncompressed NBT data
+            compression: Compression type (uses original if None)
+        
+        Returns:
+            Compressed data
+        """
+        comp = compression or self.compression
+        
+        if comp == CompressionType.GZIP:
+            return gzip.compress(data)
+        elif comp == CompressionType.ZLIB:
+            return zlib.compress(data)
+        elif comp == CompressionType.UNCOMPRESSED:
+            return data
+        elif comp == CompressionType.LZ4:
+            if not HAS_LZ4:
+                raise ImportError("LZ4 support requires the 'lz4' package")
+            return lz4_block.compress(data)
+        else:
+            raise ValueError(f"Unknown compression type: {comp}")
+
+
+class RegionFile:
+    """
+    Parser for Minecraft region files (.mca).
+    
+    Region files contain up to 1024 chunks arranged in a 32x32 grid.
+    The file format consists of:
+    - 4096 bytes: Location table (1024 entries × 4 bytes)
+    - 4096 bytes: Timestamp table (1024 entries × 4 bytes)  
+    - Variable: Chunk data in 4KB sectors
+    
+    Usage:
+        region = RegionFile(Path("r.0.0.mca"))
+        for x, z, chunk in region.iter_chunks():
+            name, nbt = chunk.parse_nbt()
+            # Process chunk...
+    """
+    
+    SECTOR_SIZE = 4096
+    HEADER_SIZE = 8192  # Location + timestamp tables
+    
+    def __init__(self, path: Path):
+        self.path = path
+        self.locations: List[Tuple[int, int]] = []  # (offset, sector_count)
+        self.timestamps: List[int] = []
+        self._parse_header()
+    
+    def _parse_header(self) -> None:
+        """Parse the location and timestamp tables."""
+        with open(self.path, 'rb') as f:
+            # Read location table
+            location_data = f.read(self.SECTOR_SIZE)
+            if len(location_data) < self.SECTOR_SIZE:
+                raise ValueError(f"Region file too small: {self.path}")
+            
+            for i in range(1024):
+                offset = i * 4
+                entry = struct.unpack('>I', location_data[offset:offset + 4])[0]
+                sector_offset = entry >> 8
+                sector_count = entry & 0xFF
+                self.locations.append((sector_offset, sector_count))
+            
+            # Read timestamp table
+            timestamp_data = f.read(self.SECTOR_SIZE)
+            if len(timestamp_data) < self.SECTOR_SIZE:
+                # Some files may not have full timestamp table
+                timestamp_data = timestamp_data.ljust(self.SECTOR_SIZE, b'\x00')
+            
+            for i in range(1024):
+                offset = i * 4
+                self.timestamps.append(
+                    struct.unpack('>I', timestamp_data[offset:offset + 4])[0]
+                )
+    
+    @staticmethod
+    def chunk_index(x: int, z: int) -> int:
+        """Convert chunk coordinates to location table index."""
+        return (x & 31) + (z & 31) * 32
+    
+    @staticmethod
+    def region_coords_from_path(path: Path) -> Tuple[int, int]:
+        """Extract region coordinates from filename (e.g., r.0.-1.mca -> (0, -1))."""
+        name = path.stem
+        parts = name.split('.')
+        if len(parts) >= 3 and parts[0] == 'r':
+            return int(parts[1]), int(parts[2])
+        raise ValueError(f"Invalid region filename: {path.name}")
+    
+    def has_chunk(self, x: int, z: int) -> bool:
+        """Check if a chunk exists at the given coordinates."""
+        idx = self.chunk_index(x, z)
+        offset, count = self.locations[idx]
+        return offset != 0 and count != 0
+    
+    def get_chunk(self, x: int, z: int) -> Optional[ChunkData]:
+        """
+        Get chunk data at the given coordinates.
+        
+        Args:
+            x: Chunk X coordinate (0-31)
+            z: Chunk Z coordinate (0-31)
+        
+        Returns:
+            ChunkData if chunk exists, None otherwise
+        """
+        idx = self.chunk_index(x, z)
+        sector_offset, sector_count = self.locations[idx]
+        
+        if sector_offset == 0 or sector_count == 0:
+            return None
+        
+        byte_offset = sector_offset * self.SECTOR_SIZE
+        
+        with open(self.path, 'rb') as f:
+            f.seek(byte_offset)
+            
+            # Read chunk header
+            header = f.read(5)
+            if len(header) < 5:
+                return None
+            
+            length = struct.unpack('>I', header[:4])[0]
+            compression = CompressionType(header[4])
+            
+            # Read chunk data
+            data_length = length - 1  # Length includes compression byte
+            compressed_data = f.read(data_length)
+            
+            if len(compressed_data) < data_length:
+                raise ValueError(f"Truncated chunk data at ({x}, {z})")
+        
+        return ChunkData(
+            x=x,
+            z=z,
+            compression=compression,
+            compressed_data=compressed_data,
+            timestamp=self.timestamps[idx]
+        )
+    
+    def get_chunk_raw(self, x: int, z: int) -> Optional[Tuple[bytes, CompressionType]]:
+        """
+        Get raw chunk blob (header + compressed data) for storage.
+        
+        Returns the exact bytes that should be stored, including the
+        length and compression type header.
+        """
+        idx = self.chunk_index(x, z)
+        sector_offset, sector_count = self.locations[idx]
+        
+        if sector_offset == 0 or sector_count == 0:
+            return None
+        
+        byte_offset = sector_offset * self.SECTOR_SIZE
+        
+        with open(self.path, 'rb') as f:
+            f.seek(byte_offset)
+            
+            # Read header to get length
+            header = f.read(5)
+            if len(header) < 5:
+                return None
+            
+            length = struct.unpack('>I', header[:4])[0]
+            compression = CompressionType(header[4])
+            
+            # Read full blob (length + compression + data)
+            f.seek(byte_offset)
+            blob = f.read(4 + length)
+        
+        return blob, compression
+    
+    def iter_chunks(self) -> Iterator[Tuple[int, int, ChunkData]]:
+        """
+        Iterate over all chunks in the region.
+        
+        Yields:
+            Tuples of (x, z, ChunkData) for each existing chunk
+        """
+        for z in range(32):
+            for x in range(32):
+                chunk = self.get_chunk(x, z)
+                if chunk is not None:
+                    yield x, z, chunk
+    
+    def chunk_count(self) -> int:
+        """Count the number of chunks in this region."""
+        count = 0
+        for offset, sector_count in self.locations:
+            if offset != 0 and sector_count != 0:
+                count += 1
+        return count
+
+
+class RegionFileWriter:
+    """
+    Writer for Minecraft region files (.mca).
+    
+    Usage:
+        writer = RegionFileWriter(Path("r.0.0.mca"))
+        writer.add_chunk(0, 0, compressed_data, CompressionType.ZLIB, timestamp)
+        writer.add_chunk(1, 0, compressed_data, CompressionType.ZLIB, timestamp)
+        writer.finalize()
+    """
+    
+    SECTOR_SIZE = 4096
+    
+    def __init__(self, path: Path):
+        self.path = path
+        self.chunks: Dict[Tuple[int, int], Tuple[bytes, CompressionType, int]] = {}
+    
+    def add_chunk(self, x: int, z: int, compressed_data: bytes, 
+                  compression: CompressionType, timestamp: int = 0) -> None:
+        """
+        Add a chunk to be written.
+        
+        Args:
+            x: Chunk X coordinate (0-31)
+            z: Chunk Z coordinate (0-31)
+            compressed_data: Already compressed chunk NBT data
+            compression: Compression type used
+            timestamp: Modification timestamp
+        """
+        self.chunks[(x, z)] = (compressed_data, compression, timestamp)
+    
+    def add_chunk_blob(self, x: int, z: int, blob: bytes, timestamp: int = 0) -> None:
+        """
+        Add a chunk from a stored blob (includes length + compression header).
+        
+        Args:
+            x: Chunk X coordinate (0-31)
+            z: Chunk Z coordinate (0-31)
+            blob: Full chunk blob as stored
+            timestamp: Modification timestamp
+        """
+        if len(blob) < 5:
+            raise ValueError("Blob too small")
+        
+        length = struct.unpack('>I', blob[:4])[0]
+        compression = CompressionType(blob[4])
+        compressed_data = blob[5:4 + length]
+        
+        self.chunks[(x, z)] = (compressed_data, compression, timestamp)
+    
+    def finalize(self) -> None:
+        """Write all chunks to the region file."""
+        # Calculate sector assignments
+        locations: List[Tuple[int, int]] = [(0, 0)] * 1024
+        timestamps: List[int] = [0] * 1024
+        
+        current_sector = 2  # First 2 sectors are headers
+        chunk_data_list: List[Tuple[int, int, bytes]] = []  # (x, z, full_data)
+        
+        for (x, z), (compressed, compression, timestamp) in self.chunks.items():
+            idx = (x & 31) + (z & 31) * 32
+            
+            # Build chunk data: length (4 bytes) + compression (1 byte) + data
+            length = len(compressed) + 1
+            chunk_bytes = struct.pack('>I', length) + bytes([compression]) + compressed
+            
+            # Pad to sector boundary
+            padded_length = ((len(chunk_bytes) + self.SECTOR_SIZE - 1) 
+                            // self.SECTOR_SIZE * self.SECTOR_SIZE)
+            chunk_bytes = chunk_bytes.ljust(padded_length, b'\x00')
+            
+            sector_count = len(chunk_bytes) // self.SECTOR_SIZE
+            
+            locations[idx] = (current_sector, sector_count)
+            timestamps[idx] = timestamp
+            chunk_data_list.append((current_sector, idx, chunk_bytes))
+            
+            current_sector += sector_count
+        
+        # Write file
+        with open(self.path, 'wb') as f:
+            # Write location table
+            for offset, count in locations:
+                entry = (offset << 8) | (count & 0xFF)
+                f.write(struct.pack('>I', entry))
+            
+            # Write timestamp table
+            for ts in timestamps:
+                f.write(struct.pack('>I', ts))
+            
+            # Write chunk data (already in sector order)
+            chunk_data_list.sort(key=lambda x: x[0])
+            for sector, idx, data in chunk_data_list:
+                expected_pos = sector * self.SECTOR_SIZE
+                current_pos = f.tell()
+                if current_pos < expected_pos:
+                    f.write(b'\x00' * (expected_pos - current_pos))
+                f.write(data)
+
+
+def find_region_files(world_path: Path) -> Iterator[Tuple[str, Path]]:
+    """
+    Find all region files in a world directory.
+    
+    Yields:
+        Tuples of (region_type, path) where region_type is 'region', 'entities', or 'poi'
+    """
+    # Main overworld
+    for region_type in ['region', 'entities', 'poi']:
+        region_dir = world_path / region_type
+        if region_dir.exists():
+            for mca in region_dir.glob('*.mca'):
+                yield region_type, mca
+    
+    # Dimensions (DIM-1 = Nether, DIM1 = End, DIM* = modded)
+    for dim_dir in world_path.iterdir():
+        if dim_dir.is_dir() and dim_dir.name.startswith('DIM'):
+            for region_type in ['region', 'entities', 'poi']:
+                region_dir = dim_dir / region_type
+                if region_dir.exists():
+                    for mca in region_dir.glob('*.mca'):
+                        yield f"{dim_dir.name}/{region_type}", mca

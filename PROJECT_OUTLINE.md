@@ -204,7 +204,38 @@ Process:
 3. Copy non-region files (level.dat, etc.) to file store
 4. Write snapshot manifest
 
-#### Step 2.3: Snapshot Management
+#### Step 2.3: Non-Region File Handling
+
+World saves contain many files beyond region data. Based on analysis of vanilla and heavily modded worlds:
+
+| File Category | Examples | Typical Size | Handling Strategy |
+|---------------|----------|--------------|-------------------|
+| **World metadata** | `level.dat`, `level.dat_old` | 2KB - 160KB | Hash & store as-is |
+| **Player data** | `playerdata/*.dat` | <1KB each | Hash & store as-is |
+| **Game data** | `data/*.dat` (villages, raids, etc.) | <50KB each | Hash & store as-is |
+| **Mod data** | `AE2/`, `buildcraft/`, `cofh/`, etc. | Variable, usually small | Hash & store as-is |
+| **Mod configs** | `*.cfg`, `*.json` in world folder | <50KB each | Hash & store as-is |
+| **Statistics** | `stats/*.json`, `advancements/*.json` | <1KB each | Hash & store as-is |
+| **Assets** | `icon.png` | <10KB | Hash & store as-is |
+| **Lock files** | `session.lock` | 3-8 bytes | Exclude or regenerate |
+| **Dimension folders** | `DIM-1/`, `DIM1/`, `DIM*/` | Contains region/ subfolders | Recurse for regions |
+
+**Key insight**: Non-region files are small enough that chunk-level deduplication is unnecessary. Simple whole-file hashing provides adequate deduplication (identical `level.dat` across backups shares storage).
+
+**Storage structure**:
+```
+file_store/
+  ab/
+    abc123....blob    # Any non-region file, keyed by content hash
+```
+
+**Modded world considerations**:
+- Many mod-specific folders and files (50+ in heavily modded packs)
+- Dimension IDs can be arbitrary (e.g., `DIM_MYST34/`, `DIM_SPACESTATION10/`)
+- Some mods create empty placeholder directories
+- Preserve full directory structure in snapshot manifest
+
+#### Step 2.4: Snapshot Management
 
 - List snapshots with metadata
 - Compare snapshots (show changed chunks)
