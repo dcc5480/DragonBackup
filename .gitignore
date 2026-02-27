@@ -1,6 +1,9 @@
 # Sample world files (large, not for version control)
 Sample Worlds/
 
+# NBT data dumps
+Dumps/
+
 # Python
 __pycache__/
 *.py[cod]

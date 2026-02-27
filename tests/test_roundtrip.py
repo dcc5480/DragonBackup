@@ -223,31 +223,21 @@ def test_block_palette_decoding(region_path: Path):
     return len(total_blocks)
 
 
-def find_sample_region() -> Path:
-    """Find a sample region file for testing."""
-    base = Path(__file__).parent.parent / 'Sample Worlds'
-    
-    # Try vanilla world first (simpler)
-    vanilla = base / 'Miscellaneous' / 'vanilla' / 'World 1' / 'region'
-    if vanilla.exists():
-        mcas = list(vanilla.glob('*.mca'))
-        if mcas:
-            return mcas[0]
-    
-    # Fall back to any .mca file
-    for mca in base.rglob('*.mca'):
-        return mca
-    
-    raise FileNotFoundError("No sample region files found")
-
-
 def main():
     """Run all Phase 0 validation tests."""
     import argparse
     
-    parser = argparse.ArgumentParser(description='Phase 0: Reversibility Validation Tests')
-    parser.add_argument('mca_file', nargs='?', type=Path, default=None,
-                        help='Path to .mca file to test (optional, auto-detects if not provided)')
+    parser = argparse.ArgumentParser(
+        description='Phase 0: Reversibility Validation Tests',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python tests/test_roundtrip.py path/to/region.mca
+  python tests/test_roundtrip.py path/to/region.mca --skip-unit
+"""
+    )
+    parser.add_argument('mca_file', type=Path,
+                        help='Path to .mca file to test')
     parser.add_argument('--skip-unit', action='store_true',
                         help='Skip NBT unit tests')
     args = parser.parse_args()
@@ -267,39 +257,29 @@ def main():
         print()
     
     # Region file tests
-    try:
-        if args.mca_file:
-            if not args.mca_file.exists():
-                raise FileNotFoundError(f"File not found: {args.mca_file}")
-            region_path = args.mca_file
-        else:
-            region_path = find_sample_region()
-        
-        print(f"Using region file: {region_path}")
-        print()
-        
-        test_region_file_parsing(region_path)
-        print()
-        
-        success, fail = test_chunk_roundtrip(region_path)
-        print()
-        
-        test_block_palette_decoding(region_path)
-        print()
-        
-        print("=" * 60)
-        if fail == 0:
-            print("All tests PASSED!")
-        else:
-            print(f"Tests completed with {fail} failures")
-        print("=" * 60)
-        
-    except FileNotFoundError as e:
-        print(f"WARNING: {e}")
-        print("Skipping region file tests (no sample data)")
-        print()
-        if not args.skip_unit:
-            print("NBT unit tests PASSED!")
+    if not args.mca_file.exists():
+        print(f"ERROR: File not found: {args.mca_file}")
+        sys.exit(1)
+    
+    region_path = args.mca_file
+    print(f"Using region file: {region_path}")
+    print()
+    
+    test_region_file_parsing(region_path)
+    print()
+    
+    success, fail = test_chunk_roundtrip(region_path)
+    print()
+    
+    test_block_palette_decoding(region_path)
+    print()
+    
+    print("=" * 60)
+    if fail == 0:
+        print("All tests PASSED!")
+    else:
+        print(f"Tests completed with {fail} failures")
+    print("=" * 60)
 
 
 if __name__ == '__main__':

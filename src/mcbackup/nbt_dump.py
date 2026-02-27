@@ -20,6 +20,9 @@ Usage:
     
     # Decode block palettes (for chunk data)
     python -m mcbackup.nbt_dump region.mca --chunk 0,0 --decode-blocks
+    
+    # Full block data with coordinates (warning: large output)
+    python -m mcbackup.nbt_dump region.mca --chunk 0,0 --full-blocks
 """
 
 from __future__ import annotations
@@ -129,33 +132,62 @@ def nbt_to_json_compatible(value: Any) -> Any:
         return value
 
 
-def format_block_info(sections: List[ChunkSection]) -> str:
-    """Format decoded block information for display."""
+def format_block_info(sections: List[ChunkSection], full: bool = False) -> str:
+    """
+    Format decoded block information for display.
+    
+    Args:
+        sections: List of decoded chunk sections
+        full: If True, output all 4096 block positions with coordinates
+    """
     lines = []
     lines.append("\n" + "=" * 50)
-    lines.append("DECODED BLOCK PALETTES")
+    lines.append("DECODED BLOCK PALETTES" if not full else "FULL BLOCK DATA")
     lines.append("=" * 50)
     
     all_blocks = set()
     for section in sorted(sections, key=lambda s: s.y):
-        lines.append(f"\nSection Y={section.y}:")
+        section_y_base = section.y * 16  # World Y coordinate base for this section
+        
+        lines.append(f"\nSection Y={section.y} (world Y {section_y_base} to {section_y_base + 15}):")
         lines.append(f"  Palette ({len(section.palette)} entries):")
         for i, block in enumerate(section.palette):
             lines.append(f"    [{i}] {block}")
             all_blocks.add(block)
         
         if section.block_states:
-            # Count block occurrences
-            counts = {}
-            for idx in section.block_states:
-                if idx < len(section.palette):
-                    block = str(section.palette[idx])
-                    counts[block] = counts.get(block, 0) + 1
-            
-            lines.append(f"  Block counts (out of 4096):")
-            for block, count in sorted(counts.items(), key=lambda x: -x[1]):
-                pct = count / 4096 * 100
-                lines.append(f"    {block}: {count} ({pct:.1f}%)")
+            if full:
+                # Output full block data with coordinates
+                # Block order in section: Y, Z, X (Y increments slowest)
+                lines.append(f"  Blocks (4096 entries, format: x,y,z -> block):")
+                for i, idx in enumerate(section.block_states):
+                    # Decode index to local coordinates within section
+                    # Index = y*256 + z*16 + x
+                    local_y = i // 256
+                    local_z = (i % 256) // 16
+                    local_x = i % 16
+                    
+                    # Convert to world coordinates
+                    world_y = section_y_base + local_y
+                    
+                    if idx < len(section.palette):
+                        block = str(section.palette[idx])
+                    else:
+                        block = f"<invalid index {idx}>"
+                    
+                    lines.append(f"    {local_x},{world_y},{local_z} -> {block}")
+            else:
+                # Summary mode: just counts
+                counts = {}
+                for idx in section.block_states:
+                    if idx < len(section.palette):
+                        block = str(section.palette[idx])
+                        counts[block] = counts.get(block, 0) + 1
+                
+                lines.append(f"  Block counts (out of 4096):")
+                for block, count in sorted(counts.items(), key=lambda x: -x[1]):
+                    pct = count / 4096 * 100
+                    lines.append(f"    {block}: {count} ({pct:.1f}%)")
     
     lines.append(f"\nTotal unique block states: {len(all_blocks)}")
     return "\n".join(lines)
@@ -189,8 +221,19 @@ def dump_nbt_file(path: Path, output: TextIO, fmt: str = "snbt") -> None:
 
 
 def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO, 
-               fmt: str = "snbt", decode_blocks: bool = False) -> None:
-    """Dump a single chunk from a region file."""
+               fmt: str = "snbt", decode_blocks: bool = False,
+               full_blocks: bool = False) -> None:
+    """
+    Dump a single chunk from a region file.
+    
+    Args:
+        region: RegionFile instance
+        x, z: Chunk coordinates within region (0-31)
+        output: Output stream
+        fmt: Output format ('snbt' or 'json')
+        decode_blocks: Show block palette summary
+        full_blocks: Show all 4096 block positions with coordinates
+    """
     chunk = region.get_chunk(x, z)
     if chunk is None:
         output.write(f"# Chunk ({x}, {z}) does not exist in this region\n")
@@ -210,16 +253,17 @@ def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO,
     
     output.write("\n")
     
-    if decode_blocks:
+    if decode_blocks or full_blocks:
         sections = decode_chunk_blocks(nbt)
         if sections:
-            output.write(format_block_info(sections))
+            output.write(format_block_info(sections, full=full_blocks))
         else:
             output.write("\n# No block palette data found (may be pre-1.13 format)\n")
 
 
 def dump_region_all_chunks(region_path: Path, output_dir: Path, 
-                           fmt: str = "snbt", decode_blocks: bool = False) -> None:
+                           fmt: str = "snbt", decode_blocks: bool = False,
+                           full_blocks: bool = False) -> None:
     """Dump all chunks from a region file to separate files."""
     region = RegionFile(region_path)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -230,7 +274,7 @@ def dump_region_all_chunks(region_path: Path, output_dir: Path,
         output_path = output_dir / f"chunk_{x}_{z}.{ext}"
         
         with open(output_path, 'w') as f:
-            dump_chunk(region, x, z, f, fmt, decode_blocks)
+            dump_chunk(region, x, z, f, fmt, decode_blocks, full_blocks)
         
         count += 1
         if count % 100 == 0:
@@ -254,8 +298,11 @@ Examples:
   # Dump a single chunk from a region file
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 5,10
 
-  # Dump chunk with block palette decoding
+  # Dump chunk with block palette decoding (summary)
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 0,0 --decode-blocks
+
+  # Dump chunk with FULL block data including coordinates (large output!)
+  python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 0,0 --full-blocks
 
   # Dump all chunks to a directory
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --all-chunks --output-dir ./chunks/
@@ -278,7 +325,9 @@ Examples:
     parser.add_argument('--all-chunks', action='store_true',
                         help='Dump all chunks from a region file')
     parser.add_argument('--decode-blocks', action='store_true',
-                        help='Decode and display block palette information')
+                        help='Decode and display block palette summary')
+    parser.add_argument('--full-blocks', action='store_true',
+                        help='Decode and display ALL block positions with coordinates (warning: large output)')
     
     args = parser.parse_args()
     
@@ -292,7 +341,8 @@ Examples:
         
         if args.all_chunks:
             output_dir = args.output_dir or Path(f"{args.input.stem}_chunks")
-            dump_region_all_chunks(args.input, output_dir, args.format, args.decode_blocks)
+            dump_region_all_chunks(args.input, output_dir, args.format, 
+                                   args.decode_blocks, args.full_blocks)
         
         elif args.chunk:
             try:
@@ -304,9 +354,11 @@ Examples:
             
             if args.output:
                 with open(args.output, 'w') as f:
-                    dump_chunk(region, x, z, f, args.format, args.decode_blocks)
+                    dump_chunk(region, x, z, f, args.format, 
+                               args.decode_blocks, args.full_blocks)
             else:
-                dump_chunk(region, x, z, sys.stdout, args.format, args.decode_blocks)
+                dump_chunk(region, x, z, sys.stdout, args.format, 
+                           args.decode_blocks, args.full_blocks)
         
         else:
             # Show region info and prompt for chunk
