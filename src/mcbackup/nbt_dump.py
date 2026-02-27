@@ -39,15 +39,22 @@ from .nbt import (
 )
 from .region import RegionFile
 from .canonical import (
-    decode_chunk_blocks, get_chunk_block_palette, ChunkSection, BlockState
+    decode_chunk_blocks, get_chunk_block_palette, ChunkSection, BlockState, LegacyBlockData
 )
 
 
-def nbt_to_snbt(value: Any, indent: int = 0, indent_str: str = "  ") -> str:
+def nbt_to_snbt(value: Any, indent: int = 0, indent_str: str = "  ", 
+                no_truncate: bool = False) -> str:
     """
     Convert NBT value to SNBT (Stringified NBT) format.
     
     SNBT is Minecraft's text representation of NBT data.
+    
+    Args:
+        value: NBT value to convert
+        indent: Current indentation level
+        indent_str: String to use for indentation
+        no_truncate: If True, show full array contents without truncation
     """
     prefix = indent_str * indent
     
@@ -56,7 +63,7 @@ def nbt_to_snbt(value: Any, indent: int = 0, indent_str: str = "  ") -> str:
             return "{}"
         items = []
         for k, v in sorted(value.items()):
-            item_str = nbt_to_snbt(v, indent + 1, indent_str)
+            item_str = nbt_to_snbt(v, indent + 1, indent_str, no_truncate)
             items.append(f"{prefix}{indent_str}{k}: {item_str}")
         return "{\n" + ",\n".join(items) + f"\n{prefix}}}"
     
@@ -65,26 +72,26 @@ def nbt_to_snbt(value: Any, indent: int = 0, indent_str: str = "  ") -> str:
             return "[]"
         # Check if simple list (all primitives)
         if all(isinstance(x, (int, float, str, bool)) for x in value):
-            if len(value) <= 8:
-                return "[" + ", ".join(nbt_to_snbt(x, 0, "") for x in value) + "]"
+            if len(value) <= 8 or no_truncate:
+                return "[" + ", ".join(nbt_to_snbt(x, 0, "", no_truncate) for x in value) + "]"
         items = []
         for v in value:
-            item_str = nbt_to_snbt(v, indent + 1, indent_str)
+            item_str = nbt_to_snbt(v, indent + 1, indent_str, no_truncate)
             items.append(f"{prefix}{indent_str}{item_str}")
         return "[\n" + ",\n".join(items) + f"\n{prefix}]"
     
     elif isinstance(value, ByteArray):
-        if len(value.data) <= 16:
+        if len(value.data) <= 16 or no_truncate:
             return f"[B; {', '.join(f'{b}b' for b in value.data)}]"
         return f"[B; {len(value.data)} bytes]"
     
     elif isinstance(value, IntArray):
-        if len(value.data) <= 8:
+        if len(value.data) <= 8 or no_truncate:
             return f"[I; {', '.join(str(x) for x in value.data)}]"
         return f"[I; {len(value.data)} ints]"
     
     elif isinstance(value, LongArray):
-        if len(value.data) <= 4:
+        if len(value.data) <= 4 or no_truncate:
             return f"[L; {', '.join(f'{x}L' for x in value.data)}]"
         return f"[L; {len(value.data)} longs]"
     
@@ -150,50 +157,86 @@ def format_block_info(sections: List[ChunkSection], full: bool = False) -> str:
         section_y_base = section.y * 16  # World Y coordinate base for this section
         
         lines.append(f"\nSection Y={section.y} (world Y {section_y_base} to {section_y_base + 15}):")
-        lines.append(f"  Palette ({len(section.palette)} entries):")
-        for i, block in enumerate(section.palette):
-            lines.append(f"    [{i}] {block}")
-            all_blocks.add(block)
+        lines.append(f"  Format: {section.format_version}")
         
-        if section.block_states:
+        # Handle palette-based formats (1.13+)
+        if section.palette:
+            lines.append(f"  Palette ({len(section.palette)} entries):")
+            for i, block in enumerate(section.palette):
+                lines.append(f"    [{i}] {block}")
+                all_blocks.add(block)
+            
+            if section.block_states:
+                if full:
+                    # Output full block data with coordinates
+                    lines.append(f"  Blocks (4096 entries, format: x,y,z -> block):")
+                    for i, idx in enumerate(section.block_states):
+                        # Index = y*256 + z*16 + x
+                        local_y = i // 256
+                        local_z = (i % 256) // 16
+                        local_x = i % 16
+                        world_y = section_y_base + local_y
+                        
+                        if idx < len(section.palette):
+                            block = str(section.palette[idx])
+                        else:
+                            block = f"<invalid index {idx}>"
+                        
+                        lines.append(f"    {local_x},{world_y},{local_z} -> {block}")
+                else:
+                    # Summary mode: just counts
+                    counts = {}
+                    for idx in section.block_states:
+                        if idx < len(section.palette):
+                            block = str(section.palette[idx])
+                            counts[block] = counts.get(block, 0) + 1
+                    
+                    lines.append(f"  Block counts (out of 4096):")
+                    for block, count in sorted(counts.items(), key=lambda x: -x[1]):
+                        pct = count / 4096 * 100
+                        lines.append(f"    {block}: {count} ({pct:.1f}%)")
+        
+        # Handle pre-1.13 numeric format
+        elif section.legacy_blocks:
+            legacy = section.legacy_blocks
+            lines.append(f"  Numeric block IDs (pre-1.13 format):")
+            
             if full:
                 # Output full block data with coordinates
-                # Block order in section: Y, Z, X (Y increments slowest)
-                lines.append(f"  Blocks (4096 entries, format: x,y,z -> block):")
-                for i, idx in enumerate(section.block_states):
-                    # Decode index to local coordinates within section
-                    # Index = y*256 + z*16 + x
+                lines.append(f"  Blocks (4096 entries, format: x,y,z -> id:meta):")
+                for i in range(4096):
                     local_y = i // 256
                     local_z = (i % 256) // 16
                     local_x = i % 16
-                    
-                    # Convert to world coordinates
                     world_y = section_y_base + local_y
                     
-                    if idx < len(section.palette):
-                        block = str(section.palette[idx])
-                    else:
-                        block = f"<invalid index {idx}>"
+                    block_id = legacy.blocks[i] if i < len(legacy.blocks) else 0
+                    meta = legacy.data[i] if i < len(legacy.data) else 0
                     
-                    lines.append(f"    {local_x},{world_y},{local_z} -> {block}")
+                    lines.append(f"    {local_x},{world_y},{local_z} -> {block_id}:{meta}")
             else:
-                # Summary mode: just counts
+                # Summary mode: count unique block_id:meta combinations
                 counts = {}
-                for idx in section.block_states:
-                    if idx < len(section.palette):
-                        block = str(section.palette[idx])
-                        counts[block] = counts.get(block, 0) + 1
+                for i in range(min(len(legacy.blocks), 4096)):
+                    block_id = legacy.blocks[i]
+                    meta = legacy.data[i] if i < len(legacy.data) else 0
+                    key = f"{block_id}:{meta}"
+                    counts[key] = counts.get(key, 0) + 1
                 
                 lines.append(f"  Block counts (out of 4096):")
-                for block, count in sorted(counts.items(), key=lambda x: -x[1]):
+                for block, count in sorted(counts.items(), key=lambda x: -x[1])[:20]:
                     pct = count / 4096 * 100
                     lines.append(f"    {block}: {count} ({pct:.1f}%)")
+                
+                if len(counts) > 20:
+                    lines.append(f"    ... and {len(counts) - 20} more unique block types")
     
     lines.append(f"\nTotal unique block states: {len(all_blocks)}")
     return "\n".join(lines)
 
 
-def dump_nbt_file(path: Path, output: TextIO, fmt: str = "snbt") -> None:
+def dump_nbt_file(path: Path, output: TextIO, fmt: str = "snbt",
+                  no_truncate: bool = False) -> None:
     """Dump a standalone NBT file (level.dat, playerdata, etc.)."""
     with open(path, 'rb') as f:
         data = f.read()
@@ -215,14 +258,14 @@ def dump_nbt_file(path: Path, output: TextIO, fmt: str = "snbt") -> None:
     if fmt == "json":
         json.dump(nbt_to_json_compatible(nbt), output, indent=2, sort_keys=True)
     else:
-        output.write(nbt_to_snbt(nbt))
+        output.write(nbt_to_snbt(nbt, no_truncate=no_truncate))
     
     output.write("\n")
 
 
 def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO, 
                fmt: str = "snbt", decode_blocks: bool = False,
-               full_blocks: bool = False) -> None:
+               full_blocks: bool = False, no_truncate: bool = False) -> None:
     """
     Dump a single chunk from a region file.
     
@@ -233,6 +276,7 @@ def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO,
         fmt: Output format ('snbt' or 'json')
         decode_blocks: Show block palette summary
         full_blocks: Show all 4096 block positions with coordinates
+        no_truncate: Show full array data without truncation
     """
     chunk = region.get_chunk(x, z)
     if chunk is None:
@@ -249,7 +293,7 @@ def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO,
     if fmt == "json":
         json.dump(nbt_to_json_compatible(nbt), output, indent=2, sort_keys=True)
     else:
-        output.write(nbt_to_snbt(nbt))
+        output.write(nbt_to_snbt(nbt, no_truncate=no_truncate))
     
     output.write("\n")
     
@@ -258,12 +302,12 @@ def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO,
         if sections:
             output.write(format_block_info(sections, full=full_blocks))
         else:
-            output.write("\n# No block palette data found (may be pre-1.13 format)\n")
+            output.write("\n# No block data found in sections\n")
 
 
 def dump_region_all_chunks(region_path: Path, output_dir: Path, 
                            fmt: str = "snbt", decode_blocks: bool = False,
-                           full_blocks: bool = False) -> None:
+                           full_blocks: bool = False, no_truncate: bool = False) -> None:
     """Dump all chunks from a region file to separate files."""
     region = RegionFile(region_path)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -274,7 +318,7 @@ def dump_region_all_chunks(region_path: Path, output_dir: Path,
         output_path = output_dir / f"chunk_{x}_{z}.{ext}"
         
         with open(output_path, 'w') as f:
-            dump_chunk(region, x, z, f, fmt, decode_blocks, full_blocks)
+            dump_chunk(region, x, z, f, fmt, decode_blocks, full_blocks, no_truncate)
         
         count += 1
         if count % 100 == 0:
@@ -304,6 +348,9 @@ Examples:
   # Dump chunk with FULL block data including coordinates (large output!)
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 0,0 --full-blocks
 
+  # Dump with NO truncation (shows all array data - very large!)
+  python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 0,0 --no-truncate
+
   # Dump all chunks to a directory
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --all-chunks --output-dir ./chunks/
 
@@ -328,6 +375,8 @@ Examples:
                         help='Decode and display block palette summary')
     parser.add_argument('--full-blocks', action='store_true',
                         help='Decode and display ALL block positions with coordinates (warning: large output)')
+    parser.add_argument('--no-truncate', action='store_true',
+                        help='Show full array data without truncation (warning: very large output)')
     
     args = parser.parse_args()
     
@@ -342,7 +391,7 @@ Examples:
         if args.all_chunks:
             output_dir = args.output_dir or Path(f"{args.input.stem}_chunks")
             dump_region_all_chunks(args.input, output_dir, args.format, 
-                                   args.decode_blocks, args.full_blocks)
+                                   args.decode_blocks, args.full_blocks, args.no_truncate)
         
         elif args.chunk:
             try:
@@ -355,10 +404,10 @@ Examples:
             if args.output:
                 with open(args.output, 'w') as f:
                     dump_chunk(region, x, z, f, args.format, 
-                               args.decode_blocks, args.full_blocks)
+                               args.decode_blocks, args.full_blocks, args.no_truncate)
             else:
                 dump_chunk(region, x, z, sys.stdout, args.format, 
-                           args.decode_blocks, args.full_blocks)
+                           args.decode_blocks, args.full_blocks, args.no_truncate)
         
         else:
             # Show region info and prompt for chunk
@@ -380,9 +429,9 @@ Examples:
     else:
         if args.output:
             with open(args.output, 'w') as f:
-                dump_nbt_file(args.input, f, args.format)
+                dump_nbt_file(args.input, f, args.format, args.no_truncate)
         else:
-            dump_nbt_file(args.input, sys.stdout, args.format)
+            dump_nbt_file(args.input, sys.stdout, args.format, args.no_truncate)
 
 
 if __name__ == '__main__':

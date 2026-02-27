@@ -21,7 +21,8 @@ from mcbackup.nbt import (
 from mcbackup.region import RegionFile, CompressionType
 from mcbackup.canonical import (
     decode_chunk_blocks, get_chunk_block_palette,
-    canonicalize_chunk, CanonicalConfig
+    canonicalize_chunk, CanonicalConfig,
+    encode_chunk_sections, pack_long_array, unpack_long_array
 )
 
 import io
@@ -223,6 +224,111 @@ def test_block_palette_decoding(region_path: Path):
     return len(total_blocks)
 
 
+def test_block_encode_decode_roundtrip(region_path: Path):
+    """Test block-level encode/decode round-trip (Phase 6 feature)."""
+    print(f"Testing block encode/decode round-trip: {region_path.name}")
+    
+    region = RegionFile(region_path)
+    
+    success_count = 0
+    fail_count = 0
+    modern_count = 0
+    legacy_palette_count = 0
+    legacy_numeric_count = 0
+    
+    for x, z, chunk in region.iter_chunks():
+        try:
+            name, nbt = chunk.parse_nbt()
+            
+            # Decode all sections
+            sections = decode_chunk_blocks(nbt)
+            if not sections:
+                continue
+            
+            # Track format versions
+            for section in sections:
+                if section.format_version == "modern":
+                    modern_count += 1
+                elif section.format_version == "legacy_palette":
+                    legacy_palette_count += 1
+                elif section.format_version == "legacy_numeric":
+                    legacy_numeric_count += 1
+            
+            # Encode sections back to NBT
+            encoded_nbt = encode_chunk_sections(sections, nbt)
+            
+            # Decode the encoded NBT again
+            sections2 = decode_chunk_blocks(encoded_nbt)
+            
+            # Compare section by section
+            if len(sections) != len(sections2):
+                print(f"  WARNING: Chunk ({x}, {z}): section count mismatch {len(sections)} vs {len(sections2)}")
+                fail_count += 1
+                continue
+            
+            section_match = True
+            for s1, s2 in zip(sorted(sections, key=lambda s: s.y), 
+                              sorted(sections2, key=lambda s: s.y)):
+                if s1.y != s2.y:
+                    section_match = False
+                    break
+                
+                # Compare palette-based sections
+                if s1.block_states and s2.block_states:
+                    if s1.block_states != s2.block_states:
+                        section_match = False
+                        break
+                
+                # Compare pre-1.13 sections
+                if s1.legacy_blocks and s2.legacy_blocks:
+                    if s1.legacy_blocks.blocks != s2.legacy_blocks.blocks:
+                        section_match = False
+                        break
+                    if s1.legacy_blocks.data != s2.legacy_blocks.data:
+                        section_match = False
+                        break
+            
+            if section_match:
+                success_count += 1
+            else:
+                print(f"  WARNING: Chunk ({x}, {z}): block data mismatch after round-trip")
+                fail_count += 1
+                
+        except Exception as e:
+            print(f"  ERROR: Chunk ({x}, {z}): {e}")
+            fail_count += 1
+    
+    print(f"  Formats found: modern={modern_count}, legacy_palette={legacy_palette_count}, legacy_numeric={legacy_numeric_count}")
+    print(f"  Block round-trip: {success_count} OK, {fail_count} failed")
+    return success_count, fail_count
+
+
+def test_pack_unpack_roundtrip():
+    """Test pack/unpack long array round-trip for various bit sizes."""
+    print("Testing pack/unpack long array round-trip...")
+    
+    for bits in [4, 5, 6, 7, 8, 12, 15]:
+        max_val = (1 << bits) - 1
+        # Create test data with various values
+        test_data = [(i * 17) % (max_val + 1) for i in range(4096)]
+        
+        # Pack and unpack
+        packed = pack_long_array(test_data, bits)
+        unpacked = unpack_long_array(packed, bits, 4096)
+        
+        if test_data != unpacked:
+            print(f"  FAIL: {bits}-bit pack/unpack mismatch")
+            # Find first mismatch
+            for i, (a, b) in enumerate(zip(test_data, unpacked)):
+                if a != b:
+                    print(f"    First mismatch at index {i}: expected {a}, got {b}")
+                    break
+            return False
+    
+    print("  Pack/unpack OK for all bit sizes")
+    return True
+
+
 def main():
     """Run all Phase 0 validation tests."""
     import argparse
@@ -254,6 +360,7 @@ Examples:
         test_nbt_nested()
         test_nbt_compression()
         test_canonical_serialization()
+        test_pack_unpack_roundtrip()
         print()
     
     # Region file tests
@@ -274,11 +381,16 @@ Examples:
     test_block_palette_decoding(region_path)
     print()
     
+    # Phase 6 block-level round-trip test
+    block_success, block_fail = test_block_encode_decode_roundtrip(region_path)
+    print()
+    
+    total_fail = fail + block_fail
     print("=" * 60)
-    if fail == 0:
+    if total_fail == 0:
         print("All tests PASSED!")
     else:
-        print(f"Tests completed with {fail} failures")
+        print(f"Tests completed with {total_fail} failures")
     print("=" * 60)
 
 

@@ -156,17 +156,32 @@ class BlockState:
 
 
 @dataclass
+class LegacyBlockData:
+    """
+    Pre-1.13 block data using numeric IDs.
+    
+    Block ID = Blocks[i] + (Add[i] << 8) if Add exists
+    Block metadata = Data[i] (nibble array)
+    """
+    blocks: List[int]  # 4096 block IDs (0-4095)
+    data: List[int]    # 4096 metadata values (0-15)
+
+
+@dataclass
 class ChunkSection:
     """
     Decoded chunk section (16x16x16 blocks).
     
     Modern format (1.18+): Y range varies, sections identified by Y value
-    Legacy format (pre-1.18): Y is section index (0-15 for Y 0-255)
+    Legacy format (1.13-1.17): Y is section index, palette-based
+    Pre-1.13 format: Numeric block IDs, no palette
     """
     y: int
     palette: List[BlockState]
-    block_states: Optional[List[int]] = None  # 4096 entries if decoded
+    block_states: Optional[List[int]] = None  # 4096 palette indices if decoded
     biomes: Optional[Any] = None
+    legacy_blocks: Optional[LegacyBlockData] = None  # Pre-1.13 numeric format
+    format_version: str = "modern"  # "modern", "legacy_palette", "legacy_numeric"
 
 
 def parse_block_state(data: Dict[str, Any]) -> BlockState:
@@ -253,9 +268,9 @@ def decode_section_blocks(section: Dict[str, Any]) -> Optional[ChunkSection]:
                 bits = max(4, math.ceil(math.log2(len(palette)))) if len(palette) > 1 else 0
                 block_indices = unpack_long_array(longs, bits, 4096)
         
-        return ChunkSection(y=y, palette=palette, block_states=block_indices)
+        return ChunkSection(y=y, palette=palette, block_states=block_indices, format_version="modern")
     
-    # Legacy format (pre-1.18): Palette and BlockStates at section level
+    # Legacy format (1.13-1.17): Palette and BlockStates at section level
     if 'Palette' in section:
         palette_data = section.get('Palette', [])
         palette = [parse_block_state(p) for p in palette_data]
@@ -272,13 +287,68 @@ def decode_section_blocks(section: Dict[str, Any]) -> Optional[ChunkSection]:
                 bits = max(4, math.ceil(math.log2(len(palette)))) if len(palette) > 1 else 4
                 block_indices = unpack_long_array(longs, bits, 4096)
         
-        return ChunkSection(y=y, palette=palette, block_states=block_indices)
+        return ChunkSection(y=y, palette=palette, block_states=block_indices, format_version="legacy_palette")
     
     # Very old format (pre-1.13): Blocks and Data arrays
     # These use numeric block IDs, not palette
     if 'Blocks' in section:
-        # For now, just note that this is legacy format
-        return ChunkSection(y=y, palette=[], block_states=None)
+        blocks_array = section['Blocks']
+        if isinstance(blocks_array, ByteArray):
+            blocks_bytes = blocks_array.data
+        else:
+            blocks_bytes = bytes(blocks_array)
+        
+        # Base block IDs (0-255)
+        block_ids = list(blocks_bytes)
+        
+        # Add array extends block IDs to 0-4095 (nibble array)
+        if 'Add' in section:
+            add_array = section['Add']
+            if isinstance(add_array, ByteArray):
+                add_bytes = add_array.data
+            else:
+                add_bytes = bytes(add_array)
+            
+            # Unpack nibbles from Add array
+            for i in range(min(len(add_bytes), 2048)):
+                byte = add_bytes[i]
+                low_nibble = byte & 0x0F
+                high_nibble = (byte >> 4) & 0x0F
+                idx1 = i * 2
+                idx2 = i * 2 + 1
+                if idx1 < len(block_ids):
+                    block_ids[idx1] += low_nibble << 8
+                if idx2 < len(block_ids):
+                    block_ids[idx2] += high_nibble << 8
+        
+        # Data array contains block metadata (nibble array)
+        metadata = [0] * 4096
+        if 'Data' in section:
+            data_array = section['Data']
+            if isinstance(data_array, ByteArray):
+                data_bytes = data_array.data
+            else:
+                data_bytes = bytes(data_array)
+            
+            for i in range(min(len(data_bytes), 2048)):
+                byte = data_bytes[i]
+                low_nibble = byte & 0x0F
+                high_nibble = (byte >> 4) & 0x0F
+                idx1 = i * 2
+                idx2 = i * 2 + 1
+                if idx1 < 4096:
+                    metadata[idx1] = low_nibble
+                if idx2 < 4096:
+                    metadata[idx2] = high_nibble
+        
+        legacy_data = LegacyBlockData(blocks=block_ids, data=metadata)
+        return ChunkSection(
+            y=y, 
+            palette=[], 
+            block_states=None,
+            legacy_blocks=legacy_data,
+            format_version="legacy_numeric"
+        )
     
     return None
 
@@ -300,7 +370,7 @@ def decode_chunk_blocks(chunk_data: Dict[str, Any]) -> List[ChunkSection]:
         for section in chunk_data['sections']:
             if isinstance(section, dict):
                 decoded = decode_section_blocks(section)
-                if decoded and decoded.palette:
+                if decoded and (decoded.palette or decoded.legacy_blocks):
                     sections.append(decoded)
     
     # Legacy format with Level compound
@@ -310,7 +380,7 @@ def decode_chunk_blocks(chunk_data: Dict[str, Any]) -> List[ChunkSection]:
             for section in level['Sections']:
                 if isinstance(section, dict):
                     decoded = decode_section_blocks(section)
-                    if decoded:
+                    if decoded and (decoded.palette or decoded.legacy_blocks):
                         sections.append(decoded)
     
     return sections
@@ -374,3 +444,208 @@ def normalize_palette(sections: List[ChunkSection]) -> List[ChunkSection]:
         ))
     
     return normalized
+
+
+# =============================================================================
+# Block Encoding (Phase 6 feature for chunk diffs)
+# =============================================================================
+
+def pack_long_array(values: List[int], bits_per_entry: int) -> List[int]:
+    """
+    Pack a list of values into a packed long array.
+    
+    Uses the modern format (1.16+) where entries don't span long boundaries.
+    
+    Args:
+        values: List of values to pack (usually 4096 for blocks)
+        bits_per_entry: Bits to use per value
+    
+    Returns:
+        List of packed 64-bit signed integers
+    """
+    if bits_per_entry == 0:
+        return []
+    
+    entries_per_long = 64 // bits_per_entry
+    mask = (1 << bits_per_entry) - 1
+    
+    longs = []
+    current_long = 0
+    entries_in_current = 0
+    
+    for value in values:
+        value = value & mask  # Ensure value fits in bits
+        current_long |= (value << (entries_in_current * bits_per_entry))
+        entries_in_current += 1
+        
+        if entries_in_current >= entries_per_long:
+            # Convert to signed if needed
+            if current_long >= (1 << 63):
+                current_long -= (1 << 64)
+            longs.append(current_long)
+            current_long = 0
+            entries_in_current = 0
+    
+    # Handle remaining entries
+    if entries_in_current > 0:
+        if current_long >= (1 << 63):
+            current_long -= (1 << 64)
+        longs.append(current_long)
+    
+    return longs
+
+
+def encode_section_blocks_modern(section: ChunkSection) -> Dict[str, Any]:
+    """
+    Encode a ChunkSection back to modern NBT format (1.18+).
+    
+    Args:
+        section: Decoded chunk section
+    
+    Returns:
+        NBT compound for block_states
+    """
+    result = {}
+    
+    # Build palette NBT
+    palette_nbt = []
+    for block in section.palette:
+        entry = {'Name': block.name}
+        if block.properties:
+            entry['Properties'] = dict(block.properties)
+        palette_nbt.append(entry)
+    
+    result['palette'] = palette_nbt
+    
+    # Encode block states if present
+    if section.block_states and len(section.palette) > 1:
+        bits = max(4, math.ceil(math.log2(len(section.palette))))
+        packed = pack_long_array(section.block_states, bits)
+        result['data'] = LongArray(packed)
+    
+    return result
+
+
+def encode_section_blocks_legacy_palette(section: ChunkSection) -> Tuple[List[Dict], LongArray]:
+    """
+    Encode a ChunkSection back to legacy palette format (1.13-1.17).
+    
+    Args:
+        section: Decoded chunk section
+    
+    Returns:
+        Tuple of (Palette list, BlockStates LongArray)
+    """
+    # Build palette NBT
+    palette_nbt = []
+    for block in section.palette:
+        entry = {'Name': block.name}
+        if block.properties:
+            entry['Properties'] = dict(block.properties)
+        palette_nbt.append(entry)
+    
+    # Encode block states
+    block_states = None
+    if section.block_states and len(section.palette) > 1:
+        bits = max(4, math.ceil(math.log2(len(section.palette))))
+        packed = pack_long_array(section.block_states, bits)
+        block_states = LongArray(packed)
+    
+    return palette_nbt, block_states
+
+
+def encode_section_blocks_legacy_numeric(section: ChunkSection) -> Tuple[ByteArray, Optional[ByteArray], ByteArray]:
+    """
+    Encode a ChunkSection back to pre-1.13 numeric format.
+    
+    Args:
+        section: Decoded chunk section with legacy_blocks
+    
+    Returns:
+        Tuple of (Blocks ByteArray, Add ByteArray or None, Data ByteArray)
+    """
+    if not section.legacy_blocks:
+        raise ValueError("Section has no legacy block data")
+    
+    legacy = section.legacy_blocks
+    
+    # Encode Blocks array (low 8 bits of block ID)
+    blocks_bytes = bytes([bid & 0xFF for bid in legacy.blocks])
+    
+    # Check if we need Add array (block IDs > 255)
+    needs_add = any(bid > 255 for bid in legacy.blocks)
+    add_bytes = None
+    
+    if needs_add:
+        # Encode Add array (high 4 bits of block ID, packed as nibbles)
+        add_data = bytearray(2048)
+        for i in range(0, 4096, 2):
+            high1 = (legacy.blocks[i] >> 8) & 0x0F if i < len(legacy.blocks) else 0
+            high2 = (legacy.blocks[i+1] >> 8) & 0x0F if i+1 < len(legacy.blocks) else 0
+            add_data[i // 2] = high1 | (high2 << 4)
+        add_bytes = ByteArray(bytes(add_data))
+    
+    # Encode Data array (block metadata, packed as nibbles)
+    data_bytes = bytearray(2048)
+    for i in range(0, 4096, 2):
+        meta1 = legacy.data[i] & 0x0F if i < len(legacy.data) else 0
+        meta2 = legacy.data[i+1] & 0x0F if i+1 < len(legacy.data) else 0
+        data_bytes[i // 2] = meta1 | (meta2 << 4)
+    
+    return ByteArray(blocks_bytes), add_bytes, ByteArray(bytes(data_bytes))
+
+
+def encode_chunk_sections(sections: List[ChunkSection], 
+                          original_chunk: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Encode decoded sections back into chunk NBT format.
+    
+    This modifies a copy of the original chunk NBT with updated block data.
+    
+    Args:
+        sections: List of decoded (and possibly modified) ChunkSections
+        original_chunk: Original chunk NBT to use as template
+    
+    Returns:
+        Modified chunk NBT with encoded block data
+    """
+    import copy
+    result = copy.deepcopy(original_chunk)
+    
+    # Build section lookup by Y coordinate
+    section_map = {s.y: s for s in sections}
+    
+    # Modern format (1.18+)
+    if 'sections' in result:
+        for i, section_nbt in enumerate(result['sections']):
+            if isinstance(section_nbt, dict):
+                y = section_nbt.get('Y', 0)
+                if y in section_map:
+                    decoded = section_map[y]
+                    if decoded.format_version == "modern" and decoded.palette:
+                        section_nbt['block_states'] = encode_section_blocks_modern(decoded)
+    
+    # Legacy format with Level compound
+    elif 'Level' in result:
+        level = result['Level']
+        if 'Sections' in level:
+            for i, section_nbt in enumerate(level['Sections']):
+                if isinstance(section_nbt, dict):
+                    y = section_nbt.get('Y', 0)
+                    if y in section_map:
+                        decoded = section_map[y]
+                        
+                        if decoded.format_version == "legacy_palette" and decoded.palette:
+                            palette, block_states = encode_section_blocks_legacy_palette(decoded)
+                            section_nbt['Palette'] = palette
+                            if block_states:
+                                section_nbt['BlockStates'] = block_states
+                        
+                        elif decoded.format_version == "legacy_numeric" and decoded.legacy_blocks:
+                            blocks, add, data = encode_section_blocks_legacy_numeric(decoded)
+                            section_nbt['Blocks'] = blocks
+                            if add:
+                                section_nbt['Add'] = add
+                            section_nbt['Data'] = data
+    
+    return result
