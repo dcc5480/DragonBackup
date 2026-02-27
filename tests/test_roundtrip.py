@@ -243,23 +243,39 @@ def find_sample_region() -> Path:
 
 def main():
     """Run all Phase 0 validation tests."""
+    import argparse
+    
+    parser = argparse.ArgumentParser(description='Phase 0: Reversibility Validation Tests')
+    parser.add_argument('mca_file', nargs='?', type=Path, default=None,
+                        help='Path to .mca file to test (optional, auto-detects if not provided)')
+    parser.add_argument('--skip-unit', action='store_true',
+                        help='Skip NBT unit tests')
+    args = parser.parse_args()
+    
     print("=" * 60)
     print("Phase 0: Reversibility Validation Tests")
     print("=" * 60)
     print()
     
     # NBT unit tests
-    test_nbt_primitives()
-    test_nbt_arrays()
-    test_nbt_nested()
-    test_nbt_compression()
-    test_canonical_serialization()
-    print()
+    if not args.skip_unit:
+        test_nbt_primitives()
+        test_nbt_arrays()
+        test_nbt_nested()
+        test_nbt_compression()
+        test_canonical_serialization()
+        print()
     
     # Region file tests
     try:
-        region_path = find_sample_region()
-        print(f"Using sample region: {region_path}")
+        if args.mca_file:
+            if not args.mca_file.exists():
+                raise FileNotFoundError(f"File not found: {args.mca_file}")
+            region_path = args.mca_file
+        else:
+            region_path = find_sample_region()
+        
+        print(f"Using region file: {region_path}")
         print()
         
         test_region_file_parsing(region_path)
@@ -282,7 +298,8 @@ def main():
         print(f"WARNING: {e}")
         print("Skipping region file tests (no sample data)")
         print()
-        print("NBT unit tests PASSED!")
+        if not args.skip_unit:
+            print("NBT unit tests PASSED!")
 
 
 if __name__ == '__main__':
