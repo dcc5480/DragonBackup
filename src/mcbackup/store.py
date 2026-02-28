@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 from typing import Optional, Set
 
-from .hashing import hash_bytes, hash_file, get_store_path
+from .hashing import hash_bytes, hash_file, get_store_path, hash_chunk_content
 
 
 class ChunkStore:
@@ -45,24 +45,47 @@ class ChunkStore:
         """Check if a chunk exists in the store."""
         return self._get_chunk_path(hash_hex).exists()
     
-    def put(self, compressed_blob: bytes) -> str:
+    def put(self, compressed_blob: bytes, content_hash: Optional[str] = None) -> str:
         """
         Store a compressed chunk blob.
         
         Args:
             compressed_blob: Raw compressed chunk data
+            content_hash: Pre-computed content hash (if None, computed from decompressed content)
             
         Returns:
-            Hash of the stored chunk
+            Content hash of the stored chunk
         """
-        hash_hex = hash_bytes(compressed_blob)
+        # Use content-based hash (compression-agnostic)
+        hash_hex = content_hash or hash_chunk_content(compressed_blob)
         chunk_path = self._get_chunk_path(hash_hex)
         
         if not chunk_path.exists():
             chunk_path.parent.mkdir(parents=True, exist_ok=True)
             chunk_path.write_bytes(compressed_blob)
+        else:
+            # Content exists - can update compression if desired
+            # For now, keep existing (first stored wins)
+            pass
         
         return hash_hex
+    
+    def update(self, content_hash: str, compressed_blob: bytes) -> bool:
+        """
+        Update an existing chunk with new compression.
+        
+        Args:
+            content_hash: The content hash (key) of the chunk
+            compressed_blob: New compressed data to store
+            
+        Returns:
+            True if updated, False if chunk doesn't exist
+        """
+        chunk_path = self._get_chunk_path(content_hash)
+        if chunk_path.exists():
+            chunk_path.write_bytes(compressed_blob)
+            return True
+        return False
     
     def get(self, hash_hex: str) -> Optional[bytes]:
         """

@@ -56,6 +56,52 @@ def hash_chunk_blob(compressed_blob: bytes) -> str:
     return hash_bytes(compressed_blob)
 
 
+def hash_chunk_content(compressed_blob: bytes) -> str:
+    """
+    Hash the decompressed NBT content of a chunk (content-based hash).
+    
+    This hashes the decompressed NBT data, making the hash independent
+    of the compression method used. Same content = same hash.
+    
+    Args:
+        compressed_blob: Raw chunk data including length header
+        
+    Returns:
+        64-character hex string
+    """
+    import struct
+    import gzip
+    import zlib
+    
+    if len(compressed_blob) < 5:
+        return hash_bytes(compressed_blob)
+    
+    length = struct.unpack('>I', compressed_blob[:4])[0]
+    compression_type = compressed_blob[4]
+    compressed_data = compressed_blob[5:4 + length]
+    
+    try:
+        if compression_type == 1:  # GZIP
+            decompressed = gzip.decompress(compressed_data)
+        elif compression_type == 2:  # ZLIB
+            decompressed = zlib.decompress(compressed_data)
+        elif compression_type == 3:  # Uncompressed
+            decompressed = compressed_data
+        elif compression_type == 4:  # LZ4
+            try:
+                import lz4.block as lz4_block
+                decompressed = lz4_block.decompress(compressed_data)
+            except ImportError:
+                return hash_bytes(compressed_blob)
+        else:
+            return hash_bytes(compressed_blob)
+        
+        return hash_bytes(decompressed)
+    except Exception:
+        # If decompression fails, fall back to blob hash
+        return hash_bytes(compressed_blob)
+
+
 def get_store_path(hash_hex: str) -> str:
     """
     Convert hash to storage path with 2-character prefix directory.

@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .region import RegionFile
 from .nbt import parse_nbt
 from .store import BackupStore
-from .hashing import hash_bytes
+from .hashing import hash_bytes, hash_chunk_content
 from .normalize import NormalizeProfile, normalize_chunk_blob, get_profile_description, parse_compression_choice
 from .region import CompressionType
 
@@ -131,16 +131,18 @@ def create_snapshot(
     base_files = {}   # path -> hash
     if base_snapshot:
         try:
-            base_manifest = load_snapshot(store, base_snapshot)
-            # Build lookup of base chunk hashes
+            raw_base_manifest = load_snapshot(store, base_snapshot)
+            # Resolve any "=" markers recursively to get actual hashes
+            base_manifest = resolve_snapshot_hashes(store, raw_base_manifest)
+            # Build lookup of base chunk hashes (now all resolved)
             for region_key, chunks in base_manifest.get('regions', {}).items():
                 if isinstance(chunks, dict):
                     for coord, hash_val in chunks.items():
-                        if not coord.startswith('_'):
+                        if not coord.startswith('_') and hash_val != "=":
                             base_chunks[(region_key, coord)] = hash_val
             # Build lookup of base file hashes
             for file_key, hash_val in base_manifest.get('other_files', {}).items():
-                if isinstance(hash_val, str):
+                if isinstance(hash_val, str) and hash_val != "=":
                     base_files[file_key] = hash_val
         except Exception as e:
             if verbose:
@@ -213,8 +215,8 @@ def create_snapshot(
                 if normalize != NormalizeProfile.STRICT or compression is not None:
                     raw_blob = normalize_chunk_blob(raw_blob, normalize, compression)
                 
-                # Compute hash
-                chunk_hash = hash_bytes(raw_blob)
+                # Compute content-based hash (independent of compression)
+                chunk_hash = hash_chunk_content(raw_blob)
                 
                 # Check if this matches base snapshot (incremental mode)
                 base_hash = base_chunks.get((region_key, coord))

@@ -250,8 +250,8 @@ def cmd_recompress(args):
             
             # Only update if actually changed
             if new_blob != original_blob:
-                # Store with new hash
-                new_hash = store.chunks.put(new_blob)
+                # Update in-place (content hash stays the same)
+                store.chunks.update(chunk_hash, new_blob)
                 recompressed += 1
             else:
                 skipped += 1

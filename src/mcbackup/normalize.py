@@ -186,8 +186,7 @@ def normalize_chunk_blob(
     
     # Parse NBT
     try:
-        stream = io.BytesIO(decompressed)
-        name, nbt = parse_nbt(stream)
+        name, nbt = parse_nbt(decompressed)
     except Exception:
         return raw_blob
     
@@ -203,7 +202,7 @@ def normalize_chunk_blob(
     
     # Rebuild blob with header
     new_length = len(compressed) + 1
-    return struct.pack('>I', new_length) + bytes([out_compression]) + compressed
+    return struct.pack('>I', new_length) + bytes([out_compression.value]) + compressed
 
 
 def get_profile_description(profile: NormalizeProfile) -> str:
