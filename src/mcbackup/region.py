@@ -102,6 +102,16 @@ class ChunkData:
             return lz4_block.compress(data)
         else:
             raise ValueError(f"Unknown compression type: {comp}")
+    
+    def get_raw_blob(self) -> bytes:
+        """
+        Get the raw chunk blob for storage (length + compression + data).
+        
+        Returns:
+            Bytes in region file format: 4-byte length + 1-byte compression + data
+        """
+        length = len(self.compressed_data) + 1  # +1 for compression byte
+        return struct.pack('>I', length) + bytes([self.compression]) + self.compressed_data
 
 
 class RegionFile:

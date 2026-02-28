@@ -1,0 +1,264 @@
+"""
+Content-addressable storage for chunks and files.
+
+Provides two stores:
+- ChunkStore: For compressed chunk blobs from region files
+- FileStore: For non-region files (level.dat, player data, etc.)
+
+Both use BLAKE3 hashes as keys with 2-character prefix directories.
+"""
+
+import shutil
+from pathlib import Path
+from typing import Optional, Set
+
+from .hashing import hash_bytes, hash_file, get_store_path
+
+
+class ChunkStore:
+    """
+    Content-addressable storage for compressed chunk blobs.
+    
+    Storage layout:
+        chunk_store/
+          ab/
+            abc123def456....chunk
+          cd/
+            cdef789012....chunk
+    """
+    
+    def __init__(self, store_path: Path):
+        """
+        Initialize chunk store.
+        
+        Args:
+            store_path: Root directory for chunk storage
+        """
+        self.store_path = Path(store_path)
+        self.store_path.mkdir(parents=True, exist_ok=True)
+    
+    def _get_chunk_path(self, hash_hex: str) -> Path:
+        """Get full path for a chunk by its hash."""
+        return self.store_path / hash_hex[:2] / hash_hex / f"{hash_hex}.chunk"
+    
+    def has(self, hash_hex: str) -> bool:
+        """Check if a chunk exists in the store."""
+        return self._get_chunk_path(hash_hex).exists()
+    
+    def put(self, compressed_blob: bytes) -> str:
+        """
+        Store a compressed chunk blob.
+        
+        Args:
+            compressed_blob: Raw compressed chunk data
+            
+        Returns:
+            Hash of the stored chunk
+        """
+        hash_hex = hash_bytes(compressed_blob)
+        chunk_path = self._get_chunk_path(hash_hex)
+        
+        if not chunk_path.exists():
+            chunk_path.parent.mkdir(parents=True, exist_ok=True)
+            chunk_path.write_bytes(compressed_blob)
+        
+        return hash_hex
+    
+    def get(self, hash_hex: str) -> Optional[bytes]:
+        """
+        Retrieve a chunk by its hash.
+        
+        Args:
+            hash_hex: Hash of the chunk to retrieve
+            
+        Returns:
+            Compressed chunk blob, or None if not found
+        """
+        chunk_path = self._get_chunk_path(hash_hex)
+        if chunk_path.exists():
+            return chunk_path.read_bytes()
+        return None
+    
+    def list_hashes(self) -> Set[str]:
+        """List all chunk hashes in the store."""
+        hashes = set()
+        for prefix_dir in self.store_path.iterdir():
+            if prefix_dir.is_dir() and len(prefix_dir.name) == 2:
+                for chunk_file in prefix_dir.glob("**/*.chunk"):
+                    hashes.add(chunk_file.stem)
+        return hashes
+    
+    def count(self) -> int:
+        """Return number of chunks in the store."""
+        return len(self.list_hashes())
+    
+    def total_size(self) -> int:
+        """Return total size of all chunks in bytes."""
+        total = 0
+        for prefix_dir in self.store_path.iterdir():
+            if prefix_dir.is_dir():
+                for chunk_file in prefix_dir.glob("**/*.chunk"):
+                    total += chunk_file.stat().st_size
+        return total
+
+
+class FileStore:
+    """
+    Content-addressable storage for non-region files.
+    
+    Storage layout:
+        file_store/
+          ab/
+            abc123def456....blob
+    """
+    
+    def __init__(self, store_path: Path):
+        """
+        Initialize file store.
+        
+        Args:
+            store_path: Root directory for file storage
+        """
+        self.store_path = Path(store_path)
+        self.store_path.mkdir(parents=True, exist_ok=True)
+    
+    def _get_file_path(self, hash_hex: str) -> Path:
+        """Get full path for a file by its hash."""
+        return self.store_path / hash_hex[:2] / hash_hex / f"{hash_hex}.blob"
+    
+    def has(self, hash_hex: str) -> bool:
+        """Check if a file exists in the store."""
+        return self._get_file_path(hash_hex).exists()
+    
+    def put_bytes(self, data: bytes) -> str:
+        """
+        Store raw bytes.
+        
+        Args:
+            data: File contents
+            
+        Returns:
+            Hash of the stored file
+        """
+        hash_hex = hash_bytes(data)
+        file_path = self._get_file_path(hash_hex)
+        
+        if not file_path.exists():
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_bytes(data)
+        
+        return hash_hex
+    
+    def put_file(self, source_path: Path) -> str:
+        """
+        Store a file from disk.
+        
+        Args:
+            source_path: Path to file to store
+            
+        Returns:
+            Hash of the stored file
+        """
+        hash_hex = hash_file(source_path)
+        file_path = self._get_file_path(hash_hex)
+        
+        if not file_path.exists():
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_path, file_path)
+        
+        return hash_hex
+    
+    def get(self, hash_hex: str) -> Optional[bytes]:
+        """
+        Retrieve file contents by hash.
+        
+        Args:
+            hash_hex: Hash of the file to retrieve
+            
+        Returns:
+            File contents, or None if not found
+        """
+        file_path = self._get_file_path(hash_hex)
+        if file_path.exists():
+            return file_path.read_bytes()
+        return None
+    
+    def copy_to(self, hash_hex: str, dest_path: Path) -> bool:
+        """
+        Copy a stored file to a destination path.
+        
+        Args:
+            hash_hex: Hash of the file to copy
+            dest_path: Destination path
+            
+        Returns:
+            True if successful, False if file not found
+        """
+        file_path = self._get_file_path(hash_hex)
+        if file_path.exists():
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file_path, dest_path)
+            return True
+        return False
+    
+    def list_hashes(self) -> Set[str]:
+        """List all file hashes in the store."""
+        hashes = set()
+        for prefix_dir in self.store_path.iterdir():
+            if prefix_dir.is_dir() and len(prefix_dir.name) == 2:
+                for blob_file in prefix_dir.glob("**/*.blob"):
+                    hashes.add(blob_file.stem)
+        return hashes
+    
+    def count(self) -> int:
+        """Return number of files in the store."""
+        return len(self.list_hashes())
+
+
+class BackupStore:
+    """
+    Combined store managing both chunks and files.
+    
+    Directory layout:
+        backup_store/
+          chunks/
+            ab/abc123....chunk
+          files/
+            cd/cdef78....blob
+          snapshots/
+            2024-01-15T10-30-00Z.json
+    """
+    
+    def __init__(self, store_path: Path):
+        """
+        Initialize combined backup store.
+        
+        Args:
+            store_path: Root directory for all backup data
+        """
+        self.store_path = Path(store_path)
+        self.store_path.mkdir(parents=True, exist_ok=True)
+        
+        self.chunks = ChunkStore(self.store_path / "chunks")
+        self.files = FileStore(self.store_path / "files")
+        self.snapshots_path = self.store_path / "snapshots"
+        self.snapshots_path.mkdir(parents=True, exist_ok=True)
+    
+    def get_snapshot_path(self, snapshot_id: str) -> Path:
+        """Get path for a snapshot manifest file."""
+        # Sanitize snapshot_id for filesystem
+        safe_id = snapshot_id.replace(":", "-").replace("/", "-")
+        return self.snapshots_path / f"{safe_id}.json"
+    
+    def list_snapshots(self) -> list:
+        """List all snapshot IDs."""
+        return [p.stem for p in self.snapshots_path.glob("*.json")]
+    
+    def stats(self) -> dict:
+        """Get storage statistics."""
+        return {
+            "chunks": self.chunks.count(),
+            "chunks_size": self.chunks.total_size(),
+            "files": self.files.count(),
+            "snapshots": len(self.list_snapshots()),
+        }
