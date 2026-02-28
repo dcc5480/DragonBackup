@@ -39,7 +39,8 @@ from .nbt import (
 )
 from .region import RegionFile
 from .canonical import (
-    decode_chunk_blocks, get_chunk_block_palette, ChunkSection, BlockState, LegacyBlockData
+    decode_chunk_blocks, get_chunk_block_palette, ChunkSection, BlockState, LegacyBlockData,
+    unpack_long_array
 )
 
 
@@ -137,6 +138,109 @@ def nbt_to_json_compatible(value: Any) -> Any:
                 "data": value.data if len(value.data) <= 16 else value.data[:16]}
     else:
         return value
+
+
+def unpack_nibble_array(data: bytes) -> List[int]:
+    """Unpack a nibble array (4 bits per entry) into a list of integers."""
+    result = []
+    for byte in data:
+        result.append(byte & 0x0F)
+        result.append((byte >> 4) & 0x0F)
+    return result
+
+
+def decode_heightmap(long_array: List[int], bits_per_entry: int = 9) -> List[int]:
+    """Decode a heightmap from packed long array (256 entries for 16x16)."""
+    return unpack_long_array(long_array, bits_per_entry, 256)
+
+
+def format_decoded_data(nbt: Dict[str, Any]) -> str:
+    """
+    Format all decoded packed data structures from chunk NBT.
+    Decodes heightmaps, lighting, biomes, and block data.
+    """
+    lines = []
+    lines.append("\n" + "=" * 60)
+    lines.append("DECODED PACKED DATA")
+    lines.append("=" * 60)
+    
+    # Get Level compound (1.17 and earlier) or root (1.18+)
+    level = nbt.get('Level', nbt)
+    
+    # Decode Biomes
+    if 'Biomes' in level:
+        biomes = level['Biomes']
+        if hasattr(biomes, 'data'):
+            biome_data = biomes.data
+        else:
+            biome_data = biomes
+        lines.append(f"\n--- BIOMES ({len(biome_data)} entries) ---")
+        # Format as 16x16 or 4x64x4 grid depending on size
+        if len(biome_data) == 256:  # 1.14 and earlier: 16x16
+            lines.append("  Layout: 16x16 (one per column)")
+            for z in range(16):
+                row = biome_data[z*16:(z+1)*16]
+                lines.append(f"  z={z:2d}: {' '.join(f'{b:3d}' for b in row)}")
+        elif len(biome_data) == 1024:  # 1.15-1.17: 4x64x4
+            lines.append("  Layout: 4x64x4 (1024 entries)")
+            lines.append(f"  Unique biomes: {sorted(set(biome_data))}")
+        else:
+            lines.append(f"  Raw: {biome_data[:32]}...")
+    
+    # Decode Heightmaps
+    if 'Heightmaps' in level:
+        heightmaps = level['Heightmaps']
+        lines.append(f"\n--- HEIGHTMAPS ({len(heightmaps)} types) ---")
+        for hm_name, hm_data in sorted(heightmaps.items()):
+            if hasattr(hm_data, 'data'):
+                longs = hm_data.data
+            else:
+                longs = hm_data
+            try:
+                heights = decode_heightmap(longs, 9)
+                min_h, max_h = min(heights), max(heights)
+                lines.append(f"  {hm_name}: min={min_h}, max={max_h}")
+                # Show as 16x16 grid
+                for z in range(16):
+                    row = heights[z*16:(z+1)*16]
+                    lines.append(f"    z={z:2d}: {' '.join(f'{h:3d}' for h in row)}")
+            except Exception as e:
+                lines.append(f"  {hm_name}: <decode error: {e}>")
+    
+    # Decode section lighting
+    sections = level.get('Sections', level.get('sections', []))
+    if sections:
+        lines.append(f"\n--- SECTION LIGHTING ({len(sections)} sections) ---")
+        for section in sorted(sections, key=lambda s: s.get('Y', 0)):
+            y = section.get('Y', 0)
+            has_block_light = 'BlockLight' in section
+            has_sky_light = 'SkyLight' in section
+            
+            if has_block_light or has_sky_light:
+                lines.append(f"\n  Section Y={y}:")
+                
+                if has_block_light:
+                    bl_data = section['BlockLight']
+                    if hasattr(bl_data, 'data'):
+                        bl_bytes = bl_data.data
+                    else:
+                        bl_bytes = bytes(bl_data)
+                    bl_values = unpack_nibble_array(bl_bytes)
+                    non_zero = sum(1 for v in bl_values if v > 0)
+                    max_bl = max(bl_values) if bl_values else 0
+                    lines.append(f"    BlockLight: {non_zero}/4096 non-zero, max={max_bl}")
+                
+                if has_sky_light:
+                    sl_data = section['SkyLight']
+                    if hasattr(sl_data, 'data'):
+                        sl_bytes = sl_data.data
+                    else:
+                        sl_bytes = bytes(sl_data)
+                    sl_values = unpack_nibble_array(sl_bytes)
+                    full_light = sum(1 for v in sl_values if v == 15)
+                    lines.append(f"    SkyLight: {full_light}/4096 at max (15)")
+    
+    return "\n".join(lines)
 
 
 def format_block_info(sections: List[ChunkSection], full: bool = False) -> str:
@@ -265,7 +369,8 @@ def dump_nbt_file(path: Path, output: TextIO, fmt: str = "snbt",
 
 def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO, 
                fmt: str = "snbt", decode_blocks: bool = False,
-               full_blocks: bool = False, no_truncate: bool = False) -> None:
+               full_blocks: bool = False, no_truncate: bool = False,
+               decode_all: bool = False) -> None:
     """
     Dump a single chunk from a region file.
     
@@ -277,6 +382,7 @@ def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO,
         decode_blocks: Show block palette summary
         full_blocks: Show all 4096 block positions with coordinates
         no_truncate: Show full array data without truncation
+        decode_all: Decode and show all packed data (heightmaps, lighting, biomes)
     """
     chunk = region.get_chunk(x, z)
     if chunk is None:
@@ -303,11 +409,20 @@ def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO,
             output.write(format_block_info(sections, full=full_blocks))
         else:
             output.write("\n# No block data found in sections\n")
+    
+    if decode_all:
+        output.write(format_decoded_data(nbt))
+        # Also decode blocks if not already done
+        if not decode_blocks and not full_blocks:
+            sections = decode_chunk_blocks(nbt)
+            if sections:
+                output.write(format_block_info(sections, full=False))
 
 
 def dump_region_all_chunks(region_path: Path, output_dir: Path, 
                            fmt: str = "snbt", decode_blocks: bool = False,
-                           full_blocks: bool = False, no_truncate: bool = False) -> None:
+                           full_blocks: bool = False, no_truncate: bool = False,
+                           decode_all: bool = False) -> None:
     """Dump all chunks from a region file to separate files."""
     region = RegionFile(region_path)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -318,7 +433,7 @@ def dump_region_all_chunks(region_path: Path, output_dir: Path,
         output_path = output_dir / f"chunk_{x}_{z}.{ext}"
         
         with open(output_path, 'w') as f:
-            dump_chunk(region, x, z, f, fmt, decode_blocks, full_blocks, no_truncate)
+            dump_chunk(region, x, z, f, fmt, decode_blocks, full_blocks, no_truncate, decode_all)
         
         count += 1
         if count % 100 == 0:
@@ -351,6 +466,9 @@ Examples:
   # Dump with NO truncation (shows all array data - very large!)
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 0,0 --no-truncate
 
+  # Decode ALL packed data (heightmaps, lighting, biomes, blocks)
+  python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 0,0 --decode-all
+
   # Dump .mca as raw NBT file (no chunk/block parsing)
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --raw
 
@@ -382,6 +500,8 @@ Examples:
                         help='Show full array data without truncation (warning: very large output)')
     parser.add_argument('--raw', action='store_true',
                         help='Dump raw NBT only (no block/palette decoding, just SNBT/JSON)')
+    parser.add_argument('--decode-all', action='store_true',
+                        help='Decode ALL packed data (heightmaps, lighting, biomes, blocks)')
     
     args = parser.parse_args()
     
@@ -395,11 +515,12 @@ Examples:
         # --raw disables block decoding
         decode = not args.raw and args.decode_blocks
         full = not args.raw and args.full_blocks
+        decode_all = not args.raw and args.decode_all
         
         if args.all_chunks:
             output_dir = args.output_dir or Path(f"{args.input.stem}_chunks")
             dump_region_all_chunks(args.input, output_dir, args.format, 
-                                   decode, full, args.no_truncate)
+                                   decode, full, args.no_truncate, decode_all)
         
         elif args.chunk:
             try:
@@ -412,10 +533,10 @@ Examples:
             if args.output:
                 with open(args.output, 'w') as f:
                     dump_chunk(region, x, z, f, args.format, 
-                               decode, full, args.no_truncate)
+                               decode, full, args.no_truncate, decode_all)
             else:
                 dump_chunk(region, x, z, sys.stdout, args.format, 
-                           decode, full, args.no_truncate)
+                           decode, full, args.no_truncate, decode_all)
         
         else:
             # Show region info and prompt for chunk
