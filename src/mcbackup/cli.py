@@ -18,15 +18,26 @@ from pathlib import Path
 from .store import BackupStore
 from .snapshot import create_snapshot, list_snapshots, compare_snapshots, load_snapshot
 from .restore import restore_snapshot, verify_snapshot
+from .normalize import NormalizeProfile, parse_compression_choice, COMPRESSION_CHOICES
 
 
 def cmd_backup(args):
     """Create a snapshot of a Minecraft world."""
     store = BackupStore(args.store)
+    
+    # Parse normalize profile
+    normalize = NormalizeProfile(args.normalize)
+    
+    # Parse compression choice
+    compression = parse_compression_choice(args.compression)
+    
     snapshot_id = create_snapshot(
         args.world,
         store,
         name=args.name,
+        normalize=normalize,
+        compression=compression,
+        base_snapshot=args.base,
         verbose=not args.quiet
     )
     if not args.quiet:
@@ -47,6 +58,16 @@ def cmd_restore(args):
     return 0 if success else 1
 
 
+def format_size(size_bytes: int) -> str:
+    """Format size in human-readable units."""
+    if size_bytes < 1024:
+        return f"{size_bytes}B"
+    elif size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f}KB"
+    else:
+        return f"{size_bytes / 1024 / 1024:.2f}MB"
+
+
 def cmd_list(args):
     """List all snapshots in the store."""
     store = BackupStore(args.store)
@@ -59,12 +80,19 @@ def cmd_list(args):
             print("No snapshots found.")
             return 0
         
-        print(f"{'ID':<24} {'Name':<20} {'World':<20} {'Chunks':>8} {'Files':>6}")
-        print("-" * 84)
+        print(f"{'ID':<24} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'New':>6} {'Size':>10}")
+        print("-" * 80)
         for s in snapshots:
-            name = (s.get('name') or '')[:20]
-            world = (s.get('world_name') or '')[:20]
-            print(f"{s['snapshot_id']:<24} {name:<20} {world:<20} {s.get('chunks', 0):>8} {s.get('files', 0):>6}")
+            name = (s.get('name') or '')[:15]
+            profile = s.get('normalize_profile', 'strict')[:10]
+            total_size = s.get('total_new_size', 0)
+            new_chunks = s.get('new_chunks', 0)
+            print(f"{s['snapshot_id']:<24} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {new_chunks:>6} {format_size(total_size):>10}")
+        
+        # Print totals
+        total_all = sum(s.get('total_new_size', 0) for s in snapshots)
+        print("-" * 80)
+        print(f"{'Total':<24} {'':<15} {'':<10} {'':<8} {'':<6} {format_size(total_all):>10}")
     
     return 0
 
@@ -116,14 +144,24 @@ def cmd_stats(args):
     store = BackupStore(args.store)
     stats = store.stats()
     
+    # Calculate manifest sizes
+    snapshots = list_snapshots(store)
+    total_manifest_size = sum(s.get('manifest_size', 0) for s in snapshots)
+    total_new_files_size = sum(s.get('new_files_size', 0) for s in snapshots)
+    
+    stats['manifests_size'] = total_manifest_size
+    stats['files_size'] = store.files.total_size() if hasattr(store.files, 'total_size') else 0
+    
     if args.json:
         print(json.dumps(stats, indent=2))
     else:
+        total_size = stats['chunks_size'] + stats.get('files_size', 0) + total_manifest_size
         print(f"Backup Store: {args.store}")
         print(f"  Snapshots: {stats['snapshots']}")
-        print(f"  Unique chunks: {stats['chunks']}")
-        print(f"  Chunks size: {stats['chunks_size'] / 1024 / 1024:.2f} MB")
-        print(f"  Unique files: {stats['files']}")
+        print(f"  Unique chunks: {stats['chunks']} ({format_size(stats['chunks_size'])})")
+        print(f"  Unique files: {stats['files']} ({format_size(stats.get('files_size', 0))})")
+        print(f"  Manifests: {format_size(total_manifest_size)}")
+        print(f"  Total store size: {format_size(total_size)}")
     
     return 0
 
@@ -136,14 +174,27 @@ def cmd_info(args):
     if args.json:
         print(json.dumps(manifest, indent=2))
     else:
+        stats = manifest.get('stats', {})
+        new_chunks_size = stats.get('new_chunks_size', 0)
+        new_files_size = stats.get('new_files_size', 0)
+        manifest_size = stats.get('manifest_size', 0)
+        total_size = new_chunks_size + new_files_size + manifest_size
+        
         print(f"Snapshot: {manifest['snapshot_id']}")
         print(f"  Name: {manifest.get('name') or '(none)'}")
         print(f"  World: {manifest.get('world_name')}")
         print(f"  Minecraft: {manifest.get('minecraft_version')}")
         print(f"  Created: {manifest.get('created_at')}")
+        print(f"  Normalize: {manifest.get('normalize_profile', 'strict')}")
+        if manifest.get('base_snapshot'):
+            print(f"  Base: {manifest.get('base_snapshot')}")
         print(f"  Regions: {len(manifest.get('regions', {}))}")
-        print(f"  Files: {len(manifest.get('other_files', {}))}")
-        print(f"  Stats: {manifest.get('stats')}")
+        print(f"  Total chunks: {stats.get('total_chunks', 0)}")
+        print(f"  New chunks: {stats.get('new_chunks', 0)} ({format_size(new_chunks_size)})")
+        print(f"  Total files: {stats.get('total_files', 0)}")
+        print(f"  New files: {stats.get('new_files', 0)} ({format_size(new_files_size)})")
+        print(f"  Manifest size: {format_size(manifest_size)}")
+        print(f"  Total new storage: {format_size(total_size)}")
     
     return 0
 
@@ -185,6 +236,13 @@ Examples:
     p_backup = subparsers.add_parser('backup', help='Create a snapshot of a world')
     p_backup.add_argument('world', type=Path, help='Path to Minecraft world directory')
     p_backup.add_argument('--name', '-n', help='Human-readable name for the snapshot')
+    p_backup.add_argument('--normalize', '-N', choices=['strict', 'standard', 'aggressive'],
+                          default='strict',
+                          help='Volatile field handling: strict (none), standard (InhabitedTime/LastUpdate), aggressive (+lighting/heightmaps)')
+    p_backup.add_argument('--compression', '-C', choices=COMPRESSION_CHOICES,
+                          default='original',
+                          help='Chunk compression: original (keep as-is), zlib, gzip, none')
+    p_backup.add_argument('--base', '-b', help='Base snapshot ID for incremental storage (only stores changed hashes in manifest)')
     p_backup.set_defaults(func=cmd_backup)
     
     # restore command

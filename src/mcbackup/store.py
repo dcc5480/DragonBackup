@@ -213,6 +213,15 @@ class FileStore:
     def count(self) -> int:
         """Return number of files in the store."""
         return len(self.list_hashes())
+    
+    def total_size(self) -> int:
+        """Return total size of all files in bytes."""
+        total = 0
+        for prefix_dir in self.store_path.iterdir():
+            if prefix_dir.is_dir():
+                for blob_file in prefix_dir.glob("**/*.blob"):
+                    total += blob_file.stat().st_size
+        return total
 
 
 class BackupStore:
