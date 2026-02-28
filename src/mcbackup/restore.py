@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from .store import BackupStore
-from .snapshot import load_snapshot
+from .snapshot import load_snapshot, resolve_snapshot_hashes
 from .region import CompressionType
 
 
@@ -114,11 +114,14 @@ def restore_snapshot(
     """
     output_path = Path(output_path)
     
-    # Load manifest
-    manifest = load_snapshot(store, snapshot_id)
+    # Load manifest and resolve any '=' references to base snapshots
+    raw_manifest = load_snapshot(store, snapshot_id)
+    manifest = resolve_snapshot_hashes(store, raw_manifest)
     
     if verbose:
         print(f"Restoring snapshot: {snapshot_id}", file=sys.stderr)
+        if raw_manifest.get("base_snapshot"):
+            print(f"Base snapshot: {raw_manifest['base_snapshot']}", file=sys.stderr)
         print(f"World: {manifest.get('world_name', 'unknown')}", file=sys.stderr)
         print(f"Minecraft version: {manifest.get('minecraft_version', 'unknown')}", file=sys.stderr)
         print(f"Output: {output_path}", file=sys.stderr)

@@ -228,8 +228,8 @@ def create_snapshot(
                 
                 # In incremental mode, only store hash if different from base
                 if base_manifest and chunk_hash == base_hash:
-                    # Same as base - store reference marker
-                    chunk_hashes[coord] = f"={base_snapshot}"
+                    # Same as base - store empty marker (base_snapshot in manifest)
+                    chunk_hashes[coord] = "="
                 else:
                     chunk_hashes[coord] = chunk_hash
                 
@@ -270,7 +270,7 @@ def create_snapshot(
             
             # In incremental mode, only store hash if different from base
             if base_manifest and file_hash == base_hash:
-                manifest["other_files"][rel_path] = f"={base_snapshot}"
+                manifest["other_files"][rel_path] = "="
             else:
                 manifest["other_files"][rel_path] = file_hash
             
@@ -332,6 +332,76 @@ def load_snapshot(store: BackupStore, snapshot_id: str) -> Dict[str, Any]:
     
     with open(manifest_path, 'r') as f:
         return json.load(f)
+
+
+def resolve_snapshot_hashes(
+    store: BackupStore,
+    manifest: Dict[str, Any],
+    cache: Optional[Dict[str, Dict[str, Any]]] = None
+) -> Dict[str, Any]:
+    """
+    Resolve all '=' markers in a snapshot manifest to actual hashes.
+    
+    Follows the base_snapshot chain to find the actual hash for each
+    chunk/file that references a base snapshot.
+    
+    Args:
+        store: BackupStore instance
+        manifest: Snapshot manifest (will not be modified)
+        cache: Optional cache of already-loaded manifests
+        
+    Returns:
+        New manifest with all '=' markers resolved to actual hashes
+    """
+    if cache is None:
+        cache = {}
+    
+    base_id = manifest.get("base_snapshot")
+    if not base_id:
+        # No base snapshot, nothing to resolve
+        return manifest
+    
+    # Load and resolve base manifest (recursively)
+    if base_id not in cache:
+        base_manifest = load_snapshot(store, base_id)
+        cache[base_id] = resolve_snapshot_hashes(store, base_manifest, cache)
+    resolved_base = cache[base_id]
+    
+    # Create resolved copy
+    resolved = dict(manifest)
+    resolved["regions"] = {}
+    resolved["other_files"] = {}
+    
+    # Resolve region chunk hashes
+    for region_key, chunks in manifest.get("regions", {}).items():
+        if isinstance(chunks, dict):
+            resolved_chunks = {}
+            base_region = resolved_base.get("regions", {}).get(region_key, {})
+            for coord, hash_val in chunks.items():
+                if hash_val == "=" or (isinstance(hash_val, str) and hash_val.startswith("=")):
+                    # Resolve from base
+                    resolved_chunks[coord] = base_region.get(coord, hash_val)
+                else:
+                    resolved_chunks[coord] = hash_val
+            resolved["regions"][region_key] = resolved_chunks
+        else:
+            resolved["regions"][region_key] = chunks
+    
+    # Resolve file hashes
+    for file_key, hash_val in manifest.get("other_files", {}).items():
+        if hash_val == "=" or (isinstance(hash_val, str) and hash_val.startswith("=")):
+            # Resolve from base
+            resolved["other_files"][file_key] = resolved_base.get("other_files", {}).get(file_key, hash_val)
+        else:
+            resolved["other_files"][file_key] = hash_val
+    
+    return resolved
+
+
+def get_latest_snapshot(store: BackupStore) -> Optional[str]:
+    """Get the most recent snapshot ID, or None if no snapshots exist."""
+    snapshots = sorted(store.list_snapshots())
+    return snapshots[-1] if snapshots else None
 
 
 def list_snapshots(store: BackupStore, verbose: bool = False) -> List[Dict[str, Any]]:

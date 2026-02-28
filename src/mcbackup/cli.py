@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from .store import BackupStore
-from .snapshot import create_snapshot, list_snapshots, compare_snapshots, load_snapshot
+from .snapshot import create_snapshot, list_snapshots, compare_snapshots, load_snapshot, get_latest_snapshot
 from .restore import restore_snapshot, verify_snapshot
 from .normalize import NormalizeProfile, parse_compression_choice, COMPRESSION_CHOICES
 
@@ -31,13 +31,22 @@ def cmd_backup(args):
     # Parse compression choice
     compression = parse_compression_choice(args.compression)
     
+    # Determine base snapshot
+    if args.no_base:
+        base_snapshot = None
+    elif args.base:
+        base_snapshot = args.base
+    else:
+        # Default: use most recent snapshot as base
+        base_snapshot = get_latest_snapshot(store)
+    
     snapshot_id = create_snapshot(
         args.world,
         store,
         name=args.name,
         normalize=normalize,
         compression=compression,
-        base_snapshot=args.base,
+        base_snapshot=base_snapshot,
         verbose=not args.quiet
     )
     if not args.quiet:
@@ -199,6 +208,82 @@ def cmd_info(args):
     return 0
 
 
+def cmd_recompress(args):
+    """Recompress all chunks in the store to a different compression format."""
+    from .normalize import normalize_chunk_blob, NormalizeProfile
+    
+    store = BackupStore(args.store)
+    target_compression = parse_compression_choice(args.target)
+    
+    if target_compression is None:
+        print("Error: Cannot recompress to 'original' - specify zlib, gzip, none, or lz4", file=sys.stderr)
+        return 1
+    
+    chunks = list(store.chunks.list_hashes())
+    total = len(chunks)
+    
+    if not args.quiet:
+        print(f"Recompressing {total} chunks to {args.target}...", file=sys.stderr)
+    
+    recompressed = 0
+    skipped = 0
+    errors = 0
+    old_size = 0
+    new_size = 0
+    
+    for i, chunk_hash in enumerate(chunks):
+        if not args.quiet and (i + 1) % 1000 == 0:
+            print(f"  Progress: {i + 1}/{total}", file=sys.stderr)
+        
+        try:
+            # Get original chunk
+            original_blob = store.chunks.get(chunk_hash)
+            if original_blob is None:
+                errors += 1
+                continue
+            
+            old_size += len(original_blob)
+            
+            # Recompress (using strict profile to only change compression)
+            new_blob = normalize_chunk_blob(original_blob, NormalizeProfile.STRICT, target_compression)
+            new_size += len(new_blob)
+            
+            # Only update if actually changed
+            if new_blob != original_blob:
+                # Store with new hash
+                new_hash = store.chunks.put(new_blob)
+                recompressed += 1
+            else:
+                skipped += 1
+                
+        except Exception as e:
+            if not args.quiet:
+                print(f"  Error processing {chunk_hash}: {e}", file=sys.stderr)
+            errors += 1
+    
+    if not args.quiet:
+        print(f"\nRecompression complete:", file=sys.stderr)
+        print(f"  Recompressed: {recompressed}", file=sys.stderr)
+        print(f"  Skipped (unchanged): {skipped}", file=sys.stderr)
+        print(f"  Errors: {errors}", file=sys.stderr)
+        print(f"  Old total size: {format_size(old_size)}", file=sys.stderr)
+        print(f"  New total size: {format_size(new_size)}", file=sys.stderr)
+        if old_size > 0:
+            ratio = new_size / old_size * 100
+            print(f"  Ratio: {ratio:.1f}%", file=sys.stderr)
+    
+    if args.json:
+        print(json.dumps({
+            "recompressed": recompressed,
+            "skipped": skipped,
+            "errors": errors,
+            "old_size": old_size,
+            "new_size": new_size,
+        }, indent=2))
+    
+    return 0 if errors == 0 else 1
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Minecraft world backup system with chunk-level deduplication',
@@ -242,7 +327,9 @@ Examples:
     p_backup.add_argument('--compression', '-C', choices=COMPRESSION_CHOICES,
                           default='original',
                           help='Chunk compression: original (keep as-is), zlib, gzip, none')
-    p_backup.add_argument('--base', '-b', help='Base snapshot ID for incremental storage (only stores changed hashes in manifest)')
+    p_backup.add_argument('--base', '-b', help='Base snapshot ID for incremental manifest (default: most recent snapshot)')
+    p_backup.add_argument('--no-base', action='store_true',
+                          help='Disable incremental mode, store all hashes in manifest')
     p_backup.set_defaults(func=cmd_backup)
     
     # restore command
@@ -278,6 +365,12 @@ Examples:
     p_info = subparsers.add_parser('info', help='Show detailed snapshot information')
     p_info.add_argument('snapshot', help='Snapshot ID')
     p_info.set_defaults(func=cmd_info)
+    
+    # recompress command
+    p_recompress = subparsers.add_parser('recompress', help='Recompress all chunks in the store')
+    p_recompress.add_argument('target', choices=['zlib', 'gzip', 'none', 'lz4'],
+                               help='Target compression format')
+    p_recompress.set_defaults(func=cmd_recompress)
     
     args = parser.parse_args()
     
