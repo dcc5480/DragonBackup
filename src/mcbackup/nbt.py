@@ -317,7 +317,17 @@ class NBTWriter:
             self.write_int(0)
             return
         
+        # Determine item type - for integer lists, find the widest type needed
         item_type = self.get_tag_type(values[0])
+        
+        # If it's a numeric type, check all values to find the widest needed
+        if item_type in (TagType.BYTE, TagType.SHORT, TagType.INT, TagType.LONG):
+            for value in values:
+                val_type = self.get_tag_type(value)
+                # Widen type if needed (BYTE < SHORT < INT < LONG)
+                if val_type.value > item_type.value:
+                    item_type = val_type
+        
         self.write_ubyte(item_type)
         self.write_int(len(values))
         

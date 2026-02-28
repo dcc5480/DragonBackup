@@ -351,6 +351,9 @@ Examples:
   # Dump with NO truncation (shows all array data - very large!)
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --chunk 0,0 --no-truncate
 
+  # Dump .mca as raw NBT file (no chunk/block parsing)
+  python -m mcbackup.nbt_dump path/to/r.0.0.mca --raw
+
   # Dump all chunks to a directory
   python -m mcbackup.nbt_dump path/to/r.0.0.mca --all-chunks --output-dir ./chunks/
 
@@ -377,6 +380,8 @@ Examples:
                         help='Decode and display ALL block positions with coordinates (warning: large output)')
     parser.add_argument('--no-truncate', action='store_true',
                         help='Show full array data without truncation (warning: very large output)')
+    parser.add_argument('--raw', action='store_true',
+                        help='Dump raw NBT only (no block/palette decoding, just SNBT/JSON)')
     
     args = parser.parse_args()
     
@@ -387,11 +392,14 @@ Examples:
     # Handle region files
     if args.input.suffix == '.mca':
         region = RegionFile(args.input)
+        # --raw disables block decoding
+        decode = not args.raw and args.decode_blocks
+        full = not args.raw and args.full_blocks
         
         if args.all_chunks:
             output_dir = args.output_dir or Path(f"{args.input.stem}_chunks")
             dump_region_all_chunks(args.input, output_dir, args.format, 
-                                   args.decode_blocks, args.full_blocks, args.no_truncate)
+                                   decode, full, args.no_truncate)
         
         elif args.chunk:
             try:
@@ -404,10 +412,10 @@ Examples:
             if args.output:
                 with open(args.output, 'w') as f:
                     dump_chunk(region, x, z, f, args.format, 
-                               args.decode_blocks, args.full_blocks, args.no_truncate)
+                               decode, full, args.no_truncate)
             else:
                 dump_chunk(region, x, z, sys.stdout, args.format, 
-                           args.decode_blocks, args.full_blocks, args.no_truncate)
+                           decode, full, args.no_truncate)
         
         else:
             # Show region info and prompt for chunk
