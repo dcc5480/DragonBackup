@@ -88,20 +88,21 @@ def cmd_list(args):
             print("No snapshots found.")
             return 0
         
-        print(f"{'ID':<24} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'New':>6} {'Diffs':>6} {'Size':>10}")
-        print("-" * 88)
+        print(f"{'ID':<24} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'Added':>6} {'Upd':>5} {'Diff':>5} {'Size':>10}")
+        print("-" * 95)
         for s in snapshots:
             name = (s.get('name') or '')[:15]
             profile = s.get('normalize_profile', 'strict')[:10]
             total_size = s.get('total_new_size', 0)
-            new_chunks = s.get('new_chunks', 0)
+            added = s.get('added_chunks', 0)
+            updated = s.get('updated_chunks', 0)
             diff_chunks = s.get('diff_chunks', 0)
-            print(f"{s['snapshot_id']:<24} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {new_chunks:>6} {diff_chunks:>6} {format_size(total_size):>10}")
+            print(f"{s['snapshot_id']:<24} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {added:>6} {updated:>5} {diff_chunks:>5} {format_size(total_size):>10}")
         
         # Print totals
         total_all = sum(s.get('total_new_size', 0) for s in snapshots)
-        print("-" * 88)
-        print(f"{'Total':<24} {'':<15} {'':<10} {'':<8} {'':<6} {'':<6} {format_size(total_all):>10}")
+        print("-" * 95)
+        print(f"{'Total':<24} {'':<15} {'':<10} {'':<8} {'':<6} {'':<5} {'':<5} {format_size(total_all):>10}")
     
     return 0
 
@@ -199,16 +200,23 @@ def cmd_info(args):
         if manifest.get('base_snapshot'):
             print(f"  Base: {manifest.get('base_snapshot')}")
         print(f"  Regions: {len(manifest.get('regions', {}))}")
+        added_chunks = stats.get('added_chunks', 0)
+        added_chunks_size = stats.get('added_chunks_size', 0)
+        updated_chunks = stats.get('updated_chunks', 0)
+        updated_chunks_size = stats.get('updated_chunks_size', 0)
         diff_chunks = stats.get('diff_chunks', 0)
         diff_chunks_size = stats.get('diff_chunks_size', 0)
         print(f"  Total chunks: {stats.get('total_chunks', 0)}")
-        print(f"  New chunks: {stats.get('new_chunks', 0)} ({format_size(new_chunks_size)})")
+        if added_chunks > 0:
+            print(f"  Added chunks: {added_chunks} ({format_size(added_chunks_size)})")
+        if updated_chunks > 0:
+            print(f"  Updated chunks: {updated_chunks} ({format_size(updated_chunks_size)})")
         if diff_chunks > 0 or manifest.get('enable_diffs'):
             print(f"  Diff chunks: {diff_chunks} ({format_size(diff_chunks_size)})")
         print(f"  Total files: {stats.get('total_files', 0)}")
         print(f"  New files: {stats.get('new_files', 0)} ({format_size(new_files_size)})")
         print(f"  Manifest size: {format_size(manifest_size)}")
-        total_size = new_chunks_size + diff_chunks_size + new_files_size + manifest_size
+        total_size = added_chunks_size + updated_chunks_size + diff_chunks_size + new_files_size + manifest_size
         print(f"  Total new storage: {format_size(total_size)}")
     
     return 0

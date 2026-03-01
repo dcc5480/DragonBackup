@@ -200,9 +200,15 @@ def create_snapshot(
     }
     
     # Process region files
+    # Track different categories of chunks:
+    # - added: truly new chunks (not in base snapshot)
+    # - updated: changed chunks stored as full (diff not efficient)
+    # - diff: changed chunks stored as diff
     chunks_processed = 0
-    chunks_new = 0
-    chunks_new_size = 0
+    chunks_added = 0
+    chunks_added_size = 0
+    chunks_updated = 0
+    chunks_updated_size = 0
     chunks_diff = 0
     chunks_diff_size = 0
     
@@ -220,7 +226,9 @@ def create_snapshot(
         try:
             region = RegionFile(region_path)
             chunk_hashes = {}
-            region_new = 0
+            region_added = 0
+            region_updated = 0
+            region_diff = 0
             
             for x, z, chunk in region.iter_chunks():
                 coord = f"{x},{z}"
@@ -284,40 +292,56 @@ def create_snapshot(
                             store.diffs.put(chunk_hash, diff_data)
                             chunks_diff += 1
                             chunks_diff_size += len(diff_data)
+                            region_diff += 1
                             used_diff = True
                             # Mark in manifest that this chunk uses a diff
                             chunk_hashes[coord] = f"D:{chunk_hash}"
                         else:
-                            # Diff not efficient, store full chunk
+                            # Diff not efficient, store full chunk (updated)
                             store.chunks.put(raw_blob, content_hash=chunk_hash)
-                            chunks_new_size += len(raw_blob)
-                            region_new += 1
+                            chunks_updated += 1
+                            chunks_updated_size += len(raw_blob)
+                            region_updated += 1
                             chunk_hashes[coord] = chunk_hash
                     else:
-                        # Couldn't get base blob, store full chunk
+                        # Couldn't get base blob, store full chunk (updated)
                         store.chunks.put(raw_blob, content_hash=chunk_hash)
-                        chunks_new_size += len(raw_blob)
-                        region_new += 1
+                        chunks_updated += 1
+                        chunks_updated_size += len(raw_blob)
+                        region_updated += 1
                         chunk_hashes[coord] = chunk_hash
-                elif is_new:
-                    # No base or diffs disabled, store full chunk
+                elif is_new and base_actual_hash:
+                    # Changed chunk but diffs disabled, store full (updated)
                     store.chunks.put(raw_blob, content_hash=chunk_hash)
-                    chunks_new_size += len(raw_blob)
-                    region_new += 1
+                    chunks_updated += 1
+                    chunks_updated_size += len(raw_blob)
+                    region_updated += 1
+                    chunk_hashes[coord] = chunk_hash
+                elif is_new:
+                    # Truly new chunk (not in base), store full (added)
+                    store.chunks.put(raw_blob, content_hash=chunk_hash)
+                    chunks_added += 1
+                    chunks_added_size += len(raw_blob)
+                    region_added += 1
                     chunk_hashes[coord] = chunk_hash
                 else:
                     # Chunk already exists in store
                     chunk_hashes[coord] = chunk_hash
                 
                 chunks_processed += 1
-                if is_new and not used_diff:
-                    chunks_new += 1
             
             manifest["regions"][region_key] = chunk_hashes
             
             if verbose:
-                new_str = f" ({region_new} new)" if region_new > 0 else ""
-                print(f" {len(chunk_hashes)} chunks{new_str}", file=sys.stderr)
+                changes = []
+                if region_added > 0:
+                    changes.append(f"{region_added} added")
+                if region_updated > 0:
+                    changes.append(f"{region_updated} updated")
+                if region_diff > 0:
+                    changes.append(f"{region_diff} diff")
+                change_str = f" ({', '.join(changes)})" if changes else ""
+                print(f" {len(chunk_hashes)} chunks{change_str}", file=sys.stderr)
                 
         except Exception as e:
             if verbose:
@@ -359,10 +383,15 @@ def create_snapshot(
     # Update stats
     manifest["stats"] = {
         "total_chunks": chunks_processed,
-        "new_chunks": chunks_new,
-        "new_chunks_size": chunks_new_size,
+        "added_chunks": chunks_added,
+        "added_chunks_size": chunks_added_size,
+        "updated_chunks": chunks_updated,
+        "updated_chunks_size": chunks_updated_size,
         "diff_chunks": chunks_diff,
         "diff_chunks_size": chunks_diff_size,
+        # Legacy: new_chunks = added + updated (for backward compat)
+        "new_chunks": chunks_added + chunks_updated,
+        "new_chunks_size": chunks_added_size + chunks_updated_size,
         "total_files": files_processed,
         "new_files": files_new,
         "new_files_size": files_new_size,
@@ -382,15 +411,21 @@ def create_snapshot(
         json.dump(manifest, f, indent=2)
     
     if verbose:
-        total_new = chunks_new_size + chunks_diff_size + files_new_size + manifest_size
+        total_new_storage = chunks_added_size + chunks_updated_size + chunks_diff_size + files_new_size + manifest_size
         print(file=sys.stderr)
         print(f"Snapshot created: {snapshot_id}", file=sys.stderr)
-        print(f"  Chunks: {chunks_processed} total, {chunks_new} new ({chunks_new_size / 1024:.1f} KB)", file=sys.stderr)
+        # Show chunk breakdown: added (truly new), updated (changed, full), diff (changed, diff)
+        chunk_parts = [f"{chunks_processed} total"]
+        if chunks_added > 0:
+            chunk_parts.append(f"{chunks_added} added ({chunks_added_size / 1024:.1f} KB)")
+        if chunks_updated > 0:
+            chunk_parts.append(f"{chunks_updated} updated ({chunks_updated_size / 1024:.1f} KB)")
         if chunks_diff > 0:
-            print(f"  Diffs: {chunks_diff} chunks ({chunks_diff_size / 1024:.1f} KB)", file=sys.stderr)
+            chunk_parts.append(f"{chunks_diff} diff ({chunks_diff_size / 1024:.1f} KB)")
+        print(f"  Chunks: {', '.join(chunk_parts)}", file=sys.stderr)
         print(f"  Files: {files_processed} total, {files_new} new ({files_new_size / 1024:.1f} KB)", file=sys.stderr)
         print(f"  Manifest: {manifest_size / 1024:.1f} KB", file=sys.stderr)
-        print(f"  Total new storage: {total_new / 1024:.1f} KB", file=sys.stderr)
+        print(f"  Total new storage: {total_new_storage / 1024:.1f} KB", file=sys.stderr)
     
     return snapshot_id
 
@@ -519,10 +554,15 @@ def list_snapshots(store: BackupStore, verbose: bool = False) -> List[Dict[str, 
                 "base_snapshot": manifest.get("base_snapshot"),
                 "enable_diffs": manifest.get("enable_diffs", False),
                 "chunks": stats.get("total_chunks", 0),
-                "new_chunks": stats.get("new_chunks", 0),
+                "added_chunks": stats.get("added_chunks", 0),
+                "updated_chunks": stats.get("updated_chunks", 0),
                 "diff_chunks": stats.get("diff_chunks", 0),
+                # Legacy field
+                "new_chunks": stats.get("new_chunks", 0),
                 "files": stats.get("total_files", 0),
                 "new_files": stats.get("new_files", 0),
+                "added_chunks_size": stats.get("added_chunks_size", 0),
+                "updated_chunks_size": stats.get("updated_chunks_size", 0),
                 "new_chunks_size": new_chunks_size,
                 "diff_chunks_size": diff_chunks_size,
                 "new_files_size": new_files_size,
