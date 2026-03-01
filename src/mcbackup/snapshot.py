@@ -244,12 +244,18 @@ def create_snapshot(
                     base_actual_hash = base_hash_raw
                 
                 # Determine storage strategy
-                is_new = not store.chunks.has(chunk_hash)
+                # Check if chunk exists in chunks store OR diffs store
+                exists_as_chunk = store.chunks.has(chunk_hash)
+                exists_as_diff = store.diffs.has(chunk_hash)
+                is_new = not exists_as_chunk and not exists_as_diff
                 used_diff = False
                 
                 if base_manifest and chunk_hash == base_actual_hash:
                     # Same as base - store empty marker
                     chunk_hashes[coord] = "="
+                elif exists_as_diff:
+                    # Chunk already stored as a diff - just reference it
+                    chunk_hashes[coord] = f"D:{chunk_hash}"
                 elif is_new and enable_diffs and base_actual_hash:
                     # Try to compute diff against base chunk
                     # We need to get the actual base blob, which may require restoring from a diff
