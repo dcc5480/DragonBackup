@@ -11,6 +11,54 @@ from typing import Dict, List, Optional, Set
 from .store import BackupStore
 from .snapshot import load_snapshot, resolve_snapshot_hashes
 from .region import CompressionType
+from .chunk_diff import deserialize_diff, apply_chunk_diff
+
+
+def _restore_chunk_from_diff(store: BackupStore, target_hash: str, _depth: int = 0) -> Optional[bytes]:
+    """
+    Restore a chunk by applying its diff to the base chunk.
+    Handles recursive diffs where the base chunk is also stored as a diff.
+    
+    Args:
+        store: BackupStore instance
+        target_hash: Hash of the target chunk (used to look up the diff)
+        _depth: Recursion depth (to prevent infinite loops)
+        
+    Returns:
+        Restored compressed chunk blob, or None if restoration fails
+    """
+    # Prevent infinite recursion
+    if _depth > 100:
+        return None
+    
+    # Get the diff data
+    diff_data = store.diffs.get(target_hash)
+    if diff_data is None:
+        return None
+    
+    try:
+        # Deserialize the diff
+        diff = deserialize_diff(diff_data)
+        
+        # Get the base chunk - may be stored directly or as a diff
+        if store.chunks.has(diff.base_hash):
+            # Base is stored as a full chunk
+            base_blob = store.chunks.get(diff.base_hash)
+        elif store.diffs.has(diff.base_hash):
+            # Base is also a diff - restore it recursively
+            base_blob = _restore_chunk_from_diff(store, diff.base_hash, _depth + 1)
+        else:
+            return None
+        
+        if base_blob is None:
+            return None
+        
+        # Apply the diff to get the target chunk
+        result_blob = apply_chunk_diff(base_blob, diff, use_level2=False)
+        return result_blob
+        
+    except Exception:
+        return None
 
 
 class RegionFileWriter:
@@ -158,8 +206,14 @@ def restore_snapshot(
                     
                 x, z = map(int, coord.split(','))
                 
-                # Retrieve chunk from store
-                compressed_blob = store.chunks.get(chunk_hash)
+                # Check if this is a diff-based chunk (D: prefix)
+                if chunk_hash.startswith('D:'):
+                    actual_hash = chunk_hash[2:]
+                    compressed_blob = _restore_chunk_from_diff(store, actual_hash)
+                else:
+                    # Retrieve chunk directly from store
+                    compressed_blob = store.chunks.get(chunk_hash)
+                
                 if compressed_blob is None:
                     if verbose:
                         print(f" [missing chunk {coord}]", file=sys.stderr, end="")

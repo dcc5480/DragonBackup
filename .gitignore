@@ -5,6 +5,8 @@ Backups/
 # NBT data dumps
 Dumps/
 
+tmp/
+
 # Python
 __pycache__/
 *.py[cod]

@@ -247,9 +247,76 @@ class FileStore:
         return total
 
 
+class DiffStore:
+    """
+    Content-addressable storage for chunk diffs.
+    
+    Storage layout:
+        diff_store/
+          ab/
+            abc123def456....diff
+    
+    Diff files are compressed JSON containing:
+    - base_hash: Hash of the base chunk
+    - operations: List of diff operations
+    """
+    
+    def __init__(self, store_path: Path):
+        self.store_path = Path(store_path)
+        self.store_path.mkdir(parents=True, exist_ok=True)
+    
+    def _get_diff_path(self, target_hash: str) -> Path:
+        """Get full path for a diff by target chunk hash."""
+        return self.store_path / target_hash[:2] / target_hash / f"{target_hash}.diff"
+    
+    def has(self, target_hash: str) -> bool:
+        """Check if a diff exists for the target hash."""
+        return self._get_diff_path(target_hash).exists()
+    
+    def put(self, target_hash: str, diff_data: bytes) -> None:
+        """
+        Store a diff for a target chunk.
+        
+        Args:
+            target_hash: Hash of the target chunk (result of applying diff)
+            diff_data: Serialized diff data
+        """
+        diff_path = self._get_diff_path(target_hash)
+        if not diff_path.exists():
+            diff_path.parent.mkdir(parents=True, exist_ok=True)
+            diff_path.write_bytes(diff_data)
+    
+    def get(self, target_hash: str) -> Optional[bytes]:
+        """Retrieve diff data by target hash."""
+        diff_path = self._get_diff_path(target_hash)
+        if diff_path.exists():
+            return diff_path.read_bytes()
+        return None
+    
+    def list_hashes(self) -> Set[str]:
+        """List all target hashes that have diffs."""
+        hashes = set()
+        for prefix_dir in self.store_path.iterdir():
+            if prefix_dir.is_dir() and len(prefix_dir.name) == 2:
+                for diff_file in prefix_dir.glob("**/*.diff"):
+                    hashes.add(diff_file.stem)
+        return hashes
+    
+    def count(self) -> int:
+        return len(self.list_hashes())
+    
+    def total_size(self) -> int:
+        total = 0
+        for prefix_dir in self.store_path.iterdir():
+            if prefix_dir.is_dir():
+                for diff_file in prefix_dir.glob("**/*.diff"):
+                    total += diff_file.stat().st_size
+        return total
+
+
 class BackupStore:
     """
-    Combined store managing both chunks and files.
+    Combined store managing chunks, files, and diffs.
     
     Directory layout:
         backup_store/
@@ -257,6 +324,8 @@ class BackupStore:
             ab/abc123....chunk
           files/
             cd/cdef78....blob
+          diffs/
+            ef/efgh90....diff
           snapshots/
             2024-01-15T10-30-00Z.json
     """
@@ -273,6 +342,7 @@ class BackupStore:
         
         self.chunks = ChunkStore(self.store_path / "chunks")
         self.files = FileStore(self.store_path / "files")
+        self.diffs = DiffStore(self.store_path / "diffs")
         self.snapshots_path = self.store_path / "snapshots"
         self.snapshots_path.mkdir(parents=True, exist_ok=True)
     
@@ -292,5 +362,7 @@ class BackupStore:
             "chunks": self.chunks.count(),
             "chunks_size": self.chunks.total_size(),
             "files": self.files.count(),
+            "diffs": self.diffs.count(),
+            "diffs_size": self.diffs.total_size(),
             "snapshots": len(self.list_snapshots()),
         }

@@ -18,7 +18,7 @@ from pathlib import Path
 from .store import BackupStore
 from .snapshot import create_snapshot, list_snapshots, compare_snapshots, load_snapshot, get_latest_snapshot
 from .restore import restore_snapshot, verify_snapshot
-from .normalize import NormalizeProfile, parse_compression_choice, COMPRESSION_CHOICES
+from .normalize import NormalizeProfile, parse_compression_choice, COMPRESSION_CHOICES, normalize_chunk_blob
 
 
 def cmd_backup(args):
@@ -27,9 +27,6 @@ def cmd_backup(args):
     
     # Parse normalize profile
     normalize = NormalizeProfile(args.normalize)
-    
-    # Parse compression choice
-    compression = parse_compression_choice(args.compression)
     
     # Determine base snapshot
     if args.no_base:
@@ -45,8 +42,10 @@ def cmd_backup(args):
         store,
         name=args.name,
         normalize=normalize,
-        compression=compression,
         base_snapshot=base_snapshot,
+        enable_diffs=not args.disable_diffs,
+        diff_normalize=args.diff_normalize,
+        diff_threshold=args.diff_threshold,
         verbose=not args.quiet
     )
     if not args.quiet:
@@ -89,19 +88,20 @@ def cmd_list(args):
             print("No snapshots found.")
             return 0
         
-        print(f"{'ID':<24} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'New':>6} {'Size':>10}")
-        print("-" * 80)
+        print(f"{'ID':<24} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'New':>6} {'Diffs':>6} {'Size':>10}")
+        print("-" * 88)
         for s in snapshots:
             name = (s.get('name') or '')[:15]
             profile = s.get('normalize_profile', 'strict')[:10]
             total_size = s.get('total_new_size', 0)
             new_chunks = s.get('new_chunks', 0)
-            print(f"{s['snapshot_id']:<24} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {new_chunks:>6} {format_size(total_size):>10}")
+            diff_chunks = s.get('diff_chunks', 0)
+            print(f"{s['snapshot_id']:<24} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {new_chunks:>6} {diff_chunks:>6} {format_size(total_size):>10}")
         
         # Print totals
         total_all = sum(s.get('total_new_size', 0) for s in snapshots)
-        print("-" * 80)
-        print(f"{'Total':<24} {'':<15} {'':<10} {'':<8} {'':<6} {format_size(total_all):>10}")
+        print("-" * 88)
+        print(f"{'Total':<24} {'':<15} {'':<10} {'':<8} {'':<6} {'':<6} {format_size(total_all):>10}")
     
     return 0
 
@@ -164,10 +164,11 @@ def cmd_stats(args):
     if args.json:
         print(json.dumps(stats, indent=2))
     else:
-        total_size = stats['chunks_size'] + stats.get('files_size', 0) + total_manifest_size
+        total_size = stats['chunks_size'] + stats.get('diffs_size', 0) + stats.get('files_size', 0) + total_manifest_size
         print(f"Backup Store: {args.store}")
         print(f"  Snapshots: {stats['snapshots']}")
         print(f"  Unique chunks: {stats['chunks']} ({format_size(stats['chunks_size'])})")
+        print(f"  Stored diffs: {stats.get('diffs', 0)} ({format_size(stats.get('diffs_size', 0))})")
         print(f"  Unique files: {stats['files']} ({format_size(stats.get('files_size', 0))})")
         print(f"  Manifests: {format_size(total_manifest_size)}")
         print(f"  Total store size: {format_size(total_size)}")
@@ -198,11 +199,16 @@ def cmd_info(args):
         if manifest.get('base_snapshot'):
             print(f"  Base: {manifest.get('base_snapshot')}")
         print(f"  Regions: {len(manifest.get('regions', {}))}")
+        diff_chunks = stats.get('diff_chunks', 0)
+        diff_chunks_size = stats.get('diff_chunks_size', 0)
         print(f"  Total chunks: {stats.get('total_chunks', 0)}")
         print(f"  New chunks: {stats.get('new_chunks', 0)} ({format_size(new_chunks_size)})")
+        if diff_chunks > 0 or manifest.get('enable_diffs'):
+            print(f"  Diff chunks: {diff_chunks} ({format_size(diff_chunks_size)})")
         print(f"  Total files: {stats.get('total_files', 0)}")
         print(f"  New files: {stats.get('new_files', 0)} ({format_size(new_files_size)})")
         print(f"  Manifest size: {format_size(manifest_size)}")
+        total_size = new_chunks_size + diff_chunks_size + new_files_size + manifest_size
         print(f"  Total new storage: {format_size(total_size)}")
     
     return 0
@@ -323,13 +329,17 @@ Examples:
     p_backup.add_argument('--name', '-n', help='Human-readable name for the snapshot')
     p_backup.add_argument('--normalize', '-N', choices=['strict', 'standard', 'aggressive'],
                           default='strict',
-                          help='Volatile field handling: strict (none), standard (InhabitedTime/LastUpdate), aggressive (+lighting/heightmaps)')
-    p_backup.add_argument('--compression', '-C', choices=COMPRESSION_CHOICES,
-                          default='original',
-                          help='Chunk compression: original (keep as-is), zlib, gzip, none')
+                          help='Deduplication mode: strict (bit-perfect), standard (ignore InhabitedTime/LastUpdate), aggressive (+lighting/heightmaps). Chunks are always stored unmodified.')
     p_backup.add_argument('--base', '-b', help='Base snapshot ID for incremental manifest (default: most recent snapshot)')
     p_backup.add_argument('--no-base', action='store_true',
                           help='Disable incremental mode, store all hashes in manifest')
+    p_backup.add_argument('--disable-diffs', action='store_true',
+                          help='Disable chunk diff storage (store full chunks instead of diffs)')
+    p_backup.add_argument('--diff-normalize', choices=['strict', 'standard', 'aggressive'],
+                          default='strict',
+                          help='Diff normalization: ignore volatile fields when computing diffs (default: strict)')
+    p_backup.add_argument('--diff-threshold', type=float, default=0.5,
+                          help='Only store diff if diff_size < full_size * threshold (default: 0.5)')
     p_backup.set_defaults(func=cmd_backup)
     
     # restore command
