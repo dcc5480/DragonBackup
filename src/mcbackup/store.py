@@ -5,7 +5,12 @@ Provides two stores:
 - ChunkStore: For compressed chunk blobs from region files
 - FileStore: For non-region files (level.dat, player data, etc.)
 
-Both use BLAKE3 hashes as keys with 2-character prefix directories.
+File-based storage uses BLAKE3 hashes as keys with 2-character prefix directories.
+SQLite-based storage uses a single database file for better space efficiency.
+
+Use BackupStore() for auto-detection, or explicitly use:
+- FileBackupStore for file-based storage
+- SQLiteBackupStore for SQLite-based storage (from store_sqlite module)
 """
 
 import shutil
@@ -314,9 +319,9 @@ class DiffStore:
         return total
 
 
-class BackupStore:
+class FileBackupStore:
     """
-    Combined store managing chunks, files, and diffs.
+    File-based combined store managing chunks, files, and diffs.
     
     Directory layout:
         backup_store/
@@ -362,7 +367,38 @@ class BackupStore:
             "chunks": self.chunks.count(),
             "chunks_size": self.chunks.total_size(),
             "files": self.files.count(),
+            "files_size": self.files.total_size(),
             "diffs": self.diffs.count(),
             "diffs_size": self.diffs.total_size(),
             "snapshots": len(self.list_snapshots()),
         }
+
+
+def BackupStore(store_path: Path, storage_type: str = "auto"):
+    """
+    Factory function to create the appropriate backup store.
+    
+    Args:
+        store_path: Root directory for backup data
+        storage_type: "auto" (detect), "sqlite", or "files"
+        
+    Returns:
+        FileBackupStore or SQLiteBackupStore instance
+    """
+    store_path = Path(store_path)
+    
+    if storage_type == "auto":
+        # Auto-detect: check for store.db (SQLite) or chunks/ directory (file-based)
+        if (store_path / "store.db").exists():
+            storage_type = "sqlite"
+        elif (store_path / "chunks").exists():
+            storage_type = "files"
+        else:
+            # New store - default to SQLite for better space efficiency
+            storage_type = "sqlite"
+    
+    if storage_type == "sqlite":
+        from .store_sqlite import SQLiteBackupStore
+        return SQLiteBackupStore(store_path)
+    else:
+        return FileBackupStore(store_path)

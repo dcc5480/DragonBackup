@@ -298,6 +298,57 @@ def cmd_recompress(args):
     return 0 if errors == 0 else 1
 
 
+def cmd_migrate(args):
+    """Migrate a store from file-based to SQLite format."""
+    from .store_sqlite import migrate_to_sqlite
+    
+    if not args.source.exists():
+        print(f"Error: Source store not found: {args.source}", file=sys.stderr)
+        return 1
+    
+    if args.dest.exists() and (args.dest / "store.db").exists():
+        print(f"Error: Destination already has a database: {args.dest}", file=sys.stderr)
+        return 1
+    
+    if not args.quiet:
+        print(f"Migrating {args.source} to SQLite at {args.dest}...")
+    
+    try:
+        stats = migrate_to_sqlite(args.source, args.dest, verbose=not args.quiet)
+        
+        if not args.quiet:
+            print(f"\nMigration complete:")
+            print(f"  Chunks: {stats['chunks']}")
+            print(f"  Files: {stats['files']}")
+            print(f"  Diffs: {stats['diffs']}")
+            print(f"  Snapshots: {stats['snapshots']}")
+            
+            # Show size comparison
+            import os
+            source_size = sum(
+                os.path.getsize(os.path.join(dirpath, filename))
+                for dirpath, _, filenames in os.walk(args.source)
+                for filename in filenames
+            )
+            dest_size = sum(
+                os.path.getsize(os.path.join(dirpath, filename))
+                for dirpath, _, filenames in os.walk(args.dest)
+                for filename in filenames
+            )
+            print(f"\nStorage comparison:")
+            print(f"  Source (file-based): {format_size(source_size)}")
+            print(f"  Destination (SQLite): {format_size(dest_size)}")
+            print(f"  Savings: {format_size(source_size - dest_size)} ({(1 - dest_size/source_size)*100:.1f}%)")
+        
+        if args.json:
+            print(json.dumps(stats, indent=2))
+        
+        return 0
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Minecraft world backup system with chunk-level deduplication',
@@ -389,6 +440,14 @@ Examples:
     p_recompress.add_argument('target', choices=['zlib', 'gzip', 'none', 'lz4'],
                                help='Target compression format')
     p_recompress.set_defaults(func=cmd_recompress)
+    
+    # migrate command
+    p_migrate = subparsers.add_parser('migrate', help='Migrate store between file-based and SQLite formats')
+    p_migrate.add_argument('source', type=Path, help='Source store directory')
+    p_migrate.add_argument('dest', type=Path, help='Destination store directory')
+    p_migrate.add_argument('--to-sqlite', action='store_true', default=True,
+                           help='Migrate to SQLite format (default)')
+    p_migrate.set_defaults(func=cmd_migrate)
     
     args = parser.parse_args()
     
