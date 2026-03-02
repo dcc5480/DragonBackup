@@ -1,0 +1,520 @@
+"""
+Version-based snapshot creation and management for Minecraft world backups.
+
+Uses version numbers (snapshot numbers) instead of hashes in manifests.
+Each chunk/file references the snapshot version when it was last changed.
+"""
+
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .region import RegionFile
+from .nbt import parse_nbt
+from .store_v2 import BackupStoreV2
+from .hashing import hash_bytes, hash_chunk_canonical
+from .normalize import NormalizeProfile, get_profile_description
+
+
+# Files to exclude from backup
+EXCLUDED_FILES = {'session.lock'}
+
+# Region file extensions
+REGION_EXTENSIONS = {'.mca'}
+
+
+def get_minecraft_version(world_path: Path) -> Tuple[Optional[str], Optional[int]]:
+    """Extract Minecraft version info from level.dat."""
+    level_dat = world_path / "level.dat"
+    if not level_dat.exists():
+        return None, None
+    
+    try:
+        with open(level_dat, 'rb') as f:
+            _, nbt = parse_nbt(f)
+        
+        data = nbt.get('Data', nbt)
+        version_info = data.get('Version', {})
+        version_name = version_info.get('Name')
+        data_version = data.get('DataVersion')
+        
+        return version_name, data_version
+    except Exception:
+        return None, None
+
+
+def scan_world_files(world_path: Path) -> Dict[str, List[Path]]:
+    """Scan a Minecraft world directory for all files."""
+    result = {
+        'region_files': [],
+        'other_files': [],
+        'excluded': [],
+    }
+    
+    for path in world_path.rglob('*'):
+        if path.is_file():
+            if path.name in EXCLUDED_FILES:
+                result['excluded'].append(path)
+                continue
+            
+            if path.suffix in REGION_EXTENSIONS:
+                result['region_files'].append(path)
+            else:
+                result['other_files'].append(path)
+    
+    return result
+
+
+def create_snapshot_v2(
+    world_path: Path,
+    store: BackupStoreV2,
+    name: Optional[str] = None,
+    normalize: NormalizeProfile = NormalizeProfile.STRICT,
+    enable_diffs: bool = True,
+    diff_threshold: float = 0.5,
+    verbose: bool = False
+) -> int:
+    """
+    Create a snapshot of a Minecraft world using version-based storage.
+    
+    Args:
+        world_path: Path to Minecraft world directory
+        store: BackupStoreV2 instance for storage
+        name: Optional human-readable name for snapshot
+        normalize: Normalization profile for deduplication hashing
+        enable_diffs: Enable chunk diff storage for changed chunks
+        diff_threshold: Only store diff if diff_size < full_size * threshold
+        verbose: Print progress information
+        
+    Returns:
+        Snapshot version number (0-indexed)
+    """
+    world_path = Path(world_path)
+    if not world_path.exists():
+        raise ValueError(f"World path does not exist: {world_path}")
+    
+    # Get next version number
+    version = store.get_next_version()
+    
+    # Get version info
+    mc_version, data_version = get_minecraft_version(world_path)
+    
+    # Scan world files
+    files = scan_world_files(world_path)
+    
+    # Load previous snapshot for change detection (if exists)
+    prev_version = version - 1 if version > 0 else None
+    prev_manifest = None
+    if prev_version is not None:
+        try:
+            prev_manifest = load_snapshot_v2(store, prev_version)
+        except Exception:
+            prev_version = None
+    
+    now = datetime.now(timezone.utc)
+    
+    if verbose:
+        print(f"Creating snapshot: version {version}", file=sys.stderr)
+        print(f"World: {world_path.name}", file=sys.stderr)
+        print(f"Minecraft version: {mc_version or 'unknown'}", file=sys.stderr)
+        print(f"Normalize: {get_profile_description(normalize)}", file=sys.stderr)
+        if prev_version is not None:
+            print(f"Previous version: {prev_version}", file=sys.stderr)
+        if enable_diffs:
+            print(f"Diffs: enabled (threshold={diff_threshold})", file=sys.stderr)
+        print(f"Region files: {len(files['region_files'])}", file=sys.stderr)
+        print(f"Other files: {len(files['other_files'])}", file=sys.stderr)
+    
+    # Initialize manifest
+    manifest = {
+        "version": version,
+        "name": name,
+        "minecraft_version": mc_version,
+        "data_version": data_version,
+        "world_name": world_path.name,
+        "created_at": now.isoformat(),
+        "normalize_profile": normalize.value,
+        "enable_diffs": enable_diffs,
+        "regions": {},
+        "other_files": {},
+        "stats": {}
+    }
+    
+    # Track statistics
+    chunks_processed = 0
+    chunks_added = 0
+    chunks_added_size = 0
+    chunks_updated = 0
+    chunks_updated_size = 0
+    chunks_diff = 0
+    chunks_diff_size = 0
+    chunks_unchanged = 0
+    
+    # Build version lookup from previous manifest for change detection
+    # prev_versions[(region_key, coord)] = version
+    prev_versions: Dict[Tuple[str, str], int] = {}
+    if prev_manifest:
+        for region_key, chunks in prev_manifest.get("regions", {}).items():
+            if isinstance(chunks, dict):
+                for coord, ver_info in chunks.items():
+                    if coord.startswith('_'):
+                        continue
+                    if isinstance(ver_info, int):
+                        prev_versions[(region_key, coord)] = ver_info
+                    elif isinstance(ver_info, str) and ver_info.startswith("D:"):
+                        prev_versions[(region_key, coord)] = int(ver_info[2:])
+    
+    # Process region files
+    for region_path in sorted(files['region_files']):
+        rel_path = region_path.relative_to(world_path)
+        region_key = str(rel_path)
+        
+        if verbose:
+            print(f"  Processing {region_key}...", file=sys.stderr, end="", flush=True)
+        
+        try:
+            region = RegionFile(region_path)
+            chunk_versions = {}
+            region_added = 0
+            region_updated = 0
+            region_diff = 0
+            region_unchanged = 0
+            
+            for x, z, chunk in region.iter_chunks():
+                coord = f"{x},{z}"
+                
+                # Get raw compressed blob
+                raw_blob = chunk.get_raw_blob()
+                
+                # Compute canonical hash for change detection
+                canonical_hash = hash_chunk_canonical(raw_blob, normalize.value)
+                # Check against previous version by computing hash of stored chunk
+                prev_ver = prev_versions.get((region_key, coord))
+                prev_hash = None
+                
+                if prev_ver is not None:
+                    # Load previous chunk and compute its hash for comparison
+                    prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
+                    if prev_blob:
+                        prev_hash = hash_chunk_canonical(prev_blob, normalize.value)
+                
+                if prev_hash and prev_hash == canonical_hash:
+                    # Unchanged - reference previous version
+                    is_diff = store.chunks.is_diff(region_key, x, z, prev_ver)
+                    if is_diff:
+                        chunk_versions[coord] = f"D:{prev_ver}"
+                    else:
+                        chunk_versions[coord] = prev_ver
+                    chunks_unchanged += 1
+                    region_unchanged += 1
+                elif prev_ver is not None and enable_diffs:
+                    # Changed - try to compute diff (we already have prev_blob from above)
+                    from .chunk_diff import compute_chunk_diff, serialize_diff
+                    
+                    base_blob = prev_blob  # Already loaded above
+                    
+                    if base_blob:
+                        diff = compute_chunk_diff(
+                            base_blob, raw_blob, f"{region_key}:{coord}:{prev_ver}",
+                            diff_normalize=normalize.value,
+                            use_level2=False
+                        )
+                        
+                        if diff and diff.is_efficient(len(raw_blob), diff_threshold):
+                            # Store as diff
+                            diff_data = serialize_diff(diff)
+                            store.chunks.put(region_key, x, z, version, diff_data, is_diff=True)
+                            chunks_diff += 1
+                            chunks_diff_size += len(diff_data)
+                            region_diff += 1
+                            chunk_versions[coord] = f"D:{version}"
+                        else:
+                            # Diff not efficient, store full
+                            store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
+                            chunks_updated += 1
+                            chunks_updated_size += len(raw_blob)
+                            region_updated += 1
+                            chunk_versions[coord] = version
+                    else:
+                        # Couldn't get base, store full
+                        store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
+                        chunks_updated += 1
+                        chunks_updated_size += len(raw_blob)
+                        region_updated += 1
+                        chunk_versions[coord] = version
+                elif prev_ver is not None:
+                    # Changed but diffs disabled
+                    store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
+                    chunks_updated += 1
+                    chunks_updated_size += len(raw_blob)
+                    region_updated += 1
+                    chunk_versions[coord] = version
+                else:
+                    # New chunk
+                    store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
+                    chunks_added += 1
+                    chunks_added_size += len(raw_blob)
+                    region_added += 1
+                    chunk_versions[coord] = version
+                
+                chunks_processed += 1
+            
+            manifest["regions"][region_key] = chunk_versions
+            
+            if verbose:
+                changes = []
+                if region_added > 0:
+                    changes.append(f"{region_added} added")
+                if region_updated > 0:
+                    changes.append(f"{region_updated} updated")
+                if region_diff > 0:
+                    changes.append(f"{region_diff} diff")
+                if region_unchanged > 0:
+                    changes.append(f"{region_unchanged} unchanged")
+                change_str = f" ({', '.join(changes)})" if changes else ""
+                print(f" {len(chunk_versions)} chunks{change_str}", file=sys.stderr)
+                
+        except Exception as e:
+            if verbose:
+                print(f" ERROR: {e}", file=sys.stderr)
+            manifest["regions"][region_key] = {"_error": str(e)}
+    
+    # Process other files
+    files_processed = 0
+    files_new = 0
+    files_new_size = 0
+    files_unchanged = 0
+    
+    # Build file version lookup from previous manifest
+    prev_file_versions: Dict[str, int] = {}
+    if prev_manifest:
+        for path, ver in prev_manifest.get("other_files", {}).items():
+            if isinstance(ver, int):
+                prev_file_versions[path] = ver
+    
+    for file_path in sorted(files['other_files']):
+        rel_path = str(file_path.relative_to(world_path))
+        
+        try:
+            file_data = file_path.read_bytes()
+            file_hash = hash_bytes(file_data)
+            
+            # Check against previous version
+            prev_ver = prev_file_versions.get(rel_path)
+            prev_file_hash = None
+            
+            if prev_ver is not None:
+                prev_data = store.files.get(rel_path, prev_ver)
+                if prev_data:
+                    prev_file_hash = hash_bytes(prev_data)
+            
+            if prev_file_hash and prev_file_hash == file_hash:
+                # Unchanged
+                manifest["other_files"][rel_path] = prev_ver
+                files_unchanged += 1
+            else:
+                # New or changed
+                store.files.put(rel_path, version, file_data)
+                manifest["other_files"][rel_path] = version
+                files_new += 1
+                files_new_size += len(file_data)
+            
+            files_processed += 1
+        except Exception as e:
+            manifest["other_files"][rel_path] = {"_error": str(e)}
+    
+    # Update stats
+    manifest["stats"] = {
+        "total_chunks": chunks_processed,
+        "added_chunks": chunks_added,
+        "added_chunks_size": chunks_added_size,
+        "updated_chunks": chunks_updated,
+        "updated_chunks_size": chunks_updated_size,
+        "diff_chunks": chunks_diff,
+        "diff_chunks_size": chunks_diff_size,
+        "unchanged_chunks": chunks_unchanged,
+        "total_files": files_processed,
+        "new_files": files_new,
+        "new_files_size": files_new_size,
+        "unchanged_files": files_unchanged,
+    }
+    
+    # Write manifest with timestamp_version filename
+    manifest_path = store.create_snapshot_path(version)
+    with open(manifest_path, 'w') as f:
+        json.dump(manifest, f, indent=2)
+    
+    manifest_size = manifest_path.stat().st_size
+    manifest["stats"]["manifest_size"] = manifest_size
+    
+    # Rewrite with size
+    with open(manifest_path, 'w') as f:
+        json.dump(manifest, f, indent=2)
+    
+    if verbose:
+        total_new = chunks_added_size + chunks_updated_size + chunks_diff_size + files_new_size + manifest_size
+        print(file=sys.stderr)
+        print(f"Snapshot created: version {version}", file=sys.stderr)
+        parts = [f"{chunks_processed} total"]
+        if chunks_added > 0:
+            parts.append(f"{chunks_added} added ({chunks_added_size / 1024:.1f} KB)")
+        if chunks_updated > 0:
+            parts.append(f"{chunks_updated} updated ({chunks_updated_size / 1024:.1f} KB)")
+        if chunks_diff > 0:
+            parts.append(f"{chunks_diff} diff ({chunks_diff_size / 1024:.1f} KB)")
+        if chunks_unchanged > 0:
+            parts.append(f"{chunks_unchanged} unchanged")
+        print(f"  Chunks: {', '.join(parts)}", file=sys.stderr)
+        print(f"  Files: {files_processed} total, {files_new} new ({files_new_size / 1024:.1f} KB)", file=sys.stderr)
+        print(f"  Manifest: {manifest_size / 1024:.1f} KB", file=sys.stderr)
+        print(f"  Total new storage: {total_new / 1024:.1f} KB", file=sys.stderr)
+    
+    return version
+
+
+def _get_chunk_blob_v2(
+    store: BackupStoreV2,
+    region_path: str,
+    cx: int,
+    cz: int,
+    version: int
+) -> Optional[bytes]:
+    """
+    Get a chunk blob, restoring from diff chain if necessary.
+    """
+    data = store.chunks.get(region_path, cx, cz, version)
+    if data is None:
+        return None
+    
+    is_diff = store.chunks.is_diff(region_path, cx, cz, version)
+    
+    if not is_diff:
+        return data
+    
+    # Need to restore from diff chain
+    from .chunk_diff import deserialize_diff, apply_nbt_diff
+    from .hashing import decompress_chunk_blob
+    from .nbt import parse_nbt, serialize_nbt
+    import gzip
+    import zlib
+    import struct
+    
+    # Collect diff chain
+    diff_chain = []
+    current_version = version
+    
+    while True:
+        chunk_data = store.chunks.get(region_path, cx, cz, current_version)
+        if chunk_data is None:
+            return None
+        
+        if store.chunks.is_diff(region_path, cx, cz, current_version):
+            diff = deserialize_diff(chunk_data)
+            diff_chain.append(diff)
+            # Find previous version
+            prev_version = store.chunks.get_previous_version(region_path, cx, cz, current_version)
+            if prev_version is None:
+                return None
+            current_version = prev_version
+        else:
+            # Found base chunk
+            break
+    
+    # current_version now points to base chunk
+    base_blob = store.chunks.get(region_path, cx, cz, current_version)
+    if base_blob is None:
+        return None
+    
+    try:
+        base_raw = decompress_chunk_blob(base_blob)
+        if not base_raw:
+            return None
+        
+        _, nbt_data = parse_nbt(base_raw, compressed=False)
+        
+        # Apply diffs in order (oldest first)
+        for diff in reversed(diff_chain):
+            nbt_data = apply_nbt_diff(nbt_data, diff.operations)
+        
+        result_bytes = serialize_nbt('', nbt_data, compress=False)
+        
+        # Detect compression and recompress
+        if len(base_blob) > 5:
+            compression_type = base_blob[4]
+        else:
+            compression_type = 2
+        
+        if compression_type == 1:
+            compressed = gzip.compress(result_bytes)
+        elif compression_type == 2:
+            compressed = zlib.compress(result_bytes)
+        elif compression_type == 3:
+            compressed = result_bytes
+        else:
+            compressed = zlib.compress(result_bytes)
+        
+        total_len = len(compressed) + 1
+        return struct.pack('>I', total_len) + bytes([compression_type]) + compressed
+        
+    except Exception:
+        return None
+
+
+def load_snapshot_v2(store: BackupStoreV2, version: int) -> Dict[str, Any]:
+    """Load a snapshot manifest by version number."""
+    manifest_path = store.get_snapshot_path(version)
+    if not manifest_path.exists():
+        raise ValueError(f"Snapshot not found: version {version}")
+    
+    with open(manifest_path, 'r') as f:
+        return json.load(f)
+
+
+def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[str, Any]]:
+    """List all snapshots in the store."""
+    snapshots = []
+    
+    for version in store.list_snapshot_versions():
+        try:
+            manifest = load_snapshot_v2(store, version)
+            stats = manifest.get("stats", {})
+            
+            new_chunks_size = stats.get("added_chunks_size", 0) + stats.get("updated_chunks_size", 0)
+            diff_chunks_size = stats.get("diff_chunks_size", 0)
+            new_files_size = stats.get("new_files_size", 0)
+            manifest_size = stats.get("manifest_size", 0)
+            total_new_size = new_chunks_size + diff_chunks_size + new_files_size + manifest_size
+            
+            info = {
+                "version": version,
+                "name": manifest.get("name"),
+                "world_name": manifest.get("world_name"),
+                "created_at": manifest.get("created_at"),
+                "minecraft_version": manifest.get("minecraft_version"),
+                "normalize_profile": manifest.get("normalize_profile", "strict"),
+                "enable_diffs": manifest.get("enable_diffs", False),
+                "chunks": stats.get("total_chunks", 0),
+                "added_chunks": stats.get("added_chunks", 0),
+                "updated_chunks": stats.get("updated_chunks", 0),
+                "diff_chunks": stats.get("diff_chunks", 0),
+                "unchanged_chunks": stats.get("unchanged_chunks", 0),
+                "files": stats.get("total_files", 0),
+                "new_files": stats.get("new_files", 0),
+                "new_chunks_size": new_chunks_size,
+                "diff_chunks_size": diff_chunks_size,
+                "new_files_size": new_files_size,
+                "manifest_size": manifest_size,
+                "total_new_size": total_new_size,
+            }
+            if verbose:
+                info["manifest"] = manifest
+            snapshots.append(info)
+        except Exception as e:
+            snapshots.append({
+                "version": version,
+                "error": str(e),
+            })
+    
+    return snapshots
