@@ -16,46 +16,92 @@ from .chunk_diff import deserialize_diff, apply_chunk_diff
 
 def _restore_chunk_from_diff(store: BackupStore, target_hash: str, _depth: int = 0) -> Optional[bytes]:
     """
-    Restore a chunk by applying its diff to the base chunk.
-    Handles recursive diffs where the base chunk is also stored as a diff.
+    Restore a chunk by applying its diff chain to the base chunk.
+    
+    Optimized to collect all diffs in the chain first, then apply them
+    in a single pass with only one NBT parse/serialize cycle.
     
     Args:
         store: BackupStore instance
         target_hash: Hash of the target chunk (used to look up the diff)
-        _depth: Recursion depth (to prevent infinite loops)
+        _depth: Recursion depth limit (to prevent infinite loops)
         
     Returns:
         Restored compressed chunk blob, or None if restoration fails
     """
-    # Prevent infinite recursion
-    if _depth > 100:
+    from .hashing import decompress_chunk_blob
+    from .nbt import parse_nbt, serialize_nbt
+    from .chunk_diff import apply_nbt_diff
+    import gzip
+    import zlib
+    import struct
+    
+    # Collect all diffs in the chain (from target back to base chunk)
+    diff_chain = []
+    current_hash = target_hash
+    
+    for _ in range(_depth, 100):  # Limit chain depth
+        diff_data = store.diffs.get(current_hash)
+        if diff_data is None:
+            return None
+        
+        try:
+            diff = deserialize_diff(diff_data)
+            diff_chain.append(diff)
+            current_hash = diff.base_hash
+            
+            # Check if we've reached a full chunk
+            if store.chunks.has(current_hash):
+                break
+            elif not store.diffs.has(current_hash):
+                # Neither chunk nor diff - missing data
+                return None
+        except Exception:
+            return None
+    else:
+        # Hit depth limit
         return None
     
-    # Get the diff data
-    diff_data = store.diffs.get(target_hash)
-    if diff_data is None:
+    # Get the base chunk (full chunk at the root of the chain)
+    base_blob = store.chunks.get(current_hash)
+    if base_blob is None:
         return None
     
     try:
-        # Deserialize the diff
-        diff = deserialize_diff(diff_data)
+        # Single decompress and parse
+        base_raw = decompress_chunk_blob(base_blob)
+        if not base_raw:
+            return None
         
-        # Get the base chunk - may be stored directly or as a diff
-        if store.chunks.has(diff.base_hash):
-            # Base is stored as a full chunk
-            base_blob = store.chunks.get(diff.base_hash)
-        elif store.diffs.has(diff.base_hash):
-            # Base is also a diff - restore it recursively
-            base_blob = _restore_chunk_from_diff(store, diff.base_hash, _depth + 1)
+        _, nbt_data = parse_nbt(base_raw, compressed=False)
+        
+        # Apply all diffs in order (oldest first = reversed chain)
+        for diff in reversed(diff_chain):
+            nbt_data = apply_nbt_diff(nbt_data, diff.operations)
+        
+        # Single serialize
+        result_bytes = serialize_nbt('', nbt_data, compress=False)
+        
+        # Detect compression from original blob and recompress
+        if len(base_blob) > 5:
+            compression_type = base_blob[4]
         else:
-            return None
+            compression_type = 2  # Default to zlib
         
-        if base_blob is None:
-            return None
+        if compression_type == 1:  # GZIP
+            compressed = gzip.compress(result_bytes)
+        elif compression_type == 2:  # ZLIB
+            compressed = zlib.compress(result_bytes)
+        elif compression_type == 3:  # Uncompressed
+            compressed = result_bytes
+        else:
+            compressed = zlib.compress(result_bytes)
         
-        # Apply the diff to get the target chunk
-        result_blob = apply_chunk_diff(base_blob, diff, use_level2=False)
-        return result_blob
+        # Build region-format blob: 4-byte length + 1-byte compression + data
+        total_len = len(compressed) + 1
+        blob = struct.pack('>I', total_len) + bytes([compression_type]) + compressed
+        
+        return blob
         
     except Exception:
         return None
