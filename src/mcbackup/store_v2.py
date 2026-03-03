@@ -10,10 +10,93 @@ Version numbers correspond to snapshot numbers (0-indexed).
 """
 
 import sqlite3
+import gzip
 import re
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Set, Tuple, Dict, List
+
+
+def decompress_chunk_for_storage(blob: bytes) -> bytes:
+    """
+    Decompress a chunk blob for uncompressed storage.
+    
+    Input: Region file format (4-byte length + 1-byte compression + compressed data)
+    Output: 1-byte compression type + raw NBT data (uncompressed)
+    """
+    if len(blob) < 5:
+        return blob
+    
+    compression_type = blob[4]
+    compressed_data = blob[5:]
+    
+    try:
+        if compression_type == 1:  # GZip
+            raw_nbt = gzip.decompress(compressed_data)
+        elif compression_type == 2:  # Zlib
+            raw_nbt = zlib.decompress(compressed_data)
+        elif compression_type == 3:  # Uncompressed
+            raw_nbt = compressed_data
+        elif compression_type == 4:  # LZ4 (if supported)
+            try:
+                import lz4.block
+                raw_nbt = lz4.block.decompress(compressed_data)
+            except ImportError:
+                return blob  # Can't decompress, store as-is
+        else:
+            return blob  # Unknown, store as-is
+        
+        # Store: 1-byte compression type + raw NBT
+        return bytes([compression_type]) + raw_nbt
+    except Exception:
+        return blob  # Decompression failed, store original
+
+
+def recompress_chunk_from_storage(stored: bytes) -> bytes:
+    """
+    Recompress a chunk blob from uncompressed storage.
+    
+    Input: 1-byte compression type + raw NBT data (from decompress_chunk_for_storage)
+    Output: Region file format (4-byte length + 1-byte compression + compressed data)
+    """
+    if len(stored) < 2:
+        return stored
+    
+    # Check if this is already in region format (starts with length bytes)
+    # Region format has 4-byte big-endian length, uncompressed has 1-byte compression type
+    # If first 4 bytes look like a reasonable length (< 16MB), it's probably region format
+    if len(stored) >= 5:
+        potential_len = int.from_bytes(stored[:4], 'big')
+        if 1 <= potential_len <= len(stored) - 4:
+            # Probably already in region format
+            return stored
+    
+    compression_type = stored[0]
+    raw_nbt = stored[1:]
+    
+    try:
+        if compression_type == 1:  # GZip
+            compressed = gzip.compress(raw_nbt)
+        elif compression_type == 2:  # Zlib
+            compressed = zlib.compress(raw_nbt)
+        elif compression_type == 3:  # Uncompressed
+            compressed = raw_nbt
+        elif compression_type == 4:  # LZ4
+            try:
+                import lz4.block
+                compressed = lz4.block.compress(raw_nbt)
+            except ImportError:
+                compressed = zlib.compress(raw_nbt)
+                compression_type = 2
+        else:
+            compressed = zlib.compress(raw_nbt)
+            compression_type = 2
+        
+        total_len = len(compressed) + 1
+        return total_len.to_bytes(4, 'big') + bytes([compression_type]) + compressed
+    except Exception:
+        return stored  # Failed, return as-is
 
 
 class RegionStore:
@@ -79,11 +162,16 @@ class ChunkStoreV2:
     - region_id: Integer ID from RegionStore
     - cx, cz: Chunk coordinates within region (0-31)
     - version: Snapshot number when this chunk version was created
+    
+    If store_uncompressed=True, chunks are stored with their internal
+    compression removed, allowing the database to be compressed as a whole.
     """
     
-    def __init__(self, conn: sqlite3.Connection, regions: RegionStore):
+    def __init__(self, conn: sqlite3.Connection, regions: RegionStore, 
+                 store_uncompressed: bool = False):
         self.conn = conn
         self.regions = regions
+        self.store_uncompressed = store_uncompressed
         self._ensure_table()
     
     def _ensure_table(self):
@@ -117,11 +205,16 @@ class ChunkStoreV2:
         """Store a chunk version."""
         region_id = self.regions.get_or_create(region_path)
         
+        # Optionally decompress for storage (diffs are not decompressed)
+        store_data = data
+        if self.store_uncompressed and not is_diff:
+            store_data = decompress_chunk_for_storage(data)
+        
         self.conn.execute(
             """INSERT OR REPLACE INTO chunks 
                (region_id, cx, cz, version, is_diff, data) 
                VALUES (?, ?, ?, ?, ?, ?)""",
-            (region_id, cx, cz, version, 1 if is_diff else 0, data)
+            (region_id, cx, cz, version, 1 if is_diff else 0, store_data)
         )
         self.conn.commit()
     
@@ -132,11 +225,19 @@ class ChunkStoreV2:
             return None
         
         cursor = self.conn.execute(
-            "SELECT data FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
+            "SELECT data, is_diff FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
             (region_id, cx, cz, version)
         )
         row = cursor.fetchone()
-        return row[0] if row else None
+        if row is None:
+            return None
+        
+        data, is_diff = row
+        
+        # Recompress if stored uncompressed (diffs are stored as-is)
+        if self.store_uncompressed and not is_diff:
+            return recompress_chunk_from_storage(data)
+        return data
     
     def is_diff(self, region_path: str, cx: int, cz: int, version: int) -> bool:
         """Check if a chunk version is stored as a diff."""
@@ -340,9 +441,19 @@ class BackupStoreV2:
     
     DB_FILENAME = "store.db"
     
-    def __init__(self, store_path: Path):
+    def __init__(self, store_path: Path, store_uncompressed: bool = False):
+        """
+        Initialize a V2 backup store.
+        
+        Args:
+            store_path: Directory for the backup store
+            store_uncompressed: If True, store chunk data without internal compression.
+                               This allows better compression when the database is
+                               compressed as a whole (e.g., with zstd).
+        """
         self.store_path = Path(store_path)
         self.store_path.mkdir(parents=True, exist_ok=True)
+        self.store_uncompressed = store_uncompressed
         
         db_path = self.store_path / self.DB_FILENAME
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -350,7 +461,7 @@ class BackupStoreV2:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         
         self.regions = RegionStore(self.conn)
-        self.chunks = ChunkStoreV2(self.conn, self.regions)
+        self.chunks = ChunkStoreV2(self.conn, self.regions, store_uncompressed=store_uncompressed)
         self.files = FileStoreV2(self.conn)
         
         self.snapshots_path = self.store_path / "snapshots"
