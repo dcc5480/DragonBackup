@@ -90,10 +90,10 @@ def create_snapshot(
     world_path: Path,
     store: BackupStore,
     name: Optional[str] = None,
-    normalize: NormalizeProfile = NormalizeProfile.STRICT,
+    normalize: NormalizeProfile = NormalizeProfile.AGGRESSIVE,
     base_snapshot: Optional[str] = None,
-    enable_diffs: bool = False,
-    diff_normalize: str = 'strict',
+    enable_diffs: bool = True,
+    diff_normalize: str = 'aggressive',
     diff_threshold: float = 0.5,
     verbose: bool = False
 ) -> str:
@@ -283,7 +283,7 @@ def create_snapshot(
                         diff = compute_chunk_diff(
                             base_blob, raw_blob, base_actual_hash,
                             diff_normalize=diff_normalize,
-                            use_level2=False  # Disable Level 2 for now for byte-stability
+                            use_level2=True  # Level 2 canonical palettes improve deduplication
                         )
                         
                         if diff and diff.is_efficient(len(raw_blob), diff_threshold):

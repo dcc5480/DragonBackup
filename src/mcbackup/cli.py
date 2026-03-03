@@ -28,22 +28,7 @@ def cmd_backup(args):
     """Create a snapshot of a Minecraft world."""
     normalize = NormalizeProfile(args.normalize)
     
-    if args.v2:
-        # V2 version-based storage
-        store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
-        version = create_snapshot_v2(
-            args.world,
-            store,
-            name=args.name,
-            normalize=normalize,
-            enable_diffs=not args.disable_diffs,
-            diff_threshold=args.diff_threshold,
-            verbose=not args.quiet
-        )
-        store.close()
-        if not args.quiet:
-            print(f"\nSnapshot version: {version}")
-    else:
+    if args.v1:
         # V1 hash-based storage
         store = BackupStore(args.store)
         
@@ -68,14 +53,39 @@ def cmd_backup(args):
         )
         if not args.quiet:
             print(f"\nSnapshot ID: {snapshot_id}")
+    else:
+        # V2 version-based storage (default)
+        store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
+        version = create_snapshot_v2(
+            args.world,
+            store,
+            name=args.name,
+            normalize=normalize,
+            enable_diffs=not args.disable_diffs,
+            diff_normalize=args.diff_normalize,
+            diff_threshold=args.diff_threshold,
+            verbose=not args.quiet
+        )
+        store.close()
+        if not args.quiet:
+            print(f"\nSnapshot version: {version}")
     return 0
 
 
 def cmd_restore(args):
     """Restore a world from a snapshot."""
-    if args.v2:
+    if args.v1:
+        store = BackupStore(args.store)
+        success = restore_snapshot(
+            store,
+            args.snapshot,
+            args.output,
+            regions=args.region,
+            verbose=not args.quiet
+        )
+    else:
+        # V2 (default) uses integer version numbers
         store = BackupStoreV2(args.store)
-        # V2 uses integer version numbers
         try:
             version = int(args.snapshot)
         except ValueError:
@@ -89,15 +99,6 @@ def cmd_restore(args):
             verbose=not args.quiet
         )
         store.close()
-    else:
-        store = BackupStore(args.store)
-        success = restore_snapshot(
-            store,
-            args.snapshot,
-            args.output,
-            regions=args.region,
-            verbose=not args.quiet
-        )
     return 0 if success else 1
 
 
@@ -113,7 +114,33 @@ def format_size(size_bytes: int) -> str:
 
 def cmd_list(args):
     """List all snapshots in the store."""
-    if args.v2:
+    if args.v1:
+        store = BackupStore(args.store)
+        snapshots = list_snapshots(store, verbose=args.verbose)
+        
+        if args.json:
+            print(json.dumps(snapshots, indent=2))
+        else:
+            if not snapshots:
+                print("No snapshots found.")
+                return 0
+            
+            print(f"{'ID':<24} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'Added':>6} {'Upd':>5} {'Diff':>5} {'Size':>10}")
+            print("-" * 95)
+            for s in snapshots:
+                name = (s.get('name') or '')[:15]
+                profile = s.get('normalize_profile', 'strict')[:10]
+                total_size = s.get('total_new_size', 0)
+                added = s.get('added_chunks', 0)
+                updated = s.get('updated_chunks', 0)
+                diff_chunks = s.get('diff_chunks', 0)
+                print(f"{s['snapshot_id']:<24} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {added:>6} {updated:>5} {diff_chunks:>5} {format_size(total_size):>10}")
+            
+            total_all = sum(s.get('total_new_size', 0) for s in snapshots)
+            print("-" * 95)
+            print(f"{'Total':<24} {'':<15} {'':<10} {'':<8} {'':<6} {'':<5} {'':<5} {format_size(total_all):>10}")
+    else:
+        # V2 (default)
         store = BackupStoreV2(args.store)
         snapshots = list_snapshots_v2(store, verbose=args.verbose)
         store.close()
@@ -139,31 +166,6 @@ def cmd_list(args):
             total_all = sum(s.get('total_new_size', 0) for s in snapshots)
             print("-" * 80)
             print(f"{'Total':<5} {'':<15} {'':<10} {'':<8} {'':<6} {'':<5} {'':<5} {format_size(total_all):>10}")
-    else:
-        store = BackupStore(args.store)
-        snapshots = list_snapshots(store, verbose=args.verbose)
-        
-        if args.json:
-            print(json.dumps(snapshots, indent=2))
-        else:
-            if not snapshots:
-                print("No snapshots found.")
-                return 0
-            
-            print(f"{'ID':<24} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'Added':>6} {'Upd':>5} {'Diff':>5} {'Size':>10}")
-            print("-" * 95)
-            for s in snapshots:
-                name = (s.get('name') or '')[:15]
-                profile = s.get('normalize_profile', 'strict')[:10]
-                total_size = s.get('total_new_size', 0)
-                added = s.get('added_chunks', 0)
-                updated = s.get('updated_chunks', 0)
-                diff_chunks = s.get('diff_chunks', 0)
-                print(f"{s['snapshot_id']:<24} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {added:>6} {updated:>5} {diff_chunks:>5} {format_size(total_size):>10}")
-            
-            total_all = sum(s.get('total_new_size', 0) for s in snapshots)
-            print("-" * 95)
-            print(f"{'Total':<24} {'':<15} {'':<10} {'':<8} {'':<6} {'':<5} {'':<5} {format_size(total_all):>10}")
     
     return 0
 
@@ -201,7 +203,11 @@ def cmd_compare(args):
 
 def cmd_verify(args):
     """Verify snapshot integrity."""
-    if args.v2:
+    if args.v1:
+        store = BackupStore(args.store)
+        result = verify_snapshot(store, args.snapshot, verbose=not args.quiet)
+    else:
+        # V2 (default)
         store = BackupStoreV2(args.store)
         try:
             version = int(args.snapshot)
@@ -210,9 +216,6 @@ def cmd_verify(args):
             return 1
         result = verify_snapshot_v2(store, version, verbose=not args.quiet)
         store.close()
-    else:
-        store = BackupStore(args.store)
-        result = verify_snapshot(store, args.snapshot, verbose=not args.quiet)
     
     if args.json:
         print(json.dumps(result, indent=2))
@@ -222,28 +225,7 @@ def cmd_verify(args):
 
 def cmd_stats(args):
     """Show store statistics."""
-    if args.v2:
-        store = BackupStoreV2(args.store)
-        stats = store.stats()
-        
-        # Calculate manifest sizes
-        snapshots = list_snapshots_v2(store)
-        total_manifest_size = sum(s.get('manifest_size', 0) for s in snapshots)
-        stats['manifests_size'] = total_manifest_size
-        store.close()
-        
-        if args.json:
-            print(json.dumps(stats, indent=2))
-        else:
-            total_size = stats['chunks_size'] + stats.get('files_size', 0) + total_manifest_size
-            print(f"Backup Store (V2): {args.store}")
-            print(f"  Snapshots: {stats['snapshots']}")
-            print(f"  Regions: {stats['regions']}")
-            print(f"  Chunk versions: {stats['chunk_versions']} ({format_size(stats['chunks_size'])})")
-            print(f"  File versions: {stats['file_versions']} ({format_size(stats['files_size'])})")
-            print(f"  Manifests: {format_size(total_manifest_size)}")
-            print(f"  Total store size: {format_size(total_size)}")
-    else:
+    if args.v1:
         store = BackupStore(args.store)
         stats = store.stats()
         
@@ -266,13 +248,76 @@ def cmd_stats(args):
             print(f"  Unique files: {stats['files']} ({format_size(stats.get('files_size', 0))})")
             print(f"  Manifests: {format_size(total_manifest_size)}")
             print(f"  Total store size: {format_size(total_size)}")
+    else:
+        # V2 (default)
+        store = BackupStoreV2(args.store)
+        stats = store.stats()
+        
+        # Calculate manifest sizes
+        snapshots = list_snapshots_v2(store)
+        total_manifest_size = sum(s.get('manifest_size', 0) for s in snapshots)
+        stats['manifests_size'] = total_manifest_size
+        store.close()
+        
+        if args.json:
+            print(json.dumps(stats, indent=2))
+        else:
+            total_size = stats['chunks_size'] + stats.get('files_size', 0) + total_manifest_size
+            print(f"Backup Store (V2): {args.store}")
+            print(f"  Snapshots: {stats['snapshots']}")
+            print(f"  Regions: {stats['regions']}")
+            print(f"  Chunk versions: {stats['chunk_versions']} ({format_size(stats['chunks_size'])})")
+            print(f"  File versions: {stats['file_versions']} ({format_size(stats['files_size'])})")
+            print(f"  Manifests: {format_size(total_manifest_size)}")
+            print(f"  Total store size: {format_size(total_size)}")
     
     return 0
 
 
 def cmd_info(args):
     """Show detailed snapshot information."""
-    if args.v2:
+    if args.v1:
+        store = BackupStore(args.store)
+        manifest = load_snapshot(store, args.snapshot)
+        
+        if args.json:
+            print(json.dumps(manifest, indent=2))
+        else:
+            stats = manifest.get('stats', {})
+            new_chunks_size = stats.get('new_chunks_size', 0)
+            new_files_size = stats.get('new_files_size', 0)
+            manifest_size = stats.get('manifest_size', 0)
+            total_size = new_chunks_size + new_files_size + manifest_size
+            
+            print(f"Snapshot: {manifest['snapshot_id']}")
+            print(f"  Name: {manifest.get('name') or '(none)'}")
+            print(f"  World: {manifest.get('world_name')}")
+            print(f"  Minecraft: {manifest.get('minecraft_version')}")
+            print(f"  Created: {manifest.get('created_at')}")
+            print(f"  Normalize: {manifest.get('normalize_profile', 'strict')}")
+            if manifest.get('base_snapshot'):
+                print(f"  Base: {manifest.get('base_snapshot')}")
+            print(f"  Regions: {len(manifest.get('regions', {}))}")
+            added_chunks = stats.get('added_chunks', 0)
+            added_chunks_size = stats.get('added_chunks_size', 0)
+            updated_chunks = stats.get('updated_chunks', 0)
+            updated_chunks_size = stats.get('updated_chunks_size', 0)
+            diff_chunks = stats.get('diff_chunks', 0)
+            diff_chunks_size = stats.get('diff_chunks_size', 0)
+            print(f"  Total chunks: {stats.get('total_chunks', 0)}")
+            if added_chunks > 0:
+                print(f"  Added chunks: {added_chunks} ({format_size(added_chunks_size)})")
+            if updated_chunks > 0:
+                print(f"  Updated chunks: {updated_chunks} ({format_size(updated_chunks_size)})")
+            if diff_chunks > 0 or manifest.get('enable_diffs'):
+                print(f"  Diff chunks: {diff_chunks} ({format_size(diff_chunks_size)})")
+            print(f"  Total files: {stats.get('total_files', 0)}")
+            print(f"  New files: {stats.get('new_files', 0)} ({format_size(new_files_size)})")
+            print(f"  Manifest size: {format_size(manifest_size)}")
+            total_size = added_chunks_size + updated_chunks_size + diff_chunks_size + new_files_size + manifest_size
+            print(f"  Total new storage: {format_size(total_size)}")
+    else:
+        # V2 (default)
         store = BackupStoreV2(args.store)
         try:
             version = int(args.snapshot)
@@ -309,46 +354,6 @@ def cmd_info(args):
                 print(f"  Diff chunks: {stats['diff_chunks']} ({format_size(diff_chunks_size)})")
             if stats.get('unchanged_chunks', 0) > 0:
                 print(f"  Unchanged chunks: {stats['unchanged_chunks']}")
-            print(f"  Total files: {stats.get('total_files', 0)}")
-            print(f"  New files: {stats.get('new_files', 0)} ({format_size(new_files_size)})")
-            print(f"  Manifest size: {format_size(manifest_size)}")
-            total_size = added_chunks_size + updated_chunks_size + diff_chunks_size + new_files_size + manifest_size
-            print(f"  Total new storage: {format_size(total_size)}")
-    else:
-        store = BackupStore(args.store)
-        manifest = load_snapshot(store, args.snapshot)
-        
-        if args.json:
-            print(json.dumps(manifest, indent=2))
-        else:
-            stats = manifest.get('stats', {})
-            new_chunks_size = stats.get('new_chunks_size', 0)
-            new_files_size = stats.get('new_files_size', 0)
-            manifest_size = stats.get('manifest_size', 0)
-            total_size = new_chunks_size + new_files_size + manifest_size
-            
-            print(f"Snapshot: {manifest['snapshot_id']}")
-            print(f"  Name: {manifest.get('name') or '(none)'}")
-            print(f"  World: {manifest.get('world_name')}")
-            print(f"  Minecraft: {manifest.get('minecraft_version')}")
-            print(f"  Created: {manifest.get('created_at')}")
-            print(f"  Normalize: {manifest.get('normalize_profile', 'strict')}")
-            if manifest.get('base_snapshot'):
-                print(f"  Base: {manifest.get('base_snapshot')}")
-            print(f"  Regions: {len(manifest.get('regions', {}))}")
-            added_chunks = stats.get('added_chunks', 0)
-            added_chunks_size = stats.get('added_chunks_size', 0)
-            updated_chunks = stats.get('updated_chunks', 0)
-            updated_chunks_size = stats.get('updated_chunks_size', 0)
-            diff_chunks = stats.get('diff_chunks', 0)
-            diff_chunks_size = stats.get('diff_chunks_size', 0)
-            print(f"  Total chunks: {stats.get('total_chunks', 0)}")
-            if added_chunks > 0:
-                print(f"  Added chunks: {added_chunks} ({format_size(added_chunks_size)})")
-            if updated_chunks > 0:
-                print(f"  Updated chunks: {updated_chunks} ({format_size(updated_chunks_size)})")
-            if diff_chunks > 0 or manifest.get('enable_diffs'):
-                print(f"  Diff chunks: {diff_chunks} ({format_size(diff_chunks_size)})")
             print(f"  Total files: {stats.get('total_files', 0)}")
             print(f"  New files: {stats.get('new_files', 0)} ({format_size(new_files_size)})")
             print(f"  Manifest size: {format_size(manifest_size)}")
@@ -434,6 +439,182 @@ def cmd_recompress(args):
     return 0 if errors == 0 else 1
 
 
+def cmd_recompress_v2(args):
+    """Recompress/decompress chunk data in a V2 database."""
+    from .store_v2 import (
+        BackupStoreV2, decompress_chunk_for_storage, recompress_chunk_from_storage
+    )
+    
+    store = BackupStoreV2(args.store)
+    
+    # Get all chunks from database
+    cursor = store.conn.execute("SELECT region_id, cx, cz, version, is_diff, data FROM chunks")
+    chunks = cursor.fetchall()
+    total = len(chunks)
+    
+    if not args.quiet:
+        mode = "decompressing" if args.decompress else "recompressing"
+        print(f"{mode.capitalize()} {total} chunks...", file=sys.stderr)
+    
+    processed = 0
+    skipped = 0
+    errors = 0
+    old_size = 0
+    new_size = 0
+    
+    for i, (region_id, cx, cz, version, is_diff, data) in enumerate(chunks):
+        if not args.quiet and (i + 1) % 1000 == 0:
+            print(f"  Progress: {i + 1}/{total}", file=sys.stderr)
+        
+        try:
+            old_size += len(data)
+            
+            # Skip diffs - they're stored as-is
+            if is_diff:
+                new_size += len(data)
+                skipped += 1
+                continue
+            
+            if args.decompress:
+                # Decompress: convert from region format to raw NBT
+                new_data = decompress_chunk_for_storage(data)
+            else:
+                # Recompress: convert from raw NBT back to region format
+                new_data = recompress_chunk_from_storage(data)
+            
+            new_size += len(new_data)
+            
+            if new_data != data:
+                store.conn.execute(
+                    "UPDATE chunks SET data = ? WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
+                    (new_data, region_id, cx, cz, version)
+                )
+                processed += 1
+            else:
+                skipped += 1
+                
+        except Exception as e:
+            if not args.quiet:
+                print(f"  Error processing chunk: {e}", file=sys.stderr)
+            errors += 1
+    
+    store.conn.commit()
+    store.vacuum()
+    store.close()
+    
+    if not args.quiet:
+        mode = "Decompression" if args.decompress else "Recompression"
+        print(f"\n{mode} complete:", file=sys.stderr)
+        print(f"  Processed: {processed}", file=sys.stderr)
+        print(f"  Skipped: {skipped}", file=sys.stderr)
+        print(f"  Errors: {errors}", file=sys.stderr)
+        print(f"  Old total size: {format_size(old_size)}", file=sys.stderr)
+        print(f"  New total size: {format_size(new_size)}", file=sys.stderr)
+        if old_size > 0:
+            ratio = new_size / old_size * 100
+            print(f"  Ratio: {ratio:.1f}%", file=sys.stderr)
+    
+    if args.json:
+        print(json.dumps({
+            "processed": processed,
+            "skipped": skipped,
+            "errors": errors,
+            "old_size": old_size,
+            "new_size": new_size,
+        }, indent=2))
+    
+    return 0 if errors == 0 else 1
+
+
+def cmd_dump_chunk(args):
+    """Dump a chunk's NBT structure as JSON for inspection."""
+    from .nbt import parse_nbt
+    from .region import RegionFile
+    from .store_v2 import BackupStoreV2
+    import gzip
+    import zlib
+    
+    def nbt_to_json(obj, max_array_len=16):
+        """Convert NBT data to JSON-serializable format."""
+        if isinstance(obj, dict):
+            return {k: nbt_to_json(v, max_array_len) for k, v in obj.items()}
+        elif isinstance(obj, list):
+            if len(obj) > max_array_len:
+                return [nbt_to_json(x, max_array_len) for x in obj[:max_array_len]] + [f"... ({len(obj)} items total)"]
+            return [nbt_to_json(x, max_array_len) for x in obj]
+        elif hasattr(obj, 'tolist'):  # numpy array
+            arr = obj.tolist()
+            if len(arr) > max_array_len:
+                return arr[:max_array_len] + [f"... ({len(arr)} items total)"]
+            return arr
+        elif hasattr(obj, 'data'):  # IntArray, LongArray, etc.
+            arr = list(obj.data) if hasattr(obj.data, '__iter__') else [obj.data]
+            if len(arr) > max_array_len:
+                return arr[:max_array_len] + [f"... ({len(arr)} items total)"]
+            return arr
+        elif isinstance(obj, bytes):
+            if len(obj) > max_array_len:
+                return f"<bytes: {len(obj)} bytes>"
+            return list(obj)
+        elif isinstance(obj, (int, float, str, bool, type(None))):
+            return obj
+        else:
+            return str(obj)
+    
+    chunk_data = None
+    
+    if args.from_store:
+        # Load from V2 store
+        store = BackupStoreV2(args.store)
+        region_path = args.region
+        chunk_data = store.chunks.get(region_path, args.x, args.z, args.version)
+        store.close()
+        
+        if chunk_data is None:
+            print(f"Error: Chunk not found in store", file=sys.stderr)
+            return 1
+    else:
+        # Load from region file
+        region_file = RegionFile(args.region)
+        for x, z, chunk in region_file.iter_chunks():
+            if x == args.x and z == args.z:
+                chunk_data = chunk.get_raw_blob()
+                break
+        
+        if chunk_data is None:
+            print(f"Error: Chunk {args.x},{args.z} not found in region file", file=sys.stderr)
+            return 1
+    
+    # Parse the chunk data
+    try:
+        # Chunk blob format: 4-byte length + 1-byte compression + compressed data
+        if len(chunk_data) >= 5:
+            compression_type = chunk_data[4]
+            compressed_data = chunk_data[5:]
+            
+            if compression_type == 1:  # GZip
+                raw_nbt = gzip.decompress(compressed_data)
+            elif compression_type == 2:  # Zlib
+                raw_nbt = zlib.decompress(compressed_data)
+            elif compression_type == 3:  # Uncompressed
+                raw_nbt = compressed_data
+            else:
+                print(f"Unknown compression type: {compression_type}", file=sys.stderr)
+                return 1
+            
+            _, nbt = parse_nbt(raw_nbt, compressed=False)
+        else:
+            _, nbt = parse_nbt(chunk_data)
+        
+        json_data = nbt_to_json(nbt, max_array_len=args.max_array if hasattr(args, 'max_array') else 16)
+        print(json.dumps(json_data, indent=2))
+        return 0
+        
+    except Exception as e:
+        print(f"Error parsing chunk: {e}", file=sys.stderr)
+        return 1
+
+
 def cmd_migrate(args):
     """Migrate a store from file-based to SQLite format."""
     from .store_sqlite import migrate_to_sqlite
@@ -511,8 +692,8 @@ Examples:
     # Global options
     parser.add_argument('--store', type=Path, default=Path('./mc_backups'),
                         help='Backup store directory (default: ./mc_backups)')
-    parser.add_argument('--v2', action='store_true',
-                        help='Use V2 version-based storage system')
+    parser.add_argument('--v1', action='store_true',
+                        help='Use V1 hash-based storage system (default is V2)')
     parser.add_argument('--json', action='store_true',
                         help='Output in JSON format')
     parser.add_argument('-q', '--quiet', action='store_true',
@@ -525,16 +706,16 @@ Examples:
     p_backup.add_argument('world', type=Path, help='Path to Minecraft world directory')
     p_backup.add_argument('--name', '-n', help='Human-readable name for the snapshot')
     p_backup.add_argument('--normalize', '-N', choices=['strict', 'standard', 'aggressive'],
-                          default='strict',
-                          help='Deduplication mode: strict (bit-perfect), standard (ignore InhabitedTime/LastUpdate), aggressive (+lighting/heightmaps). Chunks are always stored unmodified.')
+                          default='aggressive',
+                          help='Deduplication mode: strict (bit-perfect), standard (ignore InhabitedTime/LastUpdate), aggressive (+lighting/heightmaps). Chunks are always stored unmodified. (default: aggressive)')
     p_backup.add_argument('--base', '-b', help='Base snapshot ID for incremental manifest (default: most recent snapshot)')
     p_backup.add_argument('--no-base', action='store_true',
                           help='Disable incremental mode, store all hashes in manifest')
     p_backup.add_argument('--disable-diffs', action='store_true',
                           help='Disable chunk diff storage (store full chunks instead of diffs)')
     p_backup.add_argument('--diff-normalize', choices=['strict', 'standard', 'aggressive'],
-                          default='strict',
-                          help='Diff normalization: ignore volatile fields when computing diffs (default: strict)')
+                          default='aggressive',
+                          help='Diff normalization: ignore volatile fields when computing diffs (default: aggressive)')
     p_backup.add_argument('--diff-threshold', type=float, default=0.5,
                           help='Only store diff if diff_size < full_size * threshold (default: 0.5)')
     p_backup.add_argument('--store-uncompressed', action='store_true',
@@ -575,11 +756,31 @@ Examples:
     p_info.add_argument('snapshot', help='Snapshot ID')
     p_info.set_defaults(func=cmd_info)
     
-    # recompress command
-    p_recompress = subparsers.add_parser('recompress', help='Recompress all chunks in the store')
+    # recompress command (V1)
+    p_recompress = subparsers.add_parser('recompress', help='(V1) Recompress all chunks in the store')
     p_recompress.add_argument('target', choices=['zlib', 'gzip', 'none', 'lz4'],
                                help='Target compression format')
     p_recompress.set_defaults(func=cmd_recompress)
+    
+    # recompress-v2 command
+    p_recompress_v2 = subparsers.add_parser('recompress-v2', 
+                                             help='Toggle compression mode in V2 database')
+    p_recompress_v2.add_argument('--decompress', '-d', action='store_true',
+                                  help='Decompress chunks (remove internal compression for whole-DB compression)')
+    p_recompress_v2.set_defaults(func=cmd_recompress_v2)
+    
+    # dump-chunk command
+    p_dump = subparsers.add_parser('dump-chunk', help='Dump chunk NBT structure as JSON')
+    p_dump.add_argument('region', type=Path, help='Region file path or region key (with --from-store)')
+    p_dump.add_argument('x', type=int, help='Chunk X coordinate within region (0-31)')
+    p_dump.add_argument('z', type=int, help='Chunk Z coordinate within region (0-31)')
+    p_dump.add_argument('--from-store', action='store_true',
+                        help='Load from V2 store instead of region file')
+    p_dump.add_argument('--version', type=int, default=0,
+                        help='Snapshot version (for --from-store)')
+    p_dump.add_argument('--max-array', type=int, default=16,
+                        help='Max array elements to display (default: 16)')
+    p_dump.set_defaults(func=cmd_dump_chunk)
     
     # migrate command
     p_migrate = subparsers.add_parser('migrate', help='Migrate store between file-based and SQLite formats')

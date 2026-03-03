@@ -71,8 +71,9 @@ def create_snapshot_v2(
     world_path: Path,
     store: BackupStoreV2,
     name: Optional[str] = None,
-    normalize: NormalizeProfile = NormalizeProfile.STRICT,
+    normalize: NormalizeProfile = NormalizeProfile.AGGRESSIVE,
     enable_diffs: bool = True,
+    diff_normalize: str = 'aggressive',
     diff_threshold: float = 0.5,
     verbose: bool = False
 ) -> int:
@@ -218,8 +219,8 @@ def create_snapshot_v2(
                     if base_blob:
                         diff = compute_chunk_diff(
                             base_blob, raw_blob, f"{region_key}:{coord}:{prev_ver}",
-                            diff_normalize=normalize.value,
-                            use_level2=False
+                            diff_normalize=diff_normalize,
+                            use_level2=True  # Level 2 canonical palettes improve deduplication
                         )
                         
                         if diff and diff.is_efficient(len(raw_blob), diff_threshold):
