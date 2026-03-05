@@ -30,6 +30,7 @@ class DiffOperation(Enum):
     INSERT = "insert"     # Insert into a list at index
     REMOVE = "remove"     # Remove from a list at index
     REPLACE = "replace"   # Replace entire value (for large changes)
+    ARRAY_PATCH = "array_patch"  # Sparse array diff: [(index, value), ...]
 
 
 @dataclass
@@ -60,6 +61,17 @@ class DecodedSection:
     sky_light: Optional[bytes] = None
     
     
+# Fixed-size position/rotation lists that should be diffed element-wise (case-insensitive)
+# Maps lowercase key name to expected length
+FIXED_SIZE_LISTS: Dict[str, int] = {
+    'pos': 3,        # Entity position [x, y, z]
+    'motion': 3,     # Entity motion [dx, dy, dz]
+    'rotation': 2,   # Entity rotation [yaw, pitch]
+}
+
+# Density threshold for array diffing - if more than this fraction differs, replace whole array
+ARRAY_DIFF_DENSITY_THRESHOLD = 0.5
+
 # Fields to ignore when computing diffs based on normalization level
 # These can appear at any level in the NBT hierarchy
 DIFF_IGNORE_FIELDS: Dict[str, Set[str]] = {
@@ -258,6 +270,97 @@ def _diff_sections(
     return operations
 
 
+def _is_fixed_size_list(path: str, lst: list) -> Optional[int]:
+    """
+    Check if path refers to a fixed-size list like Pos, Motion, Rotation.
+    Returns expected length if it is, None otherwise.
+    Case-insensitive matching.
+    """
+    if not path:
+        return None
+    # Get the last key from the path (after last '.' or the whole thing)
+    last_key = path.rsplit('.', 1)[-1]
+    # Remove any array index suffix like [0]
+    if '[' in last_key:
+        last_key = last_key.split('[')[0]
+    return FIXED_SIZE_LISTS.get(last_key.lower())
+
+
+def _values_equal(a: Any, b: Any) -> bool:
+    """
+    Type-agnostic value comparison.
+    Handles int/float/string comparisons gracefully.
+    """
+    # Same type - direct comparison
+    if type(a) == type(b):
+        return a == b
+    
+    # Numeric comparison (int vs float)
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    
+    # String conversion fallback for mixed types
+    try:
+        return str(a) == str(b)
+    except:
+        return False
+
+
+def _diff_array(
+    old_array: Union[IntArray, LongArray, ByteArray],
+    new_array: Union[IntArray, LongArray, ByteArray],
+    threshold: float = ARRAY_DIFF_DENSITY_THRESHOLD
+) -> Optional[List[Tuple[int, Any]]]:
+    """
+    Compute sparse diff for arrays with same length.
+    
+    Returns list of (index, new_value) tuples if sparse enough,
+    or None if too dense (should use full replacement).
+    """
+    old_data = old_array.data if hasattr(old_array, 'data') else old_array
+    new_data = new_array.data if hasattr(new_array, 'data') else new_array
+    
+    # Different lengths - can't do sparse diff
+    if len(old_data) != len(new_data):
+        return None
+    
+    if len(old_data) == 0:
+        return []
+    
+    changes = []
+    for i in range(len(old_data)):
+        if old_data[i] != new_data[i]:
+            changes.append((i, new_data[i]))
+    
+    # Check density
+    if len(changes) / len(old_data) > threshold:
+        return None  # Too dense, use full replacement
+    
+    return changes
+
+
+def _diff_fixed_list(
+    old_list: list,
+    new_list: list,
+    path: str,
+    diff_normalize: str
+) -> List[Tuple[str, DiffOperation, Any]]:
+    """
+    Diff a fixed-size list (like Pos, Motion, Rotation) element-wise.
+    """
+    operations = []
+    
+    # If lengths differ, replace entirely
+    if len(old_list) != len(new_list):
+        return [(path, DiffOperation.REPLACE, new_list)]
+    
+    for i, (old_val, new_val) in enumerate(zip(old_list, new_list)):
+        if not _values_equal(old_val, new_val):
+            operations.append((f"{path}[{i}]", DiffOperation.SET, new_val))
+    
+    return operations
+
+
 def compute_nbt_diff(
     old_nbt: Dict[str, Any],
     new_nbt: Dict[str, Any],
@@ -308,6 +411,11 @@ def compute_nbt_diff(
         if _is_sections_list(path, old_nbt) or _is_sections_list(path, new_nbt):
             return _diff_sections(old_nbt, new_nbt, diff_normalize, path)
         
+        # Check for fixed-size lists (Pos, Motion, Rotation) - case insensitive
+        fixed_len = _is_fixed_size_list(path, old_nbt)
+        if fixed_len is not None:
+            return _diff_fixed_list(old_nbt, new_nbt, path, diff_normalize)
+        
         if len(old_nbt) != len(new_nbt):
             operations.append((path, DiffOperation.REPLACE, new_nbt))
         else:
@@ -320,9 +428,20 @@ def compute_nbt_diff(
         old_data = old_nbt.data if hasattr(old_nbt, 'data') else old_nbt
         new_data = new_nbt.data if hasattr(new_nbt, 'data') else new_nbt
         if old_data != new_data:
-            operations.append((path, DiffOperation.REPLACE, new_nbt))
+            # Try sparse array diff first
+            sparse_diff = _diff_array(old_nbt, new_nbt)
+            if sparse_diff is not None:
+                # Sparse diff is efficient - store array type for reconstruction
+                array_type = type(old_nbt).__name__
+                operations.append((path, DiffOperation.ARRAY_PATCH, {
+                    'type': array_type,
+                    'patches': sparse_diff
+                }))
+            else:
+                # Too dense - full replacement
+                operations.append((path, DiffOperation.REPLACE, new_nbt))
     
-    elif old_nbt != new_nbt:
+    elif not _values_equal(old_nbt, new_nbt):
         operations.append((path, DiffOperation.SET, new_nbt))
     
     return operations
@@ -405,6 +524,37 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             del current[final_key]
         else:
             del current[final_key]
+    elif op == DiffOperation.ARRAY_PATCH:
+        # Apply sparse array patches
+        array_type = value.get('type', 'IntArray')
+        patches = value.get('patches', [])
+        
+        # Get the existing array
+        if isinstance(final_key, int):
+            old_array = current[final_key]
+        else:
+            old_array = current[final_key]
+        
+        # Get the underlying data
+        if hasattr(old_array, 'data'):
+            data = list(old_array.data)
+        else:
+            data = list(old_array)
+        
+        # Apply patches
+        for idx, new_val in patches:
+            if idx < len(data):
+                data[idx] = new_val
+        
+        # Reconstruct the array with correct type
+        if array_type == 'IntArray':
+            current[final_key] = IntArray(data)
+        elif array_type == 'LongArray':
+            current[final_key] = LongArray(data)
+        elif array_type == 'ByteArray':
+            current[final_key] = ByteArray(bytes(data))
+        else:
+            current[final_key] = data
 
 
 def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection']]:
