@@ -564,18 +564,22 @@ def cmd_dump_chunk(args):
     chunk_data = None
     
     if args.from_store:
-        # Load from V2 store
+        # Load from V2 store (uses global --store path)
         store = BackupStoreV2(args.store)
-        region_path = args.region
-        chunk_data = store.chunks.get(region_path, args.x, args.z, args.version)
+        region_key = str(args.region)  # Region key as string (e.g., "region/r.0.0.mca")
+        chunk_data = store.chunks.get(region_key, args.x, args.z, args.version)
         store.close()
         
         if chunk_data is None:
-            print(f"Error: Chunk not found in store", file=sys.stderr)
+            print(f"Error: Chunk not found in store at {region_key} ({args.x},{args.z}) version {args.version}", file=sys.stderr)
             return 1
     else:
         # Load from region file
-        region_file = RegionFile(args.region)
+        region_path = Path(args.region)
+        if not region_path.exists():
+            print(f"Error: Region file not found: {region_path}", file=sys.stderr)
+            return 1
+        region_file = RegionFile(region_path)
         for x, z, chunk in region_file.iter_chunks():
             if x == args.x and z == args.z:
                 chunk_data = chunk.get_raw_blob()
@@ -607,7 +611,16 @@ def cmd_dump_chunk(args):
             _, nbt = parse_nbt(chunk_data)
         
         json_data = nbt_to_json(nbt, max_array_len=args.max_array if hasattr(args, 'max_array') else 16)
-        print(json.dumps(json_data, indent=2))
+        json_output = json.dumps(json_data, indent=2)
+        
+        # Write to file or stdout
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with open(args.output, 'w') as f:
+                f.write(json_output)
+            print(f"Output written to {args.output}", file=sys.stderr)
+        else:
+            print(json_output)
         return 0
         
     except Exception as e:
@@ -771,15 +784,17 @@ Examples:
     
     # dump-chunk command
     p_dump = subparsers.add_parser('dump-chunk', help='Dump chunk NBT structure as JSON')
-    p_dump.add_argument('region', type=Path, help='Region file path or region key (with --from-store)')
+    p_dump.add_argument('region', help='Region file path or region key (with --from-store)')
     p_dump.add_argument('x', type=int, help='Chunk X coordinate within region (0-31)')
     p_dump.add_argument('z', type=int, help='Chunk Z coordinate within region (0-31)')
     p_dump.add_argument('--from-store', action='store_true',
-                        help='Load from V2 store instead of region file')
+                        help='Load from V2 store (uses global --store path) instead of region file')
     p_dump.add_argument('--version', type=int, default=0,
                         help='Snapshot version (for --from-store)')
     p_dump.add_argument('--max-array', type=int, default=16,
                         help='Max array elements to display (default: 16)')
+    p_dump.add_argument('--output', '-o', type=Path,
+                        help='Write output to file instead of stdout')
     p_dump.set_defaults(func=cmd_dump_chunk)
     
     # migrate command
