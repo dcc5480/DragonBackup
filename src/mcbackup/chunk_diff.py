@@ -155,6 +155,12 @@ def decode_block_states(palette: List[Dict], block_states: LongArray) -> List[Di
     if not data:
         return []
     
+    def to_unsigned(val):
+        """Convert signed 64-bit to unsigned 64-bit."""
+        if val < 0:
+            return val + (1 << 64)
+        return val
+    
     palette_size = len(palette)
     bits_per_block = max(4, (palette_size - 1).bit_length())
     
@@ -168,15 +174,17 @@ def decode_block_states(palette: List[Dict], block_states: LongArray) -> List[Di
             break
         
         bit_offset = bit_index % 64
+        long_val = to_unsigned(data[long_index])
         
         if bit_offset + bits_per_block <= 64:
-            value = (data[long_index] >> bit_offset) & ((1 << bits_per_block) - 1)
+            value = (long_val >> bit_offset) & ((1 << bits_per_block) - 1)
         else:
             bits_in_first = 64 - bit_offset
             bits_in_second = bits_per_block - bits_in_first
-            value = (data[long_index] >> bit_offset) & ((1 << bits_in_first) - 1)
+            value = (long_val >> bit_offset) & ((1 << bits_in_first) - 1)
             if long_index + 1 < len(data):
-                value |= (data[long_index + 1] & ((1 << bits_in_second) - 1)) << bits_in_first
+                next_val = to_unsigned(data[long_index + 1])
+                value |= (next_val & ((1 << bits_in_second) - 1)) << bits_in_first
         
         if value < palette_size:
             # Copy the palette entry (Name + Properties together)
@@ -230,9 +238,15 @@ def encode_block_states(blocks: List[Dict]) -> Tuple[List[Dict], LongArray]:
     current_long = 0
     bits_used = 0
     
+    def to_signed(val):
+        """Convert unsigned 64-bit to signed 64-bit."""
+        if val >= (1 << 63):
+            return val - (1 << 64)
+        return val
+    
     for index in indices:
         if bits_used + bits_per_block > 64:
-            longs.append(current_long)
+            longs.append(to_signed(current_long))
             current_long = 0
             bits_used = 0
         
@@ -240,17 +254,162 @@ def encode_block_states(blocks: List[Dict]) -> Tuple[List[Dict], LongArray]:
         bits_used += bits_per_block
     
     if bits_used > 0:
-        longs.append(current_long)
+        longs.append(to_signed(current_long))
     
     return palette, LongArray(longs)
+
+
+def _hash_block_state(entry: Dict) -> int:
+    """
+    Hash a block state entry to a 64-bit integer.
+    Uses xxhash for speed if available, falls back to built-in hash.
+    """
+    import hashlib
+    
+    # Create canonical string representation
+    name = entry.get('Name', 'minecraft:air')
+    props = entry.get('Properties')
+    
+    if props:
+        # Sort properties for consistent ordering
+        prop_str = ','.join(f"{k}={v}" for k, v in sorted(props.items()))
+        canonical = f"{name}[{prop_str}]"
+    else:
+        canonical = name
+    
+    # Use first 8 bytes of MD5 as 64-bit hash (fast and good distribution)
+    h = hashlib.md5(canonical.encode('utf-8')).digest()[:8]
+    # Convert to signed 64-bit integer
+    val = int.from_bytes(h, 'big')
+    if val >= (1 << 63):
+        val -= (1 << 64)
+    return val
+
+
+def decode_block_states_hashed(palette: List[Dict], block_states: LongArray) -> LongArray:
+    """
+    Decode palette-indexed BlockStates to a LongArray of block state hashes.
+    
+    This is much faster than decode_block_states because:
+    - We hash each palette entry once (not 4096 times)
+    - We store 64-bit integers instead of creating 4096 dict objects
+    - Diffing compares integers instead of dicts
+    
+    Args:
+        palette: List of block state compounds with 'Name' and optional 'Properties'
+        block_states: LongArray of bit-packed palette indices
+        
+    Returns:
+        LongArray of 4096 block state hashes
+    """
+    if not palette or not block_states:
+        return LongArray([])
+    
+    data = block_states.data if hasattr(block_states, 'data') else block_states
+    if not data:
+        return LongArray([])
+    
+    # Pre-compute hash for each palette entry (done once, not 4096 times)
+    palette_hashes = [_hash_block_state(entry) for entry in palette]
+    air_hash = _hash_block_state({'Name': 'minecraft:air'})
+    
+    def to_unsigned(val):
+        if val < 0:
+            return val + (1 << 64)
+        return val
+    
+    palette_size = len(palette)
+    bits_per_block = max(4, (palette_size - 1).bit_length())
+    
+    hashes = []
+    bit_index = 0
+    blocks_per_section = 4096
+    
+    for _ in range(blocks_per_section):
+        long_index = bit_index // 64
+        if long_index >= len(data):
+            hashes.append(air_hash)
+            bit_index += bits_per_block
+            continue
+        
+        bit_offset = bit_index % 64
+        long_val = to_unsigned(data[long_index])
+        
+        if bit_offset + bits_per_block <= 64:
+            value = (long_val >> bit_offset) & ((1 << bits_per_block) - 1)
+        else:
+            bits_in_first = 64 - bit_offset
+            bits_in_second = bits_per_block - bits_in_first
+            value = (long_val >> bit_offset) & ((1 << bits_in_first) - 1)
+            if long_index + 1 < len(data):
+                next_val = to_unsigned(data[long_index + 1])
+                value |= (next_val & ((1 << bits_in_second) - 1)) << bits_in_first
+        
+        if value < palette_size:
+            hashes.append(palette_hashes[value])
+        else:
+            hashes.append(air_hash)
+        
+        bit_index += bits_per_block
+    
+    return LongArray(hashes)
+
+
+def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Apply Level 2 canonicalization using hashes for FAST change detection.
+    
+    This is optimized for hashing/comparison only - NOT for diffing.
+    Each block position is replaced with a 64-bit hash of the block state.
+    
+    Benefits:
+    - Hash each palette entry once (not 4096 times)
+    - Store 4096 integers instead of 4096 dict objects
+    - Integer comparison is much faster than dict comparison
+    """
+    result = copy.deepcopy(nbt_data)
+    
+    level = result.get('Level', result)
+    sections = level.get('Sections', level.get('sections', []))
+    
+    for section in sections:
+        palette = section.get('Palette', section.get('palette', []))
+        block_states = section.get('BlockStates')
+        
+        if not block_states and 'block_states' in section:
+            bs_compound = section['block_states']
+            if isinstance(bs_compound, dict):
+                palette = bs_compound.get('palette', [])
+                block_states = bs_compound.get('data')
+        
+        if palette and block_states:
+            # Replace with hash-based representation
+            hashed_blocks = decode_block_states_hashed(palette, block_states)
+            section['decoded_blocks'] = hashed_blocks
+            # Remove originals (not needed for hashing)
+            for key in ['block_states', 'BlockStates', 'Palette', 'palette']:
+                section.pop(key, None)
+        
+        # Handle biomes similarly
+        biomes = section.get('biomes')
+        if isinstance(biomes, dict) and 'palette' in biomes and 'data' in biomes:
+            biome_palette = biomes['palette']
+            biome_data = biomes['data']
+            if biome_palette and biome_data:
+                # Hash biomes too
+                biome_hashes = _decode_biome_hashed(biome_palette, biome_data)
+                section['decoded_biomes'] = biome_hashes
+                del section['biomes']
+    
+    return result
 
 
 def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     """
     Apply Level 2 canonicalization: decode all palette-based block storage.
     
-    This transforms the chunk so block data is stored as global IDs,
-    making semantic comparison possible across palette changes.
+    This version uses dict-based decoding for REVERSIBLE diffing.
+    Use canonicalize_chunk_level2_for_hash for fast hashing instead.
     
     Handles both old format (BlockStates array + Palette) and new format
     (block_states compound with palette and data).
@@ -273,7 +432,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 block_states = bs_compound.get('data')
         
         if palette and block_states:
-            # Decode to list of block state dicts (Name + Properties together)
+            # Decode to list of block state dicts (reversible)
             decoded_blocks = decode_block_states(palette, block_states)
             # Store decoded data without underscore prefix so it gets diffed
             section['decoded_blocks'] = decoded_blocks
@@ -350,6 +509,74 @@ def _decode_biome_palette(palette: List[str], data: LongArray) -> List[str]:
         bit_index += bits_per_biome
     
     return biomes
+
+
+def _decode_biome_hashed(palette: List[str], data: LongArray) -> LongArray:
+    """
+    Decode palette-indexed biome data to hashes for fast comparison.
+    
+    Similar to _decode_biome_palette but returns 64-bit hashes instead of strings.
+    """
+    import hashlib
+    
+    if not palette or not data:
+        return LongArray([])
+    
+    arr = data.data if hasattr(data, 'data') else data
+    if not arr:
+        return LongArray([])
+    
+    def to_unsigned(val):
+        if val < 0:
+            return val + (1 << 64)
+        return val
+    
+    def hash_biome(name: str) -> int:
+        h = hashlib.md5(name.encode('utf-8')).digest()[:8]
+        val = int.from_bytes(h, 'big')
+        if val >= (1 << 63):
+            val -= (1 << 64)
+        return val
+    
+    # Pre-compute hashes for palette
+    palette_hashes = [hash_biome(b) for b in palette]
+    default_hash = hash_biome('minecraft:plains')
+    
+    palette_size = len(palette)
+    bits_per_biome = max(1, (palette_size - 1).bit_length())
+    
+    hashes = []
+    bit_index = 0
+    biomes_per_section = 64  # 4x4x4
+    
+    for _ in range(biomes_per_section):
+        long_index = bit_index // 64
+        if long_index >= len(arr):
+            hashes.append(default_hash)
+            bit_index += bits_per_biome
+            continue
+        
+        bit_offset = bit_index % 64
+        long_val = to_unsigned(arr[long_index])
+        
+        if bit_offset + bits_per_biome <= 64:
+            value = (long_val >> bit_offset) & ((1 << bits_per_biome) - 1)
+        else:
+            bits_in_first = 64 - bit_offset
+            bits_in_second = bits_per_biome - bits_in_first
+            value = (long_val >> bit_offset) & ((1 << bits_in_first) - 1)
+            if long_index + 1 < len(arr):
+                next_val = to_unsigned(arr[long_index + 1])
+                value |= (next_val & ((1 << bits_in_second) - 1)) << bits_in_first
+        
+        if value < palette_size:
+            hashes.append(palette_hashes[value])
+        else:
+            hashes.append(default_hash)
+        
+        bit_index += bits_per_biome
+    
+    return LongArray(hashes)
 
 
 def _get_key_ci(d: Dict, *keys: str) -> Optional[Any]:

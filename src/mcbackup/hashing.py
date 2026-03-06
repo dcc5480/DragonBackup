@@ -153,9 +153,10 @@ def hash_chunk_canonical(
     
     # Apply Level 2 canonicalization if requested (decode blocks/biomes to global IDs)
     if use_level2:
-        from .chunk_diff import canonicalize_chunk_level2
+        from .chunk_diff import canonicalize_chunk_level2_for_hash
         try:
-            nbt = canonicalize_chunk_level2(nbt)
+            # Use hash-based version for fast comparison (non-reversible but much faster)
+            nbt = canonicalize_chunk_level2_for_hash(nbt)
         except Exception:
             pass  # Continue with uncanonicalized if it fails
     
