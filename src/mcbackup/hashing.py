@@ -118,7 +118,7 @@ def decompress_chunk_blob(compressed_blob: bytes) -> Union[bytes, None]:
 def hash_chunk_canonical(
     compressed_blob: bytes,
     normalize_profile: str = "strict",
-    use_level2: bool = True
+    use_level2: bool = False
 ) -> str:
     """
     Hash chunk using canonical NBT serialization with optional normalization.

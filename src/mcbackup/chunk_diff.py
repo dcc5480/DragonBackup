@@ -199,11 +199,18 @@ def encode_block_states(blocks: List[Dict]) -> Tuple[List[Dict], LongArray]:
     Returns:
         Tuple of (palette, block_states_long_array)
     """
+    if not blocks:
+        # Return minimal air-only palette for empty input
+        return [{'Name': 'minecraft:air'}], LongArray([0])
+    
     palette = []
     palette_map = {}
     indices = []
     
     for entry in blocks:
+        if not isinstance(entry, dict):
+            # Handle malformed entries
+            entry = {'Name': 'minecraft:air'}
         block_name = entry.get('Name', 'minecraft:air')
         props = entry.get('Properties')
         

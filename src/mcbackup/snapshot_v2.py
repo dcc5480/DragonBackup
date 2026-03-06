@@ -189,17 +189,22 @@ def create_snapshot_v2(
                 # Get raw compressed blob
                 raw_blob = chunk.get_raw_blob()
                 
-                # Compute canonical hash for change detection
-                canonical_hash = hash_chunk_canonical(raw_blob, normalize.value)
-                # Check against previous version by computing hash of stored chunk
+                # Check against previous version
                 prev_ver = prev_versions.get((region_key, coord))
                 prev_hash = None
+                prev_was_diff = False
                 
                 if prev_ver is not None:
+                    prev_was_diff = store.chunks.is_diff(region_key, x, z, prev_ver)
                     # Load previous chunk and compute its hash for comparison
                     prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
                     if prev_blob:
-                        prev_hash = hash_chunk_canonical(prev_blob, normalize.value)
+                        # Use Level 2 only if previous was a diff (re-encoded with different palette)
+                        prev_hash = hash_chunk_canonical(prev_blob, normalize.value, use_level2=prev_was_diff)
+                
+                # Compute canonical hash for change detection
+                # Use Level 2 only if comparing against a re-encoded diff
+                canonical_hash = hash_chunk_canonical(raw_blob, normalize.value, use_level2=prev_was_diff)
                 
                 if prev_hash and prev_hash == canonical_hash:
                     # Unchanged - reference previous version
@@ -508,14 +513,24 @@ def _get_chunk_blob_v2(
         
         # Canonicalize the base chunk first (diffs were computed on canonicalized data)
         # This decodes blocks/biomes to global IDs
-        nbt_data = canonicalize_chunk_level2(nbt_data)
+        try:
+            nbt_data = canonicalize_chunk_level2(nbt_data)
+        except Exception as e:
+            import sys
+            print(f"Warning: canonicalize_chunk_level2 failed for {region_path}:{cx},{cz}: {e}", file=sys.stderr)
+            # Continue without canonicalization - the chunk might not have block data
         
         # Apply diffs in order (oldest first)
         for diff in reversed(diff_chain):
             nbt_data = apply_nbt_diff(nbt_data, diff.operations)
         
         # Re-encode blocks/biomes back to palette format
-        nbt_data = _reencode_blocks(nbt_data)
+        try:
+            nbt_data = _reencode_blocks(nbt_data)
+        except Exception as e:
+            import sys
+            print(f"Warning: _reencode_blocks failed for {region_path}:{cx},{cz}: {e}", file=sys.stderr)
+            # Continue without re-encoding - might have been a non-block diff
         
         result_bytes = serialize_nbt('', nbt_data, compress=False)
         
@@ -537,7 +552,9 @@ def _get_chunk_blob_v2(
         total_len = len(compressed) + 1
         return struct.pack('>I', total_len) + bytes([compression_type]) + compressed
         
-    except Exception:
+    except Exception as e:
+        import sys
+        print(f"Error restoring chunk {region_path}:{cx},{cz}: {e}", file=sys.stderr)
         return None
 
 
