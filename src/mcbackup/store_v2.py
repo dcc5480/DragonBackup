@@ -343,10 +343,16 @@ class FileStoreV2:
             CREATE TABLE IF NOT EXISTS files (
                 path TEXT NOT NULL,
                 version INTEGER NOT NULL,
+                is_diff INTEGER NOT NULL DEFAULT 0,
                 data BLOB NOT NULL,
                 PRIMARY KEY (path, version)
             )
         """)
+        # Add is_diff column if upgrading from old schema
+        try:
+            self.conn.execute("ALTER TABLE files ADD COLUMN is_diff INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
         self.conn.commit()
     
     def has(self, path: str, version: int) -> bool:
@@ -357,11 +363,11 @@ class FileStoreV2:
         )
         return cursor.fetchone() is not None
     
-    def put(self, path: str, version: int, data: bytes) -> None:
+    def put(self, path: str, version: int, data: bytes, is_diff: bool = False) -> None:
         """Store a file version."""
         self.conn.execute(
-            "INSERT OR REPLACE INTO files (path, version, data) VALUES (?, ?, ?)",
-            (path, version, data)
+            "INSERT OR REPLACE INTO files (path, version, is_diff, data) VALUES (?, ?, ?, ?)",
+            (path, version, 1 if is_diff else 0, data)
         )
         self.conn.commit()
     
@@ -373,6 +379,15 @@ class FileStoreV2:
         )
         row = cursor.fetchone()
         return row[0] if row else None
+    
+    def is_diff(self, path: str, version: int) -> bool:
+        """Check if a file version is stored as a diff."""
+        cursor = self.conn.execute(
+            "SELECT is_diff FROM files WHERE path = ? AND version = ?",
+            (path, version)
+        )
+        row = cursor.fetchone()
+        return bool(row[0]) if row else False
     
     def get_latest_version(self, path: str, max_version: Optional[int] = None) -> Optional[int]:
         """Get the latest version number for a file."""

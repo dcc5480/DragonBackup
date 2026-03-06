@@ -152,20 +152,24 @@ def cmd_list(args):
                 print("No snapshots found.")
                 return 0
             
-            print(f"{'Ver':<5} {'Name':<15} {'Profile':<10} {'Chunks':>8} {'Added':>6} {'Upd':>5} {'Diff':>5} {'Size':>10}")
-            print("-" * 80)
+            print(f"{'Ver':<5} {'Name':<15} {'Profile':<12} {'Chunks':>7} {'Added':>6} {'Upd':>4} {'Diff':>5}   {'Files':>5} {'Add':>4} {'Upd':>4} {'Diff':>4} {'Size':>10}")
+            print("-" * 100)
             for s in snapshots:
                 name = (s.get('name') or '')[:15]
-                profile = s.get('normalize_profile', 'strict')[:10]
+                profile = s.get('normalize_profile', 'strict')[:12]
                 total_size = s.get('total_new_size', 0)
                 added = s.get('added_chunks', 0)
                 updated = s.get('updated_chunks', 0)
                 diff_chunks = s.get('diff_chunks', 0)
-                print(f"{s['version']:<5} {name:<15} {profile:<10} {s.get('chunks', 0):>8} {added:>6} {updated:>5} {diff_chunks:>5} {format_size(total_size):>10}")
+                files = s.get('files', 0)
+                added_files = s.get('added_files', 0)
+                updated_files = s.get('updated_files', 0)
+                diff_files = s.get('diff_files', 0)
+                print(f"{s['version']:<5} {name:<15} {profile:<12} {s.get('chunks', 0):>7} {added:>6} {updated:>4} {diff_chunks:>5}   {files:>5} {added_files:>4} {updated_files:>4} {diff_files:>4} {format_size(total_size):>10}")
             
             total_all = sum(s.get('total_new_size', 0) for s in snapshots)
-            print("-" * 80)
-            print(f"{'Total':<5} {'':<15} {'':<10} {'':<8} {'':<6} {'':<5} {'':<5} {format_size(total_all):>10}")
+            print("-" * 100)
+            print(f"{'Total':<5} {'':<15} {'':<12} {'':<7} {'':<6} {'':<4} {'':<5}   {'':<5} {'':<4} {'':<4} {'':<4} {format_size(total_all):>10}")
     
     return 0
 
@@ -355,9 +359,23 @@ def cmd_info(args):
             if stats.get('unchanged_chunks', 0) > 0:
                 print(f"  Unchanged chunks: {stats['unchanged_chunks']}")
             print(f"  Total files: {stats.get('total_files', 0)}")
-            print(f"  New files: {stats.get('new_files', 0)} ({format_size(new_files_size)})")
+            added_files = stats.get('added_files', stats.get('new_files', 0))
+            added_files_size = stats.get('added_files_size', new_files_size)
+            updated_files = stats.get('updated_files', 0)
+            updated_files_size = stats.get('updated_files_size', 0)
+            diff_files = stats.get('diff_files', 0)
+            diff_files_size = stats.get('diff_files_size', 0)
+            if added_files > 0:
+                print(f"  Added files: {added_files} ({format_size(added_files_size)})")
+            if updated_files > 0:
+                print(f"  Updated files: {updated_files} ({format_size(updated_files_size)})")
+            if diff_files > 0:
+                print(f"  Diff files: {diff_files} ({format_size(diff_files_size)})")
+            if stats.get('unchanged_files', 0) > 0:
+                print(f"  Unchanged files: {stats['unchanged_files']}")
             print(f"  Manifest size: {format_size(manifest_size)}")
-            total_size = added_chunks_size + updated_chunks_size + diff_chunks_size + new_files_size + manifest_size
+            total_files_size = added_files_size + updated_files_size + diff_files_size
+            total_size = added_chunks_size + updated_chunks_size + diff_chunks_size + total_files_size + manifest_size
             print(f"  Total new storage: {format_size(total_size)}")
     
     return 0

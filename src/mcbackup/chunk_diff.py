@@ -439,7 +439,7 @@ def _diff_list_by_identity(
     
     Returns operations list if identity matching works, None otherwise.
     """
-    # Build identity maps
+    # Build identity maps, checking for duplicates
     old_by_id = {}
     new_by_id = {}
     
@@ -447,12 +447,16 @@ def _diff_list_by_identity(
         identity = _get_item_identity(item)
         if identity is None:
             return None  # Can't use identity matching
+        if identity in old_by_id:
+            return None  # Duplicate identity - fall back to set diff
         old_by_id[identity] = (i, item)
     
     for i, item in enumerate(new_list):
         identity = _get_item_identity(item)
         if identity is None:
             return None  # Can't use identity matching
+        if identity in new_by_id:
+            return None  # Duplicate identity - fall back to set diff
         new_by_id[identity] = (i, item)
     
     operations = []
@@ -736,25 +740,18 @@ def compute_nbt_diff(
             if identity_ops is not None:
                 return identity_ops
         
-        # Same length lists without identity - diff by index
-        if len(old_nbt) == len(new_nbt):
-            for i, (old_item, new_item) in enumerate(zip(old_nbt, new_nbt)):
-                child_path = f"{path}[{i}]"
-                child_ops = compute_nbt_diff(old_item, new_item, diff_normalize, child_path)
-                operations.extend(child_ops)
+        # Lists without identity - use set-based diff (handles both same and different lengths)
+        # This is safer than index-based diffing for unordered lists
+        if old_nbt and new_nbt:
+            set_ops = _diff_list_set_fallback(old_nbt, new_nbt, path)
+            if set_ops:
+                operations.extend(set_ops)
+            # Empty ops means lists are semantically identical
+        elif not old_nbt and not new_nbt:
+            pass  # Both empty, no diff needed
         else:
-            # Different length lists without identity - try set-based diff
-            if old_nbt and new_nbt:
-                # Use set fallback for list of compounds/primitives
-                set_ops = _diff_list_set_fallback(old_nbt, new_nbt, path)
-                if set_ops:
-                    operations.extend(set_ops)
-                else:
-                    # Empty diff means identical after canonicalization
-                    pass
-            else:
-                # One is empty - replace
-                operations.append((path, DiffOperation.REPLACE, new_nbt))
+            # One is empty - replace
+            operations.append((path, DiffOperation.REPLACE, new_nbt))
     
     elif isinstance(old_nbt, (IntArray, LongArray, ByteArray)):
         old_data = old_nbt.data if hasattr(old_nbt, 'data') else old_nbt
@@ -1230,3 +1227,77 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 section['block_states'] = block_states
     
     return result
+
+
+# NBT file extensions that can be diffed
+NBT_FILE_EXTENSIONS = {'.dat', '.dat_old', '.nbt'}
+
+
+def compute_nbt_file_diff(
+    old_data: bytes,
+    new_data: bytes,
+    old_ref: str,
+    diff_normalize: str = 'strict'
+) -> Optional[ChunkDiff]:
+    """
+    Compute a diff between two NBT file contents.
+    
+    Args:
+        old_data: Original file bytes (gzip compressed NBT)
+        new_data: New file bytes (gzip compressed NBT)
+        old_ref: Reference string for the base (e.g. "path:version")
+        diff_normalize: Normalization level for ignoring volatile fields
+        
+    Returns:
+        ChunkDiff if diff is computable, None on error
+    """
+    try:
+        _, old_nbt = parse_nbt(old_data, compressed=True)
+        _, new_nbt = parse_nbt(new_data, compressed=True)
+        
+        operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize)
+        
+        diff = ChunkDiff(base_hash=old_ref, operations=operations)
+        
+        serialized = serialize_diff(diff)
+        diff.compressed_size = len(serialized)
+        
+        return diff
+        
+    except Exception:
+        return None
+
+
+def apply_nbt_file_diff(
+    base_data: bytes,
+    diff: ChunkDiff
+) -> Optional[bytes]:
+    """
+    Apply a diff to a base NBT file to produce the new file.
+    
+    Args:
+        base_data: Original file bytes (gzip compressed NBT)
+        diff: ChunkDiff to apply
+        
+    Returns:
+        New file bytes (gzip compressed), or None on error
+    """
+    import gzip
+    
+    try:
+        _, base_nbt = parse_nbt(base_data, compressed=True)
+        
+        result_nbt = apply_nbt_diff(base_nbt, diff.operations)
+        
+        result_bytes = serialize_nbt('', result_nbt, compress=False)
+        
+        return gzip.compress(result_bytes)
+            
+    except Exception:
+        return None
+
+
+def is_nbt_file(path: str) -> bool:
+    """Check if a file path is an NBT file that can be diffed."""
+    from pathlib import Path
+    return Path(path).suffix.lower() in NBT_FILE_EXTENSIONS

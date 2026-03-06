@@ -284,16 +284,22 @@ def create_snapshot_v2(
     
     # Process other files
     files_processed = 0
-    files_new = 0
-    files_new_size = 0
+    files_added = 0
+    files_added_size = 0
+    files_updated = 0
+    files_updated_size = 0
+    files_diff = 0
+    files_diff_size = 0
     files_unchanged = 0
     
     # Build file version lookup from previous manifest
-    prev_file_versions: Dict[str, int] = {}
+    prev_file_versions: Dict[str, Tuple[int, bool]] = {}  # path -> (version, is_diff)
     if prev_manifest:
-        for path, ver in prev_manifest.get("other_files", {}).items():
-            if isinstance(ver, int):
-                prev_file_versions[path] = ver
+        for path, ver_info in prev_manifest.get("other_files", {}).items():
+            if isinstance(ver_info, int):
+                prev_file_versions[path] = (ver_info, False)
+            elif isinstance(ver_info, str) and ver_info.startswith("D:"):
+                prev_file_versions[path] = (int(ver_info[2:]), True)
     
     for file_path in sorted(files['other_files']):
         rel_path = str(file_path.relative_to(world_path))
@@ -303,24 +309,68 @@ def create_snapshot_v2(
             file_hash = hash_bytes(file_data)
             
             # Check against previous version
-            prev_ver = prev_file_versions.get(rel_path)
+            prev_info = prev_file_versions.get(rel_path)
+            prev_ver = prev_info[0] if prev_info else None
+            prev_data = None
             prev_file_hash = None
             
             if prev_ver is not None:
                 prev_data = store.files.get(rel_path, prev_ver)
                 if prev_data:
-                    prev_file_hash = hash_bytes(prev_data)
+                    # If previous was a diff, we need to resolve it first
+                    if prev_info[1]:  # is_diff
+                        prev_data = _resolve_file_diff(store, rel_path, prev_ver)
+                    if prev_data:
+                        prev_file_hash = hash_bytes(prev_data)
             
             if prev_file_hash and prev_file_hash == file_hash:
-                # Unchanged
-                manifest["other_files"][rel_path] = prev_ver
+                # Unchanged - reference previous version
+                if prev_info[1]:  # was a diff
+                    manifest["other_files"][rel_path] = f"D:{prev_ver}"
+                else:
+                    manifest["other_files"][rel_path] = prev_ver
                 files_unchanged += 1
-            else:
-                # New or changed
-                store.files.put(rel_path, version, file_data)
+            elif prev_ver is not None and enable_diffs:
+                # Changed - try to compute diff for NBT files
+                from .chunk_diff import is_nbt_file, compute_nbt_file_diff, serialize_diff
+                
+                if is_nbt_file(rel_path) and prev_data:
+                    diff = compute_nbt_file_diff(
+                        prev_data, file_data, f"{rel_path}:{prev_ver}",
+                        diff_normalize=diff_normalize
+                    )
+                    
+                    if diff and diff.is_efficient(len(file_data), diff_threshold):
+                        # Store as diff
+                        diff_data = serialize_diff(diff)
+                        store.files.put(rel_path, version, diff_data, is_diff=True)
+                        files_diff += 1
+                        files_diff_size += len(diff_data)
+                        manifest["other_files"][rel_path] = f"D:{version}"
+                    else:
+                        # Diff not efficient, store full
+                        store.files.put(rel_path, version, file_data, is_diff=False)
+                        files_updated += 1
+                        files_updated_size += len(file_data)
+                        manifest["other_files"][rel_path] = version
+                else:
+                    # Not an NBT file or no prev_data - store full
+                    store.files.put(rel_path, version, file_data, is_diff=False)
+                    files_updated += 1
+                    files_updated_size += len(file_data)
+                    manifest["other_files"][rel_path] = version
+            elif prev_ver is not None:
+                # Changed but diffs disabled - store full
+                store.files.put(rel_path, version, file_data, is_diff=False)
+                files_updated += 1
+                files_updated_size += len(file_data)
                 manifest["other_files"][rel_path] = version
-                files_new += 1
-                files_new_size += len(file_data)
+            else:
+                # New file
+                store.files.put(rel_path, version, file_data, is_diff=False)
+                manifest["other_files"][rel_path] = version
+                files_added += 1
+                files_added_size += len(file_data)
             
             files_processed += 1
         except Exception as e:
@@ -337,8 +387,12 @@ def create_snapshot_v2(
         "diff_chunks_size": chunks_diff_size,
         "unchanged_chunks": chunks_unchanged,
         "total_files": files_processed,
-        "new_files": files_new,
-        "new_files_size": files_new_size,
+        "added_files": files_added,
+        "added_files_size": files_added_size,
+        "updated_files": files_updated,
+        "updated_files_size": files_updated_size,
+        "diff_files": files_diff,
+        "diff_files_size": files_diff_size,
         "unchanged_files": files_unchanged,
     }
     
@@ -355,9 +409,12 @@ def create_snapshot_v2(
         json.dump(manifest, f, indent=2)
     
     if verbose:
-        total_new = chunks_added_size + chunks_updated_size + chunks_diff_size + files_new_size + manifest_size
+        total_new = (chunks_added_size + chunks_updated_size + chunks_diff_size +
+                     files_added_size + files_updated_size + files_diff_size + manifest_size)
         print(file=sys.stderr)
         print(f"Snapshot created: version {version}", file=sys.stderr)
+        
+        # Chunk stats
         parts = [f"{chunks_processed} total"]
         if chunks_added > 0:
             parts.append(f"{chunks_added} added ({chunks_added_size / 1024:.1f} KB)")
@@ -368,7 +425,19 @@ def create_snapshot_v2(
         if chunks_unchanged > 0:
             parts.append(f"{chunks_unchanged} unchanged")
         print(f"  Chunks: {', '.join(parts)}", file=sys.stderr)
-        print(f"  Files: {files_processed} total, {files_new} new ({files_new_size / 1024:.1f} KB)", file=sys.stderr)
+        
+        # File stats
+        file_parts = [f"{files_processed} total"]
+        if files_added > 0:
+            file_parts.append(f"{files_added} added ({files_added_size / 1024:.1f} KB)")
+        if files_updated > 0:
+            file_parts.append(f"{files_updated} updated ({files_updated_size / 1024:.1f} KB)")
+        if files_diff > 0:
+            file_parts.append(f"{files_diff} diff ({files_diff_size / 1024:.1f} KB)")
+        if files_unchanged > 0:
+            file_parts.append(f"{files_unchanged} unchanged")
+        print(f"  Files: {', '.join(file_parts)}", file=sys.stderr)
+        
         print(f"  Manifest: {manifest_size / 1024:.1f} KB", file=sys.stderr)
         print(f"  Total new storage: {total_new / 1024:.1f} KB", file=sys.stderr)
     
@@ -463,6 +532,71 @@ def _get_chunk_blob_v2(
         return None
 
 
+def _resolve_file_diff(
+    store: BackupStoreV2,
+    path: str,
+    version: int
+) -> Optional[bytes]:
+    """
+    Resolve a file from diff chain if necessary.
+    Returns the fully reconstructed file data.
+    """
+    data = store.files.get(path, version)
+    if data is None:
+        return None
+    
+    is_diff = store.files.is_diff(path, version)
+    
+    if not is_diff:
+        return data
+    
+    # Need to restore from diff chain
+    from .chunk_diff import deserialize_diff, apply_nbt_file_diff
+    
+    # Collect diff chain
+    diff_chain = []
+    current_version = version
+    
+    while True:
+        diff_data = store.files.get(path, current_version)
+        if diff_data is None:
+            return None
+        
+        if store.files.is_diff(path, current_version):
+            diff = deserialize_diff(diff_data)
+            diff_chain.append(diff)
+            
+            # Find previous version from diff's base_hash
+            # Format: "path:version"
+            base_ref = diff.base_hash
+            if ':' in base_ref:
+                base_ver = int(base_ref.split(':')[-1])
+                current_version = base_ver
+            else:
+                return None
+        else:
+            # Found base file
+            break
+    
+    # current_version now points to base file
+    base_data = store.files.get(path, current_version)
+    if base_data is None:
+        return None
+    
+    try:
+        # Apply diffs in order (oldest first)
+        result_data = base_data
+        for diff in reversed(diff_chain):
+            result_data = apply_nbt_file_diff(result_data, diff)
+            if result_data is None:
+                return None
+        
+        return result_data
+        
+    except Exception:
+        return None
+
+
 def load_snapshot_v2(store: BackupStoreV2, version: int) -> Dict[str, Any]:
     """Load a snapshot manifest by version number."""
     manifest_path = store.get_snapshot_path(version)
@@ -484,9 +618,12 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
             
             new_chunks_size = stats.get("added_chunks_size", 0) + stats.get("updated_chunks_size", 0)
             diff_chunks_size = stats.get("diff_chunks_size", 0)
-            new_files_size = stats.get("new_files_size", 0)
+            # Support both old and new stat names
+            new_files_size = (stats.get("added_files_size", 0) + stats.get("updated_files_size", 0) +
+                              stats.get("new_files_size", 0))  # old name fallback
+            diff_files_size = stats.get("diff_files_size", 0)
             manifest_size = stats.get("manifest_size", 0)
-            total_new_size = new_chunks_size + diff_chunks_size + new_files_size + manifest_size
+            total_new_size = new_chunks_size + diff_chunks_size + new_files_size + diff_files_size + manifest_size
             
             info = {
                 "version": version,
@@ -502,10 +639,14 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
                 "diff_chunks": stats.get("diff_chunks", 0),
                 "unchanged_chunks": stats.get("unchanged_chunks", 0),
                 "files": stats.get("total_files", 0),
-                "new_files": stats.get("new_files", 0),
+                "added_files": stats.get("added_files", stats.get("new_files", 0)),  # old name fallback
+                "updated_files": stats.get("updated_files", 0),
+                "diff_files": stats.get("diff_files", 0),
+                "unchanged_files": stats.get("unchanged_files", 0),
                 "new_chunks_size": new_chunks_size,
                 "diff_chunks_size": diff_chunks_size,
                 "new_files_size": new_files_size,
+                "diff_files_size": diff_files_size,
                 "manifest_size": manifest_size,
                 "total_new_size": total_new_size,
             }
