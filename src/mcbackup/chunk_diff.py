@@ -441,12 +441,13 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             hashed_blocks = decode_block_states_hashed(palette, block_states)
             section['block_hashes'] = hashed_blocks
             
-            # Build hash-to-block mapping for reconstruction
+            # Build hash-to-block mapping for reconstruction (string keys for NBT compat)
             hash_to_block = {}
             for entry in palette:
                 h = _hash_block_state(entry)
-                if h not in hash_to_block:
-                    hash_to_block[h] = dict(entry)
+                h_str = str(h)  # Use string keys for NBT serialization
+                if h_str not in hash_to_block:
+                    hash_to_block[h_str] = dict(entry)
             section['_hash_to_block'] = hash_to_block
             
             # Store original format info for re-encoding
@@ -471,7 +472,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 biome_hashes = _decode_biome_hashed(biome_palette, biome_data)
                 section['biome_hashes'] = biome_hashes
                 
-                # Build hash-to-biome mapping
+                # Build hash-to-biome mapping (string keys for NBT compat)
                 import hashlib
                 hash_to_biome = {}
                 for b in biome_palette:
@@ -479,7 +480,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                     h = int.from_bytes(h_bytes, 'big')
                     if h >= (1 << 63):
                         h -= (1 << 64)
-                    hash_to_biome[h] = b
+                    hash_to_biome[str(h)] = b  # Use string keys
                 section['_hash_to_biome'] = hash_to_biome
                 del section['biomes']
     
@@ -1323,12 +1324,12 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
         # Update the array
         current[final_key] = LongArray(data)
         
-        # Merge hash_to_block into section's mapping for reconstruction
+        # Merge hash_to_block into section's mapping for reconstruction (keep string keys)
         mapping_key = '_hash_to_block' if 'block_hashes' in path else '_hash_to_biome'
         if mapping_key not in current:
             current[mapping_key] = {}
         for h_str, block in hash_to_block.items():
-            current[mapping_key][int(h_str)] = block
+            current[mapping_key][h_str] = block  # Keep string keys for NBT compat
 
 
 def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityIndexedItem']]:
@@ -1602,12 +1603,13 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             hashes = section.pop('block_hashes')
             hash_to_block = section.pop('_hash_to_block', {})
             
-            # Convert hashes back to block state dicts
+            # Convert hashes back to block state dicts (hash_to_block uses string keys)
             hash_data = hashes.data if hasattr(hashes, 'data') else hashes
             blocks = []
             for h in hash_data:
-                if h in hash_to_block:
-                    blocks.append(dict(hash_to_block[h]))
+                h_str = str(h)
+                if h_str in hash_to_block:
+                    blocks.append(dict(hash_to_block[h_str]))
                 else:
                     blocks.append({'Name': 'minecraft:air'})
             
@@ -1639,8 +1641,9 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             hash_data = biome_hashes.data if hasattr(biome_hashes, 'data') else biome_hashes
             biomes = []
             for h in hash_data:
-                if h in hash_to_biome:
-                    biomes.append(hash_to_biome[h])
+                h_str = str(h)  # hash_to_biome uses string keys
+                if h_str in hash_to_biome:
+                    biomes.append(hash_to_biome[h_str])
                 else:
                     biomes.append('minecraft:plains')
             
