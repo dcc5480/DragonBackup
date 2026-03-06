@@ -51,6 +51,13 @@ class YIndexedSection:
     y: int
 
 
+@dataclass
+class IdentityIndexedItem:
+    """Marker for identity-based list item access in diff paths."""
+    id_type: str  # 'uuid', 'uuid_pair', 'slot', 'xyz'
+    id_value: Any  # The identity value (single value or tuple)
+
+
 @dataclass 
 class DecodedSection:
     """A chunk section with decoded block data."""
@@ -71,6 +78,42 @@ FIXED_SIZE_LISTS: Dict[str, int] = {
 
 # Density threshold for array diffing - if more than this fraction differs, replace whole array
 ARRAY_DIFF_DENSITY_THRESHOLD = 0.5
+
+# Key name mappings for cross-version compatibility (old format -> new format)
+# Both formats should be checked when looking up keys
+KEY_ALIASES: Dict[str, str] = {
+    # UUIDs
+    'UUID': 'uuid',
+    'UUIDLeast': 'uuid_least',
+    'UUIDMost': 'uuid_most',
+    # Common keys
+    'Slot': 'slot',
+    'Sections': 'sections',
+    'BlockStates': 'block_states',
+    'PostProcessing': 'post_processing',
+    'TileEntities': 'block_entities',
+    'Entities': 'entities',
+    # Coordinates (these remain lowercase in both)
+}
+
+# Keys that can uniquely identify items in lists, in priority order
+# Each entry is (key_variants, is_composite) where is_composite means multiple keys form the ID
+LIST_IDENTITY_KEYS: List[Tuple[Tuple[str, ...], bool]] = [
+    # UUID - single key (both formats)
+    (('UUID', 'uuid'), False),
+    # UUID as two longs (older format)
+    (('UUIDLeast', 'UUIDMost', 'uuid_least', 'uuid_most'), True),
+    # Slot for inventory items
+    (('Slot', 'slot'), False),
+    # Position coordinates for tile entities, etc.
+    (('x', 'y', 'z'), True),
+]
+
+# Paths that contain ordered lists of lists (match sublists by index)
+ORDERED_LIST_OF_LISTS_PATHS: Set[str] = {
+    'postprocessing',
+    'post_processing',
+}
 
 # Fields to ignore when computing diffs based on normalization level
 # These can appear at any level in the NBT hierarchy
@@ -205,6 +248,9 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     
     This transforms the chunk so block data is stored as global IDs,
     making semantic comparison possible across palette changes.
+    
+    Handles both old format (BlockStates array + Palette) and new format
+    (block_states compound with palette and data).
     """
     result = copy.deepcopy(nbt_data)
     
@@ -212,15 +258,269 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:
+        # Try old format first: BlockStates/Palette at section level
         palette = section.get('Palette', section.get('palette', []))
-        block_states = section.get('BlockStates', section.get('block_states'))
+        block_states = section.get('BlockStates')
+        
+        # New format (1.18+): block_states is a compound with palette and data
+        if not block_states and 'block_states' in section:
+            bs_compound = section['block_states']
+            if isinstance(bs_compound, dict):
+                palette = bs_compound.get('palette', [])
+                block_states = bs_compound.get('data')
         
         if palette and block_states:
             blocks, properties = decode_block_states(palette, block_states)
             section['_decoded_blocks'] = blocks
             section['_decoded_properties'] = properties
+        
+        # Handle biome palettes (1.18+): biomes compound with palette and data
+        biomes = section.get('biomes')
+        if isinstance(biomes, dict) and 'palette' in biomes and 'data' in biomes:
+            biome_palette = biomes['palette']
+            biome_data = biomes['data']
+            if biome_palette and biome_data:
+                # Biomes use 4x4x4 sections (64 biomes per section)
+                decoded_biomes = _decode_biome_palette(biome_palette, biome_data)
+                section['_decoded_biomes'] = decoded_biomes
     
     return result
+
+
+def _decode_biome_palette(palette: List[str], data: LongArray) -> List[str]:
+    """
+    Decode palette-indexed biome data.
+    
+    Biomes are stored as 4x4x4 sections (64 biomes per section).
+    """
+    if not palette or not data:
+        return []
+    
+    arr = data.data if hasattr(data, 'data') else data
+    if not arr:
+        return []
+    
+    palette_size = len(palette)
+    bits_per_biome = max(1, (palette_size - 1).bit_length())
+    
+    biomes = []
+    bit_index = 0
+    biomes_per_section = 64  # 4x4x4
+    
+    for _ in range(biomes_per_section):
+        long_index = bit_index // 64
+        if long_index >= len(arr):
+            break
+        
+        bit_offset = bit_index % 64
+        
+        if bit_offset + bits_per_biome <= 64:
+            value = (arr[long_index] >> bit_offset) & ((1 << bits_per_biome) - 1)
+        else:
+            bits_in_first = 64 - bit_offset
+            bits_in_second = bits_per_biome - bits_in_first
+            value = (arr[long_index] >> bit_offset) & ((1 << bits_in_first) - 1)
+            if long_index + 1 < len(arr):
+                value |= (arr[long_index + 1] & ((1 << bits_in_second) - 1)) << bits_in_first
+        
+        if value < palette_size:
+            biomes.append(palette[value])
+        else:
+            biomes.append('minecraft:plains')  # Default biome
+        
+        bit_index += bits_per_biome
+    
+    return biomes
+
+
+def _get_key_ci(d: Dict, *keys: str) -> Optional[Any]:
+    """Get a value from dict using case-insensitive key matching."""
+    if not isinstance(d, dict):
+        return None
+    for key in keys:
+        if key in d:
+            return d[key]
+        # Try lowercase
+        lower_key = key.lower()
+        if lower_key in d:
+            return d[lower_key]
+        # Try the alias (old format -> new format)
+        if key in KEY_ALIASES and KEY_ALIASES[key] in d:
+            return d[KEY_ALIASES[key]]
+        # Try reverse alias lookup (new format -> old format)
+        for old_key, new_key in KEY_ALIASES.items():
+            if key.lower() == new_key.lower() and old_key in d:
+                return d[old_key]
+    return None
+
+
+def _has_key_ci(d: Dict, *keys: str) -> bool:
+    """Check if dict has any of the keys (case-insensitive)."""
+    return _get_key_ci(d, *keys) is not None
+
+
+def _get_item_identity(item: Dict) -> Optional[Tuple[str, Any]]:
+    """
+    Extract a unique identity from a list item for matching.
+    
+    Returns (identity_type, identity_value) or None if no identity found.
+    """
+    if not isinstance(item, dict):
+        return None
+    
+    for key_variants, is_composite in LIST_IDENTITY_KEYS:
+        if is_composite:
+            # Need all keys present to form composite identity
+            if key_variants == ('UUIDLeast', 'UUIDMost', 'uuid_least', 'uuid_most'):
+                # UUID as two longs
+                least = _get_key_ci(item, 'UUIDLeast', 'uuid_least')
+                most = _get_key_ci(item, 'UUIDMost', 'uuid_most')
+                if least is not None and most is not None:
+                    return ('uuid_pair', (least, most))
+            elif key_variants == ('x', 'y', 'z'):
+                # Position coordinates
+                x = _get_key_ci(item, 'x')
+                y = _get_key_ci(item, 'y')
+                z = _get_key_ci(item, 'z')
+                if x is not None and y is not None and z is not None:
+                    return ('xyz', (x, y, z))
+        else:
+            # Single key identity
+            for key in key_variants:
+                val = _get_key_ci(item, key)
+                if val is not None:
+                    return (key.lower(), val)
+    
+    return None
+
+
+def _canonicalize_for_hash(item: Any) -> str:
+    """
+    Canonicalize an NBT value to a string for hashing/comparison.
+    Handles dicts with different key orderings.
+    """
+    import json
+    
+    def _convert(obj):
+        if isinstance(obj, dict):
+            # Sort keys for consistent ordering
+            return {k: _convert(v) for k, v in sorted(obj.items())}
+        elif isinstance(obj, list):
+            return [_convert(v) for v in obj]
+        elif isinstance(obj, (IntArray, LongArray, ByteArray)):
+            data = obj.data if hasattr(obj, 'data') else obj
+            return {'_array_type': type(obj).__name__, '_data': list(data)}
+        elif isinstance(obj, bytes):
+            return {'_bytes': list(obj)}
+        else:
+            return obj
+    
+    return json.dumps(_convert(item), sort_keys=True, separators=(',', ':'))
+
+
+def _is_ordered_list_of_lists(path: str) -> bool:
+    """Check if path refers to an ordered list of lists like PostProcessing."""
+    if not path:
+        return False
+    last_key = path.rsplit('.', 1)[-1].lower()
+    if '[' in last_key:
+        last_key = last_key.split('[')[0]
+    return last_key in ORDERED_LIST_OF_LISTS_PATHS
+
+
+def _diff_list_by_identity(
+    old_list: List[Dict],
+    new_list: List[Dict],
+    diff_normalize: str,
+    path: str
+) -> Optional[List[Tuple[str, DiffOperation, Any]]]:
+    """
+    Diff lists by matching items using identity keys (UUID, Slot, xyz).
+    
+    Returns operations list if identity matching works, None otherwise.
+    """
+    # Build identity maps
+    old_by_id = {}
+    new_by_id = {}
+    
+    for i, item in enumerate(old_list):
+        identity = _get_item_identity(item)
+        if identity is None:
+            return None  # Can't use identity matching
+        old_by_id[identity] = (i, item)
+    
+    for i, item in enumerate(new_list):
+        identity = _get_item_identity(item)
+        if identity is None:
+            return None  # Can't use identity matching
+        new_by_id[identity] = (i, item)
+    
+    operations = []
+    old_ids = set(old_by_id.keys())
+    new_ids = set(new_by_id.keys())
+    
+    # Items removed
+    for identity in old_ids - new_ids:
+        id_type, id_val = identity
+        if isinstance(id_val, tuple):
+            id_str = ','.join(str(v) for v in id_val)
+        else:
+            id_str = str(id_val)
+        operations.append((f"{path}[{id_type}={id_str}]", DiffOperation.DELETE, None))
+    
+    # Items added
+    for identity in new_ids - old_ids:
+        id_type, id_val = identity
+        if isinstance(id_val, tuple):
+            id_str = ','.join(str(v) for v in id_val)
+        else:
+            id_str = str(id_val)
+        _, item = new_by_id[identity]
+        operations.append((f"{path}[{id_type}={id_str}]", DiffOperation.SET, item))
+    
+    # Items in both - diff them
+    for identity in old_ids & new_ids:
+        id_type, id_val = identity
+        if isinstance(id_val, tuple):
+            id_str = ','.join(str(v) for v in id_val)
+        else:
+            id_str = str(id_val)
+        _, old_item = old_by_id[identity]
+        _, new_item = new_by_id[identity]
+        item_path = f"{path}[{id_type}={id_str}]"
+        child_ops = compute_nbt_diff(old_item, new_item, diff_normalize, item_path)
+        operations.extend(child_ops)
+    
+    return operations
+
+
+def _diff_list_set_fallback(
+    old_list: List,
+    new_list: List,
+    path: str
+) -> List[Tuple[str, DiffOperation, Any]]:
+    """
+    Fallback set diff for lists without identity keys.
+    Canonicalizes items and computes add/remove operations.
+    """
+    operations = []
+    
+    # Canonicalize items for comparison
+    old_canonical = {_canonicalize_for_hash(item): item for item in old_list}
+    new_canonical = {_canonicalize_for_hash(item): item for item in new_list}
+    
+    old_hashes = set(old_canonical.keys())
+    new_hashes = set(new_canonical.keys())
+    
+    # Items removed
+    for h in old_hashes - new_hashes:
+        operations.append((path, DiffOperation.REMOVE, old_canonical[h]))
+    
+    # Items added
+    for h in new_hashes - old_hashes:
+        operations.append((path, DiffOperation.INSERT, new_canonical[h]))
+    
+    return operations
 
 
 def _is_sections_list(path: str, items: List) -> bool:
@@ -416,13 +716,45 @@ def compute_nbt_diff(
         if fixed_len is not None:
             return _diff_fixed_list(old_nbt, new_nbt, path, diff_normalize)
         
-        if len(old_nbt) != len(new_nbt):
-            operations.append((path, DiffOperation.REPLACE, new_nbt))
-        else:
+        # Check for ordered list of lists (PostProcessing) - match sublists by index
+        if _is_ordered_list_of_lists(path):
+            # Same-length: diff sublists by index
+            if len(old_nbt) == len(new_nbt):
+                for i, (old_sub, new_sub) in enumerate(zip(old_nbt, new_nbt)):
+                    child_path = f"{path}[{i}]"
+                    child_ops = compute_nbt_diff(old_sub, new_sub, diff_normalize, child_path)
+                    operations.extend(child_ops)
+                return operations
+            else:
+                # Different lengths - replace entire structure
+                operations.append((path, DiffOperation.REPLACE, new_nbt))
+                return operations
+        
+        # Try identity-based list matching (UUID, Slot, xyz)
+        if old_nbt and new_nbt and isinstance(old_nbt[0], dict) and isinstance(new_nbt[0], dict):
+            identity_ops = _diff_list_by_identity(old_nbt, new_nbt, diff_normalize, path)
+            if identity_ops is not None:
+                return identity_ops
+        
+        # Same length lists without identity - diff by index
+        if len(old_nbt) == len(new_nbt):
             for i, (old_item, new_item) in enumerate(zip(old_nbt, new_nbt)):
                 child_path = f"{path}[{i}]"
                 child_ops = compute_nbt_diff(old_item, new_item, diff_normalize, child_path)
                 operations.extend(child_ops)
+        else:
+            # Different length lists without identity - try set-based diff
+            if old_nbt and new_nbt:
+                # Use set fallback for list of compounds/primitives
+                set_ops = _diff_list_set_fallback(old_nbt, new_nbt, path)
+                if set_ops:
+                    operations.extend(set_ops)
+                else:
+                    # Empty diff means identical after canonicalization
+                    pass
+            else:
+                # One is empty - replace
+                operations.append((path, DiffOperation.REPLACE, new_nbt))
     
     elif isinstance(old_nbt, (IntArray, LongArray, ByteArray)):
         old_data = old_nbt.data if hasattr(old_nbt, 'data') else old_nbt
@@ -478,6 +810,41 @@ def _find_section_by_y(sections_list: List[Dict], y: int) -> Tuple[int, Optional
     return -1, None
 
 
+def _find_item_by_identity(items_list: List[Dict], id_item: 'IdentityIndexedItem') -> Tuple[int, Optional[Dict]]:
+    """Find an item in a list by identity (uuid, slot, xyz), return (index, item)."""
+    for i, item in enumerate(items_list):
+        if not isinstance(item, dict):
+            continue
+        
+        if id_item.id_type == 'uuid':
+            # Single UUID
+            item_uuid = _get_key_ci(item, 'UUID', 'uuid')
+            if item_uuid is not None and str(item_uuid) == str(id_item.id_value):
+                return i, item
+        elif id_item.id_type == 'uuid_pair':
+            # UUID as two longs
+            least = _get_key_ci(item, 'UUIDLeast', 'uuid_least')
+            most = _get_key_ci(item, 'UUIDMost', 'uuid_most')
+            if least is not None and most is not None:
+                if (least, most) == id_item.id_value:
+                    return i, item
+        elif id_item.id_type == 'slot':
+            # Slot number
+            item_slot = _get_key_ci(item, 'Slot', 'slot')
+            if item_slot is not None and str(item_slot) == str(id_item.id_value):
+                return i, item
+        elif id_item.id_type == 'xyz':
+            # Position coordinates
+            x = _get_key_ci(item, 'x')
+            y = _get_key_ci(item, 'y')
+            z = _get_key_ci(item, 'z')
+            if x is not None and y is not None and z is not None:
+                if (x, y, z) == id_item.id_value:
+                    return i, item
+    
+    return -1, None
+
+
 def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: Any):
     """Apply a single diff operation at the given path."""
     if not path:
@@ -495,6 +862,13 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
                 section = {'Y': part.y}
                 current.append(section)
             current = section
+        elif isinstance(part, IdentityIndexedItem):
+            # Find item by identity
+            idx, item = _find_item_by_identity(current, part)
+            if item is None:
+                # Item doesn't exist - this shouldn't happen during apply
+                return
+            current = item
         elif isinstance(part, int):
             current = current[part]
         else:
@@ -510,6 +884,13 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
                 current[idx] = value
             else:
                 current.append(value)
+        elif isinstance(final_key, IdentityIndexedItem):
+            # Adding/replacing an item by identity
+            idx, existing = _find_item_by_identity(current, final_key)
+            if existing is not None:
+                current[idx] = value
+            else:
+                current.append(value)
         elif isinstance(final_key, int):
             current[final_key] = value
         else:
@@ -520,10 +901,28 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             idx, _ = _find_section_by_y(current, final_key.y)
             if idx >= 0:
                 del current[idx]
+        elif isinstance(final_key, IdentityIndexedItem):
+            # Remove item by identity
+            idx, _ = _find_item_by_identity(current, final_key)
+            if idx >= 0:
+                del current[idx]
         elif isinstance(final_key, int):
             del current[final_key]
         else:
             del current[final_key]
+    elif op == DiffOperation.INSERT:
+        # Insert item into list (for set-based fallback)
+        if isinstance(current, list):
+            current.append(value)
+    elif op == DiffOperation.REMOVE:
+        # Remove item from list (for set-based fallback)
+        if isinstance(current, list):
+            # Find and remove by canonical comparison
+            canonical = _canonicalize_for_hash(value)
+            for i, item in enumerate(current):
+                if _canonicalize_for_hash(item) == canonical:
+                    del current[i]
+                    break
     elif op == DiffOperation.ARRAY_PATCH:
         # Apply sparse array patches
         array_type = value.get('type', 'IntArray')
@@ -557,8 +956,17 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             current[final_key] = data
 
 
-def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection']]:
-    """Parse a path string like 'Level.Sections[Y=3].Palette' into parts."""
+def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityIndexedItem']]:
+    """Parse a path string like 'Level.Sections[Y=3].Palette' into parts.
+    
+    Supports various index formats:
+    - [0] - integer index
+    - [Y=3] - Y-indexed section
+    - [uuid=abc123] - UUID identity
+    - [uuid_pair=123,456] - UUID as two longs
+    - [slot=5] - Slot identity
+    - [xyz=1,2,3] - Position identity
+    """
     parts = []
     current = ''
     i = 0
@@ -577,11 +985,30 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection']]:
             while j < len(path) and path[j] != ']':
                 j += 1
             bracket_content = path[i+1:j]
-            # Check for Y=N format
-            if bracket_content.startswith('Y='):
-                y_val = int(bracket_content[2:])
-                parts.append(YIndexedSection(y_val))
+            
+            # Check for various identity formats
+            if '=' in bracket_content:
+                id_type, id_val_str = bracket_content.split('=', 1)
+                
+                if id_type == 'Y':
+                    # Y-indexed section
+                    parts.append(YIndexedSection(int(id_val_str)))
+                elif id_type in ('uuid', 'slot'):
+                    # Single value identity
+                    parts.append(IdentityIndexedItem(id_type, id_val_str))
+                elif id_type == 'uuid_pair':
+                    # UUID as two longs
+                    vals = id_val_str.split(',')
+                    parts.append(IdentityIndexedItem(id_type, (int(vals[0]), int(vals[1]))))
+                elif id_type == 'xyz':
+                    # Position coordinates
+                    vals = id_val_str.split(',')
+                    parts.append(IdentityIndexedItem(id_type, (int(vals[0]), int(vals[1]), int(vals[2]))))
+                else:
+                    # Generic identity
+                    parts.append(IdentityIndexedItem(id_type, id_val_str))
             else:
+                # Integer index
                 parts.append(int(bracket_content))
             i = j
         else:
