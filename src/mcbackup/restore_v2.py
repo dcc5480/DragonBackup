@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
+from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2, _resolve_file_diff
 
 
 class RegionFileWriter:
@@ -159,14 +159,35 @@ def restore_snapshot_v2(
         if isinstance(ver_info, dict) and "_error" in ver_info:
             continue
         
-        if not isinstance(ver_info, int):
+        # Parse version info - can be int or "D:version" for diffs
+        if isinstance(ver_info, int):
+            file_version = ver_info
+            is_diff = False
+        elif isinstance(ver_info, str) and ver_info.startswith("D:"):
+            file_version = int(ver_info[2:])
+            is_diff = True
+        else:
+            if verbose:
+                print(f"  Invalid file version info: {file_key}", file=sys.stderr)
+            files_failed += 1
             continue
         
-        file_version = ver_info
         dest_path = output_path / file_key
         
         try:
-            if store.files.copy_to(file_key, file_version, dest_path):
+            if is_diff:
+                # Resolve file from diff chain
+                file_data = _resolve_file_diff(store, file_key, file_version)
+                if file_data:
+                    dest_path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(dest_path, 'wb') as f:
+                        f.write(file_data)
+                    files_restored += 1
+                else:
+                    if verbose:
+                        print(f"  Failed to resolve diff: {file_key}", file=sys.stderr)
+                    files_failed += 1
+            elif store.files.copy_to(file_key, file_version, dest_path):
                 files_restored += 1
             else:
                 if verbose:

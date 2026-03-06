@@ -498,15 +498,24 @@ def _get_chunk_blob_v2(
         return None
     
     try:
+        from .chunk_diff import canonicalize_chunk_level2, _reencode_blocks
+        
         base_raw = decompress_chunk_blob(base_blob)
         if not base_raw:
             return None
         
         _, nbt_data = parse_nbt(base_raw, compressed=False)
         
+        # Canonicalize the base chunk first (diffs were computed on canonicalized data)
+        # This decodes blocks/biomes to global IDs
+        nbt_data = canonicalize_chunk_level2(nbt_data)
+        
         # Apply diffs in order (oldest first)
         for diff in reversed(diff_chain):
             nbt_data = apply_nbt_diff(nbt_data, diff.operations)
+        
+        # Re-encode blocks/biomes back to palette format
+        nbt_data = _reencode_blocks(nbt_data)
         
         result_bytes = serialize_nbt('', nbt_data, compress=False)
         
