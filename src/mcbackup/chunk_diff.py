@@ -137,29 +137,28 @@ DIFF_IGNORE_FIELDS: Dict[str, Set[str]] = {
 }
 
 
-def decode_block_states(palette: List[Dict], block_states: LongArray) -> Tuple[List[str], List[Optional[Dict]]]:
+def decode_block_states(palette: List[Dict], block_states: LongArray) -> List[Dict]:
     """
-    Decode palette-indexed BlockStates to global block IDs.
+    Decode palette-indexed BlockStates to a list of block state entries.
     
     Args:
         palette: List of block state compounds with 'Name' and optional 'Properties'
         block_states: LongArray of bit-packed palette indices
         
     Returns:
-        Tuple of (block_names, block_properties) lists, each with 4096 entries
+        List of 4096 block state dicts, each with 'Name' and optional 'Properties'
     """
     if not palette or not block_states:
-        return [], []
+        return []
     
     data = block_states.data if hasattr(block_states, 'data') else block_states
     if not data:
-        return [], []
+        return []
     
     palette_size = len(palette)
     bits_per_block = max(4, (palette_size - 1).bit_length())
     
     blocks = []
-    properties = []
     bit_index = 0
     blocks_per_section = 4096
     
@@ -180,25 +179,22 @@ def decode_block_states(palette: List[Dict], block_states: LongArray) -> Tuple[L
                 value |= (data[long_index + 1] & ((1 << bits_in_second) - 1)) << bits_in_first
         
         if value < palette_size:
-            entry = palette[value]
-            blocks.append(entry.get('Name', 'minecraft:air'))
-            properties.append(entry.get('Properties'))
+            # Copy the palette entry (Name + Properties together)
+            blocks.append(dict(palette[value]))
         else:
-            blocks.append('minecraft:air')
-            properties.append(None)
+            blocks.append({'Name': 'minecraft:air'})
         
         bit_index += bits_per_block
     
-    return blocks, properties
+    return blocks
 
 
-def encode_block_states(blocks: List[str], properties: List[Optional[Dict]]) -> Tuple[List[Dict], LongArray]:
+def encode_block_states(blocks: List[Dict]) -> Tuple[List[Dict], LongArray]:
     """
-    Encode global block IDs back to palette + BlockStates.
+    Encode block state entries back to palette + BlockStates.
     
     Args:
-        blocks: List of 4096 block names
-        properties: List of 4096 block property dicts (or None)
+        blocks: List of 4096 block state dicts with 'Name' and optional 'Properties'
         
     Returns:
         Tuple of (palette, block_states_long_array)
@@ -207,11 +203,11 @@ def encode_block_states(blocks: List[str], properties: List[Optional[Dict]]) -> 
     palette_map = {}
     indices = []
     
-    for block_name, props in zip(blocks, properties):
-        entry = {'Name': block_name}
-        if props:
-            entry['Properties'] = props
+    for entry in blocks:
+        block_name = entry.get('Name', 'minecraft:air')
+        props = entry.get('Properties')
         
+        # Create hashable key for palette lookup
         key = (block_name, tuple(sorted(props.items())) if props else None)
         
         if key not in palette_map:
@@ -270,9 +266,22 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 block_states = bs_compound.get('data')
         
         if palette and block_states:
-            blocks, properties = decode_block_states(palette, block_states)
-            section['_decoded_blocks'] = blocks
-            section['_decoded_properties'] = properties
+            # Decode to list of block state dicts (Name + Properties together)
+            decoded_blocks = decode_block_states(palette, block_states)
+            # Store decoded data without underscore prefix so it gets diffed
+            section['decoded_blocks'] = decoded_blocks
+            # Store original format info for re-encoding
+            if 'block_states' in section and isinstance(section['block_states'], dict):
+                section['_block_format'] = 'new'  # 1.18+ compound format
+                del section['block_states']
+            else:
+                section['_block_format'] = 'old'  # Pre-1.18 array format
+                if 'BlockStates' in section:
+                    del section['BlockStates']
+                if 'Palette' in section:
+                    del section['Palette']
+                if 'palette' in section:
+                    del section['palette']
         
         # Handle biome palettes (1.18+): biomes compound with palette and data
         biomes = section.get('biomes')
@@ -282,7 +291,10 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             if biome_palette and biome_data:
                 # Biomes use 4x4x4 sections (64 biomes per section)
                 decoded_biomes = _decode_biome_palette(biome_palette, biome_data)
-                section['_decoded_biomes'] = decoded_biomes
+                # Store decoded biomes without underscore so it gets diffed
+                section['decoded_biomes'] = decoded_biomes
+                # Remove original so we diff the decoded version
+                del section['biomes']
     
     return result
 
@@ -1206,27 +1218,95 @@ def apply_chunk_diff(
 
 
 def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
-    """Re-encode decoded blocks back to palette format."""
+    """Re-encode decoded blocks and biomes back to palette format."""
     result = copy.deepcopy(nbt_data)
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:
-        if '_decoded_blocks' in section and '_decoded_properties' in section:
-            blocks = section.pop('_decoded_blocks')
-            properties = section.pop('_decoded_properties')
+        # Re-encode blocks
+        if 'decoded_blocks' in section:
+            blocks = section.pop('decoded_blocks')
+            block_format = section.pop('_block_format', 'old')
             
-            palette, block_states = encode_block_states(blocks, properties)
+            palette, block_states = encode_block_states(blocks)
             
-            if 'Palette' in section:
+            if block_format == 'new':
+                # 1.18+ compound format
+                section['block_states'] = {
+                    'palette': palette,
+                    'data': block_states
+                }
+            else:
+                # Pre-1.18 array format
                 section['Palette'] = palette
                 section['BlockStates'] = block_states
-            elif 'palette' in section:
-                section['palette'] = palette
-                section['block_states'] = block_states
+        
+        # Re-encode biomes
+        if 'decoded_biomes' in section:
+            decoded_biomes = section.pop('decoded_biomes')
+            biome_palette, biome_data = _encode_biome_palette(decoded_biomes)
+            section['biomes'] = {
+                'palette': biome_palette,
+                'data': biome_data
+            }
     
     return result
+
+
+def _encode_biome_palette(biomes: List[str]) -> Tuple[List[str], LongArray]:
+    """
+    Encode biome list back to palette format.
+    
+    Returns (palette, data) where data is a LongArray.
+    """
+    if not biomes:
+        return [], LongArray([])
+    
+    # Build palette from unique biomes
+    palette = []
+    palette_map = {}
+    indices = []
+    
+    for biome in biomes:
+        if biome not in palette_map:
+            palette_map[biome] = len(palette)
+            palette.append(biome)
+        indices.append(palette_map[biome])
+    
+    # Calculate bits per biome
+    palette_size = len(palette)
+    bits_per_biome = max(1, (palette_size - 1).bit_length())
+    
+    # Pack indices into longs
+    longs = []
+    current_long = 0
+    bit_index = 0
+    
+    for idx in indices:
+        current_long |= (idx << bit_index)
+        bit_index += bits_per_biome
+        
+        if bit_index >= 64:
+            longs.append(current_long & ((1 << 64) - 1))
+            # Handle overflow bits
+            overflow_bits = bit_index - 64
+            current_long = idx >> (bits_per_biome - overflow_bits) if overflow_bits > 0 else 0
+            bit_index = overflow_bits
+    
+    # Don't forget remaining bits
+    if bit_index > 0:
+        longs.append(current_long & ((1 << 64) - 1))
+    
+    # Convert to signed longs for NBT
+    signed_longs = []
+    for val in longs:
+        if val >= (1 << 63):
+            val -= (1 << 64)
+        signed_longs.append(val)
+    
+    return palette, LongArray(signed_longs)
 
 
 # NBT file extensions that can be diffed
