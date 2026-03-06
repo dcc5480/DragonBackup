@@ -89,7 +89,8 @@ def test_canonicalize_removes_originals():
     canonical = canonicalize_chunk_level2(chunk)
     sect = canonical['Level']['Sections'][0]
     
-    assert 'decoded_blocks' in sect, 'decoded_blocks missing'
+    assert 'block_hashes' in sect, 'block_hashes missing (hybrid format)'
+    assert '_hash_to_block' in sect, '_hash_to_block mapping missing'
     assert 'BlockStates' not in sect, 'BlockStates should be removed'
     assert 'Palette' not in sect, 'Palette should be removed'
     assert '_block_format' in sect, '_block_format should be set'
@@ -110,6 +111,7 @@ def test_reencode_restores_format():
     sect = reencoded['Level']['Sections'][0]
     
     assert 'Palette' in sect or 'block_states' in sect, 'Palette/block_states should be restored'
+    assert 'block_hashes' not in sect, 'block_hashes should be removed'
     assert 'decoded_blocks' not in sect, 'decoded_blocks should be removed'
     print('reencode restores format: OK')
 
@@ -129,7 +131,8 @@ def test_canonicalize_biomes():
     canonical = canonicalize_chunk_level2(chunk)
     sect = canonical['sections'][0]
     
-    assert 'decoded_biomes' in sect, 'decoded_biomes missing'
+    assert 'biome_hashes' in sect, 'biome_hashes missing (hybrid format)'
+    assert '_hash_to_biome' in sect, '_hash_to_biome mapping missing'
     assert 'biomes' not in sect, 'biomes should be removed'
     print('canonicalize biomes: OK')
 

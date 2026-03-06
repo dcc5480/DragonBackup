@@ -31,6 +31,7 @@ class DiffOperation(Enum):
     REMOVE = "remove"     # Remove from a list at index
     REPLACE = "replace"   # Replace entire value (for large changes)
     ARRAY_PATCH = "array_patch"  # Sparse array diff: [(index, value), ...]
+    BLOCK_CHANGES = "block_changes"  # Compact block diff: {block_state_key: [indices...]}
 
 
 @dataclass
@@ -406,13 +407,17 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
 
 def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Apply Level 2 canonicalization: decode all palette-based block storage.
+    Apply Level 2 canonicalization using HYBRID approach.
     
-    This version uses dict-based decoding for REVERSIBLE diffing.
-    Use canonicalize_chunk_level2_for_hash for fast hashing instead.
+    This stores:
+    - block_hashes: LongArray of 4096 hashes for FAST comparison
+    - _hash_to_block: Dict mapping hash -> block_state for reconstruction
+    - _block_format: 'old' or 'new' for re-encoding
     
-    Handles both old format (BlockStates array + Palette) and new format
-    (block_states compound with palette and data).
+    The hybrid approach:
+    - Uses hashes for fast diffing (integer comparison)
+    - Keeps hash-to-block mapping for reversible reconstruction
+    - Diffs use BLOCK_CHANGES format: {block_state_key: [indices...]}
     """
     result = copy.deepcopy(nbt_data)
     
@@ -432,16 +437,24 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 block_states = bs_compound.get('data')
         
         if palette and block_states:
-            # Decode to list of block state dicts (reversible)
-            decoded_blocks = decode_block_states(palette, block_states)
-            # Store decoded data without underscore prefix so it gets diffed
-            section['decoded_blocks'] = decoded_blocks
+            # Compute hashes for fast comparison
+            hashed_blocks = decode_block_states_hashed(palette, block_states)
+            section['block_hashes'] = hashed_blocks
+            
+            # Build hash-to-block mapping for reconstruction
+            hash_to_block = {}
+            for entry in palette:
+                h = _hash_block_state(entry)
+                if h not in hash_to_block:
+                    hash_to_block[h] = dict(entry)
+            section['_hash_to_block'] = hash_to_block
+            
             # Store original format info for re-encoding
             if 'block_states' in section and isinstance(section['block_states'], dict):
-                section['_block_format'] = 'new'  # 1.18+ compound format
+                section['_block_format'] = 'new'
                 del section['block_states']
             else:
-                section['_block_format'] = 'old'  # Pre-1.18 array format
+                section['_block_format'] = 'old'
                 if 'BlockStates' in section:
                     del section['BlockStates']
                 if 'Palette' in section:
@@ -449,17 +462,25 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 if 'palette' in section:
                     del section['palette']
         
-        # Handle biome palettes (1.18+): biomes compound with palette and data
+        # Handle biome palettes similarly
         biomes = section.get('biomes')
         if isinstance(biomes, dict) and 'palette' in biomes and 'data' in biomes:
             biome_palette = biomes['palette']
             biome_data = biomes['data']
             if biome_palette and biome_data:
-                # Biomes use 4x4x4 sections (64 biomes per section)
-                decoded_biomes = _decode_biome_palette(biome_palette, biome_data)
-                # Store decoded biomes without underscore so it gets diffed
-                section['decoded_biomes'] = decoded_biomes
-                # Remove original so we diff the decoded version
+                biome_hashes = _decode_biome_hashed(biome_palette, biome_data)
+                section['biome_hashes'] = biome_hashes
+                
+                # Build hash-to-biome mapping
+                import hashlib
+                hash_to_biome = {}
+                for b in biome_palette:
+                    h_bytes = hashlib.md5(b.encode('utf-8')).digest()[:8]
+                    h = int.from_bytes(h_bytes, 'big')
+                    if h >= (1 << 63):
+                        h -= (1 << 64)
+                    hash_to_biome[h] = b
+                section['_hash_to_biome'] = hash_to_biome
                 del section['biomes']
     
     return result
@@ -911,6 +932,66 @@ def _diff_fixed_list(
     return operations
 
 
+def _compute_block_changes(
+    old_hashes: LongArray,
+    new_hashes: LongArray,
+    new_hash_to_block: Dict[int, Dict],
+    path: str
+) -> Optional[Tuple[str, DiffOperation, Any]]:
+    """
+    Compute compact block changes between two hash arrays.
+    
+    Returns BLOCK_CHANGES operation with format:
+    {
+        'changes': {block_state_key: [indices...]},
+        'hash_to_block': {hash: block_state}  # Only for new blocks
+    }
+    
+    This is much more compact than ARRAY_PATCH because:
+    - Each unique block state is stored once
+    - Only changed positions are recorded
+    """
+    old_data = old_hashes.data if hasattr(old_hashes, 'data') else old_hashes
+    new_data = new_hashes.data if hasattr(new_hashes, 'data') else new_hashes
+    
+    if len(old_data) != len(new_data):
+        return None  # Different sizes, can't use compact format
+    
+    # Find changed positions and group by new block state
+    changes_by_hash = {}  # hash -> [indices]
+    changed_count = 0
+    
+    for i, (old_h, new_h) in enumerate(zip(old_data, new_data)):
+        if old_h != new_h:
+            changed_count += 1
+            if new_h not in changes_by_hash:
+                changes_by_hash[new_h] = []
+            changes_by_hash[new_h].append(i)
+    
+    if changed_count == 0:
+        return None  # No changes
+    
+    # If too many changes, might be more efficient to just replace
+    if changed_count > len(old_data) * 0.5:
+        return None  # Fall back to REPLACE
+    
+    # Build the compact diff
+    # Convert hash keys to strings for JSON serialization
+    changes = {}
+    hash_to_block = {}
+    
+    for h, indices in changes_by_hash.items():
+        h_str = str(h)
+        changes[h_str] = indices
+        if h in new_hash_to_block:
+            hash_to_block[h_str] = new_hash_to_block[h]
+    
+    return (path, DiffOperation.BLOCK_CHANGES, {
+        'changes': changes,
+        'hash_to_block': hash_to_block
+    })
+
+
 def compute_nbt_diff(
     old_nbt: Dict[str, Any],
     new_nbt: Dict[str, Any],
@@ -953,6 +1034,24 @@ def compute_nbt_diff(
                 continue
             
             child_path = f"{path}.{key}" if path else key
+            
+            # Special handling for block_hashes and biome_hashes - use compact format
+            if key in ('block_hashes', 'biome_hashes'):
+                old_arr = old_nbt[key]
+                new_arr = new_nbt[key]
+                if isinstance(old_arr, LongArray) and isinstance(new_arr, LongArray):
+                    # Get hash_to_block mapping from new_nbt
+                    mapping_key = '_hash_to_block' if key == 'block_hashes' else '_hash_to_biome'
+                    hash_to_block = new_nbt.get(mapping_key, {})
+                    
+                    block_change = _compute_block_changes(old_arr, new_arr, hash_to_block, child_path)
+                    if block_change:
+                        operations.append(block_change)
+                    elif old_arr.data != new_arr.data:
+                        # Fall back to REPLACE if compact format not efficient
+                        operations.append((child_path, DiffOperation.REPLACE, new_arr))
+                    continue
+            
             child_ops = compute_nbt_diff(old_nbt[key], new_nbt[key], diff_normalize, child_path)
             operations.extend(child_ops)
     
@@ -1197,6 +1296,39 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             current[final_key] = ByteArray(bytes(data))
         else:
             current[final_key] = data
+    elif op == DiffOperation.BLOCK_CHANGES:
+        # Apply compact block changes
+        changes = value.get('changes', {})
+        hash_to_block = value.get('hash_to_block', {})
+        
+        # Get the existing hash array
+        if isinstance(final_key, int):
+            old_array = current[final_key]
+        else:
+            old_array = current[final_key]
+        
+        # Get the underlying data
+        if hasattr(old_array, 'data'):
+            data = list(old_array.data)
+        else:
+            data = list(old_array)
+        
+        # Apply changes: for each hash, set the value at all listed indices
+        for hash_str, indices in changes.items():
+            new_hash = int(hash_str)
+            for idx in indices:
+                if idx < len(data):
+                    data[idx] = new_hash
+        
+        # Update the array
+        current[final_key] = LongArray(data)
+        
+        # Merge hash_to_block into section's mapping for reconstruction
+        mapping_key = '_hash_to_block' if 'block_hashes' in path else '_hash_to_biome'
+        if mapping_key not in current:
+            current[mapping_key] = {}
+        for h_str, block in hash_to_block.items():
+            current[mapping_key][int(h_str)] = block
 
 
 def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityIndexedItem']]:
@@ -1452,39 +1584,82 @@ def apply_chunk_diff(
 
 
 def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
-    """Re-encode decoded blocks and biomes back to palette format."""
+    """Re-encode decoded blocks and biomes back to palette format.
+    
+    Handles both old format (decoded_blocks as list of dicts) and new hybrid
+    format (block_hashes as LongArray + _hash_to_block mapping).
+    """
     result = copy.deepcopy(nbt_data)
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:
-        # Re-encode blocks
-        if 'decoded_blocks' in section:
-            blocks = section.pop('decoded_blocks')
-            block_format = section.pop('_block_format', 'old')
+        block_format = section.pop('_block_format', 'old')
+        
+        # Handle NEW hybrid format: block_hashes + _hash_to_block
+        if 'block_hashes' in section:
+            hashes = section.pop('block_hashes')
+            hash_to_block = section.pop('_hash_to_block', {})
             
+            # Convert hashes back to block state dicts
+            hash_data = hashes.data if hasattr(hashes, 'data') else hashes
+            blocks = []
+            for h in hash_data:
+                if h in hash_to_block:
+                    blocks.append(dict(hash_to_block[h]))
+                else:
+                    blocks.append({'Name': 'minecraft:air'})
+            
+            # Encode to palette format
             palette, block_states = encode_block_states(blocks)
             
             if block_format == 'new':
-                # 1.18+ compound format
-                section['block_states'] = {
-                    'palette': palette,
-                    'data': block_states
-                }
+                section['block_states'] = {'palette': palette, 'data': block_states}
             else:
-                # Pre-1.18 array format
                 section['Palette'] = palette
                 section['BlockStates'] = block_states
         
-        # Re-encode biomes
-        if 'decoded_biomes' in section:
+        # Handle OLD format: decoded_blocks as list of dicts
+        elif 'decoded_blocks' in section:
+            blocks = section.pop('decoded_blocks')
+            palette, block_states = encode_block_states(blocks)
+            
+            if block_format == 'new':
+                section['block_states'] = {'palette': palette, 'data': block_states}
+            else:
+                section['Palette'] = palette
+                section['BlockStates'] = block_states
+        
+        # Handle biomes - NEW hybrid format
+        if 'biome_hashes' in section:
+            biome_hashes = section.pop('biome_hashes')
+            hash_to_biome = section.pop('_hash_to_biome', {})
+            
+            hash_data = biome_hashes.data if hasattr(biome_hashes, 'data') else biome_hashes
+            biomes = []
+            for h in hash_data:
+                if h in hash_to_biome:
+                    biomes.append(hash_to_biome[h])
+                else:
+                    biomes.append('minecraft:plains')
+            
+            biome_palette, biome_data = _encode_biome_palette(biomes)
+            section['biomes'] = {'palette': biome_palette, 'data': biome_data}
+        
+        # Handle biomes - OLD format
+        elif 'decoded_biomes' in section:
             decoded_biomes = section.pop('decoded_biomes')
-            biome_palette, biome_data = _encode_biome_palette(decoded_biomes)
-            section['biomes'] = {
-                'palette': biome_palette,
-                'data': biome_data
-            }
+            # Check if it's already a list of strings or a LongArray
+            if isinstance(decoded_biomes, LongArray):
+                # This shouldn't happen in old format, but handle gracefully
+                hash_to_biome = section.pop('_hash_to_biome', {})
+                hash_data = decoded_biomes.data if hasattr(decoded_biomes, 'data') else decoded_biomes
+                biomes = [hash_to_biome.get(h, 'minecraft:plains') for h in hash_data]
+            else:
+                biomes = decoded_biomes
+            biome_palette, biome_data = _encode_biome_palette(biomes)
+            section['biomes'] = {'palette': biome_palette, 'data': biome_data}
     
     return result
 
