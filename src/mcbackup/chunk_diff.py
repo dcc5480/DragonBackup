@@ -1606,6 +1606,9 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     
     Handles both old format (decoded_blocks as list of dicts) and new hybrid
     format (block_hashes as LongArray + _hash_to_block mapping).
+    
+    IMPORTANT: This also cleans up ALL internal keys (_hash_to_block, etc.)
+    from sections to ensure reencoded chunks hash identically to originals.
     """
     result = copy.deepcopy(nbt_data)
     
@@ -1680,6 +1683,12 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 biomes = decoded_biomes
             biome_palette, biome_data = _encode_biome_palette(biomes)
             section['biomes'] = {'palette': biome_palette, 'data': biome_data}
+        
+        # Final cleanup: remove any remaining internal keys that shouldn't be in output
+        # This handles sections that didn't have block_hashes/biome_hashes but got
+        # internal keys from diff application (e.g., unchanged sections with merged mappings)
+        for internal_key in ['_hash_to_block', '_hash_to_biome', '_biome_format']:
+            section.pop(internal_key, None)
     
     return result
 

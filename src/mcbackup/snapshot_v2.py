@@ -199,13 +199,12 @@ def create_snapshot_v2(
                     # Load previous chunk and compute its hash for comparison
                     prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
                     if prev_blob:
-                        # Always use Level 2 for consistent semantic comparison
-                        # This ensures chunks with reorganized palettes still match
-                        prev_hash = hash_chunk_canonical(prev_blob, normalize.value, use_level2=True)
+                        # Use Level 2 only if previous was a diff (re-encoded with different palette)
+                        prev_hash = hash_chunk_canonical(prev_blob, normalize.value, use_level2=prev_was_diff)
                 
                 # Compute canonical hash for change detection
-                # Always use Level 2 to ensure consistent semantic comparison
-                canonical_hash = hash_chunk_canonical(raw_blob, normalize.value, use_level2=True)
+                # Use Level 2 only if comparing against a re-encoded diff
+                canonical_hash = hash_chunk_canonical(raw_blob, normalize.value, use_level2=prev_was_diff)
                 
                 if prev_hash and prev_hash == canonical_hash:
                     # Unchanged - reference previous version
