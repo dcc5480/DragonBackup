@@ -1274,16 +1274,30 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             del current[final_key]
     elif op == DiffOperation.INSERT:
         # Insert item into list (for set-based fallback)
-        if isinstance(current, list):
-            current.append(value)
+        # Navigate to the target list using final_key, then append
+        if isinstance(final_key, int):
+            target = current[final_key]
+        elif isinstance(final_key, str):
+            target = current[final_key]
+        else:
+            target = current
+        if isinstance(target, list):
+            target.append(value)
     elif op == DiffOperation.REMOVE:
         # Remove item from list (for set-based fallback)
-        if isinstance(current, list):
+        # Navigate to the target list using final_key, then remove
+        if isinstance(final_key, int):
+            target = current[final_key]
+        elif isinstance(final_key, str):
+            target = current[final_key]
+        else:
+            target = current
+        if isinstance(target, list):
             # Find and remove by canonical comparison
             canonical = _canonicalize_for_hash(value)
-            for i, item in enumerate(current):
+            for i, item in enumerate(target):
                 if _canonicalize_for_hash(item) == canonical:
-                    del current[i]
+                    del target[i]
                     break
     elif op == DiffOperation.ARRAY_PATCH:
         # Apply sparse array patches
@@ -1634,6 +1648,8 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 palette = section.get('Palette', section.get('palette', []))
             
             # Build hash_to_block mapping from palette
+            # No need to merge existing _hash_to_block since Palette is properly diffed
+            # and contains all necessary entries after diff application
             hash_to_block = {}
             for entry in palette:
                 h = _hash_block_state(entry)
@@ -1641,9 +1657,8 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                 if h_str not in hash_to_block:
                     hash_to_block[h_str] = dict(entry)
             
-            # Also merge any existing _hash_to_block (from diffs that added new palette entries)
-            existing_h2b = section.pop('_hash_to_block', {})
-            hash_to_block.update(existing_h2b)
+            # Clean up any leftover _hash_to_block
+            section.pop('_hash_to_block', None)
             
             # Convert hashes back to block state dicts
             hash_data = hashes.data if hasattr(hashes, 'data') else hashes
