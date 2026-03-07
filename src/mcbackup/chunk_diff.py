@@ -235,24 +235,41 @@ def encode_block_states(blocks: List[Dict]) -> Tuple[List[Dict], LongArray]:
     palette_size = len(palette)
     bits_per_block = max(4, (palette_size - 1).bit_length())
     
-    longs = []
-    current_long = 0
-    bits_used = 0
-    
     def to_signed(val):
         """Convert unsigned 64-bit to signed 64-bit."""
         if val >= (1 << 63):
             return val - (1 << 64)
         return val
     
+    # Pack indices into longs, handling spanning across long boundaries
+    # This mirrors the decode logic which reads indices that span longs
+    longs = []
+    current_long = 0
+    bits_used = 0
+    
     for index in indices:
-        if bits_used + bits_per_block > 64:
+        if bits_used + bits_per_block <= 64:
+            # Index fits entirely in current long
+            current_long |= (index << bits_used)
+            bits_used += bits_per_block
+        else:
+            # Index spans across two longs
+            bits_in_first = 64 - bits_used
+            bits_in_second = bits_per_block - bits_in_first
+            
+            # Put lower bits in current long
+            current_long |= (index & ((1 << bits_in_first) - 1)) << bits_used
+            longs.append(to_signed(current_long))
+            
+            # Put upper bits in next long
+            current_long = index >> bits_in_first
+            bits_used = bits_in_second
+        
+        # Flush when long is full
+        if bits_used == 64:
             longs.append(to_signed(current_long))
             current_long = 0
             bits_used = 0
-        
-        current_long |= (index << bits_used)
-        bits_used += bits_per_block
     
     if bits_used > 0:
         longs.append(to_signed(current_long))
