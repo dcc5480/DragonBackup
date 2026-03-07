@@ -1001,7 +1001,10 @@ def _compute_block_changes(
     for h, indices in changes_by_hash.items():
         h_str = str(h)
         changes[h_str] = indices
-        if h in new_hash_to_block:
+        # Look up mapping using string key (canonicalize_chunk_level2 uses string keys)
+        if h_str in new_hash_to_block:
+            hash_to_block[h_str] = new_hash_to_block[h_str]
+        elif h in new_hash_to_block:
             hash_to_block[h_str] = new_hash_to_block[h]
     
     return (path, DiffOperation.BLOCK_CHANGES, {

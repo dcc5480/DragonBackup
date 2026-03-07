@@ -159,14 +159,126 @@ def analyze_diff_chain(region_0, region_1, region_2, chunk_x, chunk_z):
         print("*** WARNING: Restored diff has more ops! ***")
 
 
-def main():
-    region_0 = os.path.join(WORLD_0, 'region', 'r.0.0.mca')
-    region_1 = os.path.join(WORLD_1, 'region', 'r.0.0.mca')
-    region_2 = os.path.join(WORLD_2, 'region', 'r.0.0.mca')
+def analyze_nether_corruption():
+    """Specifically analyze the Nether chunk corruption."""
+    print("\n" + "="*60)
+    print("Analyzing Nether chunk corruption")
+    print("="*60)
     
-    # Test a few chunks
-    for x, z in [(0, 0), (5, 5), (10, 10)]:
-        analyze_diff_chain(region_0, region_1, region_2, x, z)
+    region_0 = os.path.join(WORLD_0, 'DIM-1/region', 'r.-1.-1.mca')
+    region_1 = os.path.join(WORLD_1, 'DIM-1/region', 'r.-1.-1.mca')
+    
+    chunk_x, chunk_z = 22, 15
+    
+    # Load both versions
+    nbt_0 = get_chunk_nbt(region_0, chunk_x, chunk_z)
+    nbt_1 = get_chunk_nbt(region_1, chunk_x, chunk_z)
+    
+    if not nbt_0:
+        print("Chunk not in World 0")
+        return
+    if not nbt_1:
+        print("Chunk not in World 1")
+        return
+    
+    # Canonicalize
+    canon_0 = canonicalize_chunk_level2(copy.deepcopy(nbt_0))
+    canon_1 = canonicalize_chunk_level2(copy.deepcopy(nbt_1))
+    
+    # Check section Y=3 specifically (where corruption occurs)
+    print("\n--- Section Y=3 ---")
+    
+    hashes_0 = get_section_hashes(canon_0, 3)
+    hashes_1 = get_section_hashes(canon_1, 3)
+    
+    print(f"Section Y=3 in World 0: {len(hashes_0) if hashes_0 else 'None'} blocks")
+    print(f"Section Y=3 in World 1: {len(hashes_1) if hashes_1 else 'None'} blocks")
+    
+    # Get hash_to_block mappings
+    level_0 = canon_0.get('Level', canon_0)
+    level_1 = canon_1.get('Level', canon_1)
+    
+    def get_section(level, y):
+        sections = level.get('Sections', level.get('sections', []))
+        for s in sections:
+            if s.get('Y', s.get('y')) == y:
+                return s
+        return None
+    
+    sect_0 = get_section(level_0, 3)
+    sect_1 = get_section(level_1, 3)
+    
+    map_0 = sect_0.get('_hash_to_block', {}) if sect_0 else {}
+    map_1 = sect_1.get('_hash_to_block', {}) if sect_1 else {}
+    
+    print(f"hash_to_block in World 0: {len(map_0)} entries")
+    print(f"hash_to_block in World 1: {len(map_1)} entries")
+    
+    # Find lava hashes
+    lava_hashes_0 = [h for h, b in map_0.items() if 'lava' in b.get('Name', '').lower()]
+    lava_hashes_1 = [h for h, b in map_1.items() if 'lava' in b.get('Name', '').lower()]
+    
+    print(f"\nLava hashes in World 0: {lava_hashes_0}")
+    print(f"Lava hashes in World 1: {lava_hashes_1}")
+    
+    # Compute diff 0->1
+    diff = compute_nbt_diff(canon_0, canon_1)
+    print(f"\nDiff 0->1: {len(diff)} operations")
+    
+    # Show ALL operations
+    print("All diff operations:")
+    for op in diff:
+        path, op_type, value = op
+        val_preview = str(value)[:80] + "..." if len(str(value)) > 80 else str(value)
+        print(f"  {op_type}: {path} = {val_preview}")
+        
+        # For BLOCK_CHANGES, show hash_to_block contents
+        if op_type == DiffOperation.BLOCK_CHANGES:
+            h2b = value.get('hash_to_block', {})
+            print(f"    hash_to_block in diff: {len(h2b)} entries")
+            for h, b in list(h2b.items())[:3]:
+                print(f"      {h}: {b.get('Name')}")
+    
+    # Check if any ops touch section Y=3 block_hashes
+    block_hash_ops = [op for op in diff if 'block_hashes' in str(op[0]) or 'Sections' in str(op[0])]
+    print(f"\nOperations touching Sections/block_hashes: {len(block_hash_ops)}")
+    
+    # Apply diff
+    restored = apply_nbt_diff(copy.deepcopy(canon_0), diff)
+    
+    # Check restored section Y=3
+    level_r = restored.get('Level', restored)
+    sect_r = get_section(level_r, 3)
+    
+    if sect_r:
+        map_r = sect_r.get('_hash_to_block', {})
+        print(f"\nhash_to_block in restored: {len(map_r)} entries")
+        
+        lava_hashes_r = [h for h, b in map_r.items() if 'lava' in b.get('Name', '').lower()]
+        print(f"Lava hashes in restored: {lava_hashes_r}")
+        
+        # Check if lava hashes from canon_1 exist in restored mapping
+        missing_lava = set(lava_hashes_1) - set(map_r.keys())
+        if missing_lava:
+            print(f"\n*** MISSING LAVA HASHES in restored: {missing_lava}")
+            for h in missing_lava:
+                print(f"    {h} -> {map_1[h]}")
+        
+        # Compare block hashes
+        hashes_r = get_section_hashes(restored, 3)
+        if hashes_1 and hashes_r:
+            diffs = [(i, h1, hr) for i, (h1, hr) in enumerate(zip(hashes_1, hashes_r)) if h1 != hr]
+            print(f"\nBlock hash differences: {len(diffs)}")
+            for i, h1, hr in diffs[:5]:
+                block_1 = map_1.get(str(h1), {'Name': 'unknown'})
+                block_r = map_r.get(str(hr), {'Name': 'unknown'})
+                print(f"  [{i}] {block_1.get('Name')} (hash {h1}) vs {block_r.get('Name')} (hash {hr})")
+    else:
+        print("Section Y=3 missing in restored!")
+
+
+def main():
+    analyze_nether_corruption()
 
 
 if __name__ == '__main__':
