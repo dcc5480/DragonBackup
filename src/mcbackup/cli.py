@@ -21,6 +21,7 @@ from .snapshot import create_snapshot, list_snapshots, compare_snapshots, load_s
 from .snapshot_v2 import create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
 from .restore import restore_snapshot, verify_snapshot
 from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
+from .validate import validate_snapshot_v2
 from .normalize import NormalizeProfile, parse_compression_choice, COMPRESSION_CHOICES, normalize_chunk_blob
 
 
@@ -66,9 +67,29 @@ def cmd_backup(args):
             diff_threshold=args.diff_threshold,
             verbose=not args.quiet
         )
-        store.close()
         if not args.quiet:
             print(f"\nSnapshot version: {version}")
+        
+        # Run validation if requested
+        if args.validate:
+            if not args.quiet:
+                print(f"\nValidating snapshot {version}...")
+            result = validate_snapshot_v2(
+                store, version, args.world,
+                verbose=not args.quiet,
+                max_errors=10
+            )
+            if not args.quiet:
+                print(f"Validation {'PASSED' if result['valid'] else 'FAILED'}")
+                print(f"  Chunks: {result['chunks_valid']}/{result['chunks_total']} valid")
+                if result['chunks_invalid'] > 0:
+                    for err in result['chunk_errors'][:5]:
+                        print(f"    - {err}")
+            if not result['valid']:
+                store.close()
+                return 1
+        
+        store.close()
     return 0
 
 
@@ -223,6 +244,55 @@ def cmd_verify(args):
     
     if args.json:
         print(json.dumps(result, indent=2))
+    
+    return 0 if result['valid'] else 1
+
+
+def cmd_validate(args):
+    """Validate snapshot against original world for semantic equivalence."""
+    if args.v1:
+        print("Error: Validate command only supports V2 stores", file=sys.stderr)
+        return 1
+    
+    store = BackupStoreV2(args.store)
+    try:
+        version = int(args.snapshot)
+    except ValueError:
+        print(f"Error: V2 requires integer version number, got: {args.snapshot}", file=sys.stderr)
+        return 1
+    
+    original_world = Path(args.world)
+    if not original_world.exists():
+        print(f"Error: Original world not found: {original_world}", file=sys.stderr)
+        return 1
+    
+    if not args.quiet:
+        print(f"Validating snapshot {version} against {original_world}...")
+    
+    result = validate_snapshot_v2(
+        store, version, original_world,
+        verbose=not args.quiet,
+        max_errors=args.max_errors
+    )
+    store.close()
+    
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"\nValidation {'PASSED' if result['valid'] else 'FAILED'}")
+        print(f"  Chunks: {result['chunks_valid']}/{result['chunks_total']} valid")
+        if result['chunks_invalid'] > 0:
+            print(f"  Invalid chunks: {result['chunks_invalid']}")
+            for err in result['chunk_errors'][:5]:
+                print(f"    - {err}")
+            if len(result['chunk_errors']) > 5:
+                print(f"    ... and {len(result['chunk_errors']) - 5} more")
+        
+        print(f"  Files: {result['files_valid']}/{result['files_total']} valid")
+        if result['files_invalid'] > 0:
+            print(f"  Invalid files: {result['files_invalid']}")
+            for err in result['file_errors'][:5]:
+                print(f"    - {err}")
     
     return 0 if result['valid'] else 1
 
@@ -751,6 +821,8 @@ Examples:
                           help='Only store diff if diff_size < full_size * threshold (default: 0.5)')
     p_backup.add_argument('--store-uncompressed', action='store_true',
                           help='(V2 only) Store chunks without internal compression for better whole-database compression')
+    p_backup.add_argument('--validate', action='store_true',
+                          help='(V2 only) Validate snapshot immediately after creation')
     p_backup.set_defaults(func=cmd_backup)
     
     # restore command
@@ -777,6 +849,14 @@ Examples:
     p_verify = subparsers.add_parser('verify', help='Verify snapshot integrity')
     p_verify.add_argument('snapshot', help='Snapshot ID to verify')
     p_verify.set_defaults(func=cmd_verify)
+    
+    # validate command
+    p_validate = subparsers.add_parser('validate', help='Validate snapshot against original world')
+    p_validate.add_argument('snapshot', help='Snapshot version to validate')
+    p_validate.add_argument('world', type=Path, help='Path to original world directory')
+    p_validate.add_argument('--max-errors', type=int, default=10,
+                            help='Maximum number of errors to report per category (default: 10)')
+    p_validate.set_defaults(func=cmd_validate)
     
     # stats command
     p_stats = subparsers.add_parser('stats', help='Show store statistics')
