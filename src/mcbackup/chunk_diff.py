@@ -388,17 +388,6 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     result = copy.deepcopy(nbt_data)
     
     level = result.get('Level', result)
-    
-    # Remove volatile Level-level fields that shouldn't affect semantic hash
-    # These fields change frequently and are not part of core block/biome data
-    volatile_level_fields = {
-        'LastUpdate', 'InhabitedTime', 'LiquidTicks', 'LiquidsToBeTicked',
-        'ToBeTicked', 'PostProcessing', 'Heightmaps', 'isLightOn',
-        'Entities', 'TileEntities', 'TileTicks',  # Entity/tile data can differ
-        'Structures', 'References'  # Structure references can differ
-    }
-    for field in volatile_level_fields:
-        level.pop(field, None)
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:
@@ -418,10 +407,6 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
             # Remove originals (not needed for hashing)
             for key in ['block_states', 'BlockStates', 'Palette', 'palette']:
                 section.pop(key, None)
-        
-        # Remove lighting data (volatile, not semantically significant)
-        for key in ['BlockLight', 'SkyLight']:
-            section.pop(key, None)
         
         # Handle biomes similarly
         biomes = section.get('biomes')
@@ -443,13 +428,14 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     
     This stores:
     - block_hashes: LongArray of 4096 hashes for FAST comparison
-    - _hash_to_block: Dict mapping hash -> block_state for reconstruction
-    - _block_format: 'old' or 'new' for re-encoding
+    - Palette (old format) or block_states.palette (new format): kept for set-based diffs
+    - _hash_to_block: TEMPORARY mapping for diffing only (not stored in backups)
     
     The hybrid approach:
     - Uses hashes for fast diffing (integer comparison)
-    - Keeps hash-to-block mapping for reversible reconstruction
-    - Diffs use BLOCK_CHANGES format: {block_state_key: [indices...]}
+    - Keeps Palette for set-based diffs (more storage efficient than storing hash_to_block)
+    - Reconstructs hash_to_block from Palette during re-encoding
+    - Format is detectable: block_states dict present = new format, Palette = old format
     """
     result = copy.deepcopy(nbt_data)
     
@@ -459,21 +445,24 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     for section in sections:
         # Try old format first: BlockStates/Palette at section level
         palette = section.get('Palette', section.get('palette', []))
-        block_states = section.get('BlockStates')
+        block_states_data = section.get('BlockStates')
+        is_new_format = False
         
         # New format (1.18+): block_states is a compound with palette and data
-        if not block_states and 'block_states' in section:
+        if not block_states_data and 'block_states' in section:
             bs_compound = section['block_states']
             if isinstance(bs_compound, dict):
                 palette = bs_compound.get('palette', [])
-                block_states = bs_compound.get('data')
+                block_states_data = bs_compound.get('data')
+                is_new_format = True
         
-        if palette and block_states:
+        if palette and block_states_data:
             # Compute hashes for fast comparison
-            hashed_blocks = decode_block_states_hashed(palette, block_states)
+            hashed_blocks = decode_block_states_hashed(palette, block_states_data)
             section['block_hashes'] = hashed_blocks
             
-            # Build hash-to-block mapping for reconstruction (string keys for NBT compat)
+            # Build hash-to-block mapping for TEMPORARY diffing use only
+            # This won't be stored in backups - it's rebuilt from Palette during reconstruction
             hash_to_block = {}
             for entry in palette:
                 h = _hash_block_state(entry)
@@ -482,18 +471,15 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
                     hash_to_block[h_str] = dict(entry)
             section['_hash_to_block'] = hash_to_block
             
-            # Store original format info for re-encoding
-            if 'block_states' in section and isinstance(section['block_states'], dict):
-                section['_block_format'] = 'new'
-                del section['block_states']
+            # Keep Palette for set-based diffs, delete only the data arrays
+            if is_new_format:
+                # New format: keep block_states.palette, delete block_states.data
+                if 'data' in section['block_states']:
+                    del section['block_states']['data']
             else:
-                section['_block_format'] = 'old'
+                # Old format: keep Palette, delete BlockStates
                 if 'BlockStates' in section:
                     del section['BlockStates']
-                if 'Palette' in section:
-                    del section['Palette']
-                if 'palette' in section:
-                    del section['palette']
         
         # Handle biome palettes similarly
         biomes = section.get('biomes')
@@ -968,7 +954,6 @@ def _diff_fixed_list(
 def _compute_block_changes(
     old_hashes: LongArray,
     new_hashes: LongArray,
-    new_hash_to_block: Dict[int, Dict],
     path: str
 ) -> Optional[Tuple[str, DiffOperation, Any]]:
     """
@@ -976,12 +961,15 @@ def _compute_block_changes(
     
     Returns BLOCK_CHANGES operation with format:
     {
-        'changes': {block_state_key: [indices...]},
-        'hash_to_block': {hash: block_state}  # Only for new blocks
+        'changes': {hash_str: [indices...]}
     }
     
+    Note: hash_to_block is NOT stored in the diff anymore.
+    Palette is kept and diffed separately using set-based diffs.
+    _hash_to_block is rebuilt from Palette during reconstruction.
+    
     This is much more compact than ARRAY_PATCH because:
-    - Each unique block state is stored once
+    - Each unique block hash is stored once
     - Only changed positions are recorded
     """
     old_data = old_hashes.data if hasattr(old_hashes, 'data') else old_hashes
@@ -1016,18 +1004,13 @@ def _compute_block_changes(
         h_str = str(h)
         changes[h_str] = indices
     
-    # Include ALL hash_to_block mappings from the new section, not just changed ones.
-    # This ensures the restored chunk has complete mappings for reencoding.
-    # Without this, unchanged blocks might have missing mappings and default to air.
-    hash_to_block = {}
-    for key, value in new_hash_to_block.items():
-        # Normalize key to string
-        h_str = str(key)
-        hash_to_block[h_str] = value
+    # Note: hash_to_block is NOT stored in the diff anymore.
+    # Palette is kept and diffed separately using set-based diffs.
+    # _hash_to_block is rebuilt from Palette during reconstruction.
+    # This is more storage efficient than storing all mappings in every diff.
     
     return (path, DiffOperation.BLOCK_CHANGES, {
-        'changes': changes,
-        'hash_to_block': hash_to_block
+        'changes': changes
     })
 
 
@@ -1079,28 +1062,14 @@ def compute_nbt_diff(
                 old_arr = old_nbt[key]
                 new_arr = new_nbt[key]
                 if isinstance(old_arr, LongArray) and isinstance(new_arr, LongArray):
-                    # Get hash_to_block mapping from new_nbt
-                    mapping_key = '_hash_to_block' if key == 'block_hashes' else '_hash_to_biome'
-                    new_hash_to_block = new_nbt.get(mapping_key, {})
-                    old_hash_to_block = old_nbt.get(mapping_key, {})
-                    
-                    block_change = _compute_block_changes(old_arr, new_arr, new_hash_to_block, child_path)
+                    # Note: hash_to_block is no longer passed - Palette is diffed separately
+                    # and _hash_to_block is rebuilt from Palette during reconstruction
+                    block_change = _compute_block_changes(old_arr, new_arr, child_path)
                     if block_change:
                         operations.append(block_change)
                     elif old_arr.data != new_arr.data:
                         # Fall back to REPLACE if compact format not efficient
                         operations.append((child_path, DiffOperation.REPLACE, new_arr))
-                    else:
-                        # No block changes - check if mapping keys differ
-                        old_keys = set(str(k) for k in old_hash_to_block.keys())
-                        new_keys = set(str(k) for k in new_hash_to_block.keys())
-                        if new_keys != old_keys:
-                            # Palette differs - emit empty BLOCK_CHANGES to carry mapping
-                            all_mappings = {str(k): v for k, v in new_hash_to_block.items()}
-                            operations.append((child_path, DiffOperation.BLOCK_CHANGES, {
-                                'changes': {},
-                                'hash_to_block': all_mappings
-                            }))
                     continue
             
             child_ops = compute_nbt_diff(old_nbt[key], new_nbt[key], diff_normalize, child_path)
@@ -1349,8 +1318,9 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             current[final_key] = data
     elif op == DiffOperation.BLOCK_CHANGES:
         # Apply compact block changes
+        # Note: hash_to_block is no longer stored in diffs - Palette is diffed separately
+        # and _hash_to_block is rebuilt from Palette during reconstruction
         changes = value.get('changes', {})
-        hash_to_block = value.get('hash_to_block', {})
         
         # Get the existing hash array
         if isinstance(final_key, int):
@@ -1373,13 +1343,6 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
         
         # Update the array
         current[final_key] = LongArray(data)
-        
-        # Merge hash_to_block into section's mapping for reconstruction (keep string keys)
-        mapping_key = '_hash_to_block' if 'block_hashes' in path else '_hash_to_biome'
-        if mapping_key not in current:
-            current[mapping_key] = {}
-        for h_str, block in hash_to_block.items():
-            current[mapping_key][h_str] = block  # Keep string keys for NBT compat
 
 
 def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityIndexedItem']]:
@@ -1638,7 +1601,14 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     """Re-encode decoded blocks and biomes back to palette format.
     
     Handles both old format (decoded_blocks as list of dicts) and new hybrid
-    format (block_hashes as LongArray + _hash_to_block mapping).
+    format (block_hashes as LongArray + Palette).
+    
+    For hybrid format, _hash_to_block is REBUILT from Palette rather than being
+    stored in diffs. This is more storage efficient.
+    
+    Format detection:
+    - block_states dict present = new format (1.18+)
+    - Palette present = old format
     
     IMPORTANT: This also cleans up ALL internal keys (_hash_to_block, etc.)
     from sections to ensure reencoded chunks hash identically to originals.
@@ -1649,14 +1619,33 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:
-        block_format = section.pop('_block_format', 'old')
+        # Detect format from presence of block_states dict vs Palette
+        is_new_format = 'block_states' in section and isinstance(section.get('block_states'), dict)
         
-        # Handle NEW hybrid format: block_hashes + _hash_to_block
+        # Handle NEW hybrid format: block_hashes + Palette (rebuild _hash_to_block from Palette)
         if 'block_hashes' in section:
             hashes = section.pop('block_hashes')
-            hash_to_block = section.pop('_hash_to_block', {})
             
-            # Convert hashes back to block state dicts (hash_to_block uses string keys)
+            # Rebuild _hash_to_block from Palette
+            # Get palette from appropriate location based on format
+            if is_new_format:
+                palette = section.get('block_states', {}).get('palette', [])
+            else:
+                palette = section.get('Palette', section.get('palette', []))
+            
+            # Build hash_to_block mapping from palette
+            hash_to_block = {}
+            for entry in palette:
+                h = _hash_block_state(entry)
+                h_str = str(h)
+                if h_str not in hash_to_block:
+                    hash_to_block[h_str] = dict(entry)
+            
+            # Also merge any existing _hash_to_block (from diffs that added new palette entries)
+            existing_h2b = section.pop('_hash_to_block', {})
+            hash_to_block.update(existing_h2b)
+            
+            # Convert hashes back to block state dicts
             hash_data = hashes.data if hasattr(hashes, 'data') else hashes
             blocks = []
             for h in hash_data:
@@ -1669,7 +1658,7 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             # Encode to palette format
             palette, block_states = encode_block_states(blocks)
             
-            if block_format == 'new':
+            if is_new_format:
                 section['block_states'] = {'palette': palette, 'data': block_states}
             else:
                 section['Palette'] = palette
@@ -1680,7 +1669,7 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             blocks = section.pop('decoded_blocks')
             palette, block_states = encode_block_states(blocks)
             
-            if block_format == 'new':
+            if is_new_format:
                 section['block_states'] = {'palette': palette, 'data': block_states}
             else:
                 section['Palette'] = palette
