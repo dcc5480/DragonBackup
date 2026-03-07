@@ -13,8 +13,9 @@ from .store_v2 import BackupStoreV2
 from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
 from .region import RegionFile
 from .nbt import parse_nbt
-from .hashing import decompress_chunk_blob
+from .hashing import decompress_chunk_blob, hash_chunk_canonical
 from .chunk_diff import canonicalize_chunk_level2, decode_block_states
+from .normalize import NormalizeProfile
 
 
 def compare_sections_semantic(orig_sections: List[Dict], rest_sections: List[Dict]) -> List[str]:
@@ -80,16 +81,28 @@ def _get_block_content(section: Dict) -> Optional[List[Dict]]:
 
 def validate_chunk(
     orig_blob: bytes,
-    restored_blob: bytes
+    restored_blob: bytes,
+    normalize_profile: str = 'aggressive'
 ) -> Tuple[bool, List[str]]:
     """
     Validate that a restored chunk is semantically equivalent to the original.
+    
+    Uses hash-based comparison with the given normalization profile for speed,
+    then falls back to detailed comparison if hashes differ.
     
     Returns (is_valid, list_of_issues).
     """
     issues = []
     
     try:
+        # Fast path: compare canonical hashes
+        orig_hash = hash_chunk_canonical(orig_blob, normalize_profile, use_level2=True)
+        rest_hash = hash_chunk_canonical(restored_blob, normalize_profile, use_level2=True)
+        
+        if orig_hash == rest_hash:
+            return True, []
+        
+        # Hashes differ - do detailed comparison to find out why
         orig_raw = decompress_chunk_blob(orig_blob)
         rest_raw = decompress_chunk_blob(restored_blob)
         
@@ -113,19 +126,20 @@ def validate_chunk(
         issues.extend(section_issues)
         
         # Compare important non-block data
-        # Check entities count
         orig_entities = orig_level.get('Entities', [])
         rest_entities = rest_level.get('Entities', [])
         if len(orig_entities) != len(rest_entities):
             issues.append(f"Entity count: {len(orig_entities)} vs {len(rest_entities)}")
         
-        # Check tile entities count
         orig_tiles = orig_level.get('TileEntities', orig_level.get('block_entities', []))
         rest_tiles = rest_level.get('TileEntities', rest_level.get('block_entities', []))
         if len(orig_tiles) != len(rest_tiles):
             issues.append(f"TileEntity count: {len(orig_tiles)} vs {len(rest_tiles)}")
         
-        return len(issues) == 0, issues
+        if not issues:
+            issues.append("Hash mismatch but no obvious differences found")
+        
+        return False, issues
         
     except Exception as e:
         return False, [f"Validation error: {str(e)}"]
@@ -153,9 +167,13 @@ def validate_snapshot_v2(
     """
     manifest = load_snapshot_v2(store, version)
     
+    # Get normalization profile from manifest
+    normalize_profile = manifest.get('normalize_profile', 'aggressive')
+    
     result = {
         "version": version,
         "original_world": str(original_world),
+        "normalize_profile": normalize_profile,
         "chunks_total": 0,
         "chunks_valid": 0,
         "chunks_invalid": 0,
@@ -195,16 +213,30 @@ def validate_snapshot_v2(
             
             x, z = map(int, coord.split(','))
             
+            # Parse chunk version from manifest (same as restore does)
+            if isinstance(ver_info, int):
+                chunk_version = ver_info
+            elif isinstance(ver_info, str) and ver_info.startswith("D:"):
+                chunk_version = int(ver_info[2:])
+            else:
+                result["chunks_invalid"] += 1
+                if len(result["chunk_errors"]) < max_errors:
+                    result["chunk_errors"].append(f"{region_key}:{coord} - Invalid version info: {ver_info}")
+                result["valid"] = False
+                continue
+            
             # Get original chunk
             orig_result = orig_rf.get_chunk_raw(x, z)
             if not orig_result:
-                # Chunk might have been deleted
+                # Chunk might have been deleted or not exist in original
+                # This is valid - chunk could be new in this snapshot
+                result["chunks_valid"] += 1
                 continue
             
             orig_blob, _ = orig_result
             
-            # Get restored chunk from store
-            restored_blob = _get_chunk_blob_v2(store, region_key, x, z, version)
+            # Get restored chunk from store using the correct chunk version
+            restored_blob = _get_chunk_blob_v2(store, region_key, x, z, chunk_version)
             if not restored_blob:
                 result["chunks_invalid"] += 1
                 if len(result["chunk_errors"]) < max_errors:
@@ -212,8 +244,8 @@ def validate_snapshot_v2(
                 result["valid"] = False
                 continue
             
-            # Validate
-            is_valid, issues = validate_chunk(orig_blob, restored_blob)
+            # Validate using the snapshot's normalization profile
+            is_valid, issues = validate_chunk(orig_blob, restored_blob, normalize_profile)
             
             if is_valid:
                 result["chunks_valid"] += 1

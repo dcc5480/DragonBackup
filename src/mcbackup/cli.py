@@ -280,6 +280,7 @@ def cmd_validate(args):
         print(json.dumps(result, indent=2))
     else:
         print(f"\nValidation {'PASSED' if result['valid'] else 'FAILED'}")
+        print(f"  Normalization profile: {result.get('normalize_profile', 'unknown')}")
         print(f"  Chunks: {result['chunks_valid']}/{result['chunks_total']} valid")
         if result['chunks_invalid'] > 0:
             print(f"  Invalid chunks: {result['chunks_invalid']}")
