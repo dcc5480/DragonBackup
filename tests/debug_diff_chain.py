@@ -277,8 +277,213 @@ def analyze_nether_corruption():
         print("Section Y=3 missing in restored!")
 
 
+def debug_hash_instability():
+    """Debug hash mismatch with no obvious differences."""
+    print("\n" + "="*60)
+    print("Debugging hash instability - mimic validation flow")
+    print("="*60)
+    
+    from mcbackup.store_v2 import BackupStoreV2
+    from mcbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
+    from mcbackup.hashing import hash_chunk_canonical
+    
+    STORE_PATH = os.path.join(os.path.dirname(__file__), '..', 'tmp/test_validation_fix')
+    
+    # Load original chunk directly from world file
+    region_1 = os.path.join(WORLD_1, 'DIM-1/region', 'r.-1.-1.mca')
+    chunk_x, chunk_z = 21, 16
+    
+    rf = RegionFile(region_1)
+    orig_result = rf.get_chunk_raw(chunk_x, chunk_z)
+    if not orig_result:
+        print("Chunk not found")
+        return
+    orig_blob, _ = orig_result
+    
+    # Get restored chunk from store (exactly like validation does)
+    store = BackupStoreV2(STORE_PATH)
+    manifest = load_snapshot_v2(store, 1)
+    
+    region_key = 'DIM-1/region/r.-1.-1.mca'
+    coord_key = f"{chunk_x},{chunk_z}"
+    ver_info = manifest.get('regions', {}).get(region_key, {}).get(coord_key)
+    
+    if isinstance(ver_info, int):
+        chunk_version = ver_info
+    elif isinstance(ver_info, str) and ver_info.startswith("D:"):
+        chunk_version = int(ver_info[2:])
+    else:
+        print(f"Bad ver_info: {ver_info}")
+        store.close()
+        return
+    
+    print(f"Chunk version: {chunk_version}, is_diff: {store.chunks.is_diff(region_key, chunk_x, chunk_z, chunk_version)}")
+    
+    restored_blob = _get_chunk_blob_v2(store, region_key, chunk_x, chunk_z, chunk_version)
+    store.close()
+    
+    if not restored_blob:
+        print("Could not restore chunk")
+        return
+    
+    print(f"Original blob: {len(orig_blob)} bytes")
+    print(f"Restored blob: {len(restored_blob)} bytes")
+    
+    # Hash them exactly like validation does
+    orig_hash = hash_chunk_canonical(orig_blob, 'aggressive', use_level2=True)
+    rest_hash = hash_chunk_canonical(restored_blob, 'aggressive', use_level2=True)
+    
+    print(f"\nHash comparison (validation style):")
+    print(f"  Original: {orig_hash[:16]}...")
+    print(f"  Restored: {rest_hash[:16]}...")
+    print(f"  Match: {orig_hash == rest_hash}")
+    
+    if orig_hash != rest_hash:
+        # Decompress and compare canonical forms
+        orig_raw = decompress_chunk_blob(orig_blob)
+        rest_raw = decompress_chunk_blob(restored_blob)
+        
+        _, orig_nbt = parse_nbt(orig_raw, compressed=False)
+        _, rest_nbt = parse_nbt(rest_raw, compressed=False)
+        
+        # Canonicalize both
+        orig_canon = canonicalize_chunk_level2(copy.deepcopy(orig_nbt))
+        rest_canon = canonicalize_chunk_level2(copy.deepcopy(rest_nbt))
+        
+        # Compare sections
+        orig_level = orig_canon.get('Level', orig_canon)
+        rest_level = rest_canon.get('Level', rest_canon)
+        
+        orig_sects = {s.get('Y', s.get('y')): s for s in orig_level.get('Sections', [])}
+        rest_sects = {s.get('Y', s.get('y')): s for s in rest_level.get('Sections', [])}
+        
+        print(f"\nSections orig: {sorted(orig_sects.keys())}")
+        print(f"Sections rest: {sorted(rest_sects.keys())}")
+        
+        # Check what keys each section has
+        for y in [-1, 0, 1, 7]:
+            osect = orig_sects.get(y)
+            rsect = rest_sects.get(y)
+            if osect:
+                print(f"Y={y} orig keys: {[k for k in osect.keys() if not k.startswith('_')]}")
+        
+        for y in sorted(set(orig_sects.keys()) | set(rest_sects.keys())):
+            osect = orig_sects.get(y)
+            rsect = rest_sects.get(y)
+            
+            if osect is None:
+                print(f"Y={y}: only in restored")
+                continue
+            if rsect is None:
+                print(f"Y={y}: only in original")
+                continue
+            
+            # Compare block_hashes
+            oh = osect.get('block_hashes')
+            rh = rsect.get('block_hashes')
+            
+            if oh is not None and rh is not None:
+                oh_data = list(oh.data) if hasattr(oh, 'data') else list(oh)
+                rh_data = list(rh.data) if hasattr(rh, 'data') else list(rh)
+                
+                if oh_data != rh_data:
+                    diffs = sum(1 for a, b in zip(oh_data, rh_data) if a != b)
+                    print(f"Y={y} block_hashes: {diffs} differences")
+            
+            # Compare _hash_to_block mappings
+            om = osect.get('_hash_to_block', {})
+            rm = rsect.get('_hash_to_block', {})
+            
+            if set(om.keys()) != set(rm.keys()):
+                print(f"Y={y} _hash_to_block keys: orig={len(om)}, rest={len(rm)}")
+                print(f"  Only in orig: {set(om.keys()) - set(rm.keys())}")
+                print(f"  Only in rest: {set(rm.keys()) - set(om.keys())}")
+    
+    return
+    
+    # Old code below - skip
+    region_0 = os.path.join(WORLD_0, 'DIM-1/region', 'r.-1.-1.mca')
+    
+    chunk_x, chunk_z = 21, 16
+    
+    # Load both versions
+    nbt_0 = get_chunk_nbt(region_0, chunk_x, chunk_z)
+    nbt_1 = get_chunk_nbt(region_1, chunk_x, chunk_z)
+    
+    if not nbt_0 or not nbt_1:
+        print("Chunk not found")
+        return
+    
+    # Canonicalize
+    canon_0 = canonicalize_chunk_level2(copy.deepcopy(nbt_0))
+    canon_1 = canonicalize_chunk_level2(copy.deepcopy(nbt_1))
+    
+    # Compute diff and apply
+    diff = compute_nbt_diff(canon_0, canon_1)
+    print(f"Diff 0->1: {len(diff)} operations")
+    
+    restored = apply_nbt_diff(copy.deepcopy(canon_0), diff)
+    
+    # Now reencode both
+    reencoded_1 = _reencode_blocks(copy.deepcopy(canon_1))
+    reencoded_r = _reencode_blocks(copy.deepcopy(restored))
+    
+    # Re-canonicalize after reencode
+    recanon_1 = canonicalize_chunk_level2(copy.deepcopy(reencoded_1))
+    recanon_r = canonicalize_chunk_level2(copy.deepcopy(reencoded_r))
+    
+    # Compare directly without hashing - find structural differences
+    print(f"\nComparing reencoded+recanonicalized structures:")
+    
+    # Find differences in sections
+    level_1 = recanon_1.get('Level', recanon_1)
+    level_r = recanon_r.get('Level', recanon_r)
+    
+    # Compare top-level keys
+    keys_1 = set(level_1.keys())
+    keys_r = set(level_r.keys())
+    
+    if keys_1 != keys_r:
+        print(f"\nKey differences:")
+        print(f"  Only in original: {keys_1 - keys_r}")
+        print(f"  Only in restored: {keys_r - keys_1}")
+    
+    # Check sections
+    sects_1 = {s.get('Y', s.get('y')): s for s in level_1.get('Sections', level_1.get('sections', []))}
+    sects_r = {s.get('Y', s.get('y')): s for s in level_r.get('Sections', level_r.get('sections', []))}
+    
+    print(f"\nSections in original: {sorted(sects_1.keys())}")
+    print(f"Sections in restored: {sorted(sects_r.keys())}")
+    
+    for y in sorted(set(sects_1.keys()) | set(sects_r.keys())):
+        s1 = sects_1.get(y)
+        sr = sects_r.get(y)
+        
+        if s1 is None or sr is None:
+            print(f"\nY={y}: Missing in {'original' if s1 is None else 'restored'}")
+            continue
+        
+        # Compare section keys
+        sk1 = set(s1.keys())
+        skr = set(sr.keys())
+        if sk1 != skr:
+            print(f"\nY={y} key diff: +{skr - sk1}, -{sk1 - skr}")
+        
+        # Compare values
+        for key in sk1 & skr:
+            v1, vr = s1[key], sr[key]
+            if type(v1) != type(vr):
+                print(f"\nY={y}.{key}: type mismatch {type(v1)} vs {type(vr)}")
+            elif hasattr(v1, 'data') and hasattr(vr, 'data'):
+                if list(v1.data) != list(vr.data):
+                    diffs = sum(1 for a, b in zip(v1.data, vr.data) if a != b)
+                    print(f"\nY={y}.{key}: {diffs} value differences")
+            elif v1 != vr:
+                print(f"\nY={y}.{key}: value mismatch")
+
+
 def main():
-    analyze_nether_corruption()
+    debug_hash_instability()
 
 
 if __name__ == '__main__':

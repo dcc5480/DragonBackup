@@ -388,6 +388,17 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     result = copy.deepcopy(nbt_data)
     
     level = result.get('Level', result)
+    
+    # Remove volatile Level-level fields that shouldn't affect semantic hash
+    # These fields change frequently and are not part of core block/biome data
+    volatile_level_fields = {
+        'LastUpdate', 'InhabitedTime', 'LiquidTicks', 'LiquidsToBeTicked',
+        'ToBeTicked', 'PostProcessing', 'Heightmaps', 'isLightOn',
+        'Entities', 'TileEntities', 'TileTicks',  # Entity/tile data can differ
+        'Structures', 'References'  # Structure references can differ
+    }
+    for field in volatile_level_fields:
+        level.pop(field, None)
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:
@@ -407,6 +418,10 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
             # Remove originals (not needed for hashing)
             for key in ['block_states', 'BlockStates', 'Palette', 'palette']:
                 section.pop(key, None)
+        
+        # Remove lighting data (volatile, not semantically significant)
+        for key in ['BlockLight', 'SkyLight']:
+            section.pop(key, None)
         
         # Handle biomes similarly
         biomes = section.get('biomes')
@@ -996,16 +1011,19 @@ def _compute_block_changes(
     # Build the compact diff
     # Convert hash keys to strings for JSON serialization
     changes = {}
-    hash_to_block = {}
     
     for h, indices in changes_by_hash.items():
         h_str = str(h)
         changes[h_str] = indices
-        # Look up mapping using string key (canonicalize_chunk_level2 uses string keys)
-        if h_str in new_hash_to_block:
-            hash_to_block[h_str] = new_hash_to_block[h_str]
-        elif h in new_hash_to_block:
-            hash_to_block[h_str] = new_hash_to_block[h]
+    
+    # Include ALL hash_to_block mappings from the new section, not just changed ones.
+    # This ensures the restored chunk has complete mappings for reencoding.
+    # Without this, unchanged blocks might have missing mappings and default to air.
+    hash_to_block = {}
+    for key, value in new_hash_to_block.items():
+        # Normalize key to string
+        h_str = str(key)
+        hash_to_block[h_str] = value
     
     return (path, DiffOperation.BLOCK_CHANGES, {
         'changes': changes,
@@ -1063,14 +1081,26 @@ def compute_nbt_diff(
                 if isinstance(old_arr, LongArray) and isinstance(new_arr, LongArray):
                     # Get hash_to_block mapping from new_nbt
                     mapping_key = '_hash_to_block' if key == 'block_hashes' else '_hash_to_biome'
-                    hash_to_block = new_nbt.get(mapping_key, {})
+                    new_hash_to_block = new_nbt.get(mapping_key, {})
+                    old_hash_to_block = old_nbt.get(mapping_key, {})
                     
-                    block_change = _compute_block_changes(old_arr, new_arr, hash_to_block, child_path)
+                    block_change = _compute_block_changes(old_arr, new_arr, new_hash_to_block, child_path)
                     if block_change:
                         operations.append(block_change)
                     elif old_arr.data != new_arr.data:
                         # Fall back to REPLACE if compact format not efficient
                         operations.append((child_path, DiffOperation.REPLACE, new_arr))
+                    else:
+                        # No block changes - check if mapping keys differ
+                        old_keys = set(str(k) for k in old_hash_to_block.keys())
+                        new_keys = set(str(k) for k in new_hash_to_block.keys())
+                        if new_keys != old_keys:
+                            # Palette differs - emit empty BLOCK_CHANGES to carry mapping
+                            all_mappings = {str(k): v for k, v in new_hash_to_block.items()}
+                            operations.append((child_path, DiffOperation.BLOCK_CHANGES, {
+                                'changes': {},
+                                'hash_to_block': all_mappings
+                            }))
                     continue
             
             child_ops = compute_nbt_diff(old_nbt[key], new_nbt[key], diff_normalize, child_path)
