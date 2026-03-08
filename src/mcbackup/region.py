@@ -134,18 +134,26 @@ class RegionFile:
     SECTOR_SIZE = 4096
     HEADER_SIZE = 8192  # Location + timestamp tables
     
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, allow_empty: bool = True):
         self.path = path
         self.locations: List[Tuple[int, int]] = []  # (offset, sector_count)
         self.timestamps: List[int] = []
-        self._parse_header()
+        self.is_empty = False  # True if file is too small to contain valid data
+        self._parse_header(allow_empty)
     
-    def _parse_header(self) -> None:
+    def _parse_header(self, allow_empty: bool = True) -> None:
         """Parse the location and timestamp tables."""
         with open(self.path, 'rb') as f:
             # Read location table
             location_data = f.read(self.SECTOR_SIZE)
             if len(location_data) < self.SECTOR_SIZE:
+                if allow_empty:
+                    # Mark as empty region file - has no valid chunks
+                    self.is_empty = True
+                    # Initialize empty location/timestamp tables
+                    self.locations = [(0, 0)] * 1024
+                    self.timestamps = [0] * 1024
+                    return
                 raise ValueError(f"Region file too small: {self.path}")
             
             for i in range(1024):

@@ -80,6 +80,47 @@ FIXED_SIZE_LISTS: Dict[str, int] = {
 # Density threshold for array diffing - if more than this fraction differs, replace whole array
 ARRAY_DIFF_DENSITY_THRESHOLD = 0.5
 
+
+def _escape_key(key: str) -> str:
+    """Escape dots and backslashes in a key for use in diff paths.
+    
+    Keys in modded Minecraft NBT can contain dots (e.g., 'tile.denseores:block0').
+    We escape dots as \\. and backslashes as \\\\ to avoid path separator conflicts.
+    """
+    # Escape backslashes first, then dots
+    return key.replace('\\', '\\\\').replace('.', '\\.')
+
+
+def _unescape_key(key: str) -> str:
+    """Unescape a key from a diff path.
+    
+    Reverses the escaping done by _escape_key.
+    """
+    result = []
+    i = 0
+    while i < len(key):
+        if key[i] == '\\' and i + 1 < len(key):
+            next_char = key[i + 1]
+            if next_char == '.':
+                result.append('.')
+                i += 2
+            elif next_char == '\\':
+                result.append('\\')
+                i += 2
+            else:
+                result.append(key[i])
+                i += 1
+        else:
+            result.append(key[i])
+            i += 1
+    return ''.join(result)
+
+
+def _build_path(parent: str, key: str) -> str:
+    """Build a diff path by appending an escaped key to a parent path."""
+    escaped = _escape_key(key)
+    return f"{parent}.{escaped}" if parent else escaped
+
 # Key name mappings for cross-version compatibility (old format -> new format)
 # Both formats should be checked when looking up keys
 KEY_ALIASES: Dict[str, str] = {
@@ -1138,17 +1179,17 @@ def compute_nbt_diff(
         
         for key in old_keys - new_keys:
             if key not in ignore_fields and not key.startswith('_'):
-                operations.append((f"{path}.{key}" if path else key, DiffOperation.DELETE, None))
+                operations.append((_build_path(path, key), DiffOperation.DELETE, None))
         
         for key in new_keys - old_keys:
             if key not in ignore_fields and not key.startswith('_'):
-                operations.append((f"{path}.{key}" if path else key, DiffOperation.SET, new_nbt[key]))
+                operations.append((_build_path(path, key), DiffOperation.SET, new_nbt[key]))
         
         for key in old_keys & new_keys:
             if key in ignore_fields or key.startswith('_'):
                 continue
             
-            child_path = f"{path}.{key}" if path else key
+            child_path = _build_path(path, key)
             
             # Special handling for block_hashes and biome_hashes - use compact format
             if key in ('block_hashes', 'biome_hashes'):
@@ -1462,6 +1503,8 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
     - [uuid_pair=123,456] - UUID as two longs
     - [slot=5] - Slot identity
     - [xyz=1,2,3] - Position identity
+    
+    Handles escaped dots (\\.) and backslashes (\\\\) in key names.
     """
     parts = []
     current = ''
@@ -1469,7 +1512,20 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
     
     while i < len(path):
         c = path[i]
-        if c == '.':
+        if c == '\\' and i + 1 < len(path):
+            # Escape sequence - handle \. and \\
+            next_char = path[i + 1]
+            if next_char == '.':
+                current += '.'
+                i += 2
+                continue
+            elif next_char == '\\':
+                current += '\\'
+                i += 2
+                continue
+            # Unknown escape - treat backslash literally
+            current += c
+        elif c == '.':
             if current:
                 parts.append(current)
                 current = ''

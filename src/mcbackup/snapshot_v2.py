@@ -177,6 +177,13 @@ def create_snapshot_v2(
         
         try:
             region = RegionFile(region_path)
+            
+            # Skip empty region files
+            if region.is_empty:
+                if verbose:
+                    print(f" (empty, skipped)", file=sys.stderr)
+                continue
+            
             chunk_versions = {}
             region_added = 0
             region_updated = 0

@@ -205,6 +205,12 @@ def validate_snapshot_v2(
         
         orig_rf = RegionFile(region_path)
         
+        # Skip empty region files
+        if orig_rf.is_empty:
+            if verbose:
+                print(f"  Warning: Empty region file: {region_path}")
+            continue
+        
         for coord, ver_info in chunk_versions.items():
             if coord.startswith('_'):
                 continue
