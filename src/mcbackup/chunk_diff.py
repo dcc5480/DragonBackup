@@ -460,7 +460,10 @@ def _canonicalize_nbt_for_hash(data: Any, key: str = '') -> Any:
         return _sort_list_items(canonicalized_items)
     
     else:
-        # Primitives - return as-is
+        # Primitives - normalize negative zero to positive zero
+        # IEEE 754: -0.0 == 0.0 in Python but serialize to different bytes
+        if isinstance(data, float) and data == 0.0:
+            return 0.0  # Ensures -0.0 becomes 0.0
         return data
 
 
