@@ -373,15 +373,25 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray) -> 
     return LongArray(hashes)
 
 
-def _sort_identity_list(items: List[Any]) -> List[Any]:
-    """Sort a list of identity-indexed items for consistent hashing.
+def _is_fixed_size_list_key(key: str) -> bool:
+    """Check if a key name refers to a fixed-size ordered list (Pos, Motion, Rotation).
     
-    Items are sorted by their identity keys (x,y,z or UUID or Slot).
-    This ensures consistent ordering regardless of diff/restore operation order.
+    These lists are order-dependent and should NOT be sorted.
+    """
+    if not key:
+        return False
+    return key.lower() in FIXED_SIZE_LISTS
+
+
+def _sort_list_items(items: List[Any]) -> List[Any]:
+    """Sort a list of items for consistent hashing.
+    
+    Items are sorted by identity keys if available, otherwise by canonical representation.
     """
     def sort_key(item):
         if not isinstance(item, dict):
-            return (0, str(item))
+            # For primitives, sort by type then value
+            return (0, type(item).__name__, str(item))
         # Try xyz coordinates
         x = item.get('x')
         y = item.get('y')
@@ -401,10 +411,57 @@ def _sort_identity_list(items: List[Any]) -> List[Any]:
         slot = item.get('Slot', item.get('slot'))
         if slot is not None:
             return (4, slot)
-        # Fallback to string representation
-        return (5, str(sorted(item.items()) if isinstance(item, dict) else item))
+        # Try Y coordinate (for Sections)
+        y_coord = item.get('Y')
+        if y_coord is not None:
+            return (5, y_coord)
+        # Fallback to canonical string representation
+        return (6, str(sorted(item.items())))
     
     return sorted(items, key=sort_key)
+
+
+def _canonicalize_nbt_for_hash(data: Any, key: str = '') -> Any:
+    """Recursively canonicalize NBT data for consistent hashing.
+    
+    - Sorts all lists except fixed-size ordered lists (Pos, Motion, Rotation)
+    - PostProcessing is special: parent list is fixed-size, but sublists are sorted
+    - Recursively processes nested dicts and lists
+    
+    Args:
+        data: NBT data (dict, list, or primitive)
+        key: The key name this data is associated with (for detecting fixed-size lists)
+    
+    Returns:
+        Canonicalized data with sorted lists
+    """
+    if isinstance(data, dict):
+        # Recursively canonicalize all values
+        return {k: _canonicalize_nbt_for_hash(v, k) for k, v in data.items()}
+    
+    elif isinstance(data, list):
+        if len(data) == 0:
+            return data
+        
+        # Special case: PostProcessing - parent is fixed (order-dependent by Y coordinate),
+        # but each sublist is order-independent and should be sorted
+        if key.lower() == 'postprocessing':
+            # Don't sort the parent list, but sort each sublist
+            return [_sort_list_items(sublist) if isinstance(sublist, list) else sublist 
+                    for sublist in data]
+        
+        # Fixed-size ordered lists (Pos, Motion, Rotation) - preserve order
+        if _is_fixed_size_list_key(key):
+            # Still need to recursively process items (though these are usually primitives)
+            return [_canonicalize_nbt_for_hash(item, '') for item in data]
+        
+        # All other lists - sort after recursively canonicalizing items
+        canonicalized_items = [_canonicalize_nbt_for_hash(item, '') for item in data]
+        return _sort_list_items(canonicalized_items)
+    
+    else:
+        # Primitives - return as-is
+        return data
 
 
 def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -419,20 +476,13 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     - Store 4096 integers instead of 4096 dict objects
     - Integer comparison is much faster than dict comparison
     
-    Also sorts identity-indexed lists (LiquidTicks, TileTicks, etc.) to ensure
-    consistent hashing regardless of item order after diff/restore operations.
+    Also recursively sorts all lists (except fixed-size ordered lists like Pos,
+    Motion, Rotation) to ensure consistent hashing regardless of item order.
     """
-    result = copy.deepcopy(nbt_data)
+    # First, recursively canonicalize all lists (sort them appropriately)
+    result = _canonicalize_nbt_for_hash(copy.deepcopy(nbt_data))
     
     level = result.get('Level', result)
-    
-    # Sort identity-indexed lists for consistent hashing
-    # These are order-independent semantically, but diff/restore may change order
-    for list_key in ['LiquidTicks', 'TileTicks', 'ToBeTicked', 'PostProcessing',
-                     'Entities', 'TileEntities', 'block_entities']:
-        if list_key in level and isinstance(level[list_key], list):
-            level[list_key] = _sort_identity_list(level[list_key])
-    
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:

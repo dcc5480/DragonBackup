@@ -311,7 +311,7 @@ class NBTWriter:
         else:
             raise ValueError(f"Cannot determine tag type for {type(value)}")
     
-    def write_list(self, values: List[Any]) -> None:
+    def write_list(self, values: List[Any], sort_keys: bool = False) -> None:
         if not values:
             self.write_ubyte(TagType.END)
             self.write_int(0)
@@ -332,7 +332,7 @@ class NBTWriter:
         self.write_int(len(values))
         
         for value in values:
-            self.write_payload(value, item_type)
+            self.write_payload(value, item_type, sort_keys)  # Pass sort_keys for nested compounds
     
     def write_compound(self, values: Dict[str, Any], sort_keys: bool = False) -> None:
         keys = sorted(values.keys()) if sort_keys else values.keys()
@@ -341,7 +341,7 @@ class NBTWriter:
             tag_type = self.get_tag_type(value)
             self.write_ubyte(tag_type)
             self.write_string(key)
-            self.write_payload(value, tag_type)
+            self.write_payload(value, tag_type, sort_keys)  # Pass sort_keys to nested compounds
         self.write_ubyte(TagType.END)
     
     def write_payload(self, value: NBTValue, tag_type: TagType, sort_keys: bool = False) -> None:
@@ -363,7 +363,7 @@ class NBTWriter:
         elif tag_type == TagType.STRING:
             self.write_string(str(value))
         elif tag_type == TagType.LIST:
-            self.write_list(value)  # type: ignore
+            self.write_list(value, sort_keys)  # type: ignore
         elif tag_type == TagType.COMPOUND:
             self.write_compound(value, sort_keys)  # type: ignore
         elif tag_type == TagType.INT_ARRAY:

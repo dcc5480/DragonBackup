@@ -16,12 +16,21 @@ def hash_nbt(nbt):
     canonical = serialize_nbt_canonical('', nbt)
     return hash_bytes(canonical)
 
-# Load chunks from World 0 and World 1
-rf0 = RegionFile('Sample Worlds/Tests/vanilla-1.14.1/Test-1_14_1-0/DIM-1/region/r.-1.-1.mca')
-rf1 = RegionFile('Sample Worlds/Tests/vanilla-1.14.1/Test-1_14_1-1/DIM-1/region/r.-1.-1.mca')
+# Test chunk coordinates - can be changed to test different chunks
+# DIM-1/region/r.-1.-1.mca:31,31 or region/r.-1.-1.mca:21,24
+import sys
+DIMENSION = sys.argv[1] if len(sys.argv) > 1 else 'DIM-1'
+CHUNK_X = int(sys.argv[2]) if len(sys.argv) > 2 else 31
+CHUNK_Z = int(sys.argv[3]) if len(sys.argv) > 3 else 31
 
-blob0, _ = rf0.get_chunk_raw(21, 16)
-blob1, _ = rf1.get_chunk_raw(21, 16)
+# Load chunks from World 0 and World 1
+dim_path = f'{DIMENSION}/region' if DIMENSION else 'region'
+rf0 = RegionFile(f'Sample Worlds/Tests/vanilla-1.14.1/Test-1_14_1-0/{dim_path}/r.-1.-1.mca')
+rf1 = RegionFile(f'Sample Worlds/Tests/vanilla-1.14.1/Test-1_14_1-1/{dim_path}/r.-1.-1.mca')
+
+print(f"Testing {dim_path}/r.-1.-1.mca chunk ({CHUNK_X},{CHUNK_Z})")
+blob0, _ = rf0.get_chunk_raw(CHUNK_X, CHUNK_Z)
+blob1, _ = rf1.get_chunk_raw(CHUNK_X, CHUNK_Z)
 
 raw0 = decompress_chunk(blob0[5:], 2)
 raw1 = decompress_chunk(blob1[5:], 2)
@@ -98,6 +107,56 @@ print(f"Match: {restored_hash == target_hash}")
 
 if restored_hash != target_hash:
     print("\n=== Investigating Mismatch ===")
+    
+    # Show all diff operations with values for small items
+    print("All diff operations:")
+    for p, o, v in diff:
+        if v is not None and not isinstance(v, (dict, list)) or (isinstance(v, list) and len(v) < 10):
+            print(f"  {p}: {o.value} = {v}")
+        else:
+            print(f"  {p}: {o.value}")
+    
+    # Deep compare restored_for_hash vs target_for_hash to find exact difference
+    def find_diff(a, b, path=''):
+        if type(a) != type(b):
+            print(f"  {path}: type mismatch {type(a).__name__} vs {type(b).__name__}")
+            return
+        if isinstance(a, dict):
+            for k in set(a.keys()) | set(b.keys()):
+                if k not in a:
+                    print(f"  {path}.{k}: missing in restored")
+                elif k not in b:
+                    print(f"  {path}.{k}: missing in target")
+                else:
+                    find_diff(a[k], b[k], f"{path}.{k}")
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                print(f"  {path}: list length {len(a)} vs {len(b)}")
+            else:
+                for i, (x, y) in enumerate(zip(a, b)):
+                    if x != y:
+                        find_diff(x, y, f"{path}[{i}]")
+        elif hasattr(a, 'data') and hasattr(b, 'data'):
+            # NBT arrays
+            if list(a.data) != list(b.data):
+                print(f"  {path}: array data differs")
+        elif a != b:
+            print(f"  {path}: {a} vs {b}")
+    
+    print("\n=== Deep comparison ===")
+    find_diff(restored_for_hash, target_for_hash)
+    
+    # Check actual serialized bytes
+    restored_bytes = serialize_nbt_canonical('', restored_for_hash)
+    target_bytes = serialize_nbt_canonical('', target_for_hash)
+    if restored_bytes != target_bytes:
+        print(f"\nSerialized bytes differ: restored={len(restored_bytes)}, target={len(target_bytes)}")
+        # Find first difference
+        for i, (a, b) in enumerate(zip(restored_bytes, target_bytes)):
+            if a != b:
+                print(f"  First diff at byte {i}: {a} vs {b}")
+                print(f"  Context: ...{restored_bytes[max(0,i-10):i+10]}...")
+                break
     
     # Compare at Level key level (use the for_hash versions which is what's actually hashed)
     level_r = restored_for_hash.get('Level', restored_for_hash)
