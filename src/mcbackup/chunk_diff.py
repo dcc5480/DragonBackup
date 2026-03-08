@@ -373,6 +373,40 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray) -> 
     return LongArray(hashes)
 
 
+def _sort_identity_list(items: List[Any]) -> List[Any]:
+    """Sort a list of identity-indexed items for consistent hashing.
+    
+    Items are sorted by their identity keys (x,y,z or UUID or Slot).
+    This ensures consistent ordering regardless of diff/restore operation order.
+    """
+    def sort_key(item):
+        if not isinstance(item, dict):
+            return (0, str(item))
+        # Try xyz coordinates
+        x = item.get('x')
+        y = item.get('y')
+        z = item.get('z')
+        if x is not None and y is not None and z is not None:
+            return (1, x, y, z)
+        # Try UUID
+        uuid = item.get('UUID', item.get('uuid'))
+        if uuid is not None:
+            return (2, str(uuid))
+        # Try UUIDLeast/UUIDMost
+        least = item.get('UUIDLeast', item.get('uuid_least'))
+        most = item.get('UUIDMost', item.get('uuid_most'))
+        if least is not None and most is not None:
+            return (3, most, least)
+        # Try Slot
+        slot = item.get('Slot', item.get('slot'))
+        if slot is not None:
+            return (4, slot)
+        # Fallback to string representation
+        return (5, str(sorted(item.items()) if isinstance(item, dict) else item))
+    
+    return sorted(items, key=sort_key)
+
+
 def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     """
     Apply Level 2 canonicalization using hashes for FAST change detection.
@@ -384,10 +418,21 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     - Hash each palette entry once (not 4096 times)
     - Store 4096 integers instead of 4096 dict objects
     - Integer comparison is much faster than dict comparison
+    
+    Also sorts identity-indexed lists (LiquidTicks, TileTicks, etc.) to ensure
+    consistent hashing regardless of item order after diff/restore operations.
     """
     result = copy.deepcopy(nbt_data)
     
     level = result.get('Level', result)
+    
+    # Sort identity-indexed lists for consistent hashing
+    # These are order-independent semantically, but diff/restore may change order
+    for list_key in ['LiquidTicks', 'TileTicks', 'ToBeTicked', 'PostProcessing',
+                     'Entities', 'TileEntities', 'block_entities']:
+        if list_key in level and isinstance(level[list_key], list):
+            level[list_key] = _sort_identity_list(level[list_key])
+    
     sections = level.get('Sections', level.get('sections', []))
     
     for section in sections:
@@ -429,12 +474,11 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     This stores:
     - block_hashes: LongArray of 4096 hashes for FAST comparison
     - Palette (old format) or block_states.palette (new format): kept for set-based diffs
-    - _hash_to_block: TEMPORARY mapping for diffing only (not stored in backups)
     
     The hybrid approach:
     - Uses hashes for fast diffing (integer comparison)
     - Keeps Palette for set-based diffs (more storage efficient than storing hash_to_block)
-    - Reconstructs hash_to_block from Palette during re-encoding
+    - Reconstructs hash_to_block from Palette during re-encoding (_reencode_blocks)
     - Format is detectable: block_states dict present = new format, Palette = old format
     """
     result = copy.deepcopy(nbt_data)
@@ -461,17 +505,8 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             hashed_blocks = decode_block_states_hashed(palette, block_states_data)
             section['block_hashes'] = hashed_blocks
             
-            # Build hash-to-block mapping for TEMPORARY diffing use only
-            # This won't be stored in backups - it's rebuilt from Palette during reconstruction
-            hash_to_block = {}
-            for entry in palette:
-                h = _hash_block_state(entry)
-                h_str = str(h)  # Use string keys for NBT serialization
-                if h_str not in hash_to_block:
-                    hash_to_block[h_str] = dict(entry)
-            section['_hash_to_block'] = hash_to_block
-            
             # Keep Palette for set-based diffs, delete only the data arrays
+            # _hash_to_block is rebuilt from Palette during reconstruction in _reencode_blocks
             if is_new_format:
                 # New format: keep block_states.palette, delete block_states.data
                 if 'data' in section['block_states']:
