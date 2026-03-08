@@ -479,12 +479,13 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     Also recursively sorts all lists (except fixed-size ordered lists like Pos,
     Motion, Rotation) to ensure consistent hashing regardless of item order.
     """
-    # First, recursively canonicalize all lists (sort them appropriately)
-    result = _canonicalize_nbt_for_hash(copy.deepcopy(nbt_data))
+    result = copy.deepcopy(nbt_data)
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
     
+    # FIRST: Process sections to decode BlockStates with ORIGINAL Palette order
+    # (Palette is an index lookup table - sorting it would break BlockStates indices)
     for section in sections:
         palette = section.get('Palette', section.get('palette', []))
         block_states = section.get('BlockStates')
@@ -513,6 +514,10 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
                 biome_hashes = _decode_biome_hashed(biome_palette, biome_data)
                 section['decoded_biomes'] = biome_hashes
                 del section['biomes']
+    
+    # THEN: Recursively sort all lists for consistent hashing
+    # (Now safe because Palette has been removed after decoding)
+    result = _canonicalize_nbt_for_hash(result)
     
     return result
 
