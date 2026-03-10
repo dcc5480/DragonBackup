@@ -75,6 +75,9 @@ FIXED_SIZE_LISTS: Dict[str, int] = {
     'pos': 3,        # Entity position [x, y, z]
     'motion': 3,     # Entity motion [dx, dy, dz]
     'rotation': 2,   # Entity rotation [yaw, pitch]
+    'equipment': 5,  # Entity equipment [held, boots, legs, chest, head] (1.7.10 format)
+    'handItems': 2,  # Entity hand items [main, off] (1.9+ format)
+    'armorItems': 4, # Entity armor [boots, legs, chest, head] (1.9+ format)
 }
 
 # Density threshold for array diffing - if more than this fraction differs, replace whole array

@@ -536,10 +536,8 @@ def cmd_recompress_v2(args):
     
     store = BackupStoreV2(args.store)
     
-    # Get all chunks from database
-    cursor = store.conn.execute("SELECT region_id, cx, cz, version, is_diff, data FROM chunks")
-    chunks = cursor.fetchall()
-    total = len(chunks)
+    # Get count first (lightweight)
+    total = store.conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     
     if not args.quiet:
         mode = "decompressing" if args.decompress else "recompressing"
@@ -551,43 +549,62 @@ def cmd_recompress_v2(args):
     old_size = 0
     new_size = 0
     
-    for i, (region_id, cx, cz, version, is_diff, data) in enumerate(chunks):
-        if not args.quiet and (i + 1) % 1000 == 0:
-            print(f"  Progress: {i + 1}/{total}", file=sys.stderr)
-        
-        try:
-            old_size += len(data)
-            
-            # Skip diffs - they're stored as-is
-            if is_diff:
-                new_size += len(data)
-                skipped += 1
-                continue
-            
-            if args.decompress:
-                # Decompress: convert from region format to raw NBT
-                new_data = decompress_chunk_for_storage(data)
-            else:
-                # Recompress: convert from raw NBT back to region format
-                new_data = recompress_chunk_from_storage(data)
-            
-            new_size += len(new_data)
-            
-            if new_data != data:
-                store.conn.execute(
-                    "UPDATE chunks SET data = ? WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
-                    (new_data, region_id, cx, cz, version)
-                )
-                processed += 1
-            else:
-                skipped += 1
-                
-        except Exception as e:
-            if not args.quiet:
-                print(f"  Error processing chunk: {e}", file=sys.stderr)
-            errors += 1
+    # Process in batches to avoid loading entire DB into memory
+    BATCH_SIZE = 1000
+    offset = 0
     
-    store.conn.commit()
+    while True:
+        # Fetch one batch at a time
+        cursor = store.conn.execute(
+            "SELECT region_id, cx, cz, version, is_diff, data FROM chunks LIMIT ? OFFSET ?",
+            (BATCH_SIZE, offset)
+        )
+        batch = cursor.fetchall()
+        
+        if not batch:
+            break
+        
+        for region_id, cx, cz, version, is_diff, data in batch:
+            try:
+                old_size += len(data)
+                
+                # Skip diffs - they're stored as-is
+                if is_diff:
+                    new_size += len(data)
+                    skipped += 1
+                    continue
+                
+                if args.decompress:
+                    # Decompress: convert from region format to raw NBT
+                    new_data = decompress_chunk_for_storage(data)
+                else:
+                    # Recompress: convert from raw NBT back to region format
+                    new_data = recompress_chunk_from_storage(data)
+                
+                new_size += len(new_data)
+                
+                if new_data != data:
+                    store.conn.execute(
+                        "UPDATE chunks SET data = ? WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
+                        (new_data, region_id, cx, cz, version)
+                    )
+                    processed += 1
+                else:
+                    skipped += 1
+                    
+            except Exception as e:
+                if not args.quiet:
+                    print(f"  Error processing chunk: {e}", file=sys.stderr)
+                errors += 1
+        
+        offset += BATCH_SIZE
+        
+        # Commit after each batch to avoid large transactions
+        store.conn.commit()
+        
+        if not args.quiet:
+            print(f"  Progress: {min(offset, total)}/{total}", file=sys.stderr)
+    
     store.vacuum()
     store.close()
     
