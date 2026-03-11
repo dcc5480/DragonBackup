@@ -23,12 +23,15 @@ TEST_CHUNKS = [
     ("DIM1/region/r.1.1.mca", 4, 9),
     ("DIM6/region/r.3.0.mca", 24, 10),
     ("DIM6/region/r.4.1.mca", 21, 10),
+    # New problematic chunk from snapshot 6 (last)
+    ("DIM_SPACESTATION18/region/r.-1.-1.mca", 31, 30),
 ]
 
 # World directories (oldest to newest order for snapshots)
+# For testing last snapshot (snap 6), use world-hourly.1 -> world-hourly.0
 WORLDS = [
-    'Sample Worlds/Tests/the-1710-pack/world-monthly.21',  # snap 0
-    'Sample Worlds/Tests/the-1710-pack/world-monthly.11',  # snap 1
+    'Sample Worlds/Tests/the-1710-pack/world-hourly.1',  # base
+    'Sample Worlds/Tests/the-1710-pack/world-hourly.0',  # target (most recent)
 ]
 
 for region_path, cx, cz in TEST_CHUNKS:

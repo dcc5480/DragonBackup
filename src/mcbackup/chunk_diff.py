@@ -2104,6 +2104,29 @@ def apply_nbt_file_diff(
 
 
 def is_nbt_file(path: str) -> bool:
-    """Check if a file path is an NBT file that can be diffed."""
+    """Check if a file path is an NBT file that can be diffed (by extension)."""
     from pathlib import Path
     return Path(path).suffix.lower() in NBT_FILE_EXTENSIONS
+
+
+def is_nbt_data(data: bytes) -> bool:
+    """Check if data is actually NBT format (content-based detection).
+    
+    NBT files start with either:
+    - Gzip magic (1f 8b) for compressed NBT
+    - Tag type 0x0a (compound) for uncompressed NBT
+    
+    Some .dat files (e.g., AE2 compass data) are raw binary, not NBT.
+    """
+    if not data or len(data) < 2:
+        return False
+    
+    # Gzip compressed
+    if data[0:2] == b'\x1f\x8b':
+        return True
+    
+    # Uncompressed NBT starts with compound tag (0x0a)
+    if data[0] == 0x0a:
+        return True
+    
+    return False

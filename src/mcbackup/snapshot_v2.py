@@ -304,6 +304,17 @@ def create_snapshot_v2(
     files_diff_size = 0
     files_unchanged = 0
     
+    # NBT vs non-NBT file tracking
+    nbt_files_total = 0
+    nbt_files_added = 0
+    nbt_files_updated = 0
+    nbt_files_diff = 0
+    nbt_files_unchanged = 0
+    binary_files_total = 0
+    binary_files_added = 0
+    binary_files_updated = 0
+    binary_files_unchanged = 0
+    
     # Build file version lookup from previous manifest
     prev_file_versions: Dict[str, Tuple[int, bool]] = {}  # path -> (version, is_diff)
     if prev_manifest:
@@ -337,16 +348,29 @@ def create_snapshot_v2(
             
             if prev_file_hash and prev_file_hash == file_hash:
                 # Unchanged - reference previous version
+                from .chunk_diff import is_nbt_file
+                from .validate import is_nbt_data
+                is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 if prev_info[1]:  # was a diff
                     manifest["other_files"][rel_path] = f"D:{prev_ver}"
                 else:
                     manifest["other_files"][rel_path] = prev_ver
                 files_unchanged += 1
+                if is_nbt:
+                    nbt_files_unchanged += 1
+                    nbt_files_total += 1
+                else:
+                    binary_files_unchanged += 1
+                    binary_files_total += 1
             elif prev_ver is not None and enable_diffs:
                 # Changed - try to compute diff for NBT files
                 from .chunk_diff import is_nbt_file, compute_nbt_file_diff, serialize_diff
                 
-                if is_nbt_file(rel_path) and prev_data:
+                # Check if NBT by extension AND content
+                from .validate import is_nbt_data
+                is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
+                
+                if is_nbt and prev_data:
                     diff = compute_nbt_file_diff(
                         prev_data, file_data, f"{rel_path}:{prev_ver}",
                         diff_normalize=diff_normalize
@@ -358,31 +382,56 @@ def create_snapshot_v2(
                         store.files.put(rel_path, version, diff_data, is_diff=True)
                         files_diff += 1
                         files_diff_size += len(diff_data)
+                        nbt_files_diff += 1
                         manifest["other_files"][rel_path] = f"D:{version}"
                     else:
                         # Diff not efficient, store full
                         store.files.put(rel_path, version, file_data, is_diff=False)
                         files_updated += 1
                         files_updated_size += len(file_data)
+                        nbt_files_updated += 1
                         manifest["other_files"][rel_path] = version
+                    nbt_files_total += 1
                 else:
                     # Not an NBT file or no prev_data - store full
                     store.files.put(rel_path, version, file_data, is_diff=False)
                     files_updated += 1
                     files_updated_size += len(file_data)
+                    if is_nbt:
+                        nbt_files_updated += 1
+                        nbt_files_total += 1
+                    else:
+                        binary_files_updated += 1
+                        binary_files_total += 1
                     manifest["other_files"][rel_path] = version
             elif prev_ver is not None:
                 # Changed but diffs disabled - store full
+                from .validate import is_nbt_data
+                is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 store.files.put(rel_path, version, file_data, is_diff=False)
                 files_updated += 1
                 files_updated_size += len(file_data)
+                if is_nbt:
+                    nbt_files_updated += 1
+                    nbt_files_total += 1
+                else:
+                    binary_files_updated += 1
+                    binary_files_total += 1
                 manifest["other_files"][rel_path] = version
             else:
                 # New file
+                from .validate import is_nbt_data
+                is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 store.files.put(rel_path, version, file_data, is_diff=False)
                 manifest["other_files"][rel_path] = version
                 files_added += 1
                 files_added_size += len(file_data)
+                if is_nbt:
+                    nbt_files_added += 1
+                    nbt_files_total += 1
+                else:
+                    binary_files_added += 1
+                    binary_files_total += 1
             
             files_processed += 1
         except Exception as e:
@@ -449,6 +498,30 @@ def create_snapshot_v2(
         if files_unchanged > 0:
             file_parts.append(f"{files_unchanged} unchanged")
         print(f"  Files: {', '.join(file_parts)}", file=sys.stderr)
+        
+        # NBT vs Binary file breakdown
+        if nbt_files_total > 0 or binary_files_total > 0:
+            nbt_parts = []
+            if nbt_files_added > 0:
+                nbt_parts.append(f"{nbt_files_added} added")
+            if nbt_files_updated > 0:
+                nbt_parts.append(f"{nbt_files_updated} updated")
+            if nbt_files_diff > 0:
+                nbt_parts.append(f"{nbt_files_diff} diff")
+            if nbt_files_unchanged > 0:
+                nbt_parts.append(f"{nbt_files_unchanged} unchanged")
+            nbt_str = f"{nbt_files_total} NBT" + (f" ({', '.join(nbt_parts)})" if nbt_parts else "")
+            
+            bin_parts = []
+            if binary_files_added > 0:
+                bin_parts.append(f"{binary_files_added} added")
+            if binary_files_updated > 0:
+                bin_parts.append(f"{binary_files_updated} updated")
+            if binary_files_unchanged > 0:
+                bin_parts.append(f"{binary_files_unchanged} unchanged")
+            bin_str = f"{binary_files_total} binary" + (f" ({', '.join(bin_parts)})" if bin_parts else "")
+            
+            print(f"    {nbt_str}, {bin_str}", file=sys.stderr)
         
         print(f"  Manifest: {manifest_size / 1024:.1f} KB", file=sys.stderr)
         print(f"  Total new storage: {total_new / 1024:.1f} KB", file=sys.stderr)

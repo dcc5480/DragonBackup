@@ -23,6 +23,29 @@ from .normalize import NormalizeProfile
 NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr'}
 
 
+def is_nbt_data(data: bytes) -> bool:
+    """Check if data is actually NBT format (content-based detection).
+    
+    NBT files start with either:
+    - Gzip magic (1f 8b) for compressed NBT
+    - Tag type 0x0a (compound) for uncompressed NBT
+    
+    Some .dat files (e.g., AE2 compass data) are raw binary, not NBT.
+    """
+    if not data or len(data) < 2:
+        return False
+    
+    # Gzip compressed
+    if data[0:2] == b'\x1f\x8b':
+        return True
+    
+    # Uncompressed NBT starts with compound tag (0x0a)
+    if data[0] == 0x0a:
+        return True
+    
+    return False
+
+
 def validate_file(
     file_key: str,
     orig_data: bytes,
@@ -34,11 +57,17 @@ def validate_file(
     For NBT files: semantic comparison (parse and compare structure)
     For non-NBT files: bit-exact comparison
     
+    Uses content-based detection since some .dat files are not NBT format.
+    
     Returns (is_valid, list_of_issues).
     """
-    # Check if this is an NBT file
+    # Check if this is an NBT file by extension AND content
     file_path = Path(file_key)
-    is_nbt = file_path.suffix.lower() in NBT_EXTENSIONS
+    has_nbt_extension = file_path.suffix.lower() in NBT_EXTENSIONS
+    has_nbt_content = is_nbt_data(orig_data)
+    
+    # Only treat as NBT if both extension and content match
+    is_nbt = has_nbt_extension and has_nbt_content
     
     if is_nbt:
         return _validate_nbt_file(file_key, orig_data, stored_data)
@@ -461,9 +490,11 @@ def validate_snapshot_v2(
             result["valid"] = False
             continue
         
-        # Validate based on file type
+        # Validate based on file type (content-based detection)
         file_path = Path(file_key)
-        is_nbt = file_path.suffix.lower() in NBT_EXTENSIONS
+        has_nbt_extension = file_path.suffix.lower() in NBT_EXTENSIONS
+        has_nbt_content = is_nbt_data(orig_data)
+        is_nbt = has_nbt_extension and has_nbt_content
         is_valid, issues = validate_file(file_key, orig_data, stored_data)
         
         if is_nbt:
