@@ -80,7 +80,6 @@ FIXED_SIZE_LISTS: Dict[str, int] = {
     'handitems': 2,  # Entity hand items [main, off] (1.9+ format)
     'armoritems': 4, # Entity armor [boots, legs, chest, head] (1.9+ format)
     'tag.in': 9,     # Crafting/machine input slots (modded)
-    'tag.out': 9,    # Crafting/machine output slots (modded)
 }
 
 # Density threshold for array diffing - if more than this fraction differs, replace whole array
@@ -999,13 +998,13 @@ def _diff_list_positional(
     
     # Handle length differences
     if len(new_list) > len(old_list):
-        # Items added at end
+        # Items added at end - INSERT appends to the list at path
         for i in range(len(old_list), len(new_list)):
-            operations.append((f"{path}[{i}]", DiffOperation.SET, new_list[i]))
+            operations.append((path, DiffOperation.INSERT, new_list[i]))
     elif len(old_list) > len(new_list):
-        # Items removed from end (delete in reverse order)
+        # Items removed from end - REMOVE the items (in reverse order)
         for i in range(len(old_list) - 1, len(new_list) - 1, -1):
-            operations.append((f"{path}[{i}]", DiffOperation.DELETE, None))
+            operations.append((path, DiffOperation.REMOVE, old_list[i]))
     
     return operations
 
@@ -1310,8 +1309,9 @@ def compute_nbt_diff(
         if old_nbt and new_nbt and isinstance(old_nbt[0], dict) and isinstance(new_nbt[0], dict):
             identity_ops = _diff_list_by_identity(old_nbt, new_nbt, diff_normalize, path)
             if identity_ops is _DUPLICATE_IDENTITY:
-                # Duplicate identities found - fall back to REPLACE for safety
-                operations.append((path, DiffOperation.REPLACE, new_nbt))
+                # Duplicate identities found - fall back to positional diffing
+                pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+                operations.extend(pos_ops)
                 return operations
             elif identity_ops is not None:
                 return identity_ops

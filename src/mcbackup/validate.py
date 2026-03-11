@@ -323,6 +323,14 @@ def validate_snapshot_v2(
         "files_valid": 0,
         "files_invalid": 0,
         "file_errors": [],
+        "nbt_files_total": 0,
+        "nbt_files_valid": 0,
+        "nbt_files_invalid": 0,
+        "nbt_file_errors": [],
+        "binary_files_total": 0,
+        "binary_files_valid": 0,
+        "binary_files_invalid": 0,
+        "binary_file_errors": [],
         "valid": True
     }
     
@@ -454,24 +462,43 @@ def validate_snapshot_v2(
             continue
         
         # Validate based on file type
+        file_path = Path(file_key)
+        is_nbt = file_path.suffix.lower() in NBT_EXTENSIONS
         is_valid, issues = validate_file(file_key, orig_data, stored_data)
         
+        if is_nbt:
+            result["nbt_files_total"] += 1
+            if is_valid:
+                result["nbt_files_valid"] += 1
+            else:
+                result["nbt_files_invalid"] += 1
+                if len(result["nbt_file_errors"]) < max_errors:
+                    result["nbt_file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
+                result["valid"] = False
+        else:
+            result["binary_files_total"] += 1
+            if is_valid:
+                result["binary_files_valid"] += 1
+            else:
+                result["binary_files_invalid"] += 1
+                if len(result["binary_file_errors"]) < max_errors:
+                    result["binary_file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
+                result["valid"] = False
+        
+        # Update combined totals
         if is_valid:
             result["files_valid"] += 1
         else:
             result["files_invalid"] += 1
             if len(result["file_errors"]) < max_errors:
                 result["file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
-            result["valid"] = False
         
         # Track file tags if tracker is enabled and it's an NBT file
-        if tag_tracker:
-            file_path = Path(file_key)
-            if file_path.suffix.lower() in NBT_EXTENSIONS:
-                try:
-                    orig_nbt = _parse_nbt_file(orig_data)
-                    tag_tracker.track_file(orig_nbt)
-                except Exception:
-                    pass  # Ignore tracking errors
+        if tag_tracker and is_nbt:
+            try:
+                orig_nbt = _parse_nbt_file(orig_data)
+                tag_tracker.track_file(orig_nbt)
+            except Exception:
+                pass  # Ignore tracking errors
     
     return result

@@ -305,10 +305,30 @@ def cmd_validate(args):
                 print(f"    ... and {len(result['chunk_errors']) - 5} more")
         
         print(f"  Files: {result['files_valid']}/{result['files_total']} valid")
-        if result['files_invalid'] > 0:
-            print(f"  Invalid files: {result['files_invalid']}")
-            for err in result['file_errors'][:5]:
-                print(f"    - {err}")
+        
+        # Show NBT file details
+        nbt_total = result.get('nbt_files_total', 0)
+        nbt_valid = result.get('nbt_files_valid', 0)
+        nbt_invalid = result.get('nbt_files_invalid', 0)
+        if nbt_total > 0:
+            print(f"    NBT files: {nbt_valid}/{nbt_total} valid")
+            if nbt_invalid > 0:
+                for err in result.get('nbt_file_errors', [])[:3]:
+                    print(f"      - {err}")
+                if len(result.get('nbt_file_errors', [])) > 3:
+                    print(f"      ... and {len(result['nbt_file_errors']) - 3} more")
+        
+        # Show binary file details
+        bin_total = result.get('binary_files_total', 0)
+        bin_valid = result.get('binary_files_valid', 0)
+        bin_invalid = result.get('binary_files_invalid', 0)
+        if bin_total > 0:
+            print(f"    Binary files: {bin_valid}/{bin_total} valid")
+            if bin_invalid > 0:
+                for err in result.get('binary_file_errors', [])[:3]:
+                    print(f"      - {err}")
+                if len(result.get('binary_file_errors', [])) > 3:
+                    print(f"      ... and {len(result['binary_file_errors']) - 3} more")
     
     return 0 if result['valid'] else 1
 
@@ -659,29 +679,77 @@ def cmd_dump_chunk(args):
     import gzip
     import zlib
     
-    def nbt_to_json(obj, max_array_len=16):
-        """Convert NBT data to JSON-serializable format."""
+    def get_type_suffix(obj, show_types):
+        """Get type suffix for show_types mode."""
+        if not show_types:
+            return ""
         if isinstance(obj, dict):
-            return {k: nbt_to_json(v, max_array_len) for k, v in obj.items()}
+            return " #compound"
+        elif isinstance(obj, list):
+            return f" #list[{len(obj)}]"
+        elif hasattr(obj, 'data'):
+            type_name = type(obj).__name__.lower()
+            return f" #{type_name}[{len(obj.data)}]"
+        elif isinstance(obj, bytes):
+            return f" #bytes[{len(obj)}]"
+        elif isinstance(obj, str):
+            return " #string"
+        elif isinstance(obj, bool):
+            return " #byte"
+        elif isinstance(obj, float):
+            return " #double"
+        elif isinstance(obj, int):
+            if -128 <= obj <= 127:
+                return " #byte"
+            elif -32768 <= obj <= 32767:
+                return " #short"
+            elif -2147483648 <= obj <= 2147483647:
+                return " #int"
+            else:
+                return " #long"
+        return ""
+    
+    def nbt_to_json(obj, max_array_len=16, show_types=False):
+        """Convert NBT data to JSON-serializable format."""
+        suffix = get_type_suffix(obj, show_types)
+        
+        if isinstance(obj, dict):
+            result = {k: nbt_to_json(v, max_array_len, show_types) for k, v in obj.items()}
+            if show_types:
+                result["__type__"] = "compound"
+            return result
         elif isinstance(obj, list):
             if len(obj) > max_array_len:
-                return [nbt_to_json(x, max_array_len) for x in obj[:max_array_len]] + [f"... ({len(obj)} items total)"]
-            return [nbt_to_json(x, max_array_len) for x in obj]
+                items = [nbt_to_json(x, max_array_len, show_types) for x in obj[:max_array_len]] + [f"... ({len(obj)} items total)"]
+            else:
+                items = [nbt_to_json(x, max_array_len, show_types) for x in obj]
+            if show_types:
+                return {"__type__": f"list[{len(obj)}]", "items": items}
+            return items
         elif hasattr(obj, 'tolist'):  # numpy array
             arr = obj.tolist()
             if len(arr) > max_array_len:
-                return arr[:max_array_len] + [f"... ({len(arr)} items total)"]
+                arr = arr[:max_array_len] + [f"... ({len(arr)} items total)"]
+            if show_types:
+                return {"__type__": f"array[{len(obj)}]", "data": arr}
             return arr
         elif hasattr(obj, 'data'):  # IntArray, LongArray, etc.
             arr = list(obj.data) if hasattr(obj.data, '__iter__') else [obj.data]
+            full_len = len(arr)
             if len(arr) > max_array_len:
-                return arr[:max_array_len] + [f"... ({len(arr)} items total)"]
+                arr = arr[:max_array_len] + [f"... ({full_len} items total)"]
+            if show_types:
+                return {"__type__": f"{type(obj).__name__}[{full_len}]", "data": arr}
             return arr
         elif isinstance(obj, bytes):
             if len(obj) > max_array_len:
                 return f"<bytes: {len(obj)} bytes>"
+            if show_types:
+                return {"__type__": f"bytes[{len(obj)}]", "data": list(obj)}
             return list(obj)
         elif isinstance(obj, (int, float, str, bool, type(None))):
+            if show_types and obj is not None:
+                return f"{obj}{suffix}"
             return obj
         else:
             return str(obj)
@@ -735,7 +803,8 @@ def cmd_dump_chunk(args):
         else:
             _, nbt = parse_nbt(chunk_data)
         
-        json_data = nbt_to_json(nbt, max_array_len=args.max_array if hasattr(args, 'max_array') else 16)
+        show_types = getattr(args, 'show_types', False)
+        json_data = nbt_to_json(nbt, max_array_len=args.max_array if hasattr(args, 'max_array') else 16, show_types=show_types)
         json_output = json.dumps(json_data, indent=2)
         
         # Write to file or stdout
@@ -934,6 +1003,8 @@ Examples:
                         help='Max array elements to display (default: 16)')
     p_dump.add_argument('--output', '-o', type=Path,
                         help='Write output to file instead of stdout')
+    p_dump.add_argument('--show-types', action='store_true',
+                        help='Append data type indicators to values (e.g., #compound, #int)')
     p_dump.set_defaults(func=cmd_dump_chunk)
     
     # migrate command
