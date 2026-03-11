@@ -70,14 +70,17 @@ class DecodedSection:
     
     
 # Fixed-size position/rotation lists that should be diffed element-wise (case-insensitive)
-# Maps lowercase key name to expected length
+# Maps lowercase key name (or path suffix like "tag.in") to expected length
 FIXED_SIZE_LISTS: Dict[str, int] = {
     'pos': 3,        # Entity position [x, y, z]
     'motion': 3,     # Entity motion [dx, dy, dz]
     'rotation': 2,   # Entity rotation [yaw, pitch]
+    'direction': 3,  # Entity direction vector [x, y, z]
     'equipment': 5,  # Entity equipment [held, boots, legs, chest, head] (1.7.10 format)
-    'handItems': 2,  # Entity hand items [main, off] (1.9+ format)
-    'armorItems': 4, # Entity armor [boots, legs, chest, head] (1.9+ format)
+    'handitems': 2,  # Entity hand items [main, off] (1.9+ format)
+    'armoritems': 4, # Entity armor [boots, legs, chest, head] (1.9+ format)
+    'tag.in': 9,     # Crafting/machine input slots (modded)
+    'tag.out': 9,    # Crafting/machine output slots (modded)
 }
 
 # Density threshold for array diffing - if more than this fraction differs, replace whole array
@@ -851,6 +854,10 @@ def _is_ordered_list_of_lists(path: str) -> bool:
     return last_key in ORDERED_LIST_OF_LISTS_PATHS
 
 
+# Sentinel to indicate duplicate identities were found (fall back to REPLACE)
+_DUPLICATE_IDENTITY = object()
+
+
 def _diff_list_by_identity(
     old_list: List[Dict],
     new_list: List[Dict],
@@ -860,18 +867,22 @@ def _diff_list_by_identity(
     """
     Diff lists by matching items using identity keys (UUID, Slot, xyz).
     
-    Returns operations list if identity matching works, None otherwise.
+    Returns:
+        - operations list if identity matching works
+        - _DUPLICATE_IDENTITY sentinel if duplicate identities found (caller should REPLACE)
+        - None if items don't have identity keys
     """
     # Build identity maps, checking for duplicates
     old_by_id = {}
     new_by_id = {}
+    has_duplicate = False
     
     for i, item in enumerate(old_list):
         identity = _get_item_identity(item)
         if identity is None:
             return None  # Can't use identity matching
         if identity in old_by_id:
-            return None  # Duplicate identity - fall back to set diff
+            has_duplicate = True
         old_by_id[identity] = (i, item)
     
     for i, item in enumerate(new_list):
@@ -879,8 +890,11 @@ def _diff_list_by_identity(
         if identity is None:
             return None  # Can't use identity matching
         if identity in new_by_id:
-            return None  # Duplicate identity - fall back to set diff
+            has_duplicate = True
         new_by_id[identity] = (i, item)
+    
+    if has_duplicate:
+        return _DUPLICATE_IDENTITY  # Caller should fall back to REPLACE
     
     operations = []
     old_ids = set(old_by_id.keys())
@@ -925,27 +939,73 @@ def _diff_list_set_fallback(
     old_list: List,
     new_list: List,
     path: str
-) -> List[Tuple[str, DiffOperation, Any]]:
+) -> Optional[List[Tuple[str, DiffOperation, Any]]]:
     """
     Fallback set diff for lists without identity keys.
     Canonicalizes items and computes add/remove operations.
+    
+    Returns None if duplicates are detected (caller should use positional diff).
     """
+    # Check for duplicates by comparing list length to set size
+    old_hashes = [_canonicalize_for_hash(item) for item in old_list]
+    new_hashes = [_canonicalize_for_hash(item) for item in new_list]
+    
+    if len(old_hashes) != len(set(old_hashes)) or len(new_hashes) != len(set(new_hashes)):
+        # Duplicates exist - set operations won't preserve them correctly
+        return None
+    
+    old_canonical = {h: item for h, item in zip(old_hashes, old_list)}
+    new_canonical = {h: item for h, item in zip(new_hashes, new_list)}
+    
+    old_set = set(old_hashes)
+    new_set = set(new_hashes)
+    
     operations = []
     
-    # Canonicalize items for comparison
-    old_canonical = {_canonicalize_for_hash(item): item for item in old_list}
-    new_canonical = {_canonicalize_for_hash(item): item for item in new_list}
-    
-    old_hashes = set(old_canonical.keys())
-    new_hashes = set(new_canonical.keys())
-    
     # Items removed
-    for h in old_hashes - new_hashes:
+    for h in old_set - new_set:
         operations.append((path, DiffOperation.REMOVE, old_canonical[h]))
     
     # Items added
-    for h in new_hashes - old_hashes:
+    for h in new_set - old_set:
         operations.append((path, DiffOperation.INSERT, new_canonical[h]))
+    
+    return operations
+
+
+def _diff_list_positional(
+    old_list: List,
+    new_list: List,
+    diff_normalize: str,
+    path: str
+) -> List[Tuple[str, DiffOperation, Any]]:
+    """
+    Diff lists by position (index). Handles duplicates and order correctly.
+    """
+    operations = []
+    min_len = min(len(old_list), len(new_list))
+    
+    # Diff common elements
+    for i in range(min_len):
+        old_item = old_list[i]
+        new_item = new_list[i]
+        if old_item != new_item:
+            child_path = f"{path}[{i}]"
+            if isinstance(old_item, dict) and isinstance(new_item, dict):
+                child_ops = compute_nbt_diff(old_item, new_item, diff_normalize, child_path)
+                operations.extend(child_ops)
+            else:
+                operations.append((child_path, DiffOperation.SET, new_item))
+    
+    # Handle length differences
+    if len(new_list) > len(old_list):
+        # Items added at end
+        for i in range(len(old_list), len(new_list)):
+            operations.append((f"{path}[{i}]", DiffOperation.SET, new_list[i]))
+    elif len(old_list) > len(new_list):
+        # Items removed from end (delete in reverse order)
+        for i in range(len(old_list) - 1, len(new_list) - 1, -1):
+            operations.append((f"{path}[{i}]", DiffOperation.DELETE, None))
     
     return operations
 
@@ -1001,16 +1061,26 @@ def _is_fixed_size_list(path: str, lst: list) -> Optional[int]:
     """
     Check if path refers to a fixed-size list like Pos, Motion, Rotation.
     Returns expected length if it is, None otherwise.
-    Case-insensitive matching.
+    Case-insensitive matching. Supports path suffixes like "tag.in".
     """
     if not path:
         return None
-    # Get the last key from the path (after last '.' or the whole thing)
-    last_key = path.rsplit('.', 1)[-1]
-    # Remove any array index suffix like [0]
-    if '[' in last_key:
-        last_key = last_key.split('[')[0]
-    return FIXED_SIZE_LISTS.get(last_key.lower())
+    
+    # Remove any array index suffixes like [0] from the path for matching
+    clean_path = path.lower()
+    while '[' in clean_path:
+        start = clean_path.find('[')
+        end = clean_path.find(']', start)
+        if end == -1:
+            break
+        clean_path = clean_path[:start] + clean_path[end+1:]
+    
+    # Check for path suffix matches (e.g., "tag.in" matches "...patterns.#5.tag.in")
+    for pattern, length in FIXED_SIZE_LISTS.items():
+        if clean_path == pattern or clean_path.endswith('.' + pattern):
+            return length
+    
+    return None
 
 
 def _values_equal(a: Any, b: Any) -> bool:
@@ -1239,16 +1309,31 @@ def compute_nbt_diff(
         # Try identity-based list matching (UUID, Slot, xyz)
         if old_nbt and new_nbt and isinstance(old_nbt[0], dict) and isinstance(new_nbt[0], dict):
             identity_ops = _diff_list_by_identity(old_nbt, new_nbt, diff_normalize, path)
-            if identity_ops is not None:
+            if identity_ops is _DUPLICATE_IDENTITY:
+                # Duplicate identities found - fall back to REPLACE for safety
+                operations.append((path, DiffOperation.REPLACE, new_nbt))
+                return operations
+            elif identity_ops is not None:
                 return identity_ops
         
-        # Lists without identity - use set-based diff (handles both same and different lengths)
-        # This is safer than index-based diffing for unordered lists
+        # Hybrid list diffing approach:
+        # 1. Same size: use positional diffing (preserves order and duplicates)
+        # 2. Different size without duplicates: use set-based diffing
+        # 3. Different size with duplicates: use positional diffing
         if old_nbt and new_nbt:
-            set_ops = _diff_list_set_fallback(old_nbt, new_nbt, path)
-            if set_ops:
-                operations.extend(set_ops)
-            # Empty ops means lists are semantically identical
+            if len(old_nbt) == len(new_nbt):
+                # Same size - use positional diffing (order-preserving)
+                pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+                operations.extend(pos_ops)
+            else:
+                # Different sizes - try set-based, fall back to positional if duplicates
+                set_ops = _diff_list_set_fallback(old_nbt, new_nbt, path)
+                if set_ops is not None:
+                    operations.extend(set_ops)
+                else:
+                    # Duplicates detected - use positional diffing
+                    pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+                    operations.extend(pos_ops)
         elif not old_nbt and not new_nbt:
             pass  # Both empty, no diff needed
         else:

@@ -602,6 +602,10 @@ def cmd_recompress_v2(args):
         # Commit after each batch to avoid large transactions
         store.conn.commit()
         
+        # Checkpoint WAL to keep it from growing too large
+        # TRUNCATE mode resets WAL to zero size after checkpoint
+        store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        
         if not args.quiet:
             print(f"  Progress: {min(offset, total)}/{total}", file=sys.stderr)
     

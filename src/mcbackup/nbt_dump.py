@@ -44,8 +44,42 @@ from .canonical import (
 )
 
 
+def _get_type_suffix(value: Any, show_types: bool) -> str:
+    """Get type suffix for a value if show_types is enabled."""
+    if not show_types:
+        return ""
+    
+    if isinstance(value, dict):
+        return " #compound"
+    elif isinstance(value, list):
+        return f" #list[{len(value)}]"
+    elif isinstance(value, ByteArray):
+        return f" #byte_array[{len(value.data)}]"
+    elif isinstance(value, IntArray):
+        return f" #int_array[{len(value.data)}]"
+    elif isinstance(value, LongArray):
+        return f" #long_array[{len(value.data)}]"
+    elif isinstance(value, str):
+        return " #string"
+    elif isinstance(value, bool):
+        return " #byte"  # Booleans are stored as bytes in NBT
+    elif isinstance(value, float):
+        return " #double"
+    elif isinstance(value, int):
+        if -128 <= value <= 127:
+            return " #byte"
+        elif -32768 <= value <= 32767:
+            return " #short"
+        elif -2147483648 <= value <= 2147483647:
+            return " #int"
+        else:
+            return " #long"
+    else:
+        return f" #{type(value).__name__}"
+
+
 def nbt_to_snbt(value: Any, indent: int = 0, indent_str: str = "  ", 
-                no_truncate: bool = False) -> str:
+                no_truncate: bool = False, show_types: bool = False) -> str:
     """
     Convert NBT value to SNBT (Stringified NBT) format.
     
@@ -56,69 +90,71 @@ def nbt_to_snbt(value: Any, indent: int = 0, indent_str: str = "  ",
         indent: Current indentation level
         indent_str: String to use for indentation
         no_truncate: If True, show full array contents without truncation
+        show_types: If True, append type indicators to values
     """
     prefix = indent_str * indent
+    type_suffix = _get_type_suffix(value, show_types)
     
     if isinstance(value, dict):
         if not value:
-            return "{}"
+            return "{}" + type_suffix
         items = []
         for k, v in sorted(value.items()):
-            item_str = nbt_to_snbt(v, indent + 1, indent_str, no_truncate)
+            item_str = nbt_to_snbt(v, indent + 1, indent_str, no_truncate, show_types)
             items.append(f"{prefix}{indent_str}{k}: {item_str}")
-        return "{\n" + ",\n".join(items) + f"\n{prefix}}}"
+        return "{\n" + ",\n".join(items) + f"\n{prefix}}}" + type_suffix
     
     elif isinstance(value, list):
         if not value:
-            return "[]"
+            return "[]" + type_suffix
         # Check if simple list (all primitives)
         if all(isinstance(x, (int, float, str, bool)) for x in value):
             if len(value) <= 8 or no_truncate:
-                return "[" + ", ".join(nbt_to_snbt(x, 0, "", no_truncate) for x in value) + "]"
+                return "[" + ", ".join(nbt_to_snbt(x, 0, "", no_truncate, show_types) for x in value) + "]" + type_suffix
         items = []
         for v in value:
-            item_str = nbt_to_snbt(v, indent + 1, indent_str, no_truncate)
+            item_str = nbt_to_snbt(v, indent + 1, indent_str, no_truncate, show_types)
             items.append(f"{prefix}{indent_str}{item_str}")
-        return "[\n" + ",\n".join(items) + f"\n{prefix}]"
+        return "[\n" + ",\n".join(items) + f"\n{prefix}]" + type_suffix
     
     elif isinstance(value, ByteArray):
         if len(value.data) <= 16 or no_truncate:
-            return f"[B; {', '.join(f'{b}b' for b in value.data)}]"
-        return f"[B; {len(value.data)} bytes]"
+            return f"[B; {', '.join(f'{b}b' for b in value.data)}]" + type_suffix
+        return f"[B; {len(value.data)} bytes]" + type_suffix
     
     elif isinstance(value, IntArray):
         if len(value.data) <= 8 or no_truncate:
-            return f"[I; {', '.join(str(x) for x in value.data)}]"
-        return f"[I; {len(value.data)} ints]"
+            return f"[I; {', '.join(str(x) for x in value.data)}]" + type_suffix
+        return f"[I; {len(value.data)} ints]" + type_suffix
     
     elif isinstance(value, LongArray):
         if len(value.data) <= 4 or no_truncate:
-            return f"[L; {', '.join(f'{x}L' for x in value.data)}]"
-        return f"[L; {len(value.data)} longs]"
+            return f"[L; {', '.join(f'{x}L' for x in value.data)}]" + type_suffix
+        return f"[L; {len(value.data)} longs]" + type_suffix
     
     elif isinstance(value, str):
         # Escape quotes
         escaped = value.replace('\\', '\\\\').replace('"', '\\"')
-        return f'"{escaped}"'
+        return f'"{escaped}"' + type_suffix
     
     elif isinstance(value, bool):
-        return "true" if value else "false"
+        return ("true" if value else "false") + type_suffix
     
     elif isinstance(value, float):
-        return f"{value}d"
+        return f"{value}d" + type_suffix
     
     elif isinstance(value, int):
         if -128 <= value <= 127:
-            return f"{value}b"
+            return f"{value}b" + type_suffix
         elif -32768 <= value <= 32767:
-            return f"{value}s"
+            return f"{value}s" + type_suffix
         elif -2147483648 <= value <= 2147483647:
-            return str(value)
+            return str(value) + type_suffix
         else:
-            return f"{value}L"
+            return f"{value}L" + type_suffix
     
     else:
-        return repr(value)
+        return repr(value) + type_suffix
 
 
 def nbt_to_json_compatible(value: Any) -> Any:
@@ -370,7 +406,7 @@ def dump_nbt_file(path: Path, output: TextIO, fmt: str = "snbt",
 def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO, 
                fmt: str = "snbt", decode_blocks: bool = False,
                full_blocks: bool = False, no_truncate: bool = False,
-               decode_all: bool = False) -> None:
+               decode_all: bool = False, show_types: bool = False) -> None:
     """
     Dump a single chunk from a region file.
     
@@ -399,7 +435,7 @@ def dump_chunk(region: RegionFile, x: int, z: int, output: TextIO,
     if fmt == "json":
         json.dump(nbt_to_json_compatible(nbt), output, indent=2, sort_keys=True)
     else:
-        output.write(nbt_to_snbt(nbt, no_truncate=no_truncate))
+        output.write(nbt_to_snbt(nbt, no_truncate=no_truncate, show_types=show_types))
     
     output.write("\n")
     
@@ -502,6 +538,8 @@ Examples:
                         help='Dump raw NBT only (no block/palette decoding, just SNBT/JSON)')
     parser.add_argument('--decode-all', action='store_true',
                         help='Decode ALL packed data (heightmaps, lighting, biomes, blocks)')
+    parser.add_argument('--show-types', action='store_true',
+                        help='Append data type indicators to values (e.g., #compound, #int, #list[5])')
     
     args = parser.parse_args()
     
@@ -533,10 +571,10 @@ Examples:
             if args.output:
                 with open(args.output, 'w') as f:
                     dump_chunk(region, x, z, f, args.format, 
-                               decode, full, args.no_truncate, decode_all)
+                               decode, full, args.no_truncate, decode_all, args.show_types)
             else:
                 dump_chunk(region, x, z, sys.stdout, args.format, 
-                           decode, full, args.no_truncate, decode_all)
+                           decode, full, args.no_truncate, decode_all, args.show_types)
         
         else:
             # Show region info and prompt for chunk

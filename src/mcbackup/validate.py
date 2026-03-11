@@ -4,6 +4,7 @@ Semantic validation of snapshots against original worlds.
 This module provides functionality to verify that a snapshot can be
 restored to a semantically equivalent state as the original world.
 """
+import gzip
 import os
 import copy
 from pathlib import Path
@@ -12,10 +13,148 @@ from typing import Dict, List, Tuple, Optional, Any
 from .store_v2 import BackupStoreV2
 from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
 from .region import RegionFile
-from .nbt import parse_nbt
-from .hashing import decompress_chunk_blob, hash_chunk_canonical
+from .nbt import parse_nbt, serialize_nbt_canonical
+from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes
 from .chunk_diff import canonicalize_chunk_level2, decode_block_states
 from .normalize import NormalizeProfile
+
+
+# File extensions that are NBT format (may be gzip compressed)
+NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr'}
+
+
+def validate_file(
+    file_key: str,
+    orig_data: bytes,
+    stored_data: bytes
+) -> Tuple[bool, List[str]]:
+    """
+    Validate that stored file data matches the original.
+    
+    For NBT files: semantic comparison (parse and compare structure)
+    For non-NBT files: bit-exact comparison
+    
+    Returns (is_valid, list_of_issues).
+    """
+    # Check if this is an NBT file
+    file_path = Path(file_key)
+    is_nbt = file_path.suffix.lower() in NBT_EXTENSIONS
+    
+    if is_nbt:
+        return _validate_nbt_file(file_key, orig_data, stored_data)
+    else:
+        return _validate_binary_file(file_key, orig_data, stored_data)
+
+
+def _validate_binary_file(
+    file_key: str,
+    orig_data: bytes,
+    stored_data: bytes
+) -> Tuple[bool, List[str]]:
+    """Validate non-NBT files with bit-exact comparison."""
+    if orig_data == stored_data:
+        return True, []
+    
+    issues = []
+    if len(orig_data) != len(stored_data):
+        issues.append(f"Size mismatch: {len(orig_data)} vs {len(stored_data)}")
+    else:
+        # Find first difference
+        for i, (a, b) in enumerate(zip(orig_data, stored_data)):
+            if a != b:
+                issues.append(f"First byte difference at offset {i}")
+                break
+    
+    return False, issues
+
+
+def _validate_nbt_file(
+    file_key: str,
+    orig_data: bytes,
+    stored_data: bytes
+) -> Tuple[bool, List[str]]:
+    """Validate NBT files with semantic comparison."""
+    issues = []
+    
+    # Try to parse original NBT (may be gzip compressed)
+    try:
+        orig_nbt = _parse_nbt_file(orig_data)
+    except Exception as e:
+        issues.append(f"Failed to parse original NBT: {e}")
+        return False, issues
+    
+    # Try to parse stored NBT
+    try:
+        stored_nbt = _parse_nbt_file(stored_data)
+    except Exception as e:
+        issues.append(f"Failed to parse stored NBT: {e}")
+        return False, issues
+    
+    # Compare by canonical serialization hash
+    try:
+        orig_canonical = serialize_nbt_canonical('', orig_nbt)
+        stored_canonical = serialize_nbt_canonical('', stored_nbt)
+        
+        if hash_bytes(orig_canonical) == hash_bytes(stored_canonical):
+            return True, []
+        
+        # Hashes differ - find differences
+        diff_issues = _find_nbt_differences(orig_nbt, stored_nbt, '')
+        issues.extend(diff_issues[:5])  # Limit to first 5 differences
+        
+    except Exception as e:
+        issues.append(f"Comparison error: {e}")
+    
+    return False, issues
+
+
+def _parse_nbt_file(data: bytes) -> Dict:
+    """Parse NBT data, handling gzip compression."""
+    # Check for gzip magic bytes
+    if data[:2] == b'\x1f\x8b':
+        data = gzip.decompress(data)
+    
+    _, nbt = parse_nbt(data, compressed=False)
+    return nbt
+
+
+def _find_nbt_differences(orig: Any, stored: Any, path: str) -> List[str]:
+    """Find differences between two NBT structures."""
+    issues = []
+    
+    if type(orig) != type(stored):
+        issues.append(f"{path}: type mismatch ({type(orig).__name__} vs {type(stored).__name__})")
+        return issues
+    
+    if isinstance(orig, dict):
+        orig_keys = set(orig.keys())
+        stored_keys = set(stored.keys())
+        
+        for key in orig_keys - stored_keys:
+            issues.append(f"{path}.{key}: missing in stored")
+        for key in stored_keys - orig_keys:
+            issues.append(f"{path}.{key}: extra in stored")
+        
+        for key in orig_keys & stored_keys:
+            child_issues = _find_nbt_differences(orig[key], stored[key], f"{path}.{key}")
+            issues.extend(child_issues)
+            if len(issues) > 10:
+                return issues  # Limit output
+                
+    elif isinstance(orig, list):
+        if len(orig) != len(stored):
+            issues.append(f"{path}: list length {len(orig)} vs {len(stored)}")
+        else:
+            for i, (o, s) in enumerate(zip(orig, stored)):
+                child_issues = _find_nbt_differences(o, s, f"{path}[{i}]")
+                issues.extend(child_issues)
+                if len(issues) > 10:
+                    return issues
+                    
+    elif orig != stored:
+        issues.append(f"{path}: value {repr(orig)[:30]} vs {repr(stored)[:30]}")
+    
+    return issues
 
 
 def compare_sections_semantic(orig_sections: List[Dict], rest_sections: List[Dict]) -> List[str]:
@@ -291,8 +430,26 @@ def validate_snapshot_v2(
             result["valid"] = False
             continue
         
-        # For now, just check that the file exists and can be retrieved
-        # Full semantic validation of files like level.dat would be more complex
-        result["files_valid"] += 1
+        # Read original file
+        try:
+            with open(orig_file, 'rb') as f:
+                orig_data = f.read()
+        except Exception as e:
+            result["files_invalid"] += 1
+            if len(result["file_errors"]) < max_errors:
+                result["file_errors"].append(f"{file_key} - Error reading original: {e}")
+            result["valid"] = False
+            continue
+        
+        # Validate based on file type
+        is_valid, issues = validate_file(file_key, orig_data, stored_data)
+        
+        if is_valid:
+            result["files_valid"] += 1
+        else:
+            result["files_invalid"] += 1
+            if len(result["file_errors"]) < max_errors:
+                result["file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
+            result["valid"] = False
     
     return result

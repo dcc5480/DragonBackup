@@ -17,11 +17,12 @@ import copy
 
 STORE_PATH = 'tmp/test_1710_strict'
 
-# Test chunks - DIM-14 and DIM-33
+# Test chunks - new mismatches
 TEST_CHUNKS = [
-    ("DIM-14/region/r.2.2.mca", 6, 3),
-    ("DIM-14/region/r.2.2.mca", 15, 4),
-    ("DIM-33/region/r.3.0.mca", 25, 2),
+    ("DIM1/region/r.1.1.mca", 4, 8),
+    ("DIM1/region/r.1.1.mca", 4, 9),
+    ("DIM6/region/r.3.0.mca", 24, 10),
+    ("DIM6/region/r.4.1.mca", 21, 10),
 ]
 
 # World directories (oldest to newest order for snapshots)
