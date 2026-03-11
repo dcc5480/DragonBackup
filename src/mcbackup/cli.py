@@ -57,6 +57,12 @@ def cmd_backup(args):
     else:
         # V2 version-based storage (default)
         store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
+        
+        # Configure set-based diffing
+        if getattr(args, 'disable_set_diff', False):
+            from .chunk_diff import set_disable_set_diff
+            set_disable_set_diff(True)
+        
         version = create_snapshot_v2(
             args.world,
             store,
@@ -74,17 +80,53 @@ def cmd_backup(args):
         if args.validate:
             if not args.quiet:
                 print(f"\nValidating snapshot {version}...")
+            
+            # Initialize tag tracker if requested
+            tag_tracker = None
+            if getattr(args, 'track_tags', None):
+                from .tag_tracker import TagTracker
+                tag_depth = getattr(args, 'tag_depth', 1)
+                tag_tracker = TagTracker(name_depth=tag_depth)
+                if not args.quiet:
+                    print(f"Tag tracking enabled (depth={tag_depth}), output: {args.track_tags}")
+            
             result = validate_snapshot_v2(
                 store, version, args.world,
                 verbose=not args.quiet,
-                max_errors=10
+                max_errors=10,
+                tag_tracker=tag_tracker
             )
+            
+            # Write tag tracking report if enabled
+            if tag_tracker and args.track_tags:
+                tag_tracker.write_report(args.track_tags)
+                if not args.quiet:
+                    print(f"Tag tracking report written to: {args.track_tags}")
+            
             if not args.quiet:
-                print(f"Validation {'PASSED' if result['valid'] else 'FAILED'}")
+                print(f"\nValidation {'PASSED' if result['valid'] else 'FAILED'}")
                 print(f"  Chunks: {result['chunks_valid']}/{result['chunks_total']} valid")
                 if result['chunks_invalid'] > 0:
                     for err in result['chunk_errors'][:5]:
                         print(f"    - {err}")
+                    if len(result['chunk_errors']) > 5:
+                        print(f"    ... and {len(result['chunk_errors']) - 5} more")
+                
+                # Show file validation results
+                print(f"  Files: {result['files_valid']}/{result['files_total']} valid")
+                nbt_total = result.get('nbt_files_total', 0)
+                nbt_valid = result.get('nbt_files_valid', 0)
+                if nbt_total > 0:
+                    print(f"    NBT files: {nbt_valid}/{nbt_total} valid")
+                    for err in result.get('nbt_file_errors', [])[:3]:
+                        print(f"      - {err}")
+                bin_total = result.get('binary_files_total', 0)
+                bin_valid = result.get('binary_files_valid', 0)
+                if bin_total > 0:
+                    print(f"    Binary files: {bin_valid}/{bin_total} valid")
+                    for err in result.get('binary_file_errors', [])[:3]:
+                        print(f"      - {err}")
+            
             if not result['valid']:
                 store.close()
                 return 1
@@ -929,6 +971,12 @@ Examples:
                           help='(V2 only) Store chunks without internal compression for better whole-database compression')
     p_backup.add_argument('--validate', action='store_true',
                           help='(V2 only) Validate snapshot immediately after creation')
+    p_backup.add_argument('--track-tags', type=Path, default=None,
+                          help='(V2 only, with --validate) Output file for tag tracking statistics')
+    p_backup.add_argument('--tag-depth', type=int, default=1,
+                          help='(V2 only, with --validate) Parent tag depth for tag names (default: 1)')
+    p_backup.add_argument('--disable-set-diff', action='store_true',
+                          help='Disable set-based list diffing (use positional for all different-size lists)')
     p_backup.set_defaults(func=cmd_backup)
     
     # restore command

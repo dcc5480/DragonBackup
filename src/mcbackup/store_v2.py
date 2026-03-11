@@ -471,7 +471,14 @@ class BackupStoreV2:
         self.store_uncompressed = store_uncompressed
         
         db_path = self.store_path / self.DB_FILENAME
+        is_new_db = not db_path.exists()
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        
+        # Set auto_vacuum=INCREMENTAL for new databases (must be set before any tables created)
+        # This enables efficient incremental_vacuum without full VACUUM overhead
+        if is_new_db:
+            self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+        
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         
@@ -537,9 +544,27 @@ class BackupStoreV2:
             "snapshots": len(self.list_snapshot_versions()),
         }
     
-    def vacuum(self):
-        """Reclaim unused space in the database."""
-        self.conn.execute("VACUUM")
+    def vacuum(self, incremental: bool = True):
+        """Reclaim unused space in the database.
+        
+        Args:
+            incremental: If True, use incremental vacuum (lower memory, disk space efficient).
+                        If False, use full VACUUM (may use more temp space).
+        """
+        if incremental:
+            # Enable auto_vacuum in incremental mode if not already set
+            # This allows incremental_vacuum to work
+            current_mode = self.conn.execute("PRAGMA auto_vacuum").fetchone()[0]
+            if current_mode == 0:  # NONE
+                # Can't change auto_vacuum on existing DB without VACUUM
+                # Fall back to full VACUUM this time, but set for future
+                self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                self.conn.execute("VACUUM")
+            else:
+                # Run incremental vacuum to reclaim free pages
+                self.conn.execute("PRAGMA incremental_vacuum")
+        else:
+            self.conn.execute("VACUUM")
     
     def close(self):
         """Close database connection."""
