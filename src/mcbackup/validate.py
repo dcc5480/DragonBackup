@@ -289,7 +289,8 @@ def validate_snapshot_v2(
     version: int,
     original_world: Path,
     verbose: bool = False,
-    max_errors: int = 10
+    max_errors: int = 10,
+    tag_tracker: Optional[Any] = None
 ) -> Dict[str, Any]:
     """
     Validate a V2 snapshot against the original world.
@@ -300,6 +301,7 @@ def validate_snapshot_v2(
         original_world: Path to the original world directory
         verbose: Print detailed output
         max_errors: Maximum number of errors to report per category
+        tag_tracker: Optional TagTracker instance for collecting tag statistics
     
     Returns:
         Dictionary with validation results
@@ -400,6 +402,16 @@ def validate_snapshot_v2(
                     result["chunk_errors"].append(f"{region_key}:{coord} - {'; '.join(issues[:3])}")
                 result["valid"] = False
             
+            # Track chunk tags if tracker is enabled
+            if tag_tracker:
+                try:
+                    orig_raw = decompress_chunk_blob(orig_blob)
+                    if orig_raw:
+                        _, orig_nbt = parse_nbt(orig_raw, compressed=False)
+                        tag_tracker.track_chunk(orig_nbt)
+                except Exception:
+                    pass  # Ignore tracking errors
+            
             if verbose and result["chunks_total"] % 1000 == 0:
                 print(f"  Validated {result['chunks_total']} chunks...")
     
@@ -451,5 +463,15 @@ def validate_snapshot_v2(
             if len(result["file_errors"]) < max_errors:
                 result["file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
             result["valid"] = False
+        
+        # Track file tags if tracker is enabled and it's an NBT file
+        if tag_tracker:
+            file_path = Path(file_key)
+            if file_path.suffix.lower() in NBT_EXTENSIONS:
+                try:
+                    orig_nbt = _parse_nbt_file(orig_data)
+                    tag_tracker.track_file(orig_nbt)
+                except Exception:
+                    pass  # Ignore tracking errors
     
     return result

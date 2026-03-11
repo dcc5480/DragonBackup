@@ -266,15 +266,30 @@ def cmd_validate(args):
         print(f"Error: Original world not found: {original_world}", file=sys.stderr)
         return 1
     
+    # Initialize tag tracker if requested
+    tag_tracker = None
+    if args.track_tags:
+        from .tag_tracker import TagTracker
+        tag_tracker = TagTracker(name_depth=args.tag_depth)
+        if not args.quiet:
+            print(f"Tag tracking enabled (depth={args.tag_depth}), output: {args.track_tags}")
+    
     if not args.quiet:
         print(f"Validating snapshot {version} against {original_world}...")
     
     result = validate_snapshot_v2(
         store, version, original_world,
         verbose=not args.quiet,
-        max_errors=args.max_errors
+        max_errors=args.max_errors,
+        tag_tracker=tag_tracker
     )
     store.close()
+    
+    # Write tag tracking report if enabled
+    if tag_tracker and args.track_tags:
+        tag_tracker.write_report(args.track_tags)
+        if not args.quiet:
+            print(f"\nTag tracking report written to: {args.track_tags}")
     
     if args.json:
         print(json.dumps(result, indent=2))
@@ -878,6 +893,10 @@ Examples:
     p_validate.add_argument('world', type=Path, help='Path to original world directory')
     p_validate.add_argument('--max-errors', type=int, default=10,
                             help='Maximum number of errors to report per category (default: 10)')
+    p_validate.add_argument('--track-tags', type=Path, default=None,
+                            help='Output file for tag tracking statistics')
+    p_validate.add_argument('--tag-depth', type=int, default=1,
+                            help='Parent tag depth for tag names (default: 1)')
     p_validate.set_defaults(func=cmd_validate)
     
     # stats command
