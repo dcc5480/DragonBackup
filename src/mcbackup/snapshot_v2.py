@@ -304,15 +304,20 @@ def create_snapshot_v2(
     files_diff_size = 0
     files_unchanged = 0
     
-    # NBT vs non-NBT file tracking
+    # NBT vs non-NBT file tracking (counts and sizes)
     nbt_files_total = 0
     nbt_files_added = 0
+    nbt_files_added_size = 0
     nbt_files_updated = 0
+    nbt_files_updated_size = 0
     nbt_files_diff = 0
+    nbt_files_diff_size = 0
     nbt_files_unchanged = 0
     binary_files_total = 0
     binary_files_added = 0
+    binary_files_added_size = 0
     binary_files_updated = 0
+    binary_files_updated_size = 0
     binary_files_unchanged = 0
     
     # Build file version lookup from previous manifest
@@ -382,6 +387,7 @@ def create_snapshot_v2(
                         files_diff += 1
                         files_diff_size += len(diff_data)
                         nbt_files_diff += 1
+                        nbt_files_diff_size += len(diff_data)
                         manifest["other_files"][rel_path] = f"D:{version}"
                     else:
                         # Diff not efficient, store full
@@ -389,6 +395,7 @@ def create_snapshot_v2(
                         files_updated += 1
                         files_updated_size += len(file_data)
                         nbt_files_updated += 1
+                        nbt_files_updated_size += len(file_data)
                         manifest["other_files"][rel_path] = version
                     nbt_files_total += 1
                 else:
@@ -398,9 +405,11 @@ def create_snapshot_v2(
                     files_updated_size += len(file_data)
                     if is_nbt:
                         nbt_files_updated += 1
+                        nbt_files_updated_size += len(file_data)
                         nbt_files_total += 1
                     else:
                         binary_files_updated += 1
+                        binary_files_updated_size += len(file_data)
                         binary_files_total += 1
                     manifest["other_files"][rel_path] = version
             elif prev_ver is not None:
@@ -412,9 +421,11 @@ def create_snapshot_v2(
                 files_updated_size += len(file_data)
                 if is_nbt:
                     nbt_files_updated += 1
+                    nbt_files_updated_size += len(file_data)
                     nbt_files_total += 1
                 else:
                     binary_files_updated += 1
+                    binary_files_updated_size += len(file_data)
                     binary_files_total += 1
                 manifest["other_files"][rel_path] = version
             else:
@@ -427,9 +438,11 @@ def create_snapshot_v2(
                 files_added_size += len(file_data)
                 if is_nbt:
                     nbt_files_added += 1
+                    nbt_files_added_size += len(file_data)
                     nbt_files_total += 1
                 else:
                     binary_files_added += 1
+                    binary_files_added_size += len(file_data)
                     binary_files_total += 1
             
             files_processed += 1
@@ -498,24 +511,24 @@ def create_snapshot_v2(
             file_parts.append(f"{files_unchanged} unchanged")
         print(f"  Files: {', '.join(file_parts)}", file=sys.stderr)
         
-        # NBT vs Binary file breakdown
+        # NBT vs Binary file breakdown with sizes
         if nbt_files_total > 0 or binary_files_total > 0:
             nbt_parts = []
             if nbt_files_added > 0:
-                nbt_parts.append(f"{nbt_files_added} added")
+                nbt_parts.append(f"{nbt_files_added} added ({nbt_files_added_size / 1024:.1f} KB)")
             if nbt_files_updated > 0:
-                nbt_parts.append(f"{nbt_files_updated} updated")
+                nbt_parts.append(f"{nbt_files_updated} updated ({nbt_files_updated_size / 1024:.1f} KB)")
             if nbt_files_diff > 0:
-                nbt_parts.append(f"{nbt_files_diff} diff")
+                nbt_parts.append(f"{nbt_files_diff} diff ({nbt_files_diff_size / 1024:.1f} KB)")
             if nbt_files_unchanged > 0:
                 nbt_parts.append(f"{nbt_files_unchanged} unchanged")
             nbt_str = f"{nbt_files_total} NBT" + (f" ({', '.join(nbt_parts)})" if nbt_parts else "")
             
             bin_parts = []
             if binary_files_added > 0:
-                bin_parts.append(f"{binary_files_added} added")
+                bin_parts.append(f"{binary_files_added} added ({binary_files_added_size / 1024:.1f} KB)")
             if binary_files_updated > 0:
-                bin_parts.append(f"{binary_files_updated} updated")
+                bin_parts.append(f"{binary_files_updated} updated ({binary_files_updated_size / 1024:.1f} KB)")
             if binary_files_unchanged > 0:
                 bin_parts.append(f"{binary_files_unchanged} unchanged")
             bin_str = f"{binary_files_total} binary" + (f" ({', '.join(bin_parts)})" if bin_parts else "")
