@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
+from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2, _resolve_file_diff
 from .region import RegionFile
 from .nbt import parse_nbt, serialize_nbt_canonical
 from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes
@@ -463,15 +463,22 @@ def validate_snapshot_v2(
         if not orig_file.exists():
             continue
         
-        # Get file from store
+        # Get file from store (resolving diffs if necessary)
         if isinstance(ver_info, int):
             file_version = ver_info
+            is_diff = False
         elif isinstance(ver_info, str) and ver_info.startswith("D:"):
             file_version = int(ver_info[2:])
+            is_diff = True
         else:
             continue
         
-        stored_data = store.files.get(file_key, file_version)
+        if is_diff:
+            # Resolve diff chain to get actual file data
+            stored_data = _resolve_file_diff(store, file_key, file_version)
+        else:
+            stored_data = store.files.get(file_key, file_version)
+        
         if stored_data is None:
             result["files_invalid"] += 1
             if len(result["file_errors"]) < max_errors:
