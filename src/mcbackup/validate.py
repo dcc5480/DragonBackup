@@ -459,11 +459,10 @@ def validate_snapshot_v2(
         
         orig_file = original_world / file_key
         if not orig_file.exists():
-            # File in manifest but not in original world - warn once
-            if not result.get("_warned_missing_in_original"):
-                result["_warned_missing_in_original"] = True
-                print(f"  Warning: File in backup but not in original world: {file_key}")
-                print(f"           (This warning shown once; there may be more)")
+            # File in manifest but not in original world - track these
+            if "files_missing_in_original" not in result:
+                result["files_missing_in_original"] = []
+            result["files_missing_in_original"].append(file_key)
             continue
         
         result["files_total"] += 1
@@ -480,11 +479,25 @@ def validate_snapshot_v2(
             result["files_total"] -= 1
             continue
         
-        if is_diff:
-            # Resolve diff chain to get actual file data
-            stored_data = _resolve_file_diff(store, file_key, file_version)
-        else:
-            stored_data = store.files.get(file_key, file_version)
+        try:
+            if is_diff:
+                # Resolve diff chain to get actual file data
+                stored_data = _resolve_file_diff(store, file_key, file_version)
+            else:
+                stored_data = store.files.get(file_key, file_version)
+        except Exception as e:
+            result["files_invalid"] += 1
+            if len(result["file_errors"]) < max_errors:
+                result["file_errors"].append(f"{file_key} - Error loading from store: {e}")
+            result["valid"] = False
+            # Still classify by extension so counts add up
+            if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
+                result["nbt_files_total"] += 1
+                result["nbt_files_invalid"] += 1
+            else:
+                result["binary_files_total"] += 1
+                result["binary_files_invalid"] += 1
+            continue
         
         if stored_data is None:
             result["files_invalid"] += 1

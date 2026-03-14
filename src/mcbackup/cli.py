@@ -121,6 +121,15 @@ def cmd_backup(args):
                     print(f"    Binary files: {bin_valid}/{bin_total} valid")
                     for err in result.get('binary_file_errors', [])[:3]:
                         print(f"      - {err}")
+                
+                # Show files missing in original (in manifest but not in world)
+                missing_in_orig = result.get('files_missing_in_original', [])
+                if missing_in_orig:
+                    print(f"  Files in backup but not in original world: {len(missing_in_orig)}")
+                    for f in missing_in_orig[:10]:
+                        print(f"    - {f}")
+                    if len(missing_in_orig) > 10:
+                        print(f"    ... and {len(missing_in_orig) - 10} more")
             
             if not result['valid']:
                 store.close()
@@ -366,6 +375,15 @@ def cmd_validate(args):
                     print(f"      - {err}")
                 if len(result.get('binary_file_errors', [])) > 3:
                     print(f"      ... and {len(result['binary_file_errors']) - 3} more")
+        
+        # Show files missing in original (in manifest but not in world)
+        missing_in_orig = result.get('files_missing_in_original', [])
+        if missing_in_orig:
+            print(f"  Files in backup but not in original world: {len(missing_in_orig)}")
+            for f in missing_in_orig[:20]:
+                print(f"    - {f}")
+            if len(missing_in_orig) > 20:
+                print(f"    ... and {len(missing_in_orig) - 20} more")
     
     return 0 if result['valid'] else 1
 
