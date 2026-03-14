@@ -2044,7 +2044,7 @@ def _encode_biome_palette(biomes: List[str]) -> Tuple[List[str], LongArray]:
 
 
 # NBT file extensions that can be diffed
-NBT_FILE_EXTENSIONS = {'.dat', '.dat_old', '.nbt'}
+NBT_FILE_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic'}
 
 
 def compute_nbt_file_diff(

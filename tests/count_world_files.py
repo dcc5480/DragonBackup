@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 from mcbackup.nbt import parse_nbt
 
 # NBT file extensions (same as used in backup code)
-NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.schematic'}
+NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic'}
 
 # Files to exclude (same as backup code)
 EXCLUDED_FILES = {
