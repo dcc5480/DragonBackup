@@ -18,6 +18,8 @@ STORE_PATH = 'tmp/test_1710_strict'
 TEST_CHUNKS = [
     # (region_path, cx, cz, snapshot_id, world_path)
     ('region/r.3.0.mca', 21, 10, 6, 'Sample Worlds/Tests/the-1710-pack/world-hourly.0'),
+    ('DIM6/region/r.3.0.mca', 26, 9, 6, 'Sample Worlds/Tests/the-1710-pack/world-hourly.0'),
+    ('DIM_SPACESTATION18/region/r.-1.-1.mca', 31, 30, 6, 'Sample Worlds/Tests/the-1710-pack/world-hourly.0'),
 ]
 
 store = BackupStoreV2(STORE_PATH)

@@ -457,13 +457,16 @@ def validate_snapshot_v2(
         if isinstance(ver_info, dict):
             continue
         
-        result["files_total"] += 1
-        
         orig_file = original_world / file_key
         if not orig_file.exists():
-            # File in manifest but not in original world - count as skipped, not total
-            result["files_total"] -= 1  # Don't count files that don't exist in original
+            # File in manifest but not in original world - warn once
+            if not result.get("_warned_missing_in_original"):
+                result["_warned_missing_in_original"] = True
+                print(f"  Warning: File in backup but not in original world: {file_key}")
+                print(f"           (This warning shown once; there may be more)")
             continue
+        
+        result["files_total"] += 1
         
         # Get file from store (resolving diffs if necessary)
         if isinstance(ver_info, int):
@@ -473,6 +476,8 @@ def validate_snapshot_v2(
             file_version = int(ver_info[2:])
             is_diff = True
         else:
+            # Unknown version format - skip without counting
+            result["files_total"] -= 1
             continue
         
         if is_diff:

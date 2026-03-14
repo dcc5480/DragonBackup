@@ -472,43 +472,47 @@ def _sort_list_items(items: List[Any]) -> List[Any]:
     return sorted(items, key=sort_key)
 
 
-def _canonicalize_nbt_for_hash(data: Any, key: str = '') -> Any:
+def _canonicalize_nbt_for_hash(data: Any, key: str = '', sort_lists: bool = True) -> Any:
     """Recursively canonicalize NBT data for consistent hashing.
     
-    - Sorts all lists except fixed-size ordered lists (Pos, Motion, Rotation)
-    - PostProcessing is special: parent list is fixed-size, but sublists are sorted
+    - Optionally sorts lists (except fixed-size ordered lists like Pos, Motion, Rotation)
+    - PostProcessing is special: parent list is fixed-size, but sublists may be sorted
     - Recursively processes nested dicts and lists
+    - Normalizes -0.0 to 0.0 for consistent hashing
     
     Args:
         data: NBT data (dict, list, or primitive)
         key: The key name this data is associated with (for detecting fixed-size lists)
+        sort_lists: Whether to sort lists (False for positional diffing mode)
     
     Returns:
-        Canonicalized data with sorted lists
+        Canonicalized data
     """
     if isinstance(data, dict):
         # Recursively canonicalize all values
-        return {k: _canonicalize_nbt_for_hash(v, k) for k, v in data.items()}
+        return {k: _canonicalize_nbt_for_hash(v, k, sort_lists) for k, v in data.items()}
     
     elif isinstance(data, list):
         if len(data) == 0:
             return data
         
         # Special case: PostProcessing - parent is fixed (order-dependent by Y coordinate),
-        # but each sublist is order-independent and should be sorted
-        if key.lower() == 'postprocessing':
+        # but each sublist is order-independent and may be sorted
+        if key.lower() == 'postprocessing' and sort_lists:
             # Don't sort the parent list, but sort each sublist
             return [_sort_list_items(sublist) if isinstance(sublist, list) else sublist 
                     for sublist in data]
         
-        # Fixed-size ordered lists (Pos, Motion, Rotation) - preserve order
+        # Fixed-size ordered lists (Pos, Motion, Rotation) - always preserve order
         if _is_fixed_size_list_key(key):
             # Still need to recursively process items (though these are usually primitives)
-            return [_canonicalize_nbt_for_hash(item, '') for item in data]
+            return [_canonicalize_nbt_for_hash(item, '', sort_lists) for item in data]
         
-        # All other lists - sort after recursively canonicalizing items
-        canonicalized_items = [_canonicalize_nbt_for_hash(item, '') for item in data]
-        return _sort_list_items(canonicalized_items)
+        # All other lists - sort only if sort_lists is True
+        canonicalized_items = [_canonicalize_nbt_for_hash(item, '', sort_lists) for item in data]
+        if sort_lists:
+            return _sort_list_items(canonicalized_items)
+        return canonicalized_items
     
     else:
         # Primitives - normalize negative zero to positive zero
@@ -530,15 +534,16 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     - Store 4096 integers instead of 4096 dict objects
     - Integer comparison is much faster than dict comparison
     
-    Also recursively sorts all lists (except fixed-size ordered lists like Pos,
-    Motion, Rotation) to ensure consistent hashing regardless of item order.
+    Note: List sorting is disabled since we use positional diffing which
+    preserves list order. Sorting was causing hash mismatches for chunks
+    with TileEntities that sorted to different positions.
     """
     result = copy.deepcopy(nbt_data)
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
     
-    # FIRST: Process sections to decode BlockStates with ORIGINAL Palette order
+    # Process sections to decode BlockStates with ORIGINAL Palette order
     # (Palette is an index lookup table - sorting it would break BlockStates indices)
     for section in sections:
         palette = section.get('Palette', section.get('palette', []))
@@ -569,9 +574,8 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
                 section['decoded_biomes'] = biome_hashes
                 del section['biomes']
     
-    # THEN: Recursively sort all lists for consistent hashing
-    # (Now safe because Palette has been removed after decoding)
-    result = _canonicalize_nbt_for_hash(result)
+    # Apply canonicalization without list sorting (positional diffing preserves order)
+    result = _canonicalize_nbt_for_hash(result, sort_lists=False)
     
     return result
 
