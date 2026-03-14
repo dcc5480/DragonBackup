@@ -486,6 +486,13 @@ def validate_snapshot_v2(
             if len(result["file_errors"]) < max_errors:
                 result["file_errors"].append(f"{file_key} - Not found in store")
             result["valid"] = False
+            # Still classify by extension so counts add up
+            if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
+                result["nbt_files_total"] += 1
+                result["nbt_files_invalid"] += 1
+            else:
+                result["binary_files_total"] += 1
+                result["binary_files_invalid"] += 1
             continue
         
         # Read original file
@@ -497,6 +504,13 @@ def validate_snapshot_v2(
             if len(result["file_errors"]) < max_errors:
                 result["file_errors"].append(f"{file_key} - Error reading original: {e}")
             result["valid"] = False
+            # Still classify by extension so counts add up
+            if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
+                result["nbt_files_total"] += 1
+                result["nbt_files_invalid"] += 1
+            else:
+                result["binary_files_total"] += 1
+                result["binary_files_invalid"] += 1
             continue
         
         # Validate based on file type (content-based detection)
