@@ -11,8 +11,10 @@ from mcbackup.chunk_diff import (
     canonicalize_chunk_level2, compute_nbt_diff, apply_nbt_diff,
     _reencode_blocks, canonicalize_chunk_level2_for_hash
 )
-from mcbackup.hashing import hash_chunk_canonical, hash_bytes
+from mcbackup.hashing import hash_chunk_canonical, hash_bytes, decompress_chunk_blob
 from mcbackup.nbt import serialize_nbt_canonical
+from mcbackup.store_v2 import BackupStoreV2
+from mcbackup.snapshot_v2 import _get_chunk_blob_v2, load_snapshot_v2
 import copy
 
 STORE_PATH = 'tmp/test_1710_strict'
@@ -34,12 +36,106 @@ WORLDS = [
     'Sample Worlds/Tests/the-1710-pack/world-hourly.0',  # target (most recent)
 ]
 
+# Test mode: 'direct' uses world files, 'store' uses backup store
+TEST_MODE = 'store'  # Change to 'direct' for direct world comparison
+SNAPSHOT_VERSION = 6  # Last snapshot (0-indexed)
+
 for region_path, cx, cz in TEST_CHUNKS:
     print(f"\n{'='*60}")
-    print(f"Testing {region_path}:{cx},{cz}")
+    print(f"Testing {region_path}:{cx},{cz} (mode={TEST_MODE})")
     print('='*60)
     
-    # Load from both worlds
+    if TEST_MODE == 'store':
+        # Load from store - simulates what validation does
+        store = BackupStoreV2(STORE_PATH)
+        manifest = load_snapshot_v2(store, SNAPSHOT_VERSION)
+        
+        # Get chunk version from manifest
+        chunk_versions = manifest.get("regions", {}).get(region_path, {})
+        coord = f"{cx},{cz}"
+        ver_info = chunk_versions.get(coord)
+        
+        if ver_info is None:
+            print(f"  Chunk not in manifest for snapshot {SNAPSHOT_VERSION}")
+            store.close()
+            continue
+        
+        if isinstance(ver_info, int):
+            chunk_version = ver_info
+        elif isinstance(ver_info, str) and ver_info.startswith("D:"):
+            chunk_version = int(ver_info[2:])
+        else:
+            print(f"  Invalid version info: {ver_info}")
+            store.close()
+            continue
+        
+        print(f"  Chunk version in manifest: {ver_info} -> {chunk_version}")
+        
+        # Get restored blob from store
+        restored_blob = _get_chunk_blob_v2(store, region_path, cx, cz, chunk_version)
+        store.close()
+        
+        if not restored_blob:
+            print(f"  Could not restore chunk from store")
+            continue
+        
+        # Get original blob from world file
+        original_world = WORLDS[1]  # Most recent world for snapshot 6
+        full_path = f"{original_world}/{region_path}"
+        try:
+            rf = RegionFile(full_path)
+            orig_result = rf.get_chunk_raw(cx, cz)
+            if not orig_result:
+                print(f"  Original chunk not found in world")
+                continue
+            orig_blob, _ = orig_result
+        except Exception as e:
+            print(f"  Error loading original: {e}")
+            continue
+        
+        # Parse both
+        orig_raw = decompress_chunk_blob(orig_blob)
+        rest_raw = decompress_chunk_blob(restored_blob)
+        
+        if not orig_raw or not rest_raw:
+            print(f"  Decompression failed")
+            continue
+        
+        _, nbt0 = parse_nbt(orig_raw, compressed=False)
+        _, nbt1 = parse_nbt(rest_raw, compressed=False)
+        
+        print(f"  Original blob: {len(orig_blob)} bytes")
+        print(f"  Restored blob: {len(restored_blob)} bytes")
+        
+        # Compare canonical hashes (what validation does)
+        orig_hash = hash_chunk_canonical(orig_blob, 'aggressive', use_level2=True)
+        rest_hash = hash_chunk_canonical(restored_blob, 'aggressive', use_level2=True)
+        print(f"  Original hash:  {orig_hash[:32]}...")
+        print(f"  Restored hash:  {rest_hash[:32]}...")
+        print(f"  Hash match: {orig_hash == rest_hash}")
+        
+        if orig_hash != rest_hash:
+            # Detailed comparison
+            canon0 = canonicalize_chunk_level2(copy.deepcopy(nbt0))
+            canon1 = canonicalize_chunk_level2(copy.deepcopy(nbt1))
+            hash_canon0 = canonicalize_chunk_level2_for_hash(copy.deepcopy(canon0))
+            hash_canon1 = canonicalize_chunk_level2_for_hash(copy.deepcopy(canon1))
+            
+            bytes0 = serialize_nbt_canonical('', hash_canon0)
+            bytes1 = serialize_nbt_canonical('', hash_canon1)
+            
+            if bytes0 != bytes1:
+                print(f"\n  Serialized sizes: {len(bytes0)} vs {len(bytes1)}")
+                # Find first difference
+                for i in range(min(len(bytes0), len(bytes1))):
+                    if bytes0[i] != bytes1[i]:
+                        print(f"  First diff at byte {i}")
+                        print(f"    Original: {bytes0[max(0,i-5):i+10].hex()}")
+                        print(f"    Restored: {bytes1[max(0,i-5):i+10].hex()}")
+                        break
+        continue
+    
+    # Direct mode - load from both worlds
     nbt_list = []
     for i, world in enumerate(WORLDS):
         full_path = f"{world}/{region_path}"

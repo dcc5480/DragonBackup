@@ -58,11 +58,6 @@ def cmd_backup(args):
         # V2 version-based storage (default)
         store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
         
-        # Configure set-based diffing
-        if getattr(args, 'disable_set_diff', False):
-            from .chunk_diff import set_disable_set_diff
-            set_disable_set_diff(True)
-        
         version = create_snapshot_v2(
             args.world,
             store,
@@ -975,8 +970,6 @@ Examples:
                           help='(V2 only, with --validate) Output file for tag tracking statistics')
     p_backup.add_argument('--tag-depth', type=int, default=1,
                           help='(V2 only, with --validate) Parent tag depth for tag names (default: 1)')
-    p_backup.add_argument('--disable-set-diff', action='store_true',
-                          help='Disable set-based list diffing (use positional for all different-size lists)')
     p_backup.set_defaults(func=cmd_backup)
     
     # restore command

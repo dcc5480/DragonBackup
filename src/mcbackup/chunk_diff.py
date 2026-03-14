@@ -85,14 +85,9 @@ FIXED_SIZE_LISTS: Dict[str, int] = {
 # Density threshold for array diffing - if more than this fraction differs, replace whole array
 ARRAY_DIFF_DENSITY_THRESHOLD = 0.5
 
-# Module-level configuration for disabling set-based diffing
-# When True, always use positional diffing for different-sized lists
-_DISABLE_SET_DIFF = False
-
-def set_disable_set_diff(disable: bool):
-    """Enable or disable set-based diffing for different-sized lists."""
-    global _DISABLE_SET_DIFF
-    _DISABLE_SET_DIFF = disable
+# Note: Set-based diffing was removed due to issues with items that appear
+# identical by identity (same id, Slot) but differ in other fields (recipeType).
+# All list diffing now uses positional approach.
 
 
 def _escape_key(key: str) -> str:
@@ -1335,19 +1330,11 @@ def compute_nbt_diff(
                 pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
                 operations.extend(pos_ops)
             else:
-                # Different sizes - try set-based (unless disabled), fall back to positional
-                if _DISABLE_SET_DIFF:
-                    # Set-based diffing disabled - always use positional
-                    pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
-                    operations.extend(pos_ops)
-                else:
-                    set_ops = _diff_list_set_fallback(old_nbt, new_nbt, path)
-                    if set_ops is not None:
-                        operations.extend(set_ops)
-                    else:
-                        # Duplicates detected - use positional diffing
-                        pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
-                        operations.extend(pos_ops)
+                # Different sizes - always use positional diffing
+                # Set-based diffing was removed due to issues with items that appear
+                # identical by identity (same id, Slot) but differ in other fields (recipeType)
+                pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+                operations.extend(pos_ops)
         elif not old_nbt and not new_nbt:
             pass  # Both empty, no diff needed
         else:

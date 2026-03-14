@@ -348,8 +348,7 @@ def create_snapshot_v2(
             
             if prev_file_hash and prev_file_hash == file_hash:
                 # Unchanged - reference previous version
-                from .chunk_diff import is_nbt_file
-                from .validate import is_nbt_data
+                from .chunk_diff import is_nbt_file, is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 if prev_info[1]:  # was a diff
                     manifest["other_files"][rel_path] = f"D:{prev_ver}"
@@ -367,7 +366,7 @@ def create_snapshot_v2(
                 from .chunk_diff import is_nbt_file, compute_nbt_file_diff, serialize_diff
                 
                 # Check if NBT by extension AND content
-                from .validate import is_nbt_data
+                from .chunk_diff import is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 
                 if is_nbt and prev_data:
@@ -406,7 +405,7 @@ def create_snapshot_v2(
                     manifest["other_files"][rel_path] = version
             elif prev_ver is not None:
                 # Changed but diffs disabled - store full
-                from .validate import is_nbt_data
+                from .chunk_diff import is_nbt_file, is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 store.files.put(rel_path, version, file_data, is_diff=False)
                 files_updated += 1
@@ -420,7 +419,7 @@ def create_snapshot_v2(
                 manifest["other_files"][rel_path] = version
             else:
                 # New file
-                from .validate import is_nbt_data
+                from .chunk_diff import is_nbt_file, is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 store.files.put(rel_path, version, file_data, is_diff=False)
                 manifest["other_files"][rel_path] = version
