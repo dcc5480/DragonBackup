@@ -1309,30 +1309,27 @@ def compute_nbt_diff(
                 operations.append((path, DiffOperation.REPLACE, new_nbt))
                 return operations
         
-        # Try identity-based list matching (UUID, Slot, xyz)
-        if old_nbt and new_nbt and isinstance(old_nbt[0], dict) and isinstance(new_nbt[0], dict):
-            identity_ops = _diff_list_by_identity(old_nbt, new_nbt, diff_normalize, path)
-            if identity_ops is _DUPLICATE_IDENTITY:
-                # Duplicate identities found - fall back to positional diffing
-                pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
-                operations.extend(pos_ops)
-                return operations
-            elif identity_ops is not None:
-                return identity_ops
+        # Identity-based list matching disabled for testing
+        # TODO: Re-enable after confirming it's not causing issues
+        # if old_nbt and new_nbt and isinstance(old_nbt[0], dict) and isinstance(new_nbt[0], dict):
+        #     identity_ops = _diff_list_by_identity(old_nbt, new_nbt, diff_normalize, path)
+        #     if identity_ops is _DUPLICATE_IDENTITY:
+        #         # Duplicate identities found - fall back to positional diffing
+        #         pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+        #         operations.extend(pos_ops)
+        #         return operations
+        #     elif identity_ops is not None:
+        #         return identity_ops
         
-        # Hybrid list diffing approach:
-        # 1. Same size: use positional diffing (preserves order and duplicates)
-        # 2. Different size without duplicates: use set-based diffing
-        # 3. Different size with duplicates: use positional diffing
+        # Positional list diffing:
+        # All lists use positional diffing to preserve order and handle duplicates correctly
         if old_nbt and new_nbt:
             if len(old_nbt) == len(new_nbt):
                 # Same size - use positional diffing (order-preserving)
                 pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
                 operations.extend(pos_ops)
             else:
-                # Different sizes - always use positional diffing
-                # Set-based diffing was removed due to issues with items that appear
-                # identical by identity (same id, Slot) but differ in other fields (recipeType)
+                # Different sizes - use positional diffing
                 pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
                 operations.extend(pos_ops)
         elif not old_nbt and not new_nbt:

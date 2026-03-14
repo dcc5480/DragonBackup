@@ -6,14 +6,47 @@ sys.path.insert(0, 'src')
 import copy
 from mcbackup.store_v2 import BackupStoreV2
 from mcbackup.snapshot_v2 import _get_chunk_blob_v2, load_snapshot_v2
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import parse_nbt
-from mcbackup.chunk_diff import canonicalize_chunk_level2, canonicalize_chunk_level2_for_hash
+from mcbackup.hashing import decompress_chunk_blob, hash_bytes
+from mcbackup.nbt import parse_nbt, serialize_nbt
+from mcbackup.chunk_diff import (
+    canonicalize_chunk_level2, canonicalize_chunk_level2_for_hash,
+    compute_nbt_diff, apply_nbt_diff, _reencode_blocks
+)
+from mcbackup.nbt import serialize_nbt_canonical
 from mcbackup.region import RegionFile
 
 STORE_PATH = 'tmp/test_1710_strict'
 region_path = 'DIM_SPACESTATION18/region/r.-1.-1.mca'
 cx, cz = 31, 30
+
+# Test 1: Direct diff/restore with current code (identity disabled)
+print("=== Test 1: Direct diff/restore ===")
+rf1 = RegionFile(f'Sample Worlds/Tests/the-1710-pack/world-hourly.1/{region_path}')
+rf0 = RegionFile(f'Sample Worlds/Tests/the-1710-pack/world-hourly.0/{region_path}')
+blob1, _ = rf1.get_chunk_raw(cx, cz)
+blob0, _ = rf0.get_chunk_raw(cx, cz)
+
+raw1 = decompress_chunk_blob(blob1)
+raw0 = decompress_chunk_blob(blob0)
+_, nbt1 = parse_nbt(raw1, compressed=False)
+_, nbt0 = parse_nbt(raw0, compressed=False)
+
+canon1 = canonicalize_chunk_level2(copy.deepcopy(nbt1))
+canon0 = canonicalize_chunk_level2(copy.deepcopy(nbt0))
+
+diff = compute_nbt_diff(canon1, canon0, 'strict', '')
+print(f"Diff has {len(diff)} operations")
+restored = apply_nbt_diff(copy.deepcopy(canon1), diff)
+restored = _reencode_blocks(restored)
+
+hash_canon0 = canonicalize_chunk_level2_for_hash(copy.deepcopy(canon0))
+hash_restored = canonicalize_chunk_level2_for_hash(copy.deepcopy(restored))
+bytes0 = serialize_nbt_canonical('', hash_canon0)
+bytes_r = serialize_nbt_canonical('', hash_restored)
+direct_match = hash_bytes(bytes0) == hash_bytes(bytes_r)
+print(f"Direct diff/restore hash match: {direct_match}")
+
+print("\n=== Test 2: Store-based restore ===")
 
 # Load from store
 store = BackupStoreV2(STORE_PATH)
@@ -91,3 +124,33 @@ orig_slots = [(i, item.get('Slot')) for i, item in enumerate(orig_inv[230:240])]
 rest_slots = [(i, item.get('Slot')) for i, item in enumerate(rest_inv[230:240])]
 print(f"Original slots: {orig_slots}")
 print(f"Restored slots: {rest_slots}")
+
+# Check what identity would be extracted for these items
+print("\n=== Checking identity extraction ===")
+from mcbackup.chunk_diff import _get_item_identity
+for i in [234, 235, 236]:
+    orig_item = orig_inv[i]
+    rest_item = rest_inv[i]
+    print(f"Item {i}:")
+    print(f"  Original identity: {_get_item_identity(orig_item)}")
+    print(f"  Restored identity: {_get_item_identity(rest_item)}")
+    print(f"  Original keys: {list(orig_item.keys())[:10]}")
+
+# Check the diff chain - which versions are involved
+print("\n=== Checking diff chain ===")
+store = BackupStoreV2(STORE_PATH)
+is_diff = store.chunks.is_diff(region_path, cx, cz, 6)
+print(f"Version 6 is_diff: {is_diff}")
+if is_diff:
+    prev = store.chunks.get_previous_version(region_path, cx, cz, 6)
+    print(f"Previous version: {prev}")
+    # Check each version in chain
+    ver = 6
+    while ver is not None:
+        is_d = store.chunks.is_diff(region_path, cx, cz, ver)
+        print(f"  v{ver}: {'diff' if is_d else 'full'}")
+        if is_d:
+            ver = store.chunks.get_previous_version(region_path, cx, cz, ver)
+        else:
+            break
+store.close()
