@@ -144,6 +144,75 @@ for region_key, cx, cz, snap_id, world_path in TEST_CHUNKS:
             val_str = str(value)[:50] if value is not None else 'None'
             print(f"  {op.name}: {path} = {val_str}")
         
+        # Deep comparison to find exact differences
+        def find_diffs(orig, rest, path=""):
+            diffs = []
+            # Check exact type match (including array wrapper types)
+            if type(orig).__name__ != type(rest).__name__:
+                return [(path, f"type: {type(orig).__name__} vs {type(rest).__name__}")]
+            
+            if isinstance(orig, dict):
+                all_keys = set(orig.keys()) | set(rest.keys())
+                for k in all_keys:
+                    if k not in orig:
+                        diffs.append((f"{path}.{k}", "MISSING in original"))
+                    elif k not in rest:
+                        diffs.append((f"{path}.{k}", "MISSING in restored"))
+                    else:
+                        diffs.extend(find_diffs(orig[k], rest[k], f"{path}.{k}"))
+            elif isinstance(orig, list):
+                if len(orig) != len(rest):
+                    diffs.append((path, f"len: {len(orig)} vs {len(rest)}"))
+                for i in range(min(len(orig), len(rest))):
+                    diffs.extend(find_diffs(orig[i], rest[i], f"{path}[{i}]"))
+            elif hasattr(orig, 'data'):  # Array types
+                if list(orig.data) != list(rest.data):
+                    diffs.append((path, f"array data differs"))
+            elif orig != rest:
+                diffs.append((path, f"{orig} vs {rest}"))
+            return diffs
+        
+        print("\nDetailed differences (first 20):")
+        diffs = find_diffs(orig_nbt, restored_nbt)
+        for path, desc in diffs[:20]:
+            print(f"  {path}: {desc}")
+        
+        if not diffs:
+            print("  (No NBT differences found - issue is in serialization)")
+            # Check raw serialization
+            from mcbackup.nbt import serialize_nbt
+            orig_reserialized = serialize_nbt('', orig_nbt, compress=False)
+            rest_reserialized = serialize_nbt('', restored_nbt, compress=False)
+            print(f"  Original re-serialized: {len(orig_reserialized)} bytes")
+            print(f"  Restored re-serialized: {len(rest_reserialized)} bytes")
+            
+            # Check canonical serialization
+            from mcbackup.nbt import serialize_nbt_canonical
+            orig_canonical = serialize_nbt_canonical('', orig_nbt)
+            rest_canonical = serialize_nbt_canonical('', restored_nbt)
+            print(f"  Original canonical: {len(orig_canonical)} bytes")
+            print(f"  Restored canonical: {len(rest_canonical)} bytes")
+            print(f"  Canonical match: {orig_canonical == rest_canonical}")
+            
+            # Check with Level2 canonicalization (what validation actually uses)
+            from mcbackup.chunk_diff import canonicalize_chunk_level2_for_hash
+            orig_l2 = canonicalize_chunk_level2_for_hash(copy.deepcopy(orig_nbt))
+            rest_l2 = canonicalize_chunk_level2_for_hash(copy.deepcopy(restored_nbt))
+            orig_l2_canon = serialize_nbt_canonical('', orig_l2)
+            rest_l2_canon = serialize_nbt_canonical('', rest_l2)
+            print(f"  Level2 canonical orig: {len(orig_l2_canon)} bytes")
+            print(f"  Level2 canonical rest: {len(rest_l2_canon)} bytes")
+            print(f"  Level2 canonical match: {orig_l2_canon == rest_l2_canon}")
+            
+            if orig_l2_canon != rest_l2_canon:
+                # Find where they differ
+                for i in range(min(len(orig_l2_canon), len(rest_l2_canon))):
+                    if orig_l2_canon[i] != rest_l2_canon[i]:
+                        print(f"  First difference at byte {i}")
+                        print(f"    orig: {orig_l2_canon[max(0,i-10):i+20]}")
+                        print(f"    rest: {rest_l2_canon[max(0,i-10):i+20]}")
+                        break
+        
         # Check the full diff chain
         print("\n\nFull diff chain:")
         current_ver = version
