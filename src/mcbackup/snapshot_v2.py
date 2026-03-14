@@ -18,8 +18,14 @@ from .hashing import hash_bytes, hash_chunk_canonical
 from .normalize import NormalizeProfile, get_profile_description
 
 
-# Files to exclude from backup
-EXCLUDED_FILES = {'session.lock'}
+# Files to exclude from backup (system/temp files that shouldn't be backed up)
+EXCLUDED_FILES = {
+    'session.lock',      # Minecraft lock file
+    '.DS_Store',         # macOS folder metadata
+    'Thumbs.db',         # Windows thumbnail cache
+    'desktop.ini',       # Windows folder settings
+    '.gitignore',        # Git ignore file (shouldn't be in world)
+}
 
 # Region file extensions
 REGION_EXTENSIONS = {'.mca'}

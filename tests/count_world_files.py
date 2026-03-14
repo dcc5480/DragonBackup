@@ -16,6 +16,15 @@ from mcbackup.nbt import parse_nbt
 # NBT file extensions (same as used in backup code)
 NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.schematic'}
 
+# Files to exclude (same as backup code)
+EXCLUDED_FILES = {
+    'session.lock',      # Minecraft lock file
+    '.DS_Store',         # macOS folder metadata
+    'Thumbs.db',         # Windows thumbnail cache
+    'desktop.ini',       # Windows folder settings
+    '.gitignore',        # Git ignore file
+}
+
 def is_nbt_file(file_path: Path) -> bool:
     """Try to parse file as NBT to determine if it's actually NBT content."""
     try:
@@ -64,6 +73,10 @@ def count_world_files(world_path: str):
             
             # Skip region files
             if ext == '.mca' or ext == '.mcr':
+                continue
+            
+            # Skip excluded files
+            if file in EXCLUDED_FILES:
                 continue
             
             total_files += 1
