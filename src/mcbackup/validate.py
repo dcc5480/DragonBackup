@@ -461,6 +461,8 @@ def validate_snapshot_v2(
         
         orig_file = original_world / file_key
         if not orig_file.exists():
+            # File in manifest but not in original world - count as skipped, not total
+            result["files_total"] -= 1  # Don't count files that don't exist in original
             continue
         
         # Get file from store (resolving diffs if necessary)

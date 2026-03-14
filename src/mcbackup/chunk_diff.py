@@ -28,10 +28,11 @@ class DiffOperation(Enum):
     SET = "set"           # Set a value at a path
     DELETE = "delete"     # Delete a key from a compound
     INSERT = "insert"     # Insert into a list at index
-    REMOVE = "remove"     # Remove from a list at index
+    REMOVE = "remove"     # Remove from a list by value (legacy, avoid for positional)
     REPLACE = "replace"   # Replace entire value (for large changes)
     ARRAY_PATCH = "array_patch"  # Sparse array diff: [(index, value), ...]
     BLOCK_CHANGES = "block_changes"  # Compact block diff: {block_state_key: [indices...]}
+    TRUNCATE = "truncate"  # Truncate list to specified length (for positional diffing)
 
 
 @dataclass
@@ -1006,9 +1007,10 @@ def _diff_list_positional(
         for i in range(len(old_list), len(new_list)):
             operations.append((path, DiffOperation.INSERT, new_list[i]))
     elif len(old_list) > len(new_list):
-        # Items removed from end - REMOVE the items (in reverse order)
-        for i in range(len(old_list) - 1, len(new_list) - 1, -1):
-            operations.append((path, DiffOperation.REMOVE, old_list[i]))
+        # Items removed from end - truncate the list to new length
+        # Using TRUNCATE instead of REMOVE-by-value to avoid removing wrong items
+        # when SET operations create duplicate values
+        operations.append((path, DiffOperation.TRUNCATE, len(new_list)))
     
     return operations
 
@@ -1519,6 +1521,17 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
                 if _canonicalize_for_hash(item) == canonical:
                     del target[i]
                     break
+    elif op == DiffOperation.TRUNCATE:
+        # Truncate list to specified length (for positional diffing)
+        # value is the new length
+        if isinstance(final_key, int):
+            target = current[final_key]
+        elif isinstance(final_key, str):
+            target = current[final_key]
+        else:
+            target = current
+        if isinstance(target, list) and len(target) > value:
+            del target[value:]
     elif op == DiffOperation.ARRAY_PATCH:
         # Apply sparse array patches
         array_type = value.get('type', 'IntArray')
