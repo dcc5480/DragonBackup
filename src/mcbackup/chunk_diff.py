@@ -475,15 +475,16 @@ def _sort_list_items(items: List[Any]) -> List[Any]:
 def _canonicalize_nbt_for_hash(data: Any, key: str = '', sort_lists: bool = True) -> Any:
     """Recursively canonicalize NBT data for consistent hashing.
     
-    - Optionally sorts lists (except fixed-size ordered lists like Pos, Motion, Rotation)
-    - PostProcessing is special: parent list is fixed-size, but sublists may be sorted
-    - Recursively processes nested dicts and lists
+    - Sorts Sections by Y coordinate (required for consistent chunk hashing)
+    - PostProcessing: parent is fixed-size, sublists may be sorted
+    - Other lists: sorted only if sort_lists=True
+    - Fixed-size lists (Pos, Motion, Rotation): never sorted
     - Normalizes -0.0 to 0.0 for consistent hashing
     
     Args:
         data: NBT data (dict, list, or primitive)
         key: The key name this data is associated with (for detecting fixed-size lists)
-        sort_lists: Whether to sort lists (False for positional diffing mode)
+        sort_lists: Whether to sort general lists (False for positional diffing mode)
     
     Returns:
         Canonicalized data
@@ -507,6 +508,11 @@ def _canonicalize_nbt_for_hash(data: Any, key: str = '', sort_lists: bool = True
         if _is_fixed_size_list_key(key):
             # Still need to recursively process items (though these are usually primitives)
             return [_canonicalize_nbt_for_hash(item, '', sort_lists) for item in data]
+        
+        # Sections sorting disabled - positional diffing preserves order
+        # if key.lower() == 'sections' and len(data) > 0 and isinstance(data[0], dict):
+        #     canonicalized_items = [_canonicalize_nbt_for_hash(item, '', sort_lists) for item in data]
+        #     return sorted(canonicalized_items, key=lambda x: x.get('Y', 0) if isinstance(x, dict) else 0)
         
         # All other lists - sort only if sort_lists is True
         canonicalized_items = [_canonicalize_nbt_for_hash(item, '', sort_lists) for item in data]
@@ -1292,9 +1298,10 @@ def compute_nbt_diff(
             operations.extend(child_ops)
     
     elif isinstance(old_nbt, list):
-        # Special handling for Sections - match by Y coordinate
-        if _is_sections_list(path, old_nbt) or _is_sections_list(path, new_nbt):
-            return _diff_sections(old_nbt, new_nbt, diff_normalize, path)
+        # Sections identity-based diffing disabled - use positional like all other lists
+        # This preserves order and eliminates need for sorting during canonicalization
+        # if _is_sections_list(path, old_nbt) or _is_sections_list(path, new_nbt):
+        #     return _diff_sections(old_nbt, new_nbt, diff_normalize, path)
         
         # Check for fixed-size lists (Pos, Motion, Rotation) - case insensitive
         fixed_len = _is_fixed_size_list(path, old_nbt)

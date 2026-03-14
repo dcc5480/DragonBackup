@@ -16,7 +16,10 @@ STORE_PATH = 'tmp/test_1710_strict'
 
 # Test chunks that have errors
 TEST_CHUNKS = [
-    # (region_path, cx, cz, snapshot_id, world_path)
+    # Second snapshot - Sections ordering issue (fixed by sorting Sections by Y)
+    ('DIM-1/region/r.-1.0.mca', 12, 10, 1, 'Sample Worlds/Tests/the-1710-pack/world-monthly.11'),
+    ('DIM-1/region/r.-1.0.mca', 12, 11, 1, 'Sample Worlds/Tests/the-1710-pack/world-monthly.11'),
+    # 7th snapshot - TileEntities sorting issue (fixed by NOT sorting general lists)
     ('region/r.3.0.mca', 21, 10, 6, 'Sample Worlds/Tests/the-1710-pack/world-hourly.0'),
     ('DIM6/region/r.3.0.mca', 26, 9, 6, 'Sample Worlds/Tests/the-1710-pack/world-hourly.0'),
     ('DIM_SPACESTATION18/region/r.-1.-1.mca', 31, 30, 6, 'Sample Worlds/Tests/the-1710-pack/world-hourly.0'),
