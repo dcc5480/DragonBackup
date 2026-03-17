@@ -601,7 +601,8 @@ def _hash_block_state(entry: Dict) -> int:
     return val
 
 
-def decode_block_states_hashed(palette: List[Dict], block_states: LongArray) -> LongArray:
+def decode_block_states_hashed(palette: List[Dict], block_states: LongArray, 
+                                check_collision: bool = False) -> Tuple[LongArray, bool]:
     """
     Decode palette-indexed BlockStates to a LongArray of block state hashes.
     
@@ -613,20 +614,27 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray) -> 
     Args:
         palette: List of block state compounds with 'Name' and optional 'Properties'
         block_states: LongArray of bit-packed palette indices
+        check_collision: If True, detect hash collisions within the palette
         
     Returns:
-        LongArray of 4096 block state hashes
+        Tuple of (LongArray of 4096 block state hashes, has_collision bool)
+        has_collision is True if two different palette entries hash to the same value
     """
     if not palette or not block_states:
-        return LongArray([])
+        return LongArray([]), False
     
     data = block_states.data if hasattr(block_states, 'data') else block_states
     if not data:
-        return LongArray([])
+        return LongArray([]), False
     
     # Pre-compute hash for each palette entry (done once, not 4096 times)
     palette_hashes = [_hash_block_state(entry) for entry in palette]
     air_hash = _hash_block_state({'Name': 'minecraft:air'})
+    
+    # Check for collisions within palette: if unique hashes < palette size, collision exists
+    has_collision = False
+    if check_collision and len(set(palette_hashes)) < len(palette_hashes):
+        has_collision = True
     
     def to_unsigned(val):
         if val < 0:
@@ -667,7 +675,7 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray) -> 
         
         bit_index += bits_per_block
     
-    return LongArray(hashes)
+    return LongArray(hashes), has_collision
 
 
 def _is_fixed_size_list_key(key: str) -> bool:
@@ -808,8 +816,8 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
                 block_states = bs_compound.get('data')
         
         if palette and block_states:
-            # Replace with hash-based representation
-            hashed_blocks = decode_block_states_hashed(palette, block_states)
+            # Replace with hash-based representation (no collision check needed for hashing)
+            hashed_blocks, _ = decode_block_states_hashed(palette, block_states)
             section['decoded_blocks'] = hashed_blocks
             # Remove originals (not needed for hashing)
             for key in ['block_states', 'BlockStates', 'Palette', 'palette']:
@@ -821,8 +829,8 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
             biome_palette = biomes['palette']
             biome_data = biomes['data']
             if biome_palette and biome_data:
-                # Hash biomes too
-                biome_hashes = _decode_biome_hashed(biome_palette, biome_data)
+                # Hash biomes too (no collision check needed for hashing)
+                biome_hashes, _ = _decode_biome_hashed(biome_palette, biome_data)
                 section['decoded_biomes'] = biome_hashes
                 del section['biomes']
     
@@ -872,8 +880,12 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
         
         if palette and block_states_data:
             # Convert BlockStates to hashes for efficient comparison
-            hashed_blocks = decode_block_states_hashed(palette, block_states_data)
+            # Enable collision detection - if collision found, diff will use REPLACE
+            hashed_blocks, has_block_collision = decode_block_states_hashed(
+                palette, block_states_data, check_collision=True)
             section['block_hashes'] = hashed_blocks
+            if has_block_collision:
+                section['_block_hash_collision'] = True
             
             # Keep Palette as-is (will be diffed positionally)
             # Delete only the packed data array
@@ -891,8 +903,12 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
             biome_data = biomes['data']
             if biome_palette and biome_data:
                 # Convert biome data to hashes for efficient comparison
-                biome_hashes = _decode_biome_hashed(biome_palette, biome_data)
+                # Enable collision detection
+                biome_hashes, has_biome_collision = _decode_biome_hashed(
+                    biome_palette, biome_data, check_collision=True)
                 section['biome_hashes'] = biome_hashes
+                if has_biome_collision:
+                    section['_biome_hash_collision'] = True
                 
                 # Keep palette as-is, delete only the packed data
                 del section['biomes']['data']
@@ -946,20 +962,30 @@ def _decode_biome_palette(palette: List[str], data: LongArray) -> List[str]:
     return biomes
 
 
-def _decode_biome_hashed(palette: List[str], data: LongArray) -> LongArray:
+def _decode_biome_hashed(palette: List[str], data: LongArray,
+                          check_collision: bool = False) -> Tuple[LongArray, bool]:
     """
     Decode palette-indexed biome data to hashes for fast comparison.
     
     Similar to _decode_biome_palette but returns 64-bit hashes instead of strings.
+    
+    Args:
+        palette: List of biome name strings
+        data: LongArray of bit-packed palette indices
+        check_collision: If True, detect hash collisions within the palette
+        
+    Returns:
+        Tuple of (LongArray of 64 biome hashes, has_collision bool)
+        has_collision is True if two different palette entries hash to the same value
     """
     import hashlib
     
     if not palette or not data:
-        return LongArray([])
+        return LongArray([]), False
     
     arr = data.data if hasattr(data, 'data') else data
     if not arr:
-        return LongArray([])
+        return LongArray([]), False
     
     def to_unsigned(val):
         if val < 0:
@@ -976,6 +1002,11 @@ def _decode_biome_hashed(palette: List[str], data: LongArray) -> LongArray:
     # Pre-compute hashes for palette
     palette_hashes = [hash_biome(b) for b in palette]
     default_hash = hash_biome('minecraft:plains')
+    
+    # Check for collisions within palette
+    has_collision = False
+    if check_collision and len(set(palette_hashes)) < len(palette_hashes):
+        has_collision = True
     
     palette_size = len(palette)
     bits_per_biome = max(1, (palette_size - 1).bit_length())
@@ -1011,7 +1042,7 @@ def _decode_biome_hashed(palette: List[str], data: LongArray) -> LongArray:
         
         bit_index += bits_per_biome
     
-    return LongArray(hashes)
+    return LongArray(hashes), has_collision
 
 
 def _get_key_ci(d: Dict, *keys: str) -> Optional[Any]:
@@ -1477,6 +1508,81 @@ def _compute_block_changes(
     })
 
 
+def _has_cross_palette_collision(old_section: Dict, new_section: Dict, hash_key: str) -> bool:
+    """
+    Check if there are hash collisions between two palettes.
+    
+    A cross-palette collision occurs when the same hash value exists in both
+    palettes but represents different blocks/biomes. This would cause incorrect
+    diff application.
+    
+    Args:
+        old_section: Section dict from old chunk (contains palette)
+        new_section: Section dict from new chunk (contains palette)
+        hash_key: 'block_hashes' or 'biome_hashes'
+        
+    Returns:
+        True if a collision exists, False otherwise
+    """
+    if hash_key == 'block_hashes':
+        # Get palettes for blocks
+        old_palette = _get_block_palette(old_section)
+        new_palette = _get_block_palette(new_section)
+        if not old_palette or not new_palette:
+            return False
+        
+        # Build hash->block mappings
+        old_hash_to_block = {_hash_block_state(entry): entry for entry in old_palette}
+        new_hash_to_block = {_hash_block_state(entry): entry for entry in new_palette}
+        
+        # Check for collisions: same hash, different block
+        for h, old_block in old_hash_to_block.items():
+            if h in new_hash_to_block:
+                new_block = new_hash_to_block[h]
+                # Compare blocks - if different, we have a collision
+                if old_block != new_block:
+                    return True
+        return False
+        
+    elif hash_key == 'biome_hashes':
+        # Get palettes for biomes
+        old_biomes = old_section.get('biomes', {})
+        new_biomes = new_section.get('biomes', {})
+        old_palette = old_biomes.get('palette', []) if isinstance(old_biomes, dict) else []
+        new_palette = new_biomes.get('palette', []) if isinstance(new_biomes, dict) else []
+        
+        if not old_palette or not new_palette:
+            return False
+        
+        # Build hash->biome mappings
+        old_hash_to_biome = {_hash_biome(b): b for b in old_palette}
+        new_hash_to_biome = {_hash_biome(b): b for b in new_palette}
+        
+        # Check for collisions
+        for h, old_biome in old_hash_to_biome.items():
+            if h in new_hash_to_biome:
+                if old_biome != new_hash_to_biome[h]:
+                    return True
+        return False
+    
+    return False
+
+
+def _get_block_palette(section: Dict) -> List[Dict]:
+    """Get the block palette from a section, handling both old and new formats."""
+    # Try old format first
+    palette = section.get('Palette', section.get('palette', []))
+    if palette:
+        return palette
+    
+    # Try new format (1.18+)
+    block_states = section.get('block_states')
+    if isinstance(block_states, dict):
+        return block_states.get('palette', [])
+    
+    return []
+
+
 def compute_nbt_diff(
     old_nbt: Dict[str, Any],
     new_nbt: Dict[str, Any],
@@ -1525,6 +1631,24 @@ def compute_nbt_diff(
                 old_arr = old_nbt[key]
                 new_arr = new_nbt[key]
                 if isinstance(old_arr, LongArray) and isinstance(new_arr, LongArray):
+                    # Check for hash collisions - if either side has a collision, use REPLACE
+                    # to ensure correctness (collisions are extremely rare with 64-bit hashes)
+                    collision_key = '_block_hash_collision' if key == 'block_hashes' else '_biome_hash_collision'
+                    has_collision = old_nbt.get(collision_key) or new_nbt.get(collision_key)
+                    
+                    if has_collision:
+                        # Hash collision detected - fall back to REPLACE for safety
+                        if old_arr.data != new_arr.data:
+                            operations.append((child_path, DiffOperation.REPLACE, new_arr))
+                        continue
+                    
+                    # Also check for cross-palette collisions: hashes that exist in both
+                    # but could represent different blocks
+                    if _has_cross_palette_collision(old_nbt, new_nbt, key):
+                        if old_arr.data != new_arr.data:
+                            operations.append((child_path, DiffOperation.REPLACE, new_arr))
+                        continue
+                    
                     block_change = _compute_block_changes(old_arr, new_arr, child_path)
                     if block_change:
                         operations.append(block_change)
