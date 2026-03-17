@@ -91,3 +91,134 @@ for f, v in files_skipped_unknown_ver[:30]:
     print(f"  {f}: {type(v).__name__} = {v}")
 if len(files_skipped_unknown_ver) > 30:
     print(f"  ... and {len(files_skipped_unknown_ver) - 30} more")
+
+# Now do full validation simulation to find exactly which files fail
+print("\n\n" + "="*60)
+print("FULL VALIDATION SIMULATION")
+print("="*60)
+
+from mcbackup.snapshot_v2 import _resolve_file_diff
+from mcbackup.validate import is_nbt_data, validate_file
+
+files_valid = 0
+files_invalid = 0
+files_error = []
+
+for file_key, ver_info in manifest.get("other_files", {}).items():
+    if isinstance(ver_info, dict):
+        continue
+    
+    orig_file = WORLD_PATH / file_key
+    if not orig_file.exists():
+        continue
+    
+    # Parse version info
+    if isinstance(ver_info, int):
+        file_version = ver_info
+        is_diff = False
+    elif isinstance(ver_info, str) and ver_info.startswith("D:"):
+        file_version = int(ver_info[2:])
+        is_diff = True
+    else:
+        continue
+    
+    # Load from store
+    try:
+        if is_diff:
+            stored_data = _resolve_file_diff(store, file_key, file_version)
+        else:
+            stored_data = store.files.get(file_key, file_version)
+    except Exception as e:
+        files_invalid += 1
+        files_error.append((file_key, f"Load error: {e}"))
+        continue
+    
+    if stored_data is None:
+        files_invalid += 1
+        files_error.append((file_key, "Not found in store"))
+        continue
+    
+    # Read original
+    try:
+        with open(orig_file, 'rb') as f:
+            orig_data = f.read()
+    except Exception as e:
+        files_invalid += 1
+        files_error.append((file_key, f"Read error: {e}"))
+        continue
+    
+    # Validate
+    is_valid, issues = validate_file(file_key, orig_data, stored_data)
+    if is_valid:
+        files_valid += 1
+    else:
+        files_invalid += 1
+        files_error.append((file_key, "; ".join(issues[:3])))
+
+print(f"Files validated: {files_valid + files_invalid}")
+print(f"Files valid: {files_valid}")
+print(f"Files invalid: {files_invalid}")
+print()
+
+print(f"=== Invalid files ({len(files_error)}) ===")
+for f, reason in files_error[:3]:  # Just check first 3
+    ver_info = manifest.get("other_files", {}).get(f)
+    print(f"  {f}")
+    print(f"    ver_info: {ver_info}")
+    print(f"    Reason: {reason}")
+    
+    # Check actual key format in original NBT
+    orig_file = WORLD_PATH / f
+    if orig_file.exists():
+        from mcbackup.nbt import parse_nbt
+        with open(orig_file, 'rb') as fp:
+            _, orig_nbt = parse_nbt(fp.read(), compressed=True)
+        features = orig_nbt.get('data', {}).get('Features', {})
+        print(f"    Original Features keys (first 5): {list(features.keys())[:5]}")
+    
+    # Check if file exists in store at different versions
+    if "Not found in store" in reason:
+        print(f"    Checking store for this file...")
+        for v in range(10):  # Check versions 0-9
+            data = store.files.get(f, v)
+            if data is not None:
+                is_diff_flag = store.files.is_diff(f, v)
+                print(f"      Version {v}: {len(data)} bytes, is_diff={is_diff_flag}")
+                
+                # If it's a diff, try to deserialize and apply it
+                if is_diff_flag:
+                    from mcbackup.chunk_diff import deserialize_diff, apply_nbt_file_diff
+                    try:
+                        diff = deserialize_diff(data)
+                        print(f"        base_hash: {diff.base_hash}")
+                        print(f"        operations ({len(diff.operations)}):")
+                        for path, op, val in diff.operations[:5]:
+                            print(f"          {op.name}: {path}")
+                        if len(diff.operations) > 5:
+                            print(f"          ... and {len(diff.operations) - 5} more")
+                        
+                        # Try to apply the diff
+                        base_ver = int(diff.base_hash.split(':')[-1])
+                        base_data = store.files.get(f, base_ver)
+                        if base_data:
+                            print(f"        base_data: {len(base_data)} bytes")
+                            try:
+                                result = apply_nbt_file_diff(base_data, diff)
+                                if result:
+                                    print(f"        apply_nbt_file_diff: SUCCESS {len(result)} bytes")
+                                else:
+                                    print(f"        apply_nbt_file_diff: returned None")
+                                    # Try to get more details
+                                    import gzip
+                                    from mcbackup.nbt import parse_nbt
+                                    from mcbackup.chunk_diff import apply_nbt_diff
+                                    _, base_nbt = parse_nbt(base_data, compressed=True)
+                                    print(f"        base_nbt parsed OK, keys: {list(base_nbt.keys())[:5]}")
+                                    result_nbt = apply_nbt_diff(base_nbt, diff.operations)
+                                    print(f"        apply_nbt_diff returned: {type(result_nbt)}")
+                            except Exception as e2:
+                                import traceback
+                                print(f"        apply_nbt_file_diff ERROR: {e2}")
+                                traceback.print_exc()
+                    except Exception as e:
+                        print(f"        ERROR: {e}")
