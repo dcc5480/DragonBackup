@@ -1813,22 +1813,28 @@ def compute_nbt_diff(
 
 def apply_nbt_diff(
     base_nbt: Dict[str, Any],
-    operations: List[Tuple[str, DiffOperation, Any]]
+    operations: List[Tuple[str, DiffOperation, Any]],
+    deepcopy: bool = False
 ) -> Dict[str, Any]:
     """
     Apply diff operations to a base NBT structure.
     
+    Note: By default, this modifies base_nbt in place for performance.
+    All current callers pass freshly-parsed or already-copied data.
+    Set deepcopy=True if you need to preserve the original.
+    
     Args:
-        base_nbt: Original chunk NBT data
+        base_nbt: Original chunk NBT data (modified in place unless deepcopy=True)
         operations: List of (path, operation, value) tuples
+        deepcopy: If True, create a deep copy before applying operations
         
     Returns:
-        New NBT data with operations applied
+        NBT data with operations applied (same object as base_nbt unless deepcopy=True)
     """
     if not operations:
         return base_nbt
     
-    result = copy.deepcopy(base_nbt)
+    result = copy.deepcopy(base_nbt) if deepcopy else base_nbt
     
     for path, op, value in operations:
         _apply_operation(result, path, op, value)
