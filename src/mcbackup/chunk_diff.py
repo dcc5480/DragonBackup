@@ -784,6 +784,38 @@ def _canonicalize_nbt_for_hash(data: Any, key: str = '', sort_lists: bool = True
         return data
 
 
+def _shallow_copy_chunk_for_section_modification(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Create a shallow copy of chunk NBT, deep-copying only sections.
+    
+    This is O(num_sections) instead of O(full_nbt_size) like copy.deepcopy.
+    Used by canonicalization functions that only modify section contents.
+    
+    Structure copied:
+    - Root dict: shallow copy
+    - Level dict: shallow copy  
+    - Sections list: shallow copy
+    - Each section: deep copy (since they get modified)
+    - Everything else: shared by reference
+    """
+    result = dict(nbt_data)  # Shallow copy root
+    
+    # Handle both old format (Level compound) and new format (flat)
+    if 'Level' in result:
+        result['Level'] = dict(result['Level'])  # Shallow copy Level
+        level = result['Level']
+    else:
+        level = result
+    
+    # Find and copy sections
+    sections_key = 'Sections' if 'Sections' in level else 'sections'
+    if sections_key in level:
+        # Deep copy each section individually
+        level[sections_key] = [copy.deepcopy(s) for s in level[sections_key]]
+    
+    return result
+
+
 def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     """
     Apply Level 2 canonicalization using hashes for FAST change detection.
@@ -800,7 +832,7 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     preserves list order. Sorting was causing hash mismatches for chunks
     with TileEntities that sorted to different positions.
     """
-    result = copy.deepcopy(nbt_data)
+    result = _shallow_copy_chunk_for_section_modification(nbt_data)
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
@@ -846,6 +878,8 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     """
     Apply Level 2 canonicalization for block/biome comparison.
     
+    Uses targeted shallow copy - only sections are deep-copied since they're modified.
+    
     This uses a HYBRID approach:
     - block_hashes: LongArray of 4096 hashes for efficient comparison
     - Palette kept intact: diffed positionally like any other list
@@ -861,7 +895,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     For biomes (1.18+ only):
     - biomes compound with palette + data
     """
-    result = copy.deepcopy(nbt_data)
+    result = _shallow_copy_chunk_for_section_modification(nbt_data)
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
@@ -1442,10 +1476,12 @@ def _diff_array(
     changed_indices = np.where(diff_mask)[0]
     changed_values = new_arr[diff_mask]
     
-    # Convert to Python types for serialization
-    changes = [(int(idx), int(val)) for idx, val in zip(changed_indices, changed_values)]
+    # Convert to Python list for faster iteration (avoids numpy scalar overhead)
+    # tolist() converts numpy types to native Python types
+    changes = np.stack((changed_indices, changed_values), axis=-1).tolist()
     
-    return changes
+    # Convert to tuples for API consistency
+    return [tuple(c) for c in changes]
 
 
 def _diff_fixed_list(
@@ -1518,13 +1554,15 @@ def _compute_block_changes(
     changed_indices = np.where(diff_mask)[0]
     changed_new_values = new_arr[diff_mask]
     
+    # Convert to Python list for faster iteration (avoids numpy scalar overhead)
+    changes_list = np.stack((changed_indices, changed_new_values), axis=-1).tolist()
+    
     # Group by new hash value
     changes_by_hash = {}  # hash -> [indices]
-    for idx, new_h in zip(changed_indices, changed_new_values):
-        new_h_int = int(new_h)  # Convert from numpy int64 to Python int
-        if new_h_int not in changes_by_hash:
-            changes_by_hash[new_h_int] = []
-        changes_by_hash[new_h_int].append(int(idx))
+    for idx, new_h in changes_list:
+        if new_h not in changes_by_hash:
+            changes_by_hash[new_h] = []
+        changes_by_hash[new_h].append(idx)
     
     # Build the compact diff
     # Convert hash keys to strings for JSON serialization
@@ -1773,106 +1811,12 @@ def compute_nbt_diff(
     return operations
 
 
-def _collect_modified_paths(operations: List[Tuple[str, DiffOperation, Any]]) -> Set[str]:
-    """
-    Collect all paths that will be modified by operations.
-    
-    Returns the set of all path prefixes that need to be copied.
-    For example, if modifying "Level.Sections[0].Y", we need to copy:
-    - "" (root)
-    - "Level"
-    - "Level.Sections"
-    - "Level.Sections[0]"
-    """
-    paths = set()
-    for path, op, value in operations:
-        # Add all prefixes of this path
-        current = ""
-        paths.add(current)
-        
-        parts = []
-        i = 0
-        while i < len(path):
-            if path[i] == '.':
-                i += 1
-                continue
-            elif path[i] == '[':
-                # Array index
-                end = path.find(']', i)
-                parts.append(path[i:end+1])
-                i = end + 1
-            else:
-                # Key name
-                end = len(path)
-                for j in range(i, len(path)):
-                    if path[j] in '.[]':
-                        end = j
-                        break
-                parts.append(path[i:end])
-                i = end
-        
-        for part in parts:
-            if current:
-                if part.startswith('['):
-                    current = current + part
-                else:
-                    current = current + '.' + part
-            else:
-                current = part
-            paths.add(current)
-    
-    return paths
-
-
-def _shallow_copy_with_paths(data: Any, modified_paths: Set[str], current_path: str = "") -> Any:
-    """
-    Create a shallow copy of data, only deep-copying containers along modified paths.
-    
-    This implements structural sharing - unchanged subtrees are shared by reference,
-    only containers that need modification are copied.
-    """
-    if current_path not in modified_paths:
-        # This subtree is not modified - share by reference
-        return data
-    
-    if isinstance(data, dict):
-        # Shallow copy the dict, recursively process children on modified paths
-        result = {}
-        for key, value in data.items():
-            child_path = f"{current_path}.{key}" if current_path else key
-            if child_path in modified_paths or any(p.startswith(child_path + '.') or p.startswith(child_path + '[') for p in modified_paths):
-                result[key] = _shallow_copy_with_paths(value, modified_paths, child_path)
-            else:
-                # Share reference to unchanged subtree
-                result[key] = value
-        return result
-    
-    elif isinstance(data, list):
-        # Shallow copy the list, recursively process children on modified paths
-        result = []
-        for i, item in enumerate(data):
-            child_path = f"{current_path}[{i}]"
-            if child_path in modified_paths or any(p.startswith(child_path + '.') or p.startswith(child_path + '[') for p in modified_paths):
-                result.append(_shallow_copy_with_paths(item, modified_paths, child_path))
-            else:
-                # Share reference to unchanged item
-                result.append(item)
-        return result
-    
-    else:
-        # Primitive or array type - return as-is (will be replaced if modified)
-        return data
-
-
 def apply_nbt_diff(
     base_nbt: Dict[str, Any],
     operations: List[Tuple[str, DiffOperation, Any]]
 ) -> Dict[str, Any]:
     """
     Apply diff operations to a base NBT structure.
-    
-    Uses structural sharing to avoid deep-copying unchanged subtrees.
-    Only containers along paths being modified are copied.
     
     Args:
         base_nbt: Original chunk NBT data
@@ -1882,14 +1826,9 @@ def apply_nbt_diff(
         New NBT data with operations applied
     """
     if not operations:
-        # No operations - can return the original (caller should not mutate)
         return base_nbt
     
-    # Collect all paths that will be modified
-    modified_paths = _collect_modified_paths(operations)
-    
-    # Create a copy with structural sharing
-    result = _shallow_copy_with_paths(base_nbt, modified_paths)
+    result = copy.deepcopy(base_nbt)
     
     for path, op, value in operations:
         _apply_operation(result, path, op, value)
@@ -2394,11 +2333,13 @@ def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     Uses the EXISTING Palette (which has been diffed positionally) to re-encode
     the hashes back to BlockStates. This preserves Palette ordering.
     
+    Uses targeted shallow copy - only sections are deep-copied since they're modified.
+    
     Format detection:
     - block_states dict present = new format (1.18+)
     - Palette present = old format
     """
-    result = copy.deepcopy(nbt_data)
+    result = _shallow_copy_chunk_for_section_modification(nbt_data)
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
