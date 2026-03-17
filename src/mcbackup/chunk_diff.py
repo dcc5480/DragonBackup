@@ -816,12 +816,16 @@ def _shallow_copy_chunk_for_section_modification(nbt_data: Dict[str, Any]) -> Di
     return result
 
 
-def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
+def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: bool = False) -> Dict[str, Any]:
     """
     Apply Level 2 canonicalization using hashes for FAST change detection.
     
     This is optimized for hashing/comparison only - NOT for diffing.
     Each block position is replaced with a 64-bit hash of the block state.
+    
+    Note: By default, this modifies nbt_data in place for performance.
+    All current callers use the pattern `nbt = func(nbt)` so the original is discarded.
+    Set deepcopy=True if you need to preserve the original.
     
     Benefits:
     - Hash each palette entry once (not 4096 times)
@@ -832,7 +836,7 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     preserves list order. Sorting was causing hash mismatches for chunks
     with TileEntities that sorted to different positions.
     """
-    result = _shallow_copy_chunk_for_section_modification(nbt_data)
+    result = copy.deepcopy(nbt_data) if deepcopy else nbt_data
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
@@ -874,11 +878,13 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any]) -> Dict[str, An
     return result
 
 
-def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
+def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: bool = False) -> Dict[str, Any]:
     """
     Apply Level 2 canonicalization for block/biome comparison.
     
-    Uses targeted shallow copy - only sections are deep-copied since they're modified.
+    Note: By default, this modifies nbt_data in place for performance.
+    All current callers use the pattern `nbt = func(nbt)` so the original is discarded.
+    Set deepcopy=True if you need to preserve the original.
     
     This uses a HYBRID approach:
     - block_hashes: LongArray of 4096 hashes for efficient comparison
@@ -895,7 +901,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
     For biomes (1.18+ only):
     - biomes compound with palette + data
     """
-    result = _shallow_copy_chunk_for_section_modification(nbt_data)
+    result = copy.deepcopy(nbt_data) if deepcopy else nbt_data
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
@@ -2333,19 +2339,21 @@ def apply_chunk_diff(
         return None
 
 
-def _reencode_blocks(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
+def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: bool = False) -> Dict[str, Any]:
     """Re-encode block_hashes and biome_hashes back to packed palette format.
     
     Uses the EXISTING Palette (which has been diffed positionally) to re-encode
     the hashes back to BlockStates. This preserves Palette ordering.
     
-    Uses targeted shallow copy - only sections are deep-copied since they're modified.
+    Note: By default, this modifies nbt_data in place for performance.
+    All current callers use the pattern `nbt = func(nbt)` so the original is discarded.
+    Set deepcopy=True if you need to preserve the original.
     
     Format detection:
     - block_states dict present = new format (1.18+)
     - Palette present = old format
     """
-    result = _shallow_copy_chunk_for_section_modification(nbt_data)
+    result = copy.deepcopy(nbt_data) if deepcopy else nbt_data
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
