@@ -7,6 +7,7 @@ restored to a semantically equivalent state as the original world.
 import gzip
 import os
 import copy
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 
@@ -17,6 +18,45 @@ from .nbt import parse_nbt, serialize_nbt_canonical
 from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes
 from .chunk_diff import canonicalize_chunk_level2, decode_block_states
 from .normalize import NormalizeProfile
+
+
+# Cache for parsed chunk data during validation
+# Key: hash of compressed blob, Value: (decompressed_bytes, parsed_nbt)
+_chunk_parse_cache: Dict[bytes, Tuple[bytes, Dict]] = {}
+_CACHE_MAX_SIZE = 256  # Limit cache size to avoid memory issues
+
+
+def _get_cached_chunk_parse(blob: bytes) -> Tuple[Optional[bytes], Optional[Dict]]:
+    """
+    Get cached decompressed and parsed chunk data.
+    
+    Uses blob hash as key to avoid storing large blobs as keys.
+    Returns (decompressed_bytes, parsed_nbt) or (None, None) if not cached.
+    """
+    blob_hash = hash_bytes(blob)
+    if blob_hash in _chunk_parse_cache:
+        return _chunk_parse_cache[blob_hash]
+    return None, None
+
+
+def _cache_chunk_parse(blob: bytes, raw: bytes, nbt: Dict) -> None:
+    """Cache decompressed and parsed chunk data."""
+    global _chunk_parse_cache
+    
+    # Simple size limit - clear half the cache if full
+    if len(_chunk_parse_cache) >= _CACHE_MAX_SIZE:
+        keys = list(_chunk_parse_cache.keys())
+        for k in keys[:len(keys)//2]:
+            del _chunk_parse_cache[k]
+    
+    blob_hash = hash_bytes(blob)
+    _chunk_parse_cache[blob_hash] = (raw, nbt)
+
+
+def clear_validation_cache() -> None:
+    """Clear the validation cache. Call between validation runs."""
+    global _chunk_parse_cache
+    _chunk_parse_cache = {}
 
 
 # File extensions that are NBT format (may be gzip compressed)
@@ -247,6 +287,31 @@ def _get_block_content(section: Dict) -> Optional[List[Dict]]:
     return None
 
 
+def _get_or_parse_chunk(blob: bytes) -> Tuple[Optional[bytes], Optional[Dict]]:
+    """
+    Get decompressed and parsed chunk data, using cache if available.
+    
+    Returns (raw_bytes, parsed_nbt) or (None, None) on error.
+    """
+    # Check cache first
+    cached_raw, cached_nbt = _get_cached_chunk_parse(blob)
+    if cached_raw is not None and cached_nbt is not None:
+        return cached_raw, cached_nbt
+    
+    # Decompress and parse
+    raw = decompress_chunk_blob(blob)
+    if not raw:
+        return None, None
+    
+    try:
+        _, nbt = parse_nbt(raw, compressed=False)
+        # Cache for potential reuse
+        _cache_chunk_parse(blob, raw, nbt)
+        return raw, nbt
+    except Exception:
+        return raw, None
+
+
 def validate_chunk(
     orig_blob: bytes,
     restored_blob: bytes,
@@ -257,6 +322,8 @@ def validate_chunk(
     
     Uses hash-based comparison with the given normalization profile for speed,
     then falls back to detailed comparison if hashes differ.
+    
+    Uses caching to avoid redundant decompression/parsing.
     
     Returns (is_valid, list_of_issues).
     """
@@ -271,16 +338,18 @@ def validate_chunk(
             return True, []
         
         # Hashes differ - do detailed comparison to find out why
-        orig_raw = decompress_chunk_blob(orig_blob)
-        rest_raw = decompress_chunk_blob(restored_blob)
+        # Use cached parsing to avoid redundant decompression
+        orig_raw, orig_nbt = _get_or_parse_chunk(orig_blob)
+        rest_raw, rest_nbt = _get_or_parse_chunk(restored_blob)
         
         if not orig_raw:
             return False, ["Could not decompress original chunk"]
         if not rest_raw:
             return False, ["Could not decompress restored chunk"]
-        
-        _, orig_nbt = parse_nbt(orig_raw, compressed=False)
-        _, rest_nbt = parse_nbt(rest_raw, compressed=False)
+        if not orig_nbt:
+            return False, ["Could not parse original chunk NBT"]
+        if not rest_nbt:
+            return False, ["Could not parse restored chunk NBT"]
         
         # Get Level compound
         orig_level = orig_nbt.get('Level', orig_nbt)
@@ -335,6 +404,9 @@ def validate_snapshot_v2(
     Returns:
         Dictionary with validation results
     """
+    # Clear cache at start of validation run
+    clear_validation_cache()
+    
     manifest = load_snapshot_v2(store, version)
     
     # Get normalization profile from manifest

@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 import copy
 import zlib
 
+import numpy as np
+
 from .nbt import (
     parse_nbt, serialize_nbt, NBTValue, 
     IntArray, LongArray, ByteArray
@@ -1398,6 +1400,8 @@ def _diff_array(
     """
     Compute sparse diff for arrays with same length.
     
+    Uses NumPy for fast vectorized comparison.
+    
     Returns list of (index, new_value) tuples if sparse enough,
     or None if too dense (should use full replacement).
     """
@@ -1411,14 +1415,35 @@ def _diff_array(
     if len(old_data) == 0:
         return []
     
-    changes = []
-    for i in range(len(old_data)):
-        if old_data[i] != new_data[i]:
-            changes.append((i, new_data[i]))
+    # Use NumPy for fast comparison
+    # Detect dtype from array type
+    if isinstance(old_array, ByteArray):
+        dtype = np.int8
+    elif isinstance(old_array, IntArray):
+        dtype = np.int32
+    else:  # LongArray
+        dtype = np.int64
     
-    # Check density
-    if len(changes) / len(old_data) > threshold:
+    old_arr = np.asarray(old_data, dtype=dtype)
+    new_arr = np.asarray(new_data, dtype=dtype)
+    
+    # Fast vectorized comparison
+    diff_mask = old_arr != new_arr
+    changed_count = np.count_nonzero(diff_mask)
+    
+    # Check density first before building the list
+    if changed_count / len(old_data) > threshold:
         return None  # Too dense, use full replacement
+    
+    if changed_count == 0:
+        return []
+    
+    # Get changed indices and values
+    changed_indices = np.where(diff_mask)[0]
+    changed_values = new_arr[diff_mask]
+    
+    # Convert to Python types for serialization
+    changes = [(int(idx), int(val)) for idx, val in zip(changed_indices, changed_values)]
     
     return changes
 
@@ -1453,6 +1478,8 @@ def _compute_block_changes(
     """
     Compute compact block changes between two hash arrays.
     
+    Uses NumPy for fast vectorized comparison of arrays.
+    
     Returns BLOCK_CHANGES operation with format:
     {
         'changes': {hash_str: [indices...]}
@@ -1470,18 +1497,15 @@ def _compute_block_changes(
     new_data = new_hashes.data if hasattr(new_hashes, 'data') else new_hashes
     
     if len(old_data) != len(new_data):
-        return None  # Different sizes, can't use compact format
+        return None  # Different sizes, fall back to REPLACE
     
-    # Find changed positions and group by new block state
-    changes_by_hash = {}  # hash -> [indices]
-    changed_count = 0
+    # Convert to NumPy arrays for fast vectorized comparison
+    old_arr = np.asarray(old_data, dtype=np.int64)
+    new_arr = np.asarray(new_data, dtype=np.int64)
     
-    for i, (old_h, new_h) in enumerate(zip(old_data, new_data)):
-        if old_h != new_h:
-            changed_count += 1
-            if new_h not in changes_by_hash:
-                changes_by_hash[new_h] = []
-            changes_by_hash[new_h].append(i)
+    # Fast vectorized comparison - find all changed indices
+    diff_mask = old_arr != new_arr
+    changed_count = np.count_nonzero(diff_mask)
     
     if changed_count == 0:
         return None  # No changes
@@ -1489,6 +1513,18 @@ def _compute_block_changes(
     # If too many changes, might be more efficient to just replace
     if changed_count > len(old_data) * 0.5:
         return None  # Fall back to REPLACE
+    
+    # Get indices where changes occurred
+    changed_indices = np.where(diff_mask)[0]
+    changed_new_values = new_arr[diff_mask]
+    
+    # Group by new hash value
+    changes_by_hash = {}  # hash -> [indices]
+    for idx, new_h in zip(changed_indices, changed_new_values):
+        new_h_int = int(new_h)  # Convert from numpy int64 to Python int
+        if new_h_int not in changes_by_hash:
+            changes_by_hash[new_h_int] = []
+        changes_by_hash[new_h_int].append(int(idx))
     
     # Build the compact diff
     # Convert hash keys to strings for JSON serialization
@@ -1737,12 +1773,106 @@ def compute_nbt_diff(
     return operations
 
 
+def _collect_modified_paths(operations: List[Tuple[str, DiffOperation, Any]]) -> Set[str]:
+    """
+    Collect all paths that will be modified by operations.
+    
+    Returns the set of all path prefixes that need to be copied.
+    For example, if modifying "Level.Sections[0].Y", we need to copy:
+    - "" (root)
+    - "Level"
+    - "Level.Sections"
+    - "Level.Sections[0]"
+    """
+    paths = set()
+    for path, op, value in operations:
+        # Add all prefixes of this path
+        current = ""
+        paths.add(current)
+        
+        parts = []
+        i = 0
+        while i < len(path):
+            if path[i] == '.':
+                i += 1
+                continue
+            elif path[i] == '[':
+                # Array index
+                end = path.find(']', i)
+                parts.append(path[i:end+1])
+                i = end + 1
+            else:
+                # Key name
+                end = len(path)
+                for j in range(i, len(path)):
+                    if path[j] in '.[]':
+                        end = j
+                        break
+                parts.append(path[i:end])
+                i = end
+        
+        for part in parts:
+            if current:
+                if part.startswith('['):
+                    current = current + part
+                else:
+                    current = current + '.' + part
+            else:
+                current = part
+            paths.add(current)
+    
+    return paths
+
+
+def _shallow_copy_with_paths(data: Any, modified_paths: Set[str], current_path: str = "") -> Any:
+    """
+    Create a shallow copy of data, only deep-copying containers along modified paths.
+    
+    This implements structural sharing - unchanged subtrees are shared by reference,
+    only containers that need modification are copied.
+    """
+    if current_path not in modified_paths:
+        # This subtree is not modified - share by reference
+        return data
+    
+    if isinstance(data, dict):
+        # Shallow copy the dict, recursively process children on modified paths
+        result = {}
+        for key, value in data.items():
+            child_path = f"{current_path}.{key}" if current_path else key
+            if child_path in modified_paths or any(p.startswith(child_path + '.') or p.startswith(child_path + '[') for p in modified_paths):
+                result[key] = _shallow_copy_with_paths(value, modified_paths, child_path)
+            else:
+                # Share reference to unchanged subtree
+                result[key] = value
+        return result
+    
+    elif isinstance(data, list):
+        # Shallow copy the list, recursively process children on modified paths
+        result = []
+        for i, item in enumerate(data):
+            child_path = f"{current_path}[{i}]"
+            if child_path in modified_paths or any(p.startswith(child_path + '.') or p.startswith(child_path + '[') for p in modified_paths):
+                result.append(_shallow_copy_with_paths(item, modified_paths, child_path))
+            else:
+                # Share reference to unchanged item
+                result.append(item)
+        return result
+    
+    else:
+        # Primitive or array type - return as-is (will be replaced if modified)
+        return data
+
+
 def apply_nbt_diff(
     base_nbt: Dict[str, Any],
     operations: List[Tuple[str, DiffOperation, Any]]
 ) -> Dict[str, Any]:
     """
     Apply diff operations to a base NBT structure.
+    
+    Uses structural sharing to avoid deep-copying unchanged subtrees.
+    Only containers along paths being modified are copied.
     
     Args:
         base_nbt: Original chunk NBT data
@@ -1751,7 +1881,15 @@ def apply_nbt_diff(
     Returns:
         New NBT data with operations applied
     """
-    result = copy.deepcopy(base_nbt)
+    if not operations:
+        # No operations - can return the original (caller should not mutate)
+        return base_nbt
+    
+    # Collect all paths that will be modified
+    modified_paths = _collect_modified_paths(operations)
+    
+    # Create a copy with structural sharing
+    result = _shallow_copy_with_paths(base_nbt, modified_paths)
     
     for path, op, value in operations:
         _apply_operation(result, path, op, value)
