@@ -24,6 +24,17 @@ from .nbt import (
 )
 from .normalize import NormalizeProfile
 
+import xxhash
+
+
+def _xxhash64(data: bytes) -> int:
+    """Compute xxhash64, returning signed int64 for NBT compatibility."""
+    h = xxhash.xxh64(data).intdigest()
+    # Convert to signed int64
+    if h >= (1 << 63):
+        h -= (1 << 64)
+    return h
+
 
 class DiffOperation(Enum):
     """Types of diff operations."""
@@ -567,22 +578,14 @@ def _pack_biome_indices(indices: List[int], palette_size: int) -> LongArray:
 
 
 def _hash_biome(biome: str) -> int:
-    """Hash a biome string to a 64-bit integer."""
-    import hashlib
-    h_bytes = hashlib.md5(biome.encode('utf-8')).digest()[:8]
-    val = int.from_bytes(h_bytes, 'big')
-    if val >= (1 << 63):
-        val -= (1 << 64)
-    return val
+    """Hash a biome string to a 64-bit integer using xxhash64."""
+    return _xxhash64(biome.encode('utf-8'))
 
 
 def _hash_block_state(entry: Dict) -> int:
     """
-    Hash a block state entry to a 64-bit integer.
-    Uses xxhash for speed if available, falls back to built-in hash.
+    Hash a block state entry to a 64-bit integer using xxhash64.
     """
-    import hashlib
-    
     # Create canonical string representation
     name = entry.get('Name', 'minecraft:air')
     props = entry.get('Properties')
@@ -594,13 +597,7 @@ def _hash_block_state(entry: Dict) -> int:
     else:
         canonical = name
     
-    # Use first 8 bytes of MD5 as 64-bit hash (fast and good distribution)
-    h = hashlib.md5(canonical.encode('utf-8')).digest()[:8]
-    # Convert to signed 64-bit integer
-    val = int.from_bytes(h, 'big')
-    if val >= (1 << 63):
-        val -= (1 << 64)
-    return val
+    return _xxhash64(canonical.encode('utf-8'))
 
 
 def decode_block_states_hashed(palette: List[Dict], block_states: LongArray, 
@@ -1038,8 +1035,6 @@ def _decode_biome_hashed(palette: List[str], data: LongArray,
         Tuple of (LongArray of 64 biome hashes, has_collision bool)
         has_collision is True if two different palette entries hash to the same value
     """
-    import hashlib
-    
     if not palette or not data:
         return LongArray([]), False
     
@@ -1052,16 +1047,9 @@ def _decode_biome_hashed(palette: List[str], data: LongArray,
             return val + (1 << 64)
         return val
     
-    def hash_biome(name: str) -> int:
-        h = hashlib.md5(name.encode('utf-8')).digest()[:8]
-        val = int.from_bytes(h, 'big')
-        if val >= (1 << 63):
-            val -= (1 << 64)
-        return val
-    
-    # Pre-compute hashes for palette
-    palette_hashes = [hash_biome(b) for b in palette]
-    default_hash = hash_biome('minecraft:plains')
+    # Pre-compute hashes for palette using the module-level FNV-1a hash
+    palette_hashes = [_hash_biome(b) for b in palette]
+    default_hash = _hash_biome('minecraft:plains')
     
     # Check for collisions within palette
     has_collision = False
@@ -2398,21 +2386,27 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: bool = False) -> Dict[s
                 palette = section.get('Palette', section.get('palette', []))
             
             # Build hash-to-index mapping from palette
-            hash_to_index = {}
-            for i, entry in enumerate(palette):
-                h = _hash_block_state(entry)
-                if h not in hash_to_index:
-                    hash_to_index[h] = i
+            palette_hashes = np.array([_hash_block_state(entry) for entry in palette], dtype=np.int64)
             
-            # Convert hashes to palette indices
+            # Convert hashes to palette indices using numpy searchsorted
             hash_data = hashes.data if hasattr(hashes, 'data') else hashes
-            indices = []
-            for h in hash_data:
-                if h in hash_to_index:
-                    indices.append(hash_to_index[h])
-                else:
-                    # Hash not found - use index 0 (usually air)
-                    indices.append(0)
+            hash_arr = np.array(hash_data, dtype=np.int64)
+            
+            # Create mapping: for each hash in hash_arr, find its index in palette_hashes
+            # Use broadcasting comparison for small palettes (faster than dict lookup in numpy)
+            if len(palette) <= 64:
+                # Small palette: use broadcasting
+                matches = (hash_arr[:, np.newaxis] == palette_hashes[np.newaxis, :])
+                indices = np.argmax(matches, axis=1)
+                # Where no match, use 0
+                no_match = ~np.any(matches, axis=1)
+                indices[no_match] = 0
+            else:
+                # Large palette: use dict lookup (rare case)
+                hash_to_index = {h: i for i, h in enumerate(palette_hashes.tolist())}
+                indices = np.array([hash_to_index.get(h, 0) for h in hash_arr], dtype=np.int32)
+            
+            indices = indices.tolist()
             
             # Pack indices into BlockStates
             block_states = _pack_block_indices(indices, len(palette))
@@ -2429,21 +2423,23 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: bool = False) -> Dict[s
             # Get existing biome palette (which has been diffed positionally)
             biome_palette = section.get('biomes', {}).get('palette', [])
             
-            # Build hash-to-index mapping from biome palette
-            hash_to_index = {}
-            for i, biome in enumerate(biome_palette):
-                h = _hash_biome(biome)
-                if h not in hash_to_index:
-                    hash_to_index[h] = i
+            # Build hash-to-index mapping from biome palette using numpy
+            palette_hashes = np.array([_hash_biome(biome) for biome in biome_palette], dtype=np.int64)
             
-            # Convert hashes to palette indices
             hash_data = biome_hashes.data if hasattr(biome_hashes, 'data') else biome_hashes
-            indices = []
-            for h in hash_data:
-                if h in hash_to_index:
-                    indices.append(hash_to_index[h])
-                else:
-                    indices.append(0)
+            hash_arr = np.array(hash_data, dtype=np.int64)
+            
+            # Use broadcasting for small palettes (biome palettes are typically small)
+            if len(biome_palette) <= 64:
+                matches = (hash_arr[:, np.newaxis] == palette_hashes[np.newaxis, :])
+                indices = np.argmax(matches, axis=1)
+                no_match = ~np.any(matches, axis=1)
+                indices[no_match] = 0
+            else:
+                hash_to_index = {h: i for i, h in enumerate(palette_hashes.tolist())}
+                indices = np.array([hash_to_index.get(h, 0) for h in hash_arr], dtype=np.int32)
+            
+            indices = indices.tolist()
             
             # Pack indices into biome data
             biome_data = _pack_biome_indices(indices, len(biome_palette))
