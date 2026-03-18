@@ -326,8 +326,9 @@ def validate_chunk(
     """
     Validate that a restored chunk is semantically equivalent to the original.
     
-    Uses hash-based comparison with the given normalization profile for speed,
-    then falls back to detailed comparison if hashes differ.
+    Uses a two-stage approach:
+    1. Fast path: If blobs are bit-identical (via blake3), they are equivalent
+    2. Slow path: Compare level 2 canonical hashes if blobs differ
     
     Uses caching to avoid redundant decompression/parsing.
     
@@ -336,7 +337,12 @@ def validate_chunk(
     issues = []
     
     try:
-        # Fast path: compare canonical hashes
+        # Ultra-fast path: bit-identical blobs are definitely equivalent
+        # This avoids expensive level 2 canonicalization for unchanged chunks
+        if hash_bytes(orig_blob) == hash_bytes(restored_blob):
+            return True, []
+        
+        # Blobs differ - check if semantically equivalent via canonical hash
         orig_hash = hash_chunk_canonical(orig_blob, normalize_profile, use_level2=True)
         rest_hash = hash_chunk_canonical(restored_blob, normalize_profile, use_level2=True)
         
