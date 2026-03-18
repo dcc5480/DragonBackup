@@ -272,14 +272,18 @@ class NBTWriter:
         self.stream.write(value.data)
     
     def write_int_array(self, value: IntArray) -> None:
-        self.write_int(len(value.data))
-        for v in value.data:
-            self.write_int(v)
+        data = value.data
+        self.write_int(len(data))
+        # Bulk pack all ints at once instead of individual writes
+        if data:
+            self.stream.write(struct.pack(f'>{len(data)}i', *data))
     
     def write_long_array(self, value: LongArray) -> None:
-        self.write_int(len(value.data))
-        for v in value.data:
-            self.write_long(v)
+        data = value.data
+        self.write_int(len(data))
+        # Bulk pack all longs at once instead of individual writes
+        if data:
+            self.stream.write(struct.pack(f'>{len(data)}q', *data))
     
     def get_tag_type(self, value: NBTValue) -> TagType:
         """Determine the tag type for a value."""

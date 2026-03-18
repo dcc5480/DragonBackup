@@ -612,6 +612,7 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray,
     - We hash each palette entry once (not 4096 times)
     - We store 64-bit integers instead of creating 4096 dict objects
     - Diffing compares integers instead of dicts
+    - Uses numpy for bulk unsigned conversion
     
     Args:
         palette: List of block state compounds with 'Name' and optional 'Properties'
@@ -638,46 +639,63 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray,
     if check_collision and len(set(palette_hashes)) < len(palette_hashes):
         has_collision = True
     
-    def to_unsigned(val):
-        if val < 0:
-            return val + (1 << 64)
-        return val
-    
     palette_size = len(palette)
     bits_per_block = max(4, (palette_size - 1).bit_length())
-    
-    hashes = []
-    bit_index = 0
     blocks_per_section = 4096
     
-    for _ in range(blocks_per_section):
-        long_index = bit_index // 64
-        if long_index >= len(data):
-            hashes.append(air_hash)
-            bit_index += bits_per_block
-            continue
-        
-        bit_offset = bit_index % 64
-        long_val = to_unsigned(data[long_index])
-        
-        if bit_offset + bits_per_block <= 64:
-            value = (long_val >> bit_offset) & ((1 << bits_per_block) - 1)
-        else:
-            bits_in_first = 64 - bit_offset
-            bits_in_second = bits_per_block - bits_in_first
-            value = (long_val >> bit_offset) & ((1 << bits_in_first) - 1)
-            if long_index + 1 < len(data):
-                next_val = to_unsigned(data[long_index + 1])
-                value |= (next_val & ((1 << bits_in_second) - 1)) << bits_in_first
-        
-        if value < palette_size:
-            hashes.append(palette_hashes[value])
-        else:
-            hashes.append(air_hash)
-        
-        bit_index += bits_per_block
+    # Convert to numpy uint64 for fast unsigned operations
+    data_arr = np.array(data, dtype=np.int64).view(np.uint64)
     
-    return LongArray(hashes), has_collision
+    # Pre-compute all bit indices
+    bit_indices = np.arange(blocks_per_section, dtype=np.uint64) * bits_per_block
+    long_indices = bit_indices // 64
+    bit_offsets = bit_indices % 64
+    
+    # Determine which blocks fit in one long vs span two
+    mask = np.uint64((1 << bits_per_block) - 1)
+    fits_in_one = bit_offsets + bits_per_block <= 64
+    
+    # Extract palette indices - vectorized
+    indices = np.zeros(blocks_per_section, dtype=np.uint64)
+    
+    # Blocks that fit in one long
+    valid_single = fits_in_one & (long_indices < len(data_arr))
+    if np.any(valid_single):
+        li = long_indices[valid_single]
+        bo = bit_offsets[valid_single]
+        indices[valid_single] = (data_arr[li] >> bo) & mask
+    
+    # Blocks that span two longs
+    spans_two = ~fits_in_one & (long_indices < len(data_arr))
+    if np.any(spans_two):
+        li = long_indices[spans_two]
+        bo = bit_offsets[spans_two]
+        bits_in_first = 64 - bo
+        bits_in_second = bits_per_block - bits_in_first
+        
+        # First part from current long
+        indices[spans_two] = (data_arr[li] >> bo) & ((np.uint64(1) << bits_in_first) - 1)
+        
+        # Second part from next long (if valid)
+        has_next = (li + 1) < len(data_arr)
+        if np.any(has_next):
+            spans_with_next = np.zeros(blocks_per_section, dtype=bool)
+            spans_with_next[spans_two] = has_next
+            li_next = long_indices[spans_with_next] + 1
+            bits_second = (bits_per_block - (64 - bit_offsets[spans_with_next])).astype(np.uint64)
+            bits_first = (64 - bit_offsets[spans_with_next]).astype(np.uint64)
+            second_mask = (np.uint64(1) << bits_second) - 1
+            indices[spans_with_next] |= (data_arr[li_next] & second_mask) << bits_first
+    
+    # Clamp invalid indices to air (use 0 which maps to first palette entry)
+    indices = np.where(indices < palette_size, indices, 0)
+    
+    # Map indices to hashes using numpy advanced indexing
+    palette_hashes_arr = np.array(palette_hashes, dtype=np.int64)
+    hashes_arr = palette_hashes_arr[indices.astype(np.intp)]
+    
+    # Use numpy's native tolist() - much faster than list comprehension
+    return LongArray(hashes_arr.tolist()), has_collision
 
 
 def _is_fixed_size_list_key(key: str) -> bool:
@@ -1456,16 +1474,17 @@ def _diff_array(
         return []
     
     # Use NumPy for fast comparison
-    # Detect dtype from array type
+    # Detect dtype from array type and handle bytes vs list
     if isinstance(old_array, ByteArray):
-        dtype = np.int8
+        # ByteArray.data is raw bytes - use frombuffer
+        old_arr = np.frombuffer(old_data, dtype=np.int8)
+        new_arr = np.frombuffer(new_data, dtype=np.int8)
     elif isinstance(old_array, IntArray):
-        dtype = np.int32
+        old_arr = np.asarray(old_data, dtype=np.int32)
+        new_arr = np.asarray(new_data, dtype=np.int32)
     else:  # LongArray
-        dtype = np.int64
-    
-    old_arr = np.asarray(old_data, dtype=dtype)
-    new_arr = np.asarray(new_data, dtype=dtype)
+        old_arr = np.asarray(old_data, dtype=np.int64)
+        new_arr = np.asarray(new_data, dtype=np.int64)
     
     # Fast vectorized comparison
     diff_mask = old_arr != new_arr
@@ -2035,6 +2054,8 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
         elif array_type == 'LongArray':
             current[final_key] = LongArray(data)
         elif array_type == 'ByteArray':
+            # Handle signed int8 values from numpy serialization
+            data = [v & 0xFF for v in data]
             current[final_key] = ByteArray(bytes(data))
         else:
             current[final_key] = data
@@ -2219,9 +2240,13 @@ def _deserialize_value(value: Any) -> Any:
             elif type_name == 'LongArray':
                 return LongArray(value['data'])
             elif type_name == 'ByteArray':
-                return ByteArray(bytes(value['data']))
+                # Handle signed int8 values from numpy serialization
+                data = [v & 0xFF for v in value['data']]
+                return ByteArray(bytes(data))
             elif type_name == 'bytes':
-                return bytes(value['data'])
+                # Handle signed int8 values from numpy serialization
+                data = [v & 0xFF for v in value['data']]
+                return bytes(data)
         return {k: _deserialize_value(v) for k, v in value.items()}
     elif isinstance(value, list):
         return [_deserialize_value(v) for v in value]

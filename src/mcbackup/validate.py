@@ -16,7 +16,7 @@ from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2, _resolve_file_dif
 from .region import RegionFile
 from .nbt import parse_nbt, serialize_nbt_canonical
 from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes
-from .chunk_diff import canonicalize_chunk_level2, decode_block_states
+from .chunk_diff import canonicalize_chunk_level2, decode_block_states, decode_block_states_hashed
 from .normalize import NormalizeProfile
 
 
@@ -265,8 +265,12 @@ def compare_sections_semantic(orig_sections: List[Dict], rest_sections: List[Dic
     return issues
 
 
-def _get_block_content(section: Dict) -> Optional[List[Dict]]:
-    """Extract decoded block content from a section."""
+def _get_block_content(section: Dict) -> Optional[List[int]]:
+    """Extract decoded block content as hashes from a section.
+    
+    Uses decode_block_states_hashed for much faster comparison.
+    Returns list of 64-bit hash integers instead of full block dicts.
+    """
     # Try old format
     palette = section.get('Palette', section.get('palette', []))
     block_states = section.get('BlockStates')
@@ -280,7 +284,9 @@ def _get_block_content(section: Dict) -> Optional[List[Dict]]:
     
     if palette and block_states:
         try:
-            return decode_block_states(palette, block_states)
+            # Use fast hashed version - returns LongArray of hashes
+            hashes, _ = decode_block_states_hashed(palette, block_states)
+            return hashes.data if hasattr(hashes, 'data') else list(hashes)
         except:
             return None
     
