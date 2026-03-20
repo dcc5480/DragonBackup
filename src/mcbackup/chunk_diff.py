@@ -54,6 +54,7 @@ class ChunkDiff:
     base_hash: str                    # Hash of the base chunk
     operations: List[Tuple[str, DiffOperation, Any]]  # (path, op, value)
     compressed_size: int = 0          # Size when serialized and compressed
+    serialized: Optional[bytes] = None  # Cached serialized form
     
     def is_efficient(self, full_chunk_size: int, threshold: float = 0.5) -> bool:
         """Check if using this diff is more efficient than storing full chunk."""
@@ -2163,6 +2164,10 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
 
 def serialize_diff(diff: ChunkDiff) -> bytes:
     """Serialize a ChunkDiff to bytes for storage."""
+    # Return cached serialized form if available
+    if diff.serialized is not None:
+        return diff.serialized
+    
     import json
     
     ops_serializable = []
@@ -2199,7 +2204,8 @@ def deserialize_diff(data: bytes) -> ChunkDiff:
     return ChunkDiff(
         base_hash=obj['base'],
         operations=operations,
-        compressed_size=len(data)
+        compressed_size=len(data),
+        serialized=data  # Cache the serialized form
     )
 
 
@@ -2284,6 +2290,7 @@ def compute_chunk_diff(
         
         serialized = serialize_diff(diff)
         diff.compressed_size = len(serialized)
+        diff.serialized = serialized  # Cache serialized form
         
         return diff
         
@@ -2538,6 +2545,7 @@ def compute_nbt_file_diff(
         
         serialized = serialize_diff(diff)
         diff.compressed_size = len(serialized)
+        diff.serialized = serialized  # Cache serialized form
         
         return diff
         

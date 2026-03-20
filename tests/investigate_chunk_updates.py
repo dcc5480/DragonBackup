@@ -15,13 +15,14 @@ from mcbackup.chunk_diff import (
 )
 
 
-def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int = 20):
+def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int = 20, diff_threshold: float = 0.5):
     """Analyze what changed between two versions of a region file."""
     
     print(f"\n{'='*70}")
     print(f"Analyzing region changes:")
     print(f"  V1: {region_path1}")
     print(f"  V2: {region_path2}")
+    print(f"  Diff threshold: {diff_threshold:.0%}")
     print(f"{'='*70}\n")
     
     region1 = RegionFile(Path(region_path1))
@@ -41,6 +42,10 @@ def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int
     diff_efficient = 0
     diff_inefficient = 0
     
+    # Track patterns
+    change_patterns = {}
+    diff_ratios = []
+    
     for x, z, chunk in region2.iter_chunks():
         blob2 = chunk.get_raw_blob()
         blob1 = chunks1.get((x, z))
@@ -55,21 +60,13 @@ def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int
             continue
         
         changed += 1
-        
-        if analyzed >= max_chunks:
-            continue
-        
         analyzed += 1
-        
-        # Analyze what changed
-        print(f"\n--- Chunk ({x}, {z}) ---")
         
         # Decompress and parse
         raw1 = decompress_chunk_blob(blob1)
         raw2 = decompress_chunk_blob(blob2)
         
         if not raw1 or not raw2:
-            print("  Could not decompress")
             continue
         
         nbt1_result = parse_nbt(raw1)
@@ -87,96 +84,92 @@ def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int
         level1 = nbt1.get('Level', nbt1)
         level2 = nbt2.get('Level', nbt2)
         
-        # Compare key fields
-        print(f"  Compressed size: {len(blob1)} -> {len(blob2)} ({len(blob2) - len(blob1):+d})")
-        print(f"  Raw size: {len(raw1)} -> {len(raw2)} ({len(raw2) - len(raw1):+d})")
+        # Identify change pattern
+        changes = []
         
-        # Check status
-        status1 = level1.get('Status', level1.get('status', 'unknown'))
-        status2 = level2.get('Status', level2.get('status', 'unknown'))
+        status1 = level1.get('Status', 'unknown')
+        status2 = level2.get('Status', 'unknown')
         if status1 != status2:
-            print(f"  Status changed: {status1} -> {status2}")
+            changes.append(f"Status:{status1}->{status2}")
         
-        # Check LastUpdate
-        last1 = level1.get('LastUpdate', level1.get('LastUpdate', 0))
-        last2 = level2.get('LastUpdate', level2.get('LastUpdate', 0))
-        if last1 != last2:
-            print(f"  LastUpdate changed: {last1} -> {last2}")
-        
-        # Check InhabitedTime
-        inh1 = level1.get('InhabitedTime', 0)
-        inh2 = level2.get('InhabitedTime', 0)
-        if inh1 != inh2:
-            print(f"  InhabitedTime changed: {inh1} -> {inh2}")
-        
-        # Check sections
-        sections1 = level1.get('Sections', level1.get('sections', []))
-        sections2 = level2.get('Sections', level2.get('sections', []))
-        
+        sections1 = level1.get('Sections', [])
+        sections2 = level2.get('Sections', [])
         if len(sections1) != len(sections2):
-            print(f"  Sections count: {len(sections1)} -> {len(sections2)}")
+            changes.append(f"Sections:{len(sections1)}->{len(sections2)}")
         
-        # Check entities
-        ent1 = level1.get('Entities', [])
-        ent2 = level2.get('Entities', [])
-        if len(ent1) != len(ent2):
-            print(f"  Entities: {len(ent1)} -> {len(ent2)}")
+        # Check for new heightmaps
+        hm1 = level1.get('Heightmaps', {})
+        hm2 = level2.get('Heightmaps', {})
+        new_hm = set(hm2.keys()) - set(hm1.keys())
+        if new_hm:
+            changes.append(f"NewHeightmaps:{','.join(sorted(new_hm))}")
         
-        # Check tile entities
-        tile1 = level1.get('TileEntities', level1.get('block_entities', []))
-        tile2 = level2.get('TileEntities', level2.get('block_entities', []))
-        if len(tile1) != len(tile2):
-            print(f"  TileEntities: {len(tile1)} -> {len(tile2)}")
+        # Check biomes change
+        biomes1 = level1.get('Biomes')
+        biomes2 = level2.get('Biomes')
+        if biomes1 is not None and biomes2 is not None:
+            if len(getattr(biomes1, 'data', [])) != len(getattr(biomes2, 'data', [])):
+                changes.append(f"BiomesSize:{len(getattr(biomes1, 'data', []))}->{len(getattr(biomes2, 'data', []))}")
+        elif biomes1 is None and biomes2 is not None:
+            changes.append("BiomesAdded")
         
-        # Try computing diff and check efficiency
+        pattern = ";".join(changes) if changes else "Other"
+        change_patterns[pattern] = change_patterns.get(pattern, 0) + 1
+        
+        # Compute diff efficiency
         diff = compute_chunk_diff(blob1, blob2, f"test:{x},{z}", use_level2=True)
         if diff:
-            diff_bytes = serialize_diff(diff)
-            diff_size = len(diff_bytes)
+            diff_size = len(diff.serialized)
             full_size = len(blob2)
             ratio = diff_size / full_size
-            print(f"  Diff size: {diff_size} bytes ({ratio:.1%} of full)")
-            print(f"  Diff ops: {len(diff.operations)}")
+            diff_ratios.append(ratio)
             
-            # Show all operations with more detail
-            for path, op_type, value in diff.operations[:10]:
-                path_str = '/'.join(str(p) for p in path)
-                value_summary = ""
-                if isinstance(value, dict):
-                    value_summary = f" (dict with {len(value)} keys: {list(value.keys())[:5]})"
-                elif isinstance(value, (list, tuple)):
-                    value_summary = f" (list with {len(value)} items)"
-                elif isinstance(value, bytes):
-                    value_summary = f" ({len(value)} bytes)"
-                elif value is not None:
-                    value_summary = f" = {repr(value)[:50]}"
-                print(f"    {op_type.value}: {path_str}{value_summary}")
-            
-            if ratio < 0.5:
+            if ratio < diff_threshold:
                 diff_efficient += 1
             else:
                 diff_inefficient += 1
-                print(f"  ** DIFF INEFFICIENT - would store full **")
-        else:
-            print(f"  Could not compute diff")
     
     print(f"\n{'='*70}")
     print(f"Summary:")
     print(f"  Identical chunks: {identical}")
     print(f"  Changed chunks: {changed}")
     print(f"  New in V2: {new_in_v2}")
-    print(f"  Analyzed: {analyzed}")
-    print(f"  Diff efficient (<50%): {diff_efficient}")
-    print(f"  Diff inefficient (>=50%): {diff_inefficient}")
-    print(f"{'='*70}\n")
+    print(f"  Diff efficient (<{diff_threshold:.0%}): {diff_efficient}")
+    print(f"  Diff inefficient (>={diff_threshold:.0%}): {diff_inefficient}")
+    
+    if diff_ratios:
+        avg_ratio = sum(diff_ratios) / len(diff_ratios)
+        min_ratio = min(diff_ratios)
+        max_ratio = max(diff_ratios)
+        print(f"\nDiff ratio stats:")
+        print(f"  Average: {avg_ratio:.1%}")
+        print(f"  Min: {min_ratio:.1%}")
+        print(f"  Max: {max_ratio:.1%}")
+    
+    if change_patterns:
+        print(f"\nChange patterns (top 10):")
+        sorted_patterns = sorted(change_patterns.items(), key=lambda x: x[1], reverse=True)
+        for pattern, count in sorted_patterns[:10]:
+            print(f"  {count:4d} chunks: {pattern}")
+    
+    print(f"{'='*70}")
 
 
 if __name__ == '__main__':
-    # Analyze DIM-1/region/r.-1.-1.mca for vanilla-1.14.1
-    base = "Sample Worlds/Tests/vanilla-1.14.1"
+    import sys
     
-    analyze_region_changes(
-        f"{base}/Test-1_14_1-0/DIM-1/region/r.-1.-1.mca",
-        f"{base}/Test-1_14_1-1/DIM-1/region/r.-1.-1.mca",
-        max_chunks=20
-    )
+    if len(sys.argv) >= 3:
+        # Command line arguments: region1 region2 [threshold]
+        region1 = sys.argv[1]
+        region2 = sys.argv[2]
+        threshold = float(sys.argv[3]) if len(sys.argv) >= 4 else 0.5
+        analyze_region_changes(region1, region2, max_chunks=999999, diff_threshold=threshold)
+    else:
+        # Default: 1.14.1 test
+        base = "Sample Worlds/Tests/vanilla-1.14.1"
+        analyze_region_changes(
+            f"{base}/Test-1_14_1-0/DIM-1/region/r.-1.-1.mca",
+            f"{base}/Test-1_14_1-1/DIM-1/region/r.-1.-1.mca",
+            max_chunks=999999,
+            diff_threshold=0.6
+        )

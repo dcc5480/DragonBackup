@@ -254,8 +254,8 @@ def create_snapshot_v2(
                         )
                         
                         if diff and diff.is_efficient(len(raw_blob), diff_threshold):
-                            # Store as diff
-                            diff_data = serialize_diff(diff)
+                            # Store as diff (serialized form is already cached in diff object)
+                            diff_data = diff.serialized
                             store.chunks.put(region_key, x, z, version, diff_data, is_diff=True)
                             chunks_diff += 1
                             chunks_diff_size += len(diff_data)
@@ -436,8 +436,8 @@ def create_snapshot_v2(
                     )
                     
                     if diff and diff.is_efficient(len(file_data), diff_threshold):
-                        # Store as diff
-                        diff_data = serialize_diff(diff)
+                        # Store as diff (serialized form is already cached in diff object)
+                        diff_data = diff.serialized
                         store.files.put(rel_path, version, diff_data, is_diff=True)
                         files_diff += 1
                         files_diff_size += len(diff_data)
