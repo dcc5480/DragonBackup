@@ -7,6 +7,7 @@ restored to a semantically equivalent state as the original world.
 import gzip
 import os
 import copy
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
