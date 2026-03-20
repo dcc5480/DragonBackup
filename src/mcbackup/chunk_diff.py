@@ -1751,8 +1751,8 @@ def compute_nbt_diff(
     elif isinstance(old_nbt, list):
         # Sections identity-based diffing disabled - use positional like all other lists
         # This preserves order and eliminates need for sorting during canonicalization
-        # if _is_sections_list(path, old_nbt) or _is_sections_list(path, new_nbt):
-        #     return _diff_sections(old_nbt, new_nbt, diff_normalize, path)
+        if _is_sections_list(path, old_nbt) or _is_sections_list(path, new_nbt):
+            return _diff_sections(old_nbt, new_nbt, diff_normalize, path)
         
         # Check for fixed-size lists (Pos, Motion, Rotation) - case insensitive
         fixed_len = _is_fixed_size_list(path, old_nbt)
@@ -1915,7 +1915,15 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             if section is None:
                 # Section doesn't exist, create placeholder if needed
                 section = {'Y': part.y}
-                current.append(section)
+                # Insert in Y-sorted order instead of appending
+                insert_pos = len(current)
+                for i, s in enumerate(current):
+                    s_y = s.get('Y', s.get('y'))
+                    if s_y is not None and s_y > part.y:
+                        insert_pos = i
+                        break
+                current.insert(insert_pos, section)
+                # current.append(section)  # Old approach - commented out
             current = section
         elif isinstance(part, IdentityIndexedItem):
             if part.id_type == 'coords':
@@ -1942,7 +1950,15 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             if existing is not None:
                 current[idx] = value
             else:
-                current.append(value)
+                # Insert in Y-sorted order instead of appending
+                insert_pos = len(current)
+                for i, s in enumerate(current):
+                    s_y = s.get('Y', s.get('y'))
+                    if s_y is not None and s_y > final_key.y:
+                        insert_pos = i
+                        break
+                current.insert(insert_pos, value)
+                # current.append(value)  # Old approach - commented out
         elif isinstance(final_key, IdentityIndexedItem):
             if final_key.id_type == 'coords':
                 # Coordinate-style dict key like "133,-17"
