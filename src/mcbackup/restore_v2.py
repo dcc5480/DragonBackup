@@ -118,8 +118,17 @@ def restore_snapshot_v2(
                 # Parse version info
                 if isinstance(ver_info, int):
                     chunk_version = ver_info
-                elif isinstance(ver_info, str) and ver_info.startswith("D:"):
-                    chunk_version = int(ver_info[2:])
+                elif isinstance(ver_info, str):
+                    if ver_info.startswith("D:"):
+                        chunk_version = int(ver_info[2:])
+                    elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
+                        # Chunk was removed in this snapshot - skip it
+                        continue
+                    else:
+                        if verbose:
+                            print(f" [invalid {coord}]", file=sys.stderr, end="")
+                        chunks_failed += 1
+                        continue
                 else:
                     if verbose:
                         print(f" [invalid {coord}]", file=sys.stderr, end="")
@@ -159,13 +168,22 @@ def restore_snapshot_v2(
         if isinstance(ver_info, dict) and "_error" in ver_info:
             continue
         
-        # Parse version info - can be int or "D:version" for diffs
+        # Parse version info - can be int, "D:version" for diffs, or "R:version"/"RD:version" for removed
         if isinstance(ver_info, int):
             file_version = ver_info
             is_diff = False
-        elif isinstance(ver_info, str) and ver_info.startswith("D:"):
-            file_version = int(ver_info[2:])
-            is_diff = True
+        elif isinstance(ver_info, str):
+            if ver_info.startswith("D:"):
+                file_version = int(ver_info[2:])
+                is_diff = True
+            elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
+                # File was removed in this snapshot - skip it
+                continue
+            else:
+                if verbose:
+                    print(f"  Invalid file version info: {file_key}", file=sys.stderr)
+                files_failed += 1
+                continue
         else:
             if verbose:
                 print(f"  Invalid file version info: {file_key}", file=sys.stderr)

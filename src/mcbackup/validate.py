@@ -449,9 +449,10 @@ def validate_snapshot_v2(
     
     region_dir = original_world / "region"
     if not region_dir.exists():
-        result["valid"] = False
-        result["chunk_errors"].append(f"Region directory not found: {region_dir}")
-        return result
+        if verbose:
+            print(f"  Warning: Region directory not found: {region_dir}", file=sys.stderr)
+        # Don't fail validation - incomplete worlds can still be valuable
+        # Other dimensions may still exist (DIM-1, DIM1, etc.)
     
     # Validate chunks
     for region_key, chunk_versions in manifest.get("regions", {}).items():
@@ -484,8 +485,18 @@ def validate_snapshot_v2(
             # Parse chunk version from manifest (same as restore does)
             if isinstance(ver_info, int):
                 chunk_version = ver_info
-            elif isinstance(ver_info, str) and ver_info.startswith("D:"):
-                chunk_version = int(ver_info[2:])
+            elif isinstance(ver_info, str):
+                if ver_info.startswith("D:"):
+                    chunk_version = int(ver_info[2:])
+                elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
+                    # Chunk was removed in this snapshot - skip validation
+                    continue
+                else:
+                    result["chunks_invalid"] += 1
+                    if len(result["chunk_errors"]) < max_errors:
+                        result["chunk_errors"].append(f"{region_key}:{coord} - Invalid version info: {ver_info}")
+                    result["valid"] = False
+                    continue
             else:
                 result["chunks_invalid"] += 1
                 if len(result["chunk_errors"]) < max_errors:
@@ -555,9 +566,17 @@ def validate_snapshot_v2(
         if isinstance(ver_info, int):
             file_version = ver_info
             is_diff = False
-        elif isinstance(ver_info, str) and ver_info.startswith("D:"):
-            file_version = int(ver_info[2:])
-            is_diff = True
+        elif isinstance(ver_info, str):
+            if ver_info.startswith("D:"):
+                file_version = int(ver_info[2:])
+                is_diff = True
+            elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
+                # File was removed in this snapshot - skip validation
+                continue
+            else:
+                # Unknown version format - skip without counting
+                result["files_total"] -= 1
+                continue
         else:
             # Unknown version format - skip without counting
             result["files_total"] -= 1

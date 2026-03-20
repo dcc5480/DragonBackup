@@ -160,8 +160,8 @@ def create_snapshot_v2(
     chunks_unchanged = 0
     
     # Build version lookup from previous manifest for change detection
-    # prev_versions[(region_key, coord)] = version
-    prev_versions: Dict[Tuple[str, str], int] = {}
+    # prev_versions[(region_key, coord)] = (version, is_diff, is_removed)
+    prev_versions: Dict[Tuple[str, str], Tuple[int, bool, bool]] = {}
     if prev_manifest:
         for region_key, chunks in prev_manifest.get("regions", {}).items():
             if isinstance(chunks, dict):
@@ -169,9 +169,14 @@ def create_snapshot_v2(
                     if coord.startswith('_'):
                         continue
                     if isinstance(ver_info, int):
-                        prev_versions[(region_key, coord)] = ver_info
-                    elif isinstance(ver_info, str) and ver_info.startswith("D:"):
-                        prev_versions[(region_key, coord)] = int(ver_info[2:])
+                        prev_versions[(region_key, coord)] = (ver_info, False, False)
+                    elif isinstance(ver_info, str):
+                        if ver_info.startswith("D:"):
+                            prev_versions[(region_key, coord)] = (int(ver_info[2:]), True, False)
+                        elif ver_info.startswith("RD:"):
+                            prev_versions[(region_key, coord)] = (int(ver_info[3:]), True, True)
+                        elif ver_info.startswith("R:"):
+                            prev_versions[(region_key, coord)] = (int(ver_info[2:]), False, True)
     
     # Process region files
     for region_path in sorted(files['region_files']):
@@ -203,12 +208,14 @@ def create_snapshot_v2(
                 raw_blob = chunk.get_raw_blob()
                 
                 # Check against previous version
-                prev_ver = prev_versions.get((region_key, coord))
+                prev_info = prev_versions.get((region_key, coord))
                 prev_hash = None
                 prev_was_diff = False
+                prev_ver = None
+                was_removed = False
                 
-                if prev_ver is not None:
-                    prev_was_diff = store.chunks.is_diff(region_key, x, z, prev_ver)
+                if prev_info is not None:
+                    prev_ver, prev_was_diff, was_removed = prev_info
                     # Load previous chunk and compute its hash for comparison
                     prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
                     if prev_blob:
@@ -227,8 +234,7 @@ def create_snapshot_v2(
                 
                 if prev_hash and prev_hash == canonical_hash:
                     # Unchanged - reference previous version
-                    is_diff = store.chunks.is_diff(region_key, x, z, prev_ver)
-                    if is_diff:
+                    if prev_was_diff:
                         chunk_versions[coord] = f"D:{prev_ver}"
                     else:
                         chunk_versions[coord] = prev_ver
@@ -306,6 +312,35 @@ def create_snapshot_v2(
                 print(f" ERROR: {e}", file=sys.stderr)
             manifest["regions"][region_key] = {"_error": str(e)}
     
+    # Track removed chunks - chunks that were in previous manifest but not in current world
+    if prev_manifest:
+        for region_key, prev_chunks in prev_manifest.get("regions", {}).items():
+            if not isinstance(prev_chunks, dict):
+                continue
+            
+            current_chunks = manifest["regions"].get(region_key, {})
+            if isinstance(current_chunks, dict) and "_error" not in current_chunks:
+                for coord, ver_info in prev_chunks.items():
+                    if coord.startswith('_'):
+                        continue
+                    
+                    # If chunk was in previous manifest but not in current, mark as removed
+                    if coord not in current_chunks:
+                        # Parse previous version info
+                        if isinstance(ver_info, int):
+                            current_chunks[coord] = f"R:{ver_info}"
+                        elif isinstance(ver_info, str):
+                            if ver_info.startswith("D:"):
+                                current_chunks[coord] = f"RD:{ver_info[2:]}"
+                            elif ver_info.startswith("RD:"):
+                                current_chunks[coord] = ver_info  # Keep RD: indicator
+                            elif ver_info.startswith("R:"):
+                                current_chunks[coord] = ver_info  # Keep R: indicator
+                
+                # Update manifest with removed chunk markers
+                if current_chunks:
+                    manifest["regions"][region_key] = current_chunks
+    
     # Process other files
     files_processed = 0
     files_added = 0
@@ -333,13 +368,18 @@ def create_snapshot_v2(
     binary_files_unchanged = 0
     
     # Build file version lookup from previous manifest
-    prev_file_versions: Dict[str, Tuple[int, bool]] = {}  # path -> (version, is_diff)
+    prev_file_versions: Dict[str, Tuple[int, bool, bool]] = {}  # path -> (version, is_diff, is_removed)
     if prev_manifest:
         for path, ver_info in prev_manifest.get("other_files", {}).items():
             if isinstance(ver_info, int):
-                prev_file_versions[path] = (ver_info, False)
-            elif isinstance(ver_info, str) and ver_info.startswith("D:"):
-                prev_file_versions[path] = (int(ver_info[2:]), True)
+                prev_file_versions[path] = (ver_info, False, False)
+            elif isinstance(ver_info, str):
+                if ver_info.startswith("D:"):
+                    prev_file_versions[path] = (int(ver_info[2:]), True, False)
+                elif ver_info.startswith("RD:"):
+                    prev_file_versions[path] = (int(ver_info[3:]), True, True)
+                elif ver_info.startswith("R:"):
+                    prev_file_versions[path] = (int(ver_info[2:]), False, True)
     
     for file_path in sorted(files['other_files']):
         rel_path = str(file_path.relative_to(world_path))
@@ -350,15 +390,18 @@ def create_snapshot_v2(
             
             # Check against previous version
             prev_info = prev_file_versions.get(rel_path)
-            prev_ver = prev_info[0] if prev_info else None
+            prev_ver = None
+            prev_was_diff = False
+            was_removed = False
             prev_data = None
             prev_file_hash = None
             
-            if prev_ver is not None:
+            if prev_info is not None:
+                prev_ver, prev_was_diff, was_removed = prev_info
                 prev_data = store.files.get(rel_path, prev_ver)
                 if prev_data:
                     # If previous was a diff, we need to resolve it first
-                    if prev_info[1]:  # is_diff
+                    if prev_was_diff:
                         prev_data = _resolve_file_diff(store, rel_path, prev_ver)
                     if prev_data:
                         prev_file_hash = hash_bytes(prev_data)
@@ -367,7 +410,7 @@ def create_snapshot_v2(
                 # Unchanged - reference previous version
                 from .chunk_diff import is_nbt_file, is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
-                if prev_info[1]:  # was a diff
+                if prev_was_diff:
                     manifest["other_files"][rel_path] = f"D:{prev_ver}"
                 else:
                     manifest["other_files"][rel_path] = prev_ver
@@ -460,6 +503,25 @@ def create_snapshot_v2(
             files_processed += 1
         except Exception as e:
             manifest["other_files"][rel_path] = {"_error": str(e)}
+    
+    # Track removed files - files that were in previous manifest but not in current world
+    if prev_manifest:
+        for file_path, ver_info in prev_manifest.get("other_files", {}).items():
+            if isinstance(ver_info, dict):
+                continue
+            
+            # If file was in previous manifest but not in current, mark as removed
+            if file_path not in manifest["other_files"]:
+                # Parse previous version info
+                if isinstance(ver_info, int):
+                    manifest["other_files"][file_path] = f"R:{ver_info}"
+                elif isinstance(ver_info, str):
+                    if ver_info.startswith("D:"):
+                        manifest["other_files"][file_path] = f"RD:{ver_info[2:]}"
+                    elif ver_info.startswith("RD:"):
+                        manifest["other_files"][file_path] = ver_info  # Keep RD: indicator
+                    elif ver_info.startswith("R:"):
+                        manifest["other_files"][file_path] = ver_info  # Keep R: indicator
     
     # Update stats
     manifest["stats"] = {
