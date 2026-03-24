@@ -2226,12 +2226,12 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
 
 
 def serialize_diff(diff: ChunkDiff) -> bytes:
-    """Serialize a ChunkDiff to bytes for storage."""
+    """Serialize a ChunkDiff to bytes for storage using msgpack."""
     # Return cached serialized form if available
     if diff.serialized is not None:
         return diff.serialized
     
-    import json
+    import msgpack
     
     ops_serializable = []
     for path, op, value in diff.operations:
@@ -2246,16 +2246,17 @@ def serialize_diff(diff: ChunkDiff) -> bytes:
         'ops': ops_serializable
     }
     
-    json_bytes = json.dumps(data, separators=(',', ':')).encode('utf-8')
-    return zlib.compress(json_bytes)
+    # msgpack handles binary data efficiently and is faster than JSON
+    msgpack_bytes = msgpack.packb(data, use_bin_type=True)
+    return zlib.compress(msgpack_bytes)
 
 
 def deserialize_diff(data: bytes) -> ChunkDiff:
-    """Deserialize a ChunkDiff from bytes."""
-    import json
+    """Deserialize a ChunkDiff from bytes using msgpack."""
+    import msgpack
     
-    json_bytes = zlib.decompress(data)
-    obj = json.loads(json_bytes.decode('utf-8'))
+    msgpack_bytes = zlib.decompress(data)
+    obj = msgpack.unpackb(msgpack_bytes, raw=False)
     
     operations = []
     for op_data in obj['ops']:
@@ -2273,16 +2274,24 @@ def deserialize_diff(data: bytes) -> ChunkDiff:
 
 
 def _serialize_value(value: Any) -> Any:
-    """Convert NBT values to JSON-serializable format."""
+    """Convert NBT values to msgpack-serializable format.
+    
+    msgpack handles binary data natively, so we can store bytes and arrays
+    more efficiently than JSON.
+    """
     if isinstance(value, (IntArray, LongArray, ByteArray)):
         type_name = type(value).__name__
-        # Use .tolist() for numpy arrays - much faster than list() constructor
-        data = value.data.tolist() if hasattr(value.data, 'tolist') else list(value.data)
+        # For msgpack, we can store arrays as binary data for efficiency
+        if isinstance(value, ByteArray):
+            # ByteArray data is already bytes - store directly
+            data = value.data if isinstance(value.data, bytes) else bytes(value.data)
+        else:
+            # IntArray/LongArray - convert to list (msgpack will encode efficiently)
+            data = value.data.tolist() if hasattr(value.data, 'tolist') else list(value.data)
         return {'_type': type_name, 'data': data}
     elif isinstance(value, bytes):
-        # bytes objects need to be converted to list for JSON
-        # Note: This is inefficient for large byte arrays - consider binary format
-        return {'_type': 'bytes', 'data': list(value)}
+        # msgpack handles bytes natively - no need to convert to list!
+        return {'_type': 'bytes', 'data': value}
     elif isinstance(value, dict):
         return {k: _serialize_value(v) for k, v in value.items()}
     elif isinstance(value, list):
@@ -2292,22 +2301,31 @@ def _serialize_value(value: Any) -> Any:
 
 
 def _deserialize_value(value: Any) -> Any:
-    """Convert JSON values back to NBT types."""
+    """Convert msgpack values back to NBT types."""
     if isinstance(value, dict):
         if '_type' in value:
             type_name = value['_type']
+            data = value['data']
             if type_name == 'IntArray':
-                return IntArray(value['data'])
+                return IntArray(data)
             elif type_name == 'LongArray':
-                return LongArray(value['data'])
+                return LongArray(data)
             elif type_name == 'ByteArray':
-                # Handle signed int8 values from numpy serialization
-                data = [v & 0xFF for v in value['data']]
-                return ByteArray(bytes(data))
+                # msgpack preserves bytes directly, but handle list fallback
+                if isinstance(data, bytes):
+                    return ByteArray(data)
+                else:
+                    # Fallback for list format
+                    data = [v & 0xFF for v in data]
+                    return ByteArray(bytes(data))
             elif type_name == 'bytes':
-                # Handle signed int8 values from numpy serialization
-                data = [v & 0xFF for v in value['data']]
-                return bytes(data)
+                # msgpack preserves bytes directly, but handle list fallback
+                if isinstance(data, bytes):
+                    return data
+                else:
+                    # Fallback for list format
+                    data = [v & 0xFF for v in data]
+                    return bytes(data)
         return {k: _deserialize_value(v) for k, v in value.items()}
     elif isinstance(value, list):
         return [_deserialize_value(v) for v in value]
