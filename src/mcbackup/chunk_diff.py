@@ -1857,7 +1857,7 @@ def compute_nbt_diff(
                 # - Larger integers: 2-5 bytes depending on size
                 # - Array indices are typically small, values vary
                 # Conservative estimate: ~3-4 bytes per patch entry on average
-                patch_size_estimate = len(sparse_diff) * 3
+                patch_size_estimate = len(sparse_diff) * 6
                 
                 # Replacement: full array stored as binary, highly compressible
                 # ByteArray: stored as raw bytes (very efficient)
@@ -2379,11 +2379,14 @@ def compute_chunk_diff(
             # Keep original NBT for section storage, create canonicalized versions for diffing
             old_nbt = canonicalize_chunk_level2(old_nbt_original, deepcopy=True)
             new_nbt = canonicalize_chunk_level2(new_nbt_original, deepcopy=True)
+            # Pass originals for section storage
+            operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize, '', old_nbt_original, new_nbt_original)
         else:
+            # For 1.7.10 and other non-level2 chunks, don't pass originals
+            # since there's no canonicalization happening
             old_nbt = old_nbt_original
             new_nbt = new_nbt_original
-        
-        operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize, '', old_nbt_original, new_nbt_original)
+            operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize, '', None, None)
         
         diff = ChunkDiff(base_hash=old_hash, operations=operations)
         

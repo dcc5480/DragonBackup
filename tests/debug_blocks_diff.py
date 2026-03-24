@@ -13,9 +13,9 @@ import numpy as np
 r1 = RegionFile('Sample Worlds/Tests/the-1710-pack/world-monthly.21/DIM6/region/r.4.3.mca')
 r2 = RegionFile('Sample Worlds/Tests/the-1710-pack/world-monthly.11/DIM6/region/r.4.3.mca')
 
-# Get chunk (26, 27)
-chunk1 = r1.get_chunk(26, 27)
-chunk2 = r2.get_chunk(26, 27)
+# Get chunk (26, 28) - showed REPLACE operations in investigation
+chunk1 = r1.get_chunk(26, 28)
+chunk2 = r2.get_chunk(26, 28)
 
 if chunk1 and chunk2:
     # Parse NBT directly from compressed data
