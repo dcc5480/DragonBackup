@@ -186,21 +186,19 @@ def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int
             op_stats = {}
             op_sizes = {}
             
+            import msgpack
+            from mcbackup.chunk_diff import _serialize_value
+            
             for path, op_type, value in diff.operations:
                 op_name = op_type.value
                 op_stats[op_name] = op_stats.get(op_name, 0) + 1
                 
-                # Estimate size contribution
-                size = 0
-                if isinstance(value, dict):
-                    size = len(str(value))  # Rough estimate
-                elif isinstance(value, (list, tuple)):
-                    size = len(str(value))
-                elif isinstance(value, bytes):
-                    size = len(value)
-                elif isinstance(value, str):
-                    size = len(value)
-                else:
+                # Estimate size contribution using actual msgpack serialization
+                try:
+                    serialized_val = _serialize_value(value)
+                    size = len(msgpack.packb(serialized_val, use_bin_type=True))
+                except:
+                    # Fallback to string representation if serialization fails
                     size = len(str(value))
                 
                 op_sizes[op_name] = op_sizes.get(op_name, 0) + size
@@ -215,16 +213,12 @@ def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int
             print(f"\n  Top 5 largest operations:")
             ops_with_size = []
             for path, op_type, value in diff.operations:
-                size = 0
-                if isinstance(value, dict):
-                    size = len(str(value))
-                elif isinstance(value, (list, tuple)):
-                    size = len(str(value))
-                elif isinstance(value, bytes):
-                    size = len(value)
-                elif isinstance(value, str):
-                    size = len(value)
-                else:
+                # Use actual msgpack serialization size
+                try:
+                    serialized_val = _serialize_value(value)
+                    size = len(msgpack.packb(serialized_val, use_bin_type=True))
+                except:
+                    # Fallback to string representation if serialization fails
                     size = len(str(value))
                 ops_with_size.append((size, path, op_type, value))
             
