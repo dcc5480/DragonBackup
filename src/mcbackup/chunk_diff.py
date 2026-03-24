@@ -1847,15 +1847,25 @@ def compute_nbt_diff(
             sparse_diff = _diff_array(old_nbt, new_nbt)
             if sparse_diff is not None:
                 # Check if patch is actually more efficient than replacement
-                # JSON serialization overhead makes patches inefficient for dense changes
+                # msgpack binary format is much more efficient than JSON
                 array_type = type(old_nbt).__name__
                 patch_value = {'type': array_type, 'patches': sparse_diff}
                 
-                # Estimate serialized sizes (rough approximation)
-                # Patch: each entry is ~10-15 bytes in JSON (e.g., "[1234,255]")
-                patch_size_estimate = len(sparse_diff) * 12
-                # Replacement: array length in JSON, but highly compressible
-                replace_size_estimate = len(new_data) // 2  # Assumes ~50% compression
+                # Estimate serialized sizes for msgpack (rough approximation)
+                # msgpack stores integers efficiently in binary format:
+                # - Small integers (0-127): 1 byte
+                # - Larger integers: 2-5 bytes depending on size
+                # - Array indices are typically small, values vary
+                # Conservative estimate: ~3-4 bytes per patch entry on average
+                patch_size_estimate = len(sparse_diff) * 3
+                
+                # Replacement: full array stored as binary, highly compressible
+                # ByteArray: stored as raw bytes (very efficient)
+                # IntArray/LongArray: stored as msgpack array (efficient but larger)
+                if isinstance(old_nbt, ByteArray):
+                    replace_size_estimate = len(new_data) // 3  # Bytes compress well
+                else:
+                    replace_size_estimate = len(new_data) * 2  # Int/Long arrays less compressible
                 
                 if patch_size_estimate < replace_size_estimate:
                     operations.append((path, DiffOperation.ARRAY_PATCH, patch_value))
