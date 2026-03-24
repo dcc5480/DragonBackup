@@ -1359,10 +1359,20 @@ def _diff_sections(
     old_sections: List[Dict],
     new_sections: List[Dict],
     diff_normalize: str,
-    path: str
+    path: str,
+    old_sections_original: Optional[List[Dict]] = None,
+    new_sections_original: Optional[List[Dict]] = None
 ) -> List[Tuple[str, DiffOperation, Any]]:
     """
     Diff sections by matching on Y coordinate instead of list index.
+    
+    Args:
+        old_sections: Canonicalized old sections (for diffing)
+        new_sections: Canonicalized new sections (for diffing)
+        diff_normalize: Normalization level
+        path: Current path
+        old_sections_original: Original old sections (before canonicalization)
+        new_sections_original: Original new sections (before canonicalization)
     """
     operations = []
     
@@ -1373,6 +1383,14 @@ def _diff_sections(
     old_by_y = {get_y(s): s for s in old_sections}
     new_by_y = {get_y(s): s for s in new_sections}
     
+    # Build original section maps if provided
+    old_by_y_orig = None
+    new_by_y_orig = None
+    if old_sections_original:
+        old_by_y_orig = {get_y(s): s for s in old_sections_original}
+    if new_sections_original:
+        new_by_y_orig = {get_y(s): s for s in new_sections_original}
+    
     old_ys = set(old_by_y.keys())
     new_ys = set(new_by_y.keys())
     
@@ -1380,11 +1398,13 @@ def _diff_sections(
     for y in old_ys - new_ys:
         operations.append((f"{path}[Y={y}]", DiffOperation.DELETE, None))
     
-    # Sections added
+    # Sections added - use original data if available
     for y in new_ys - old_ys:
-        operations.append((f"{path}[Y={y}]", DiffOperation.SET, new_by_y[y]))
+        # Use original section data (without block_hashes) for whole section operations
+        section_data = new_by_y_orig[y] if new_by_y_orig else new_by_y[y]
+        operations.append((f"{path}[Y={y}]", DiffOperation.SET, section_data))
     
-    # Sections that exist in both - diff them
+    # Sections that exist in both - diff them using canonicalized versions
     for y in old_ys & new_ys:
         section_path = f"{path}[Y={y}]"
         child_ops = compute_nbt_diff(old_by_y[y], new_by_y[y], diff_normalize, section_path)
@@ -1675,16 +1695,20 @@ def compute_nbt_diff(
     old_nbt: Dict[str, Any],
     new_nbt: Dict[str, Any],
     diff_normalize: str = 'strict',
-    path: str = ''
+    path: str = '',
+    old_nbt_original: Optional[Dict[str, Any]] = None,
+    new_nbt_original: Optional[Dict[str, Any]] = None
 ) -> List[Tuple[str, DiffOperation, Any]]:
     """
     Compute NBT-aware diff between two chunk NBT structures.
     
     Args:
-        old_nbt: Original chunk NBT data
-        new_nbt: New chunk NBT data  
+        old_nbt: Canonicalized old chunk NBT data (for diffing)
+        new_nbt: Canonicalized new chunk NBT data (for diffing)
         diff_normalize: Normalization level for ignoring volatile fields
         path: Current path in the NBT tree (for recursion)
+        old_nbt_original: Original old NBT (before canonicalization)
+        new_nbt_original: Original new NBT (before canonicalization)
         
     Returns:
         List of (path, operation, value) tuples
@@ -1745,14 +1769,27 @@ def compute_nbt_diff(
                         operations.append((child_path, DiffOperation.REPLACE, new_arr))
                     continue
             
-            child_ops = compute_nbt_diff(old_nbt[key], new_nbt[key], diff_normalize, child_path)
+            # Pass through original NBT for nested diffs (but only at top level)
+            child_old_orig = old_nbt_original.get(key) if old_nbt_original and path == '' else None
+            child_new_orig = new_nbt_original.get(key) if new_nbt_original and path == '' else None
+            child_ops = compute_nbt_diff(old_nbt[key], new_nbt[key], diff_normalize, child_path, child_old_orig, child_new_orig)
             operations.extend(child_ops)
     
     elif isinstance(old_nbt, list):
         # Sections identity-based diffing disabled - use positional like all other lists
         # This preserves order and eliminates need for sorting during canonicalization
         if _is_sections_list(path, old_nbt) or _is_sections_list(path, new_nbt):
-            return _diff_sections(old_nbt, new_nbt, diff_normalize, path)
+            # Extract original sections if available
+            old_sections_orig = None
+            new_sections_orig = None
+            if old_nbt_original and isinstance(old_nbt_original, dict):
+                level_orig = old_nbt_original.get('Level', old_nbt_original)
+                old_sections_orig = level_orig.get('Sections', level_orig.get('sections'))
+            if new_nbt_original and isinstance(new_nbt_original, dict):
+                level_orig = new_nbt_original.get('Level', new_nbt_original)
+                new_sections_orig = level_orig.get('Sections', level_orig.get('sections'))
+            
+            return _diff_sections(old_nbt, new_nbt, diff_normalize, path, old_sections_orig, new_sections_orig)
         
         # Check for fixed-size lists (Pos, Motion, Rotation) - case insensitive
         fixed_len = _is_fixed_size_list(path, old_nbt)
@@ -2229,8 +2266,12 @@ def _serialize_value(value: Any) -> Any:
     """Convert NBT values to JSON-serializable format."""
     if isinstance(value, (IntArray, LongArray, ByteArray)):
         type_name = type(value).__name__
-        return {'_type': type_name, 'data': list(value.data)}
+        # Use .tolist() for numpy arrays - much faster than list() constructor
+        data = value.data.tolist() if hasattr(value.data, 'tolist') else list(value.data)
+        return {'_type': type_name, 'data': data}
     elif isinstance(value, bytes):
+        # bytes objects need to be converted to list for JSON
+        # Note: This is inefficient for large byte arrays - consider binary format
         return {'_type': 'bytes', 'data': list(value)}
     elif isinstance(value, dict):
         return {k: _serialize_value(v) for k, v in value.items()}
@@ -2293,14 +2334,18 @@ def compute_chunk_diff(
         if not old_raw or not new_raw:
             return None
         
-        _, old_nbt = parse_nbt(old_raw, compressed=False)
-        _, new_nbt = parse_nbt(new_raw, compressed=False)
+        _, old_nbt_original = parse_nbt(old_raw, compressed=False)
+        _, new_nbt_original = parse_nbt(new_raw, compressed=False)
         
         if use_level2:
-            old_nbt = canonicalize_chunk_level2(old_nbt)
-            new_nbt = canonicalize_chunk_level2(new_nbt)
+            # Keep original NBT for section storage, create canonicalized versions for diffing
+            old_nbt = canonicalize_chunk_level2(old_nbt_original, deepcopy=True)
+            new_nbt = canonicalize_chunk_level2(new_nbt_original, deepcopy=True)
+        else:
+            old_nbt = old_nbt_original
+            new_nbt = new_nbt_original
         
-        operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize)
+        operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize, '', old_nbt_original, new_nbt_original)
         
         diff = ChunkDiff(base_hash=old_hash, operations=operations)
         
