@@ -1846,12 +1846,22 @@ def compute_nbt_diff(
             # Try sparse array diff first
             sparse_diff = _diff_array(old_nbt, new_nbt)
             if sparse_diff is not None:
-                # Sparse diff is efficient - store array type for reconstruction
+                # Check if patch is actually more efficient than replacement
+                # JSON serialization overhead makes patches inefficient for dense changes
                 array_type = type(old_nbt).__name__
-                operations.append((path, DiffOperation.ARRAY_PATCH, {
-                    'type': array_type,
-                    'patches': sparse_diff
-                }))
+                patch_value = {'type': array_type, 'patches': sparse_diff}
+                
+                # Estimate serialized sizes (rough approximation)
+                # Patch: each entry is ~10-15 bytes in JSON (e.g., "[1234,255]")
+                patch_size_estimate = len(sparse_diff) * 12
+                # Replacement: array length in JSON, but highly compressible
+                replace_size_estimate = len(new_data) // 2  # Assumes ~50% compression
+                
+                if patch_size_estimate < replace_size_estimate:
+                    operations.append((path, DiffOperation.ARRAY_PATCH, patch_value))
+                else:
+                    # Patch overhead too high - use replacement
+                    operations.append((path, DiffOperation.REPLACE, new_nbt))
             else:
                 # Too dense - full replacement
                 operations.append((path, DiffOperation.REPLACE, new_nbt))
