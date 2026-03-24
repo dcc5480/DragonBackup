@@ -1511,7 +1511,8 @@ def _diff_array(
     changed_values = new_arr[diff_mask]
     
     # Convert to Python list for faster iteration (avoids numpy scalar overhead)
-    # tolist() converts numpy types to native Python types
+    # tolist() converts numpy types to native Python ints, which msgpack encodes efficiently
+    # msgpack uses variable-length encoding: 1 byte for 0-127, 2 for 128-255, 3 for 256-65535
     changes = np.stack((changed_indices, changed_values), axis=-1).tolist()
     
     # Convert to tuples for API consistency
