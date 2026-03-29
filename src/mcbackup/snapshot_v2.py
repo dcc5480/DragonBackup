@@ -72,11 +72,122 @@ def scan_world_files(world_path: Path) -> Dict[str, List[Path]]:
     return result
 
 
+def parse_diff_ref(value: str) -> Tuple[Optional[int], Optional[int]]:
+    """
+    Parse diff reference payloads.
+
+    Supported formats:
+    - "<version>" (legacy linear)
+    - "<version>:<base_version>" (jump diff)
+    """
+    if not value:
+        return None, None
+
+    parts = value.split(':', 1)
+    try:
+        version = int(parts[0])
+    except ValueError:
+        return None, None
+
+    if len(parts) == 1:
+        return version, None
+
+    try:
+        base_version = int(parts[1])
+    except ValueError:
+        return version, None
+    return version, base_version
+
+
+def parse_chunk_manifest_ref(ver_info: Any) -> Tuple[Optional[int], bool, bool, Optional[int], Optional[str]]:
+    """
+    Parse a chunk manifest reference.
+
+    Returns:
+        (version, is_diff, is_removed, diff_base_version, diff_ref_payload)
+    """
+    if isinstance(ver_info, int):
+        return ver_info, False, False, None, None
+
+    if not isinstance(ver_info, str):
+        return None, False, False, None, None
+
+    if ver_info.startswith("D:"):
+        ver, base = parse_diff_ref(ver_info[2:])
+        if ver is None:
+            return None, False, False, None, None
+        return ver, True, False, base, ver_info[2:]
+
+    if ver_info.startswith("RD:"):
+        ver, base = parse_diff_ref(ver_info[3:])
+        if ver is None:
+            return None, True, True, None, None
+        return ver, True, True, base, ver_info[3:]
+
+    if ver_info.startswith("R:"):
+        ver, _ = parse_diff_ref(ver_info[2:])
+        if ver is None:
+            return None, False, True, None, None
+        return ver, False, True, None, None
+
+    return None, False, False, None, None
+
+
+def format_chunk_diff_ref(version: int, base_version: Optional[int], diff_chain_mode: str) -> str:
+    """Format a chunk diff manifest reference for the selected diff-chain mode."""
+    if diff_chain_mode == 'jump' and base_version is not None:
+        return f"D:{version}:{base_version}"
+    return f"D:{version}"
+
+
+def _select_chunk_diff_base_version(
+    store: BackupStoreV2,
+    region_path: str,
+    cx: int,
+    cz: int,
+    prev_version: int,
+    diff_chain_mode: str
+) -> int:
+    """
+    Select the base version for a new diff.
+
+    - linear: parent is the immediately previous stored version
+    - jump: parent follows v - lowbit(v) in the per-chunk diff-index chain since last full
+    """
+    if diff_chain_mode == 'linear':
+        return prev_version
+
+    chain = store.chunks.get_version_chain(region_path, cx, cz, max_version=prev_version)
+    if not chain:
+        return prev_version
+
+    # Start from latest full version and count diffs from there.
+    last_full_idx = None
+    for idx in range(len(chain) - 1, -1, -1):
+        if not chain[idx][1]:
+            last_full_idx = idx
+            break
+
+    if last_full_idx is None:
+        return prev_version
+
+    segment = chain[last_full_idx:]
+    if not segment or segment[-1][0] != prev_version:
+        return prev_version
+
+    # segment[0] is full base, segment[1:] are existing diffs in this segment
+    existing_diffs = len(segment) - 1
+    new_diff_index = existing_diffs + 1
+    parent_index = new_diff_index - (new_diff_index & -new_diff_index)
+    return segment[parent_index][0]
+
+
 def create_snapshot_v2(
     world_path: Path,
     store: BackupStoreV2,
     name: Optional[str] = None,
     enable_diffs: bool = True,
+    diff_chain_mode: str = 'jump',
     diff_threshold: float = 0.5,
     verbose: bool = False
 ) -> int:
@@ -87,8 +198,8 @@ def create_snapshot_v2(
         world_path: Path to Minecraft world directory
         store: BackupStoreV2 instance for storage
         name: Optional human-readable name for snapshot
-        normalize: Normalization profile for deduplication hashing
         enable_diffs: Enable chunk diff storage for changed chunks
+        diff_chain_mode: Diff-chain mode ('jump' or legacy 'linear')
         diff_threshold: Only store diff if diff_size < full_size * threshold
         verbose: Print progress information
         
@@ -98,6 +209,9 @@ def create_snapshot_v2(
     world_path = Path(world_path)
     if not world_path.exists():
         raise ValueError(f"World path does not exist: {world_path}")
+
+    if diff_chain_mode not in ('jump', 'linear'):
+        raise ValueError(f"Invalid diff_chain_mode: {diff_chain_mode}")
     
     # Get next version number
     version = store.get_next_version()
@@ -126,7 +240,7 @@ def create_snapshot_v2(
         if prev_version is not None:
             print(f"Previous version: {prev_version}", file=sys.stderr)
         if enable_diffs:
-            print(f"Diffs: enabled (threshold={diff_threshold})", file=sys.stderr)
+            print(f"Diffs: enabled (threshold={diff_threshold}, chain={diff_chain_mode})", file=sys.stderr)
         print(f"Region files: {len(files['region_files'])}", file=sys.stderr)
         print(f"Other files: {len(files['other_files'])}", file=sys.stderr)
     
@@ -140,6 +254,7 @@ def create_snapshot_v2(
         "created_at": now.isoformat(),
         "normalize_profile": "strict",
         "enable_diffs": enable_diffs,
+        "diff_chain_mode": diff_chain_mode,
         "regions": {},
         "other_files": {},
         "stats": {}
@@ -155,24 +270,18 @@ def create_snapshot_v2(
     chunks_diff_size = 0
     chunks_unchanged = 0
     
-    # Build version lookup from previous manifest for change detection
-    # prev_versions[(region_key, coord)] = (version, is_diff, is_removed)
-    prev_versions: Dict[Tuple[str, str], Tuple[int, bool, bool]] = {}
+    # Build version lookup from previous manifest for change detection.
+    # prev_versions[(region_key, coord)] = (version, is_diff, is_removed, diff_base, diff_payload)
+    prev_versions: Dict[Tuple[str, str], Tuple[int, bool, bool, Optional[int], Optional[str]]] = {}
     if prev_manifest:
         for region_key, chunks in prev_manifest.get("regions", {}).items():
             if isinstance(chunks, dict):
                 for coord, ver_info in chunks.items():
                     if coord.startswith('_'):
                         continue
-                    if isinstance(ver_info, int):
-                        prev_versions[(region_key, coord)] = (ver_info, False, False)
-                    elif isinstance(ver_info, str):
-                        if ver_info.startswith("D:"):
-                            prev_versions[(region_key, coord)] = (int(ver_info[2:]), True, False)
-                        elif ver_info.startswith("RD:"):
-                            prev_versions[(region_key, coord)] = (int(ver_info[3:]), True, True)
-                        elif ver_info.startswith("R:"):
-                            prev_versions[(region_key, coord)] = (int(ver_info[2:]), False, True)
+                    parsed = parse_chunk_manifest_ref(ver_info)
+                    if parsed[0] is not None:
+                        prev_versions[(region_key, coord)] = parsed
     
     # Process region files
     for region_path in sorted(files['region_files']):
@@ -209,9 +318,11 @@ def create_snapshot_v2(
                 prev_was_diff = False
                 prev_ver = None
                 was_removed = False
+                prev_diff_base = None
+                prev_diff_payload = None
                 
                 if prev_info is not None:
-                    prev_ver, prev_was_diff, was_removed = prev_info
+                    prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload = prev_info
                     # Load previous chunk and compute its hash for comparison
                     prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
                     if prev_blob:
@@ -231,7 +342,10 @@ def create_snapshot_v2(
                 if prev_hash and prev_hash == canonical_hash:
                     # Unchanged - reference previous version
                     if prev_was_diff:
-                        chunk_versions[coord] = f"D:{prev_ver}"
+                        if prev_diff_payload is not None:
+                            chunk_versions[coord] = f"D:{prev_diff_payload}"
+                        else:
+                            chunk_versions[coord] = f"D:{prev_ver}"
                     else:
                         chunk_versions[coord] = prev_ver
                     chunks_unchanged += 1
@@ -243,8 +357,16 @@ def create_snapshot_v2(
                     base_blob = prev_blob  # Already loaded above
                     
                     if base_blob:
+                        diff_base_version = _select_chunk_diff_base_version(
+                            store, region_key, x, z, prev_ver, diff_chain_mode
+                        )
+                        base_for_diff = _get_chunk_blob_v2(store, region_key, x, z, diff_base_version)
+                        if base_for_diff is None:
+                            base_for_diff = base_blob
+                            diff_base_version = prev_ver
+
                         diff = compute_chunk_diff(
-                            base_blob, raw_blob, f"{region_key}:{coord}:{prev_ver}",
+                            base_for_diff, raw_blob, f"{region_key}:{coord}:{diff_base_version}",
                             use_level2=True  # Level 2 canonical palettes improve deduplication
                         )
                         
@@ -255,7 +377,9 @@ def create_snapshot_v2(
                             chunks_diff += 1
                             chunks_diff_size += len(diff_data)
                             region_diff += 1
-                            chunk_versions[coord] = f"D:{version}"
+                            chunk_versions[coord] = format_chunk_diff_ref(
+                                version, diff_base_version, diff_chain_mode
+                            )
                         else:
                             # Diff not efficient, store full
                             store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
@@ -370,11 +494,17 @@ def create_snapshot_v2(
                 prev_file_versions[path] = (ver_info, False, False)
             elif isinstance(ver_info, str):
                 if ver_info.startswith("D:"):
-                    prev_file_versions[path] = (int(ver_info[2:]), True, False)
+                    ver, _ = parse_diff_ref(ver_info[2:])
+                    if ver is not None:
+                        prev_file_versions[path] = (ver, True, False)
                 elif ver_info.startswith("RD:"):
-                    prev_file_versions[path] = (int(ver_info[3:]), True, True)
+                    ver, _ = parse_diff_ref(ver_info[3:])
+                    if ver is not None:
+                        prev_file_versions[path] = (ver, True, True)
                 elif ver_info.startswith("R:"):
-                    prev_file_versions[path] = (int(ver_info[2:]), False, True)
+                    ver, _ = parse_diff_ref(ver_info[2:])
+                    if ver is not None:
+                        prev_file_versions[path] = (ver, False, True)
     
     for file_path in sorted(files['other_files']):
         rel_path = str(file_path.relative_to(world_path))
@@ -639,8 +769,13 @@ def _get_chunk_blob_v2(
     # Collect diff chain
     diff_chain = []
     current_version = version
+    visited_versions = set()
     
     while True:
+        if current_version in visited_versions:
+            return None
+        visited_versions.add(current_version)
+
         chunk_data = store.chunks.get(region_path, cx, cz, current_version)
         if chunk_data is None:
             return None
@@ -648,8 +783,19 @@ def _get_chunk_blob_v2(
         if store.chunks.is_diff(region_path, cx, cz, current_version):
             diff = deserialize_diff(chunk_data)
             diff_chain.append(diff)
-            # Find previous version
-            prev_version = store.chunks.get_previous_version(region_path, cx, cz, current_version)
+
+            # Preferred path: explicit base version encoded in diff metadata.
+            prev_version = None
+            if isinstance(diff.base_hash, str) and ':' in diff.base_hash:
+                try:
+                    prev_version = int(diff.base_hash.rsplit(':', 1)[1])
+                except ValueError:
+                    prev_version = None
+
+            # Fallback to legacy linear predecessor when metadata is missing.
+            if prev_version is None:
+                prev_version = store.chunks.get_previous_version(region_path, cx, cz, current_version)
+
             if prev_version is None:
                 return None
             current_version = prev_version

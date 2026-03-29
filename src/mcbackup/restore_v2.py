@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2, _resolve_file_diff
+from .snapshot_v2 import (
+    load_snapshot_v2,
+    _get_chunk_blob_v2,
+    _resolve_file_diff,
+    parse_chunk_manifest_ref,
+    parse_diff_ref,
+)
 
 
 class RegionFileWriter:
@@ -116,20 +122,10 @@ def restore_snapshot_v2(
                 x, z = map(int, coord.split(','))
                 
                 # Parse version info
-                if isinstance(ver_info, int):
-                    chunk_version = ver_info
-                elif isinstance(ver_info, str):
-                    if ver_info.startswith("D:"):
-                        chunk_version = int(ver_info[2:])
-                    elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
-                        # Chunk was removed in this snapshot - skip it
-                        continue
-                    else:
-                        if verbose:
-                            print(f" [invalid {coord}]", file=sys.stderr, end="")
-                        chunks_failed += 1
-                        continue
-                else:
+                chunk_version, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
+                if is_removed:
+                    continue
+                if chunk_version is None:
                     if verbose:
                         print(f" [invalid {coord}]", file=sys.stderr, end="")
                     chunks_failed += 1
@@ -174,7 +170,12 @@ def restore_snapshot_v2(
             is_diff = False
         elif isinstance(ver_info, str):
             if ver_info.startswith("D:"):
-                file_version = int(ver_info[2:])
+                file_version, _ = parse_diff_ref(ver_info[2:])
+                if file_version is None:
+                    if verbose:
+                        print(f"  Invalid file version info: {file_key}", file=sys.stderr)
+                    files_failed += 1
+                    continue
                 is_diff = True
             elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
                 # File was removed in this snapshot - skip it
@@ -254,12 +255,11 @@ def verify_snapshot_v2(
                     continue
                 
                 result["chunks_total"] += 1
-                
-                if isinstance(ver_info, int):
-                    chunk_version = ver_info
-                elif isinstance(ver_info, str) and ver_info.startswith("D:"):
-                    chunk_version = int(ver_info[2:])
-                else:
+
+                chunk_version, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
+                if is_removed:
+                    continue
+                if chunk_version is None:
                     result["chunks_missing"].append(f"{region_key}:{coord}")
                     result["valid"] = False
                     continue

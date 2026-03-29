@@ -288,6 +288,38 @@ class ChunkStoreV2:
         )
         row = cursor.fetchone()
         return row[0] if row and row[0] is not None else None
+
+    def get_version_chain(self, region_path: str, cx: int, cz: int,
+                          max_version: Optional[int] = None) -> List[Tuple[int, bool]]:
+        """
+        Return all stored versions for a chunk as (version, is_diff), ascending.
+
+        Args:
+            region_path: Region file path
+            cx: Chunk x coordinate within region
+            cz: Chunk z coordinate within region
+            max_version: Optional upper bound (inclusive)
+        """
+        region_id = self.regions.get_id(region_path)
+        if region_id is None:
+            return []
+
+        if max_version is None:
+            cursor = self.conn.execute(
+                """SELECT version, is_diff FROM chunks
+                   WHERE region_id = ? AND cx = ? AND cz = ?
+                   ORDER BY version ASC""",
+                (region_id, cx, cz)
+            )
+        else:
+            cursor = self.conn.execute(
+                """SELECT version, is_diff FROM chunks
+                   WHERE region_id = ? AND cx = ? AND cz = ? AND version <= ?
+                   ORDER BY version ASC""",
+                (region_id, cx, cz, max_version)
+            )
+
+        return [(ver, bool(is_diff)) for ver, is_diff in cursor.fetchall()]
     
     def get_region_chunks(self, region_path: str, version: int) -> Dict[Tuple[int, int], Tuple[int, bool]]:
         """

@@ -36,6 +36,7 @@ def cmd_backup(args):
             store,
             name=args.name,
             enable_diffs=not args.disable_diffs,
+            diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
             verbose=not args.quiet
         )
@@ -801,6 +802,8 @@ Examples:
                           help='Disable chunk diff storage (store full chunks instead of diffs)')
     p_backup.add_argument('--diff-threshold', type=float, default=0.5,
                           help='Only store diff if diff_size < full_size * threshold (default: 0.5)')
+    p_backup.add_argument('--diff-chain', choices=['jump', 'linear'], default='jump',
+                          help='Diff chain mode: jump (default) or linear (legacy 1-step)')
     p_backup.add_argument('--store-uncompressed', action='store_true',
                           help='(V2 only) Store chunks without internal compression for better whole-database compression')
     p_backup.add_argument('--validate', action='store_true',
