@@ -18,7 +18,6 @@ from .region import RegionFile
 from .nbt import parse_nbt, serialize_nbt_canonical
 from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes
 from .chunk_diff import canonicalize_chunk_level2, decode_block_states, decode_block_states_hashed
-from .normalize import NormalizeProfile
 
 
 # Cache for parsed chunk data during validation
@@ -321,8 +320,7 @@ def _get_or_parse_chunk(blob: bytes) -> Tuple[Optional[bytes], Optional[Dict]]:
 
 def validate_chunk(
     orig_blob: bytes,
-    restored_blob: bytes,
-    normalize_profile: str = 'aggressive'
+    restored_blob: bytes
 ) -> Tuple[bool, List[str]]:
     """
     Validate that a restored chunk is semantically equivalent to the original.
@@ -344,8 +342,8 @@ def validate_chunk(
             return True, []
         
         # Blobs differ - check if semantically equivalent via canonical hash
-        orig_hash = hash_chunk_canonical(orig_blob, normalize_profile, use_level2=True)
-        rest_hash = hash_chunk_canonical(restored_blob, normalize_profile, use_level2=True)
+        orig_hash = hash_chunk_canonical(orig_blob, use_level2=True)
+        rest_hash = hash_chunk_canonical(restored_blob, use_level2=True)
         
         if orig_hash == rest_hash:
             return True, []
@@ -422,8 +420,8 @@ def validate_snapshot_v2(
     
     manifest = load_snapshot_v2(store, version)
     
-    # Get normalization profile from manifest
-    normalize_profile = manifest.get('normalize_profile', 'aggressive')
+    # Get normalization profile from manifest (kept for backwards-compat record-keeping)
+    normalize_profile = manifest.get('normalize_profile', 'strict')
     
     result = {
         "version": version,
@@ -525,7 +523,7 @@ def validate_snapshot_v2(
                 continue
             
             # Validate using the snapshot's normalization profile
-            is_valid, issues = validate_chunk(orig_blob, restored_blob, normalize_profile)
+            is_valid, issues = validate_chunk(orig_blob, restored_blob)
             
             if is_valid:
                 result["chunks_valid"] += 1

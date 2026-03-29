@@ -117,27 +117,23 @@ def decompress_chunk_blob(compressed_blob: bytes) -> Union[bytes, None]:
 
 def hash_chunk_canonical(
     compressed_blob: bytes,
-    normalize_profile: str = "strict",
     use_level2: bool = False
 ) -> str:
     """
-    Hash chunk using canonical NBT serialization with optional normalization.
+    Hash chunk using canonical NBT serialization.
     
     This produces consistent hashes for chunks that:
     - Have the same semantic content but different field ordering
-    - Differ only in volatile fields (when normalization is applied)
     - Have different palette orderings (when use_level2 is True)
     
     Args:
         compressed_blob: Raw chunk data including length header
-        normalize_profile: "strict" (no changes), "standard", or "aggressive"
         use_level2: Whether to apply Level 2 canonicalization (decode blocks/biomes)
         
     Returns:
         64-character hex string
     """
     from .nbt import parse_nbt, serialize_nbt_canonical
-    from .normalize import normalize_chunk_nbt, NormalizeProfile
     
     # Decompress
     decompressed = decompress_chunk_blob(compressed_blob)
@@ -159,11 +155,6 @@ def hash_chunk_canonical(
             nbt = canonicalize_chunk_level2_for_hash(nbt)
         except Exception:
             pass  # Continue with uncanonicalized if it fails
-    
-    # Apply normalization if requested
-    if normalize_profile != "strict":
-        profile = NormalizeProfile(normalize_profile)
-        nbt = normalize_chunk_nbt(nbt, profile)
     
     # Serialize canonically (sorted keys) and hash
     try:

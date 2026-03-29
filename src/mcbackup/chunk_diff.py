@@ -22,8 +22,6 @@ from .nbt import (
     parse_nbt, serialize_nbt, NBTValue, 
     IntArray, LongArray, ByteArray
 )
-from .normalize import NormalizeProfile
-
 import xxhash
 
 
@@ -181,26 +179,6 @@ ORDERED_LIST_OF_LISTS_PATHS: Set[str] = {
     'post_processing',
 }
 
-# Fields to ignore when computing diffs based on normalization level
-# These can appear at any level in the NBT hierarchy
-DIFF_IGNORE_FIELDS: Dict[str, Set[str]] = {
-    'strict': set(),
-    'standard': {
-        'InhabitedTime',
-        'LastUpdate',
-    },
-    'aggressive': {
-        'InhabitedTime',
-        'LastUpdate',
-        'Heightmaps',
-        'isLightOn',
-        'BlockLight',  # Section-level lighting
-        'SkyLight',    # Section-level lighting
-        'Lights',
-        'block_light', # 1.18+ lowercase variant
-        'sky_light',   # 1.18+ lowercase variant
-    },
-}
 
 
 def decode_block_states(palette: List[Dict], block_states: LongArray) -> List[Dict]:
@@ -1196,7 +1174,6 @@ _DUPLICATE_IDENTITY = object()
 def _diff_list_by_identity(
     old_list: List[Dict],
     new_list: List[Dict],
-    diff_normalize: str,
     path: str
 ) -> Optional[List[Tuple[str, DiffOperation, Any]]]:
     """
@@ -1264,7 +1241,7 @@ def _diff_list_by_identity(
         _, old_item = old_by_id[identity]
         _, new_item = new_by_id[identity]
         item_path = f"{path}[{id_type}={id_str}]"
-        child_ops = compute_nbt_diff(old_item, new_item, diff_normalize, item_path)
+        child_ops = compute_nbt_diff(old_item, new_item, item_path)
         operations.extend(child_ops)
     
     return operations
@@ -1311,7 +1288,6 @@ def _diff_list_set_fallback(
 def _diff_list_positional(
     old_list: List,
     new_list: List,
-    diff_normalize: str,
     path: str
 ) -> List[Tuple[str, DiffOperation, Any]]:
     """
@@ -1327,7 +1303,7 @@ def _diff_list_positional(
         if old_item != new_item:
             child_path = f"{path}[{i}]"
             if isinstance(old_item, dict) and isinstance(new_item, dict):
-                child_ops = compute_nbt_diff(old_item, new_item, diff_normalize, child_path)
+                child_ops = compute_nbt_diff(old_item, new_item, child_path)
                 operations.extend(child_ops)
             else:
                 operations.append((child_path, DiffOperation.SET, new_item))
@@ -1358,7 +1334,6 @@ def _is_sections_list(path: str, items: List) -> bool:
 def _diff_sections(
     old_sections: List[Dict],
     new_sections: List[Dict],
-    diff_normalize: str,
     path: str,
     old_sections_original: Optional[List[Dict]] = None,
     new_sections_original: Optional[List[Dict]] = None
@@ -1369,7 +1344,6 @@ def _diff_sections(
     Args:
         old_sections: Canonicalized old sections (for diffing)
         new_sections: Canonicalized new sections (for diffing)
-        diff_normalize: Normalization level
         path: Current path
         old_sections_original: Original old sections (before canonicalization)
         new_sections_original: Original new sections (before canonicalization)
@@ -1407,7 +1381,7 @@ def _diff_sections(
     # Sections that exist in both - diff them using canonicalized versions
     for y in old_ys & new_ys:
         section_path = f"{path}[Y={y}]"
-        child_ops = compute_nbt_diff(old_by_y[y], new_by_y[y], diff_normalize, section_path)
+        child_ops = compute_nbt_diff(old_by_y[y], new_by_y[y], section_path)
         operations.extend(child_ops)
     
     return operations
@@ -1522,8 +1496,7 @@ def _diff_array(
 def _diff_fixed_list(
     old_list: list,
     new_list: list,
-    path: str,
-    diff_normalize: str
+    path: str
 ) -> List[Tuple[str, DiffOperation, Any]]:
     """
     Diff a fixed-size list (like Pos, Motion, Rotation) element-wise.
@@ -1695,7 +1668,6 @@ def _get_block_palette(section: Dict) -> List[Dict]:
 def compute_nbt_diff(
     old_nbt: Dict[str, Any],
     new_nbt: Dict[str, Any],
-    diff_normalize: str = 'strict',
     path: str = '',
     old_nbt_original: Optional[Dict[str, Any]] = None,
     new_nbt_original: Optional[Dict[str, Any]] = None
@@ -1706,7 +1678,6 @@ def compute_nbt_diff(
     Args:
         old_nbt: Canonicalized old chunk NBT data (for diffing)
         new_nbt: Canonicalized new chunk NBT data (for diffing)
-        diff_normalize: Normalization level for ignoring volatile fields
         path: Current path in the NBT tree (for recursion)
         old_nbt_original: Original old NBT (before canonicalization)
         new_nbt_original: Original new NBT (before canonicalization)
@@ -1715,7 +1686,6 @@ def compute_nbt_diff(
         List of (path, operation, value) tuples
     """
     operations = []
-    ignore_fields = DIFF_IGNORE_FIELDS.get(diff_normalize, set())
     
     if type(old_nbt) != type(new_nbt):
         operations.append((path, DiffOperation.REPLACE, new_nbt))
@@ -1726,15 +1696,15 @@ def compute_nbt_diff(
         new_keys = set(new_nbt.keys())
         
         for key in old_keys - new_keys:
-            if key not in ignore_fields and not key.startswith('_'):
+            if not key.startswith('_'):
                 operations.append((_build_path(path, key), DiffOperation.DELETE, None))
         
         for key in new_keys - old_keys:
-            if key not in ignore_fields and not key.startswith('_'):
+            if not key.startswith('_'):
                 operations.append((_build_path(path, key), DiffOperation.SET, new_nbt[key]))
         
         for key in old_keys & new_keys:
-            if key in ignore_fields or key.startswith('_'):
+            if key.startswith('_'):
                 continue
             
             child_path = _build_path(path, key)
@@ -1773,7 +1743,7 @@ def compute_nbt_diff(
             # Pass through original NBT for nested diffs (but only at top level)
             child_old_orig = old_nbt_original.get(key) if old_nbt_original and path == '' else None
             child_new_orig = new_nbt_original.get(key) if new_nbt_original and path == '' else None
-            child_ops = compute_nbt_diff(old_nbt[key], new_nbt[key], diff_normalize, child_path, child_old_orig, child_new_orig)
+            child_ops = compute_nbt_diff(old_nbt[key], new_nbt[key], child_path, child_old_orig, child_new_orig)
             operations.extend(child_ops)
     
     elif isinstance(old_nbt, list):
@@ -1790,12 +1760,12 @@ def compute_nbt_diff(
                 level_orig = new_nbt_original.get('Level', new_nbt_original)
                 new_sections_orig = level_orig.get('Sections', level_orig.get('sections'))
             
-            return _diff_sections(old_nbt, new_nbt, diff_normalize, path, old_sections_orig, new_sections_orig)
+            return _diff_sections(old_nbt, new_nbt, path, old_sections_orig, new_sections_orig)
         
         # Check for fixed-size lists (Pos, Motion, Rotation) - case insensitive
         fixed_len = _is_fixed_size_list(path, old_nbt)
         if fixed_len is not None:
-            return _diff_fixed_list(old_nbt, new_nbt, path, diff_normalize)
+            return _diff_fixed_list(old_nbt, new_nbt, path)
         
         # Check for ordered list of lists (PostProcessing) - match sublists by index
         if _is_ordered_list_of_lists(path):
@@ -1803,7 +1773,7 @@ def compute_nbt_diff(
             if len(old_nbt) == len(new_nbt):
                 for i, (old_sub, new_sub) in enumerate(zip(old_nbt, new_nbt)):
                     child_path = f"{path}[{i}]"
-                    child_ops = compute_nbt_diff(old_sub, new_sub, diff_normalize, child_path)
+                    child_ops = compute_nbt_diff(old_sub, new_sub, child_path)
                     operations.extend(child_ops)
                 return operations
             else:
@@ -1814,10 +1784,10 @@ def compute_nbt_diff(
         # Identity-based list matching disabled for testing
         # TODO: Re-enable after confirming it's not causing issues
         # if old_nbt and new_nbt and isinstance(old_nbt[0], dict) and isinstance(new_nbt[0], dict):
-        #     identity_ops = _diff_list_by_identity(old_nbt, new_nbt, diff_normalize, path)
+        #     identity_ops = _diff_list_by_identity(old_nbt, new_nbt, path)
         #     if identity_ops is _DUPLICATE_IDENTITY:
         #         # Duplicate identities found - fall back to positional diffing
-        #         pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+        #         pos_ops = _diff_list_positional(old_nbt, new_nbt, path)
         #         operations.extend(pos_ops)
         #         return operations
         #     elif identity_ops is not None:
@@ -1828,11 +1798,11 @@ def compute_nbt_diff(
         if old_nbt and new_nbt:
             if len(old_nbt) == len(new_nbt):
                 # Same size - use positional diffing (order-preserving)
-                pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+                pos_ops = _diff_list_positional(old_nbt, new_nbt, path)
                 operations.extend(pos_ops)
             else:
                 # Different sizes - use positional diffing
-                pos_ops = _diff_list_positional(old_nbt, new_nbt, diff_normalize, path)
+                pos_ops = _diff_list_positional(old_nbt, new_nbt, path)
                 operations.extend(pos_ops)
         elif not old_nbt and not new_nbt:
             pass  # Both empty, no diff needed
@@ -2348,7 +2318,6 @@ def compute_chunk_diff(
     old_blob: bytes,
     new_blob: bytes,
     old_hash: str,
-    diff_normalize: str = 'strict',
     use_level2: bool = True
 ) -> Optional[ChunkDiff]:
     """
@@ -2358,7 +2327,6 @@ def compute_chunk_diff(
         old_blob: Original chunk blob (compressed)
         new_blob: New chunk blob (compressed)
         old_hash: Hash of the old chunk (for reference)
-        diff_normalize: Normalization level for ignoring volatile fields
         use_level2: Whether to use Level 2 canonicalization for blocks
         
     Returns:
@@ -2381,13 +2349,13 @@ def compute_chunk_diff(
             old_nbt = canonicalize_chunk_level2(old_nbt_original, deepcopy=True)
             new_nbt = canonicalize_chunk_level2(new_nbt_original, deepcopy=True)
             # Pass originals for section storage
-            operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize, '', old_nbt_original, new_nbt_original)
+            operations = compute_nbt_diff(old_nbt, new_nbt, '', old_nbt_original, new_nbt_original)
         else:
             # For 1.7.10 and other non-level2 chunks, don't pass originals
             # since there's no canonicalization happening
             old_nbt = old_nbt_original
             new_nbt = new_nbt_original
-            operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize, '', None, None)
+            operations = compute_nbt_diff(old_nbt, new_nbt, '', None, None)
         
         diff = ChunkDiff(base_hash=old_hash, operations=operations)
         
@@ -2623,8 +2591,7 @@ NBT_FILE_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic'}
 def compute_nbt_file_diff(
     old_data: bytes,
     new_data: bytes,
-    old_ref: str,
-    diff_normalize: str = 'strict'
+    old_ref: str
 ) -> Optional[ChunkDiff]:
     """
     Compute a diff between two NBT file contents.
@@ -2633,7 +2600,6 @@ def compute_nbt_file_diff(
         old_data: Original file bytes (gzip compressed NBT)
         new_data: New file bytes (gzip compressed NBT)
         old_ref: Reference string for the base (e.g. "path:version")
-        diff_normalize: Normalization level for ignoring volatile fields
         
     Returns:
         ChunkDiff if diff is computable, None on error
@@ -2642,7 +2608,7 @@ def compute_nbt_file_diff(
         _, old_nbt = parse_nbt(old_data, compressed=True)
         _, new_nbt = parse_nbt(new_data, compressed=True)
         
-        operations = compute_nbt_diff(old_nbt, new_nbt, diff_normalize)
+        operations = compute_nbt_diff(old_nbt, new_nbt)
         
         diff = ChunkDiff(base_hash=old_ref, operations=operations)
         

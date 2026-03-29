@@ -19,14 +19,11 @@ from .store_v2 import BackupStoreV2
 from .snapshot_v2 import create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
 from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
-from .normalize import NormalizeProfile, parse_compression_choice, COMPRESSION_CHOICES, normalize_chunk_blob
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
 
 
 def cmd_backup(args):
     """Create a snapshot of a Minecraft world."""
-    normalize = NormalizeProfile.STRICT
-    
     store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
     
     # Set up logging
@@ -38,9 +35,7 @@ def cmd_backup(args):
             args.world,
             store,
             name=args.name,
-            normalize=normalize,
             enable_diffs=not args.disable_diffs,
-            diff_normalize='strict',
             diff_threshold=args.diff_threshold,
             verbose=not args.quiet
         )
@@ -802,9 +797,6 @@ Examples:
     p_backup = subparsers.add_parser('backup', help='Create a snapshot of a world')
     p_backup.add_argument('world', type=Path, help='Path to Minecraft world directory')
     p_backup.add_argument('--name', '-n', help='Human-readable name for the snapshot')
-    p_backup.add_argument('--base', '-b', help='Base snapshot ID for incremental manifest (default: most recent snapshot)')
-    p_backup.add_argument('--no-base', action='store_true',
-                          help='Disable incremental mode, store all hashes in manifest')
     p_backup.add_argument('--disable-diffs', action='store_true',
                           help='Disable chunk diff storage (store full chunks instead of diffs)')
     p_backup.add_argument('--diff-threshold', type=float, default=0.5,

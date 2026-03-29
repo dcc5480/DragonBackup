@@ -15,7 +15,6 @@ from .region import RegionFile
 from .nbt import parse_nbt
 from .store_v2 import BackupStoreV2
 from .hashing import hash_bytes, hash_chunk_canonical
-from .normalize import NormalizeProfile, get_profile_description
 
 
 # Files to exclude from backup (system/temp files that shouldn't be backed up)
@@ -77,9 +76,7 @@ def create_snapshot_v2(
     world_path: Path,
     store: BackupStoreV2,
     name: Optional[str] = None,
-    normalize: NormalizeProfile = NormalizeProfile.AGGRESSIVE,
     enable_diffs: bool = True,
-    diff_normalize: str = 'aggressive',
     diff_threshold: float = 0.5,
     verbose: bool = False
 ) -> int:
@@ -126,7 +123,6 @@ def create_snapshot_v2(
         print(f"Creating snapshot: version {version}", file=sys.stderr)
         print(f"World: {world_path.name}", file=sys.stderr)
         print(f"Minecraft version: {mc_version or 'unknown'}", file=sys.stderr)
-        print(f"Normalize: {get_profile_description(normalize)}", file=sys.stderr)
         if prev_version is not None:
             print(f"Previous version: {prev_version}", file=sys.stderr)
         if enable_diffs:
@@ -142,7 +138,7 @@ def create_snapshot_v2(
         "data_version": data_version,
         "world_name": world_path.name,
         "created_at": now.isoformat(),
-        "normalize_profile": normalize.value,
+        "normalize_profile": "strict",
         "enable_diffs": enable_diffs,
         "regions": {},
         "other_files": {},
@@ -225,10 +221,10 @@ def create_snapshot_v2(
                             canonical_hash = "IDENTICAL"
                         else:
                             # Use Level 2 only if previous was a diff (re-encoded with different palette)
-                            prev_hash = hash_chunk_canonical(prev_blob, normalize.value, use_level2=prev_was_diff)
-                            canonical_hash = hash_chunk_canonical(raw_blob, normalize.value, use_level2=prev_was_diff)
+                            prev_hash = hash_chunk_canonical(prev_blob, use_level2=prev_was_diff)
+                            canonical_hash = hash_chunk_canonical(raw_blob, use_level2=prev_was_diff)
                     else:
-                        canonical_hash = hash_chunk_canonical(raw_blob, normalize.value, use_level2=prev_was_diff)
+                        canonical_hash = hash_chunk_canonical(raw_blob, use_level2=prev_was_diff)
                 else:
                     canonical_hash = None
                 
@@ -249,7 +245,6 @@ def create_snapshot_v2(
                     if base_blob:
                         diff = compute_chunk_diff(
                             base_blob, raw_blob, f"{region_key}:{coord}:{prev_ver}",
-                            diff_normalize=diff_normalize,
                             use_level2=True  # Level 2 canonical palettes improve deduplication
                         )
                         
@@ -431,8 +426,7 @@ def create_snapshot_v2(
                 
                 if is_nbt and prev_data:
                     diff = compute_nbt_file_diff(
-                        prev_data, file_data, f"{rel_path}:{prev_ver}",
-                        diff_normalize=diff_normalize
+                        prev_data, file_data, f"{rel_path}:{prev_ver}"
                     )
                     
                     if diff and diff.is_efficient(len(file_data), diff_threshold):
