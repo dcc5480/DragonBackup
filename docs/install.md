@@ -50,6 +50,37 @@ Two mod variants are provided:
 
 ---
 
+## Single-Player vs Dedicated Server
+
+Yes, both mod variants can be used with **single-player worlds** because
+single-player runs an **integrated server** inside the client process.
+
+### What is the same
+
+- The backup flow is identical: save-off, temp world copy, Python `mcbackup`, validation.
+- The same config file is used (`config/mcbackup.json`).
+- The same command is used (`/mcbackup start`).
+
+### What is different for single-player
+
+1. Install the mod JAR in the **client** `mods/` folder (not just a server folder).
+2. Install Python + `mcbackup` on your **local machine** (where the client runs).
+3. Use a Python executable/path that the client process can access.
+4. Command permissions depend on cheats/operator status in the local world.
+
+### Quick single-player install paths
+
+- Fabric client mods folder:
+  - Linux: `~/.minecraft/mods`
+  - macOS: `~/Library/Application Support/minecraft/mods`
+  - Windows: `%APPDATA%\\.minecraft\\mods`
+- Forge 1.7.10 client mods folder: same locations as above.
+
+> If the mod is installed only on a dedicated server, players do **not** need
+> it on their clients (server-side utility mod behavior).
+
+---
+
 ## Part 1 — Install the Python Backup Tool
 
 The Python tool must be installed on the **same machine that runs the

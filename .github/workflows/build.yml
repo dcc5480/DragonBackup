@@ -123,19 +123,43 @@ jobs:
           path: fabric-mod/build/libs/*.jar
           if-no-files-found: ignore
 
-  # ─── Forge 1.7.10 mod ────────────────────────────────────────────
-  build-forge-1710:
-    name: "Forge 1.7.10"
+  # ─── Forge legacy track ─────────────────────────────────────────
+  build-forge-legacy:
+    name: "Forge ${{ matrix.mc_version }}"
     runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.experimental }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Implemented now
+          - mc_version: "1.7.10"
+            project_dir: "forge-mod"
+            java_version: "21"
+            implemented: true
+            experimental: false
+
+          # Planned targets (tracked in CI, implementation pending)
+          - mc_version: "1.12.2"
+            project_dir: "forge-mod-1122"
+            java_version: "17"
+            implemented: false
+            experimental: true
+
+          - mc_version: "1.6.4"
+            project_dir: "forge-mod-164"
+            java_version: "8"
+            implemented: false
+            experimental: true
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Java 21
+      - name: Set up Java ${{ matrix.java_version }}
         uses: actions/setup-java@v4
         with:
-          # Gradle/RFG runs on Java 21; RFG uses a Java 8 toolchain to *compile* the mod
-          java-version: "21"
+          java-version: ${{ matrix.java_version }}
           distribution: temurin
 
       - name: Cache Gradle
@@ -144,17 +168,24 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: forge-1710-${{ hashFiles('forge-mod/**/*.gradle*', 'forge-mod/gradle.properties') }}
-          restore-keys: forge-1710-
+          key: forge-${{ matrix.mc_version }}-${{ hashFiles(format('{0}/**/*.gradle*', matrix.project_dir), format('{0}/gradle.properties', matrix.project_dir)) }}
+          restore-keys: forge-${{ matrix.mc_version }}-
 
-      - name: Build Forge 1.7.10
-        working-directory: forge-mod
+      - name: Mark planned matrix version
+        if: ${{ !matrix.implemented }}
+        run: |
+          echo "Forge ${{ matrix.mc_version }} is tracked in matrix but not implemented yet."
+          echo "Planned project directory: ${{ matrix.project_dir }}"
+
+      - name: Build Forge ${{ matrix.mc_version }}
+        if: ${{ matrix.implemented }}
+        working-directory: ${{ matrix.project_dir }}
         run: ./gradlew build --no-daemon
 
       - name: Upload artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mcbackup-forge-1.7.10
-          path: forge-mod/build/libs/*.jar
+          name: mcbackup-forge-${{ matrix.mc_version }}
+          path: ${{ matrix.project_dir }}/build/libs/*.jar
           if-no-files-found: ignore
