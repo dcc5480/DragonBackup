@@ -10,6 +10,7 @@ import net.minecraft.world.WorldServer;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -100,18 +101,59 @@ public class ForgeBackupProcess {
         // ── Step 1 helpers ────────────────────────────────────────
 
         private void disableSaving() {
-            server.saveAllWorlds(false);
+            // 1.7.10 MCP exposes saveAllChunks publicly on WorldServer; server.saveAllWorlds is protected.
             for (WorldServer world : server.worldServers) {
-                if (world != null) world.disableLevelSaving = true;
+                if (world != null) {
+                    try {
+                        world.saveAllChunks(true, null);
+                    } catch (Exception e) {
+                        McBackupMod.LOGGER.warn("Failed to flush world before save-off: {}", e.getMessage());
+                    }
+                }
+            }
+
+            for (WorldServer world : server.worldServers) {
+                if (world != null) {
+                    setWorldSavingDisabled(world, true);
+                }
             }
             McBackupMod.LOGGER.info("World saving paused (save-off).");
         }
 
         private void enableSaving() {
             for (WorldServer world : server.worldServers) {
-                if (world != null) world.disableLevelSaving = false;
+                if (world != null) {
+                    setWorldSavingDisabled(world, false);
+                }
             }
             McBackupMod.LOGGER.info("World saving resumed (save-on).");
+        }
+
+        private void setWorldSavingDisabled(WorldServer world, boolean disabled) {
+            // MCP names differ by mapping set; support common 1.7.10 field names.
+            String[] candidateFields = new String[] { "disableLevelSaving", "levelSaving" };
+            boolean applied = false;
+
+            for (String fieldName : candidateFields) {
+                try {
+                    Field f = WorldServer.class.getDeclaredField(fieldName);
+                    f.setAccessible(true);
+
+                    // If the field is levelSaving (positive semantics), invert the value.
+                    boolean value = fieldName.equals("levelSaving") ? !disabled : disabled;
+                    f.setBoolean(world, value);
+                    applied = true;
+                    break;
+                } catch (NoSuchFieldException ignored) {
+                    // Try next candidate field name.
+                } catch (Exception e) {
+                    McBackupMod.LOGGER.warn("Could not set world save flag via {}: {}", fieldName, e.getMessage());
+                }
+            }
+
+            if (!applied && disabled) {
+                McBackupMod.LOGGER.warn("Could not pause world saving; no known save-disable field found.");
+            }
         }
 
         // ── Step 2: temp copy ─────────────────────────────────────
@@ -280,8 +322,7 @@ public class ForgeBackupProcess {
             for (Object obj : server.getConfigurationManager().playerEntityList) {
                 if (obj instanceof EntityPlayerMP) {
                     EntityPlayerMP player = (EntityPlayerMP) obj;
-                    if (server.getConfigurationManager()
-                               .isPlayerOpped(player.getGameProfile())) {
+                    if (player.canCommandSenderUseCommand(2, "mcbackup")) {
                         player.addChatMessage(new ChatComponentText(chatMsg));
                     }
                 }
