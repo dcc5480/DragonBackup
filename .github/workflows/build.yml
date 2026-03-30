@@ -35,6 +35,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.92.7+1.20.1"
             java_version: "21"
+            loom_version: "1.8.13"
             experimental: false
 
           # ── Modern (should work, may need minor API fixes) ──────
@@ -43,13 +44,15 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.141.3+1.21.11"
             java_version: "21"
-            experimental: true
+            loom_version: "1.15.5"
+            experimental: false
 
           - mc_version: "1.21.1"
             yarn_mappings: "1.21.1+build.3"
             fabric_loader_version: "0.18.5"
             fabric_version: "0.138.4+1.21.1"
             java_version: "21"
+            loom_version: "1.8.13"
             experimental: true
 
           - mc_version: "1.19.4"
@@ -57,6 +60,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.87.2+1.19.4"
             java_version: "21"
+            loom_version: "1.8.13"
             experimental: true
 
           - mc_version: "1.18.2"
@@ -64,6 +68,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.77.0+1.18.2"
             java_version: "21"
+            loom_version: "1.8.13"
             experimental: true
 
           # ── Legacy (requires API compat shims: Text.of, WorldSavePath) ──
@@ -72,21 +77,24 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.42.0+1.16"
             java_version: "21"
+            loom_version: "1.8.13"
             experimental: true
 
           - mc_version: "1.14.4"
             yarn_mappings: "1.14.4+build.18"
             fabric_loader_version: "0.14.25"
             fabric_version: "0.28.4+1.14"
-            java_version: "21"
+            java_version: "17"
+            loom_version: "1.8.13"
             experimental: true
 
           - mc_version: "1.14.1"
             yarn_mappings: "1.14.1+build.10"
             fabric_loader_version: "0.14.25"
             fabric_version: "0.28.4+1.14"
-            java_version: "21"
-            experimental: true
+            java_version: "17"
+            loom_version: "1.8.13"
+            experimental: false
 
     steps:
       - uses: actions/checkout@v4
@@ -109,11 +117,12 @@ jobs:
       - name: Build Fabric ${{ matrix.mc_version }}
         working-directory: fabric-mod
         run: |
-          ./gradlew build --no-daemon \
+          ./gradlew build --no-daemon --stacktrace \
             -Pminecraft_version=${{ matrix.mc_version }} \
             -Pyarn_mappings="${{ matrix.yarn_mappings }}" \
             -Pfabric_loader_version=${{ matrix.fabric_loader_version }} \
-            -Pfabric_version="${{ matrix.fabric_version }}"
+            -Pfabric_version="${{ matrix.fabric_version }}" \
+            -Ploom_version="${{ matrix.loom_version }}"
 
       - name: Upload artifact
         if: always()
@@ -149,6 +158,12 @@ jobs:
 
           - mc_version: "1.6.4"
             project_dir: "forge-mod-164"
+            java_version: "8"
+            implemented: false
+            experimental: true
+
+          - mc_version: "1.5.2"
+            project_dir: "forge-mod-152"
             java_version: "8"
             implemented: false
             experimental: true

@@ -1,7 +1,16 @@
-plugins {
-    id 'fabric-loom' version '1.8.+'
-    id 'maven-publish'
+buildscript {
+    repositories {
+        mavenCentral()
+        maven { url = "https://maven.fabricmc.net/" }
+    }
+    dependencies {
+        // Allow per-version Loom selection from CI matrix via -Ploom_version.
+        classpath "net.fabricmc:fabric-loom:${project.findProperty('loom_version') ?: '1.8.13'}"
+    }
 }
+
+apply plugin: 'fabric-loom'
+apply plugin: 'maven-publish'
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
