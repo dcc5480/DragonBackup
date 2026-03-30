@@ -9,9 +9,20 @@
 // toolchain (auto-downloaded by Gradle) to *compile* the mod source.
 // ─────────────────────────────────────────────────────────────────
 
-plugins {
-    id 'com.gtnewhorizons.retrofuturagradle' version '2.0.2'
+buildscript {
+    repositories {
+        mavenCentral()
+        maven {
+            name = 'GTNHNexusReleases'
+            url = 'https://nexus.gtnewhorizons.com/repository/releases/'
+        }
+    }
+    dependencies {
+        classpath 'com.gtnewhorizons:retrofuturagradle:2.0.2'
+    }
 }
+
+apply plugin: 'com.gtnewhorizons.retrofuturagradle'
 
 group   = project.maven_group
 version = project.mod_version
