@@ -679,11 +679,33 @@ def create_snapshot_v2(
     with open(manifest_path, 'w') as f:
         json.dump(manifest, f, indent=2)
     
+    # Check for region errors
+    region_errors = {k: v for k, v in manifest["regions"].items() if isinstance(v, dict) and "_error" in v}
+    if region_errors:
+        if not verbose:
+            # Always show region errors, even in non-verbose mode, as this indicates backup failure
+            print(f"ERROR: Backup failed for {len(region_errors)} region(s):", file=sys.stderr)
+            for region_key, error_dict in region_errors.items():
+                print(f"  {region_key}: {error_dict['_error']}", file=sys.stderr)
+            if chunks_processed == 0:
+                print("CRITICAL ERROR: No chunks were stored. This backup is INVALID.", file=sys.stderr)
+        if verbose or len(region_errors) > 0:
+            print(file=sys.stderr)
+            print(f"WARNING: Backup has {len(region_errors)} region(s) with errors:", file=sys.stderr)
+            for region_key, error_dict in region_errors.items():
+                print(f"  {region_key}: {error_dict['_error']}", file=sys.stderr)
+            print(f"Snapshot version {version} is incomplete and should not be relied upon.", file=sys.stderr)
+    
     if verbose:
         total_new = (chunks_added_size + chunks_updated_size + chunks_diff_size +
                      files_added_size + files_updated_size + files_diff_size + manifest_size)
         print(file=sys.stderr)
-        print(f"Snapshot created: version {version}", file=sys.stderr)
+        if region_errors:
+            print(f"Snapshot created WITH ERRORS: version {version}", file=sys.stderr)
+            if chunks_processed == 0:
+                print("CRITICAL ERROR: No chunks were stored. This backup is INVALID.", file=sys.stderr)
+        else:
+            print(f"Snapshot created: version {version}", file=sys.stderr)
         
         # Chunk stats
         parts = [f"{chunks_processed} total"]

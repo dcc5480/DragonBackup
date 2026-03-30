@@ -131,10 +131,10 @@ class RegionStore:
             return self._cache[path]
         
         cursor = self.conn.execute(
-            "INSERT INTO regions (path) VALUES (?) RETURNING region_id",
+            "INSERT INTO regions (path) VALUES (?)",
             (path,)
         )
-        region_id = cursor.fetchone()[0]
+        region_id = cursor.lastrowid
         self.conn.commit()
         
         self._cache[path] = region_id
