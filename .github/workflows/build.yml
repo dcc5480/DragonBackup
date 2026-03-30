@@ -136,7 +136,7 @@ jobs:
           # Implemented now
           - mc_version: "1.7.10"
             project_dir: "forge-mod"
-            java_version: "21"
+            java_version: "25"
             implemented: true
             experimental: false
 
