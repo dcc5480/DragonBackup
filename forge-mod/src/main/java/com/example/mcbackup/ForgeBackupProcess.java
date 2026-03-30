@@ -1,0 +1,291 @@
+package com.example.mcbackup;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.ChatComponentText;
+import net.minecraft.world.WorldServer;
+
+import java.io.File;
+import java.io.FileReader;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Scanner;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Backup lifecycle for Forge 1.7.10.
+ *
+ * Mirrors the Fabric BackupProcess but uses 1.7.10 MCP/Forge APIs:
+ *  - MinecraftServer.getServer()   (static accessor)
+ *  - server.worldServers[]         (array of loaded WorldServer instances)
+ *  - world.disableLevelSaving      (boolean field — pauses chunk writes)
+ *  - server.saveAllWorlds(false)   (flush dirty chunks before copy)
+ *  - ServerConfigurationManager    (player list + ops check)
+ *
+ * NOTE: In 1.7.10 Forge, the /mcbackup command is dispatched from the MAIN
+ * server thread, so the save-off/flush can happen synchronously here before
+ * handing off to the background thread — no CompletableFuture is needed.
+ */
+public class ForgeBackupProcess {
+
+    private static volatile BackupTask currentTask = null;
+
+    public static synchronized void startBackup(MinecraftServer server) {
+        if (currentTask != null && currentTask.isAlive()) return;
+        currentTask = new BackupTask(server);
+        currentTask.start();
+    }
+
+    public static boolean isRunning() {
+        return currentTask != null && currentTask.isAlive();
+    }
+
+    // ─── Background task ──────────────────────────────────────────
+
+    static class BackupTask extends Thread {
+
+        private final MinecraftServer server;
+        private final long startTime;
+        private String tempCopyPath;
+
+        BackupTask(MinecraftServer server) {
+            super("McBackup-BackupThread");
+            this.server  = server;
+            this.startTime = System.currentTimeMillis();
+            this.setDaemon(false);
+        }
+
+        @Override
+        public void run() {
+            ForgeBackupConfig cfg = ForgeBackupConfig.load();
+
+            try {
+                // ── Step 1: Save-off (runs from command thread initially, so this
+                //    is already on the main thread when startBackup() was called).
+                //    Flush all dirty chunks, then pause level saving.
+                disableSaving();
+
+                // ── Step 2: Create temp world copy while saves are paused
+                if (!createTempCopy(cfg)) {
+                    enableSaving();
+                    notifyOps("\u00a7cBackup aborted: could not create temp world copy.");
+                    return;
+                }
+
+                // ── Step 3: Re-enable level saving — world is live again
+                enableSaving();
+
+                // ── Step 4: Spawn Python backup process against the temp copy
+                Process proc = spawnPython(cfg);
+                if (proc == null) {
+                    notifyOps("\u00a7cBackup failed: could not launch Python process.");
+                    return;
+                }
+
+                // ── Step 5: Wait up to 30 minutes, handle exit code
+                int exit = wait(proc, cfg);
+                handleResult(exit, cfg);
+
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Backup thread crashed", e);
+                enableSaving();
+                notifyOps("\u00a7cBackup error: " + e.getMessage());
+            }
+        }
+
+        // ── Step 1 helpers ────────────────────────────────────────
+
+        private void disableSaving() {
+            server.saveAllWorlds(false);
+            for (WorldServer world : server.worldServers) {
+                if (world != null) world.disableLevelSaving = true;
+            }
+            McBackupMod.LOGGER.info("World saving paused (save-off).");
+        }
+
+        private void enableSaving() {
+            for (WorldServer world : server.worldServers) {
+                if (world != null) world.disableLevelSaving = false;
+            }
+            McBackupMod.LOGGER.info("World saving resumed (save-on).");
+        }
+
+        // ── Step 2: temp copy ─────────────────────────────────────
+
+        private boolean createTempCopy(ForgeBackupConfig cfg) {
+            try {
+                String ts = String.valueOf(Instant.now().getEpochSecond());
+                tempCopyPath = new File(
+                    cfg.tempCopyBase,
+                    "mcbackup_" + ts + "_" + (System.nanoTime() % 10000)
+                ).getAbsolutePath();
+
+                File worldDir = getWorldDirectory();
+                McBackupMod.LOGGER.info("Copying {} → {}", worldDir, tempCopyPath);
+
+                ProcessBuilder pb = buildCopyCommand(worldDir.getAbsolutePath(), tempCopyPath);
+                pb.redirectErrorStream(true);
+                Process p = pb.start();
+
+                // Drain stdout/stderr so the cp process never blocks
+                new Thread(() -> {
+                    try (Scanner sc = new Scanner(p.getInputStream())) {
+                        while (sc.hasNextLine()) sc.nextLine();
+                    }
+                }, "McBackup-CopyOutput").start();
+
+                boolean done = p.waitFor(10, TimeUnit.MINUTES);
+                if (!done || p.exitValue() != 0) {
+                    McBackupMod.LOGGER.error("World copy failed (done={}, exit={})",
+                        done, done ? p.exitValue() : "timeout");
+                    return false;
+                }
+
+                McBackupMod.LOGGER.info("Temp world copy ready at: {}", tempCopyPath);
+                return true;
+
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to create temp world copy", e);
+                return false;
+            }
+        }
+
+        /**
+         * Returns the root world directory (contains level.dat + DIM-1/ DIM1/ etc.).
+         * For dedicated servers this is e.g. ./world/
+         */
+        private File getWorldDirectory() {
+            try {
+                // Dimension 0 (overworld) save handler gives us the world root
+                WorldServer overworld = server.worldServerForDimension(0);
+                if (overworld != null) {
+                    return overworld.getSaveHandler().getWorldDirectory();
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not auto-detect world directory; using config path");
+            }
+            // Fall back to the configured path, or sensible default
+            String path = ForgeBackupConfig.load().worldPath;
+            return new File(path != null ? path : "world");
+        }
+
+        private ProcessBuilder buildCopyCommand(String src, String dest) {
+            String os = System.getProperty("os.name").toLowerCase();
+            if (os.contains("win")) {
+                return new ProcessBuilder("xcopy", src, dest, "/I", "/E", "/Y");
+            } else {
+                return new ProcessBuilder("cp", "-rp", src, dest);
+            }
+        }
+
+        // ── Step 4: spawn Python ──────────────────────────────────
+
+        private Process spawnPython(ForgeBackupConfig cfg) {
+            String notifyPath = new File(
+                cfg.tempCopyBase,
+                "mcbackup_notify_" + startTime + ".json"
+            ).getAbsolutePath();
+
+            List<String> cmd = new ArrayList<>();
+            cmd.add(cfg.pythonExecutable);
+            cmd.add("-m"); cmd.add("mcbackup");
+            cmd.add("mod-backup");
+            cmd.add("--world-path"); cmd.add(getWorldDirectory().getAbsolutePath());
+            cmd.add("--store-path"); cmd.add(cfg.backupStore);
+            cmd.add("--restore-path"); cmd.add(tempCopyPath);
+            cmd.add(cfg.validate ? "--validate" : "--no-validate");
+            cmd.add("--diff-chain"); cmd.add(cfg.diffChain);
+            cmd.add("--notify-failure-path"); cmd.add(notifyPath);
+
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
+                pb.environment().put("PYTHONPATH", cfg.pythonPath);
+            }
+
+            McBackupMod.LOGGER.info("Spawning: {}", String.join(" ", cmd));
+            try {
+                return pb.start();
+            } catch (IOException e) {
+                McBackupMod.LOGGER.error("Failed to spawn Python process", e);
+                return null;
+            }
+        }
+
+        // ── Step 5: wait ──────────────────────────────────────────
+
+        private int wait(Process proc, ForgeBackupConfig cfg) throws InterruptedException {
+            new Thread(() -> {
+                try (Scanner sc = new Scanner(proc.getInputStream())) {
+                    while (sc.hasNextLine()) {
+                        String line = sc.nextLine();
+                        if (cfg.verbose) McBackupMod.LOGGER.info("[backup] {}", line);
+                    }
+                }
+            }, "McBackup-ProcOutput").start();
+
+            boolean done = proc.waitFor(30, TimeUnit.MINUTES);
+            if (!done) {
+                McBackupMod.LOGGER.error("Backup timed out after 30 minutes.");
+                proc.destroy();
+                return -1;
+            }
+            return proc.exitValue();
+        }
+
+        // ── Result handling ───────────────────────────────────────
+
+        private void handleResult(int exit, ForgeBackupConfig cfg) {
+            long secs = (System.currentTimeMillis() - startTime) / 1000;
+
+            switch (exit) {
+                case 0:
+                    notifyOps("\u00a7aBackup complete (" + secs + "s).");
+                    break;
+                case 2:
+                    // Exit code 2: validation failed — Python wrote notify JSON
+                    String notifyPath = new File(
+                        cfg.tempCopyBase, "mcbackup_notify_" + startTime + ".json"
+                    ).getAbsolutePath();
+                    String reason = null;
+                    try (FileReader r = new FileReader(notifyPath)) {
+                        // Gson 2.2.4 (bundled in MC 1.7.10) uses deprecated constructor API
+                        JsonObject obj = new JsonParser().parse(r).getAsJsonObject();
+                        if (obj.has("reason")) reason = obj.get("reason").getAsString();
+                    } catch (Exception e) {
+                        McBackupMod.LOGGER.warn("Could not read failure notification: {}", e.getMessage());
+                    }
+                    notifyOps("\u00a7cValidation FAILED" + (reason != null ? ": " + reason : ""));
+                    break;
+                default:
+                    notifyOps("\u00a7cBackup failed (exit code " + exit + ").");
+            }
+        }
+
+        // ── Notifications ── ──────────────────────────────────────
+
+        /**
+         * Sends a chat message to all online operators.
+         * Logs the message regardless.
+         */
+        @SuppressWarnings("unchecked")
+        private void notifyOps(String message) {
+            String chatMsg = "\u00a7e[McBackup] " + message;
+            McBackupMod.LOGGER.info(message);
+
+            for (Object obj : server.getConfigurationManager().playerEntityList) {
+                if (obj instanceof EntityPlayerMP) {
+                    EntityPlayerMP player = (EntityPlayerMP) obj;
+                    if (server.getConfigurationManager()
+                               .isPlayerOpped(player.getGameProfile())) {
+                        player.addChatMessage(new ChatComponentText(chatMsg));
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,160 @@
+name: Build Mod JARs
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+# ─────────────────────────────────────────────────────────────────
+# Version matrix strategy
+#
+# experimental: false  → build failures block the overall CI run
+# experimental: true   → failures are reported but CI stays green
+#
+# Fabric 1.20.1 is the only "stable" target right now; all others use
+# the same source tree and may fail until per-version API shims are added.
+# The matrix shows exactly which versions compile and which need work.
+# ─────────────────────────────────────────────────────────────────
+
+jobs:
+  # ─── Fabric mod ──────────────────────────────────────────────────
+  build-fabric:
+    name: "Fabric ${{ matrix.mc_version }}"
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.experimental }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+
+          # ── Stable (must pass) ──────────────────────────────────
+          - mc_version: "1.20.1"
+            yarn_mappings: "1.20.1+build.10"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.92.7+1.20.1"
+            java_version: "21"
+            experimental: false
+
+          # ── Modern (should work, may need minor API fixes) ──────
+          - mc_version: "1.21.11"
+            yarn_mappings: "1.21.11+build.4"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.141.3+1.21.11"
+            java_version: "21"
+            experimental: true
+
+          - mc_version: "1.21.1"
+            yarn_mappings: "1.21.1+build.3"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.138.4+1.21.1"
+            java_version: "21"
+            experimental: true
+
+          - mc_version: "1.19.4"
+            yarn_mappings: "1.19.4+build.2"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.87.2+1.19.4"
+            java_version: "21"
+            experimental: true
+
+          - mc_version: "1.18.2"
+            yarn_mappings: "1.18.2+build.4"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.77.0+1.18.2"
+            java_version: "21"
+            experimental: true
+
+          # ── Legacy (requires API compat shims: Text.of, WorldSavePath) ──
+          - mc_version: "1.16.5"
+            yarn_mappings: "1.16.5+build.10"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.42.0+1.16"
+            java_version: "21"
+            experimental: true
+
+          - mc_version: "1.14.4"
+            yarn_mappings: "1.14.4+build.18"
+            fabric_loader_version: "0.14.25"
+            fabric_version: "0.28.4+1.14"
+            java_version: "21"
+            experimental: true
+
+          - mc_version: "1.14.1"
+            yarn_mappings: "1.14.1+build.10"
+            fabric_loader_version: "0.14.25"
+            fabric_version: "0.28.4+1.14"
+            java_version: "21"
+            experimental: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java ${{ matrix.java_version }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ matrix.java_version }}
+          distribution: temurin
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: fabric-${{ matrix.mc_version }}-${{ hashFiles('fabric-mod/**/*.gradle*', 'fabric-mod/gradle.properties') }}
+          restore-keys: fabric-${{ matrix.mc_version }}-
+
+      - name: Build Fabric ${{ matrix.mc_version }}
+        working-directory: fabric-mod
+        run: |
+          ./gradlew build --no-daemon \
+            -Pminecraft_version=${{ matrix.mc_version }} \
+            -Pyarn_mappings="${{ matrix.yarn_mappings }}" \
+            -Pfabric_loader_version=${{ matrix.fabric_loader_version }} \
+            -Pfabric_version="${{ matrix.fabric_version }}"
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcbackup-fabric-${{ matrix.mc_version }}
+          path: fabric-mod/build/libs/*.jar
+          if-no-files-found: ignore
+
+  # ─── Forge 1.7.10 mod ────────────────────────────────────────────
+  build-forge-1710:
+    name: "Forge 1.7.10"
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          # Gradle/RFG runs on Java 21; RFG uses a Java 8 toolchain to *compile* the mod
+          java-version: "21"
+          distribution: temurin
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: forge-1710-${{ hashFiles('forge-mod/**/*.gradle*', 'forge-mod/gradle.properties') }}
+          restore-keys: forge-1710-
+
+      - name: Build Forge 1.7.10
+        working-directory: forge-mod
+        run: ./gradlew build --no-daemon
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcbackup-forge-1.7.10
+          path: forge-mod/build/libs/*.jar
+          if-no-files-found: ignore
