@@ -13,6 +13,7 @@ Commands:
 import argparse
 import json
 import sys
+import shutil
 from pathlib import Path
 
 from .store_v2 import BackupStoreV2
@@ -141,6 +142,142 @@ def cmd_backup(args):
     
     log_command_end("backup", True, version=version)
     store.close()
+    return 0
+
+
+def cmd_mod_backup(args):
+    """
+    Backup invoked by Minecraft mod.
+    
+    Exit codes for mod:
+    - 0: Success, backup and validation passed
+    - 1: Backup failed (pre-validation error)
+    - 2: Backup succeeded but validation failed (notify file written)
+    - Other: System error
+    
+    If validation fails and --notify-failure-path is provided, writes JSON
+    failure details to that file for the mod to display to players.
+    """
+    from datetime import datetime, timezone
+    
+    # Use restore-path if provided (temp world copy), otherwise original world
+    backup_source = args.restore_path if args.restore_path else args.world_path
+    validate_source = args.world_path  # Always validate against the original world
+    
+    store = BackupStoreV2(args.store, store_uncompressed=False)
+    
+    # Set up logging
+    setup_logging(args.store, "mod-backup")
+    log_command_start("mod-backup", 
+                      world_path=str(args.world_path),
+                      backup_source=str(backup_source),
+                      store=str(args.store))
+    
+    try:
+        # Create backup from the provided source (original or temp copy)
+        version = create_snapshot_v2(
+            backup_source,
+            store,
+            name=args.world_name,
+            enable_diffs=True,
+            diff_chain_mode=args.diff_chain,
+            diff_threshold=args.diff_threshold,
+            verbose=args.verbose
+        )
+        log_info(f"Snapshot version {version} created successfully")
+        
+        if args.verbose:
+            print(f"[mod-backup] Snapshot version {version} created", file=sys.stderr)
+        
+    except Exception as e:
+        log_exception(f"Backup failed: {e}")
+        if args.verbose:
+            print(f"[mod-backup] ERROR: Backup failed: {e}", file=sys.stderr)
+        store.close()
+        return 1
+    
+    # Validation is enabled by default for mod backups
+    if args.validate:
+        if args.verbose:
+            print(f"[mod-backup] Running validation...", file=sys.stderr)
+        
+        log_info(f"Starting validation of snapshot {version}")
+        
+        try:
+            result = validate_snapshot_v2(
+                store, version, validate_source,
+                verbose=args.verbose,
+                max_errors=100,  # Collect all errors for troubleshooting
+                tag_tracker=None
+            )
+        except Exception as e:
+            log_exception(f"Validation error: {e}")
+            if args.verbose:
+                print(f"[mod-backup] ERROR: Validation failed with exception: {e}", file=sys.stderr)
+            store.close()
+            return 1
+        
+        # Log validation result
+        log_command_end("validation", result['valid'],
+            chunks_valid=result['chunks_valid'],
+            chunks_total=result['chunks_total'],
+            files_valid=result['files_valid'],
+            files_total=result['files_total'])
+        
+        if not result['valid']:
+            # Validation failed - write notify file and return exit code 2
+            log_error(f"Validation failed for snapshot {version}")
+            
+            if args.notify_failure_path:
+                notify_data = {
+                    "status": "validation_failed",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "reason": f"Backup validation failed: {result['chunks_total'] - result['chunks_valid']} chunk(s) have differences",
+                    "chunks_valid": result['chunks_valid'],
+                    "chunks_total": result['chunks_total'],
+                    "files_valid": result['files_valid'],
+                    "files_total": result['files_total'],
+                    "store_path": str(args.store),
+                    "latest_snapshot_version": version,
+                    "temp_copy_path": str(args.restore_path) if args.restore_path else None,
+                    "keep_for_troubleshooting": True,
+                    "next_steps": "Administrator should investigate the backup copy and compare against live world data."
+                }
+                
+                try:
+                    with open(args.notify_failure_path, 'w') as f:
+                        json.dump(notify_data, f, indent=2)
+                    if args.verbose:
+                        print(f"[mod-backup] Wrote failure notification to {args.notify_failure_path}", file=sys.stderr)
+                except Exception as e:
+                    log_exception(f"Failed to write notify file: {e}")
+                    if args.verbose:
+                        print(f"[mod-backup] ERROR: Failed to write notify file: {e}", file=sys.stderr)
+            
+            store.close()
+            return 2  # Validation failure exit code
+        
+        if args.verbose:
+            print(f"[mod-backup] Validation PASSED", file=sys.stderr)
+    
+    # Clean up temp copy if backup succeeded
+    if args.restore_path and args.restore_path.exists():
+        try:
+            if args.verbose:
+                print(f"[mod-backup] Cleaning up temp world copy: {args.restore_path}", file=sys.stderr)
+            shutil.rmtree(args.restore_path)
+            log_info(f"Cleaned up temp world copy: {args.restore_path}")
+        except Exception as e:
+            log_warning(f"Failed to clean up temp copy {args.restore_path}: {e}")
+            if args.verbose:
+                print(f"[mod-backup] WARNING: Failed to clean up temp copy: {e}", file=sys.stderr)
+    
+    log_command_end("mod-backup", True, version=version)
+    store.close()
+    
+    if args.verbose:
+        print(f"[mod-backup] Backup and validation completed successfully", file=sys.stderr)
+    
     return 0
 
 
@@ -813,6 +950,31 @@ Examples:
     p_backup.add_argument('--tag-depth', type=int, default=1,
                           help='(V2 only, with --validate) Parent tag depth for tag names (default: 1)')
     p_backup.set_defaults(func=cmd_backup)
+    
+    # mod-backup command (invoked by Fabric mod)
+    p_mod_backup = subparsers.add_parser('mod-backup', 
+                                          help='Backup invoked by Minecraft mod (for mod integration)')
+    p_mod_backup.add_argument('--world-path', type=Path, required=True,
+                               help='Path to Minecraft world directory')
+    p_mod_backup.add_argument('--store-path', type=Path, required=True,
+                               help='Path to backup store')
+    p_mod_backup.add_argument('--restore-path', type=Path, default=None,
+                               help='Path to temp world copy (if provided, backup from this instead of world-path)')
+    p_mod_backup.add_argument('--validate', action='store_true', default=True,
+                               help='Run validation after backup (default: enabled)')
+    p_mod_backup.add_argument('--no-validate', dest='validate', action='store_false',
+                               help='Skip validation')
+    p_mod_backup.add_argument('--world-name', type=str, default=None,
+                               help='Human-readable world name')
+    p_mod_backup.add_argument('--notify-failure-path', type=Path, default=None,
+                               help='Path to write failure notification JSON on validation failure')
+    p_mod_backup.add_argument('--diff-chain', choices=['jump', 'linear'], default='jump',
+                               help='Diff chain mode (default: jump)')
+    p_mod_backup.add_argument('--diff-threshold', type=float, default=0.5,
+                               help='Diff efficiency threshold (default: 0.5)')
+    p_mod_backup.add_argument('-v', '--verbose', action='store_true',
+                               help='Enable verbose logging')
+    p_mod_backup.set_defaults(func=cmd_mod_backup)
     
     # restore command
     p_restore = subparsers.add_parser('restore', help='Restore a world from a snapshot')
