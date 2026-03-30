@@ -1,0 +1,135 @@
+package com.example.mcbackup;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.loader.api.FabricLoader;
+
+import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * Configuration for the McBackup mod.
+ * 
+ * Loads from config/mcbackup.json in the server directory.
+ */
+public class McBackupConfig {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static McBackupConfig instance;
+
+    // Backup configuration
+    public boolean backupEnabled = true;
+    public String worldPath = null;  // Will use actual world path if null
+    public String backupStore = "./backups";
+    public String tempCopyBase = "/tmp";
+    public boolean validate = true;
+    public String diffChain = "jump";
+    public float diffThreshold = 0.5f;
+    public boolean verbose = false;
+    public boolean notifyOpsOnly = true;
+
+    // Scheduler configuration (Slice B)
+    public boolean schedulerEnabled = false;
+    public int schedulerIntervalMinutes = 120;
+
+    /**
+     * Load configuration from config file.
+     * Creates default config if file doesn't exist.
+     */
+    public static McBackupConfig load() {
+        if (instance != null) {
+            return instance;
+        }
+
+        Path configDir = FabricLoader.getInstance().getConfigDir();
+        Path configFile = configDir.resolve("mcbackup.json");
+
+        if (Files.exists(configFile)) {
+            try (FileReader reader = new FileReader(configFile.toFile())) {
+                instance = GSON.fromJson(reader, McBackupConfig.class);
+                McBackupMod.LOGGER.info("Loaded McBackup config from: {}", configFile);
+            } catch (IOException e) {
+                McBackupMod.LOGGER.error("Failed to load McBackup config from {}: {}", configFile, e.getMessage());
+                instance = new McBackupConfig();
+            }
+        } else {
+            instance = new McBackupConfig();
+            saveDefault(configFile);
+        }
+
+        return instance;
+    }
+
+    /**
+     * Save default configuration to config file.
+     */
+    private static void saveDefault(Path configFile) {
+        try {
+            Files.createDirectories(configFile.getParent());
+            try (FileWriter writer = new FileWriter(configFile.toFile())) {
+                GSON.toJson(instance, writer);
+                McBackupMod.LOGGER.info("Created default McBackup config at: {}", configFile);
+            }
+        } catch (IOException e) {
+            McBackupMod.LOGGER.error("Failed to save default McBackup config: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Get the backup store directory path.
+     * Handles relative paths (relative to server root).
+     */
+    public File getBackupStoreDir() {
+        Path store = Path.of(backupStore);
+        if (store.isAbsolute()) {
+            return store.toFile();
+        } else {
+            // Relative to server dir
+            return new File(System.getProperty("user.dir"), backupStore);
+        }
+    }
+
+    /**
+     * Get the temp copy base directory.
+     */
+    public File getTempCopyBaseDir() {
+        Path temp = Path.of(tempCopyBase);
+        if (temp.isAbsolute()) {
+            return temp.toFile();
+        } else {
+            return new File(System.getProperty("user.dir"), tempCopyBase);
+        }
+    }
+
+    // Getters for convenience
+    public static boolean isEnabled() {
+        return load().backupEnabled;
+    }
+
+    public static String getBackupStore() {
+        return load().backupStore;
+    }
+
+    public static String getTempCopyBase() {
+        return load().tempCopyBase;
+    }
+
+    public static String getDiffChain() {
+        return load().diffChain;
+    }
+
+    public static boolean shouldValidate() {
+        return load().validate;
+    }
+
+    public static boolean isVerbose() {
+        return load().verbose;
+    }
+
+    public static boolean shouldNotifyOpsOnly() {
+        return load().notifyOpsOnly;
+    }
+}

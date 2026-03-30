@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "mcbackup",
+  "version": "${version}",
+  "name": "Minecraft Backup Mod",
+  "description": "Server-side mod for automated world backups with chunk-level deduplication",
+  "authors": [
+    "Backup Team"
+  ],
+  "contact": {
+    "issues": "https://github.com/dcc5480/Minecraft-Compression/issues"
+  },
+  "license": "MIT",
+  "icon": "assets/mcbackup/icon.png",
+  "environment": "server",
+  "entrypoints": {
+    "main": [
+      "com.example.mcbackup.McBackupMod"
+    ],
+    "server": [
+      "com.example.mcbackup.McBackupServerMod"
+    ]
+  },
+  "mixins": [],
+  "depends": {
+    "fabricloader": ">=${fabric_loader_version}",
+    "minecraft": "${minecraft_version}"
+  }
+}
