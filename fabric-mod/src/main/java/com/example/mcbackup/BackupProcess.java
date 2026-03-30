@@ -1,17 +1,20 @@
 package com.example.mcbackup;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.text.Text;
+import net.minecraft.world.WorldSavePath;
 
 import java.io.File;
+import java.io.FileReader;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Scanner;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -69,29 +72,38 @@ public class BackupProcess {
             startTime = System.currentTimeMillis();
 
             try {
-                // Step 1: Save-off (pause writes)
-                server.getPlayerManager().savePlayerData();
-                server.execute(() -> server.getCommandManager().execute(
-                    server.getCommandSource(),
-                    "save-off"
-                ));
+                // Step 1: Save-off on main thread (flush and pause writes)
+                // Must run on server thread to avoid ConcurrentModificationExceptions
+                CompletableFuture<Void> saveOff = new CompletableFuture<>();
+                server.execute(() -> {
+                    try {
+                        server.getPlayerManager().saveAllPlayerData();
+                        for (var world : server.getWorlds()) {
+                            world.savingDisabled = true;
+                            world.save(null, true, false);
+                        }
+                        McBackupMod.LOGGER.info("World saving paused (save-off)");
+                    } catch (Exception e) {
+                        McBackupMod.LOGGER.error("Error during save-off", e);
+                    } finally {
+                        saveOff.complete(null);
+                    }
+                });
+                // Wait for save-off to complete before proceeding
+                saveOff.get(30, TimeUnit.SECONDS);
 
-                // Brief delay to ensure save-off is applied
-                Thread.sleep(1000);
-
-                // Step 2: Create temp world copy
+                // Step 2: Create temp world copy while saves are paused
                 if (!createTempWorldCopy()) {
+                    // Re-enable saving before aborting
+                    enableWorldSaving();
                     notifyFailure("Failed to create temp world copy");
                     return;
                 }
 
-                // Step 3: Save-on (resume writes)
-                server.execute(() -> server.getCommandManager().execute(
-                    server.getCommandSource(),
-                    "save-on"
-                ));
+                // Step 3: Save-on (resume writes) - world is live again
+                enableWorldSaving();
 
-                // Step 4: Spawn Python backup process
+                // Step 4: Spawn Python backup process on the temp copy
                 Process backupProcess = spawnBackupProcess();
                 if (backupProcess == null) {
                     notifyFailure("Failed to spawn backup process");
@@ -106,10 +118,33 @@ public class BackupProcess {
 
             } catch (Exception e) {
                 McBackupMod.LOGGER.error("Backup task failed with exception", e);
+                // Ensure saving is re-enabled on error
+                enableWorldSaving();
                 notifyFailure("Backup error: " + e.getMessage());
             } finally {
                 running = false;
                 completed = true;
+            }
+        }
+
+        private void enableWorldSaving() {
+            CompletableFuture<Void> saveOn = new CompletableFuture<>();
+            server.execute(() -> {
+                try {
+                    for (var world : server.getWorlds()) {
+                        world.savingDisabled = false;
+                    }
+                    McBackupMod.LOGGER.info("World saving resumed (save-on)");
+                } catch (Exception e) {
+                    McBackupMod.LOGGER.error("Error during save-on", e);
+                } finally {
+                    saveOn.complete(null);
+                }
+            });
+            try {
+                saveOn.get(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Timeout waiting for save-on to complete", e);
             }
         }
 
@@ -121,29 +156,36 @@ public class BackupProcess {
                     "mcbackup_" + timestamp + "_" + System.nanoTime() % 10000
                 ).getAbsolutePath();
 
-                // Create parent directory if needed
                 new File(tempCopyPath).getParentFile().mkdirs();
 
-                // Get world directory
-                File worldDir = server.getSavesDirectory().toFile();
+                // Get world root directory via Fabric 1.20.1 API (Yarn: WorldSavePath.ROOT)
+                Path worldRoot = server.getSavePath(WorldSavePath.ROOT);
 
-                // Copy world using system command (tar on Unix, xcopy on Windows)
+                // Copy world using system command (cp on Unix, xcopy on Windows)
                 ProcessBuilder pb = new ProcessBuilder();
                 String os = System.getProperty("os.name").toLowerCase();
 
                 if (os.contains("win")) {
-                    pb.command("xcopy", worldDir.getAbsolutePath(), tempCopyPath, "/I", "/E", "/Y");
+                    pb.command("xcopy", worldRoot.toAbsolutePath().toString(), tempCopyPath, "/I", "/E", "/Y");
                 } else {
-                    // Unix: use cp -r
-                    pb.command("cp", "-r", worldDir.getAbsolutePath(), tempCopyPath);
+                    // Unix: use cp -rp to preserve permissions/timestamps
+                    pb.command("cp", "-rp", worldRoot.toAbsolutePath().toString(), tempCopyPath);
                 }
 
                 pb.redirectErrorStream(true);
                 Process copyProcess = pb.start();
-                int copyExitCode = copyProcess.waitFor(5, TimeUnit.MINUTES);
 
-                if (copyExitCode != 0) {
-                    McBackupMod.LOGGER.error("World copy failed with exit code: {}", copyExitCode);
+                // Drain output so the copy process doesn't block
+                new Thread(() -> {
+                    try (var sc = new Scanner(copyProcess.getInputStream())) {
+                        while (sc.hasNextLine()) sc.nextLine();
+                    }
+                }).start();
+
+                boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
+                if (!finished || copyProcess.exitValue() != 0) {
+                    McBackupMod.LOGGER.error("World copy failed (finished={}, exitCode={})",
+                        finished, finished ? copyProcess.exitValue() : "timeout");
                     return false;
                 }
 
@@ -158,29 +200,33 @@ public class BackupProcess {
 
         private Process spawnBackupProcess() {
             try {
-                // Find mcbackup executable
-                String mcBackupPath = findMcBackupPath();
-                if (mcBackupPath == null) {
-                    McBackupMod.LOGGER.error("Could not find mcbackup executable");
-                    return null;
-                }
+                // Get world root directory
+                Path worldRoot = server.getSavePath(WorldSavePath.ROOT);
 
-                // Get world directory
-                File worldDir = server.getSavesDirectory().toFile();
+                // Unique notify file per session so concurrent attempts don't collide
+                String notifyPath = new File(
+                    new File(McBackupConfig.getTempCopyBase()),
+                    "mcbackup_notify_" + startTime + ".json"
+                ).getAbsolutePath();
 
-                // Build command
+                McBackupConfig cfg = McBackupConfig.load();
                 List<String> command = new ArrayList<>();
-                command.add("python");
+                command.add(cfg.pythonExecutable);
                 command.add("-m");
                 command.add("mcbackup");
                 command.add("mod-backup");
                 command.add("--world-path");
-                command.add(worldDir.getAbsolutePath());
+                command.add(worldRoot.toAbsolutePath().toString());
                 command.add("--store-path");
                 command.add(McBackupConfig.getBackupStore());
                 command.add("--restore-path");
                 command.add(tempCopyPath);
-                command.add("--validate");
+
+                if (cfg.validate) {
+                    command.add("--validate");
+                } else {
+                    command.add("--no-validate");
+                }
 
                 if (McBackupConfig.isVerbose()) {
                     command.add("--verbose");
@@ -188,18 +234,15 @@ public class BackupProcess {
 
                 command.add("--diff-chain");
                 command.add(McBackupConfig.getDiffChain());
-
-                // Add notify path for failure reporting
-                String notifyPath = new File(
-                    new File(McBackupConfig.getTempCopyBase()),
-                    "mcbackup_notify.json"
-                ).getAbsolutePath();
                 command.add("--notify-failure-path");
                 command.add(notifyPath);
 
-                // Start process
+                // Set PYTHONPATH if configured
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
+                if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
+                    pb.environment().put("PYTHONPATH", cfg.pythonPath);
+                }
 
                 McBackupMod.LOGGER.info("Spawning backup process: {}", String.join(" ", command));
                 return pb.start();
@@ -212,7 +255,7 @@ public class BackupProcess {
 
         private int waitForBackupProcess(Process process) {
             try {
-                // Log process output
+                // Stream output to log — required to avoid blocking the process
                 new Thread(() -> {
                     try (Scanner scanner = new Scanner(process.getInputStream())) {
                         while (scanner.hasNextLine()) {
@@ -222,12 +265,11 @@ public class BackupProcess {
                             }
                         }
                     }
-                }).start();
+                }, "McBackup-OutputReader").start();
 
-                // Wait for completion with timeout
-                boolean completed = process.waitFor(30, TimeUnit.MINUTES);
-                if (!completed) {
-                    McBackupMod.LOGGER.error("Backup process timed out");
+                boolean finished = process.waitFor(30, TimeUnit.MINUTES);
+                if (!finished) {
+                    McBackupMod.LOGGER.error("Backup process timed out after 30 minutes");
                     process.destroyForcibly();
                     return -1;
                 }
@@ -282,24 +324,36 @@ public class BackupProcess {
         }
 
         private void notifyValidationFailure() {
-            // Try to read the failure notification JSON
-            try {
-                String notifyPath = new File(
-                    new File(McBackupConfig.getTempCopyBase()),
-                    "mcbackup_notify.json"
-                ).getAbsolutePath();
+            String notifyPath = new File(
+                new File(McBackupConfig.getTempCopyBase()),
+                "mcbackup_notify_" + startTime + ".json"
+            ).getAbsolutePath();
 
-                if (Files.exists(Paths.get(notifyPath))) {
-                    String content = new String(Files.readAllBytes(Paths.get(notifyPath)));
-                    // Parse JSON and extract reason
-                    // For now, just use a generic message
-                    String message = "Backup validation failed. Temp copy preserved for troubleshooting.";
-                    notifyOps(message);
-                } else {
-                    notifyOps("Backup validation failed.");
+            String reason = null;
+            String copyPath = tempCopyPath;
+
+            try (FileReader reader = new FileReader(notifyPath)) {
+                JsonObject notify = JsonParser.parseReader(reader).getAsJsonObject();
+                if (notify.has("reason")) {
+                    reason = notify.get("reason").getAsString();
                 }
-            } catch (IOException e) {
-                notifyOps("Backup validation failed.");
+                if (notify.has("temp_copy_path") && !notify.get("temp_copy_path").isJsonNull()) {
+                    copyPath = notify.get("temp_copy_path").getAsString();
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not read failure notification file: {}", e.getMessage());
+            }
+
+            String message = "Backup validation FAILED";
+            if (reason != null) {
+                message += ": " + reason;
+            }
+            notifyOps(message);
+
+            if (copyPath != null) {
+                final String path = copyPath;
+                McBackupMod.LOGGER.error("Backup copy preserved for troubleshooting at: {}", path);
+                notifyOps("Temp copy preserved at: " + path);
             }
         }
 
@@ -318,27 +372,6 @@ public class BackupProcess {
             });
         }
 
-        private String findMcBackupPath() {
-            // Try common locations
-            String[] paths = {
-                "python",
-                "/usr/bin/python3",
-                "C:\\Python311\\python.exe"
-            };
-
-            for (String path : paths) {
-                try {
-                    Process p = new ProcessBuilder(path, "--version").start();
-                    p.waitFor(5, TimeUnit.SECONDS);
-                    if (p.exitValue() == 0) {
-                        return path;
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-
-            return null;
-        }
 
         public boolean isRunning() {
             return running;

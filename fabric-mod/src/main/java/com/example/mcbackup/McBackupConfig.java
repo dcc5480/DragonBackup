@@ -22,7 +22,7 @@ public class McBackupConfig {
 
     // Backup configuration
     public boolean backupEnabled = true;
-    public String worldPath = null;  // Will use actual world path if null
+    public String worldPath = null;  // Unused; actual world path comes from server API
     public String backupStore = "./backups";
     public String tempCopyBase = "/tmp";
     public boolean validate = true;
@@ -30,6 +30,10 @@ public class McBackupConfig {
     public float diffThreshold = 0.5f;
     public boolean verbose = false;
     public boolean notifyOpsOnly = true;
+
+    // Python process configuration
+    public String pythonExecutable = "python3";  // python executable (or full path)
+    public String pythonPath = null;             // PYTHONPATH env var, if needed
 
     // Scheduler configuration (Slice B)
     public boolean schedulerEnabled = false;
@@ -39,7 +43,7 @@ public class McBackupConfig {
      * Load configuration from config file.
      * Creates default config if file doesn't exist.
      */
-    public static McBackupConfig load() {
+    public static synchronized McBackupConfig load() {
         if (instance != null) {
             return instance;
         }

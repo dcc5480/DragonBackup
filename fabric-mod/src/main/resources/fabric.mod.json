@@ -11,7 +11,6 @@
     "issues": "https://github.com/dcc5480/Minecraft-Compression/issues"
   },
   "license": "MIT",
-  "icon": "assets/mcbackup/icon.png",
   "environment": "server",
   "entrypoints": {
     "main": [
@@ -23,7 +22,8 @@
   },
   "mixins": [],
   "depends": {
-    "fabricloader": ">=${fabric_loader_version}",
-    "minecraft": "${minecraft_version}"
+    "fabricloader": ">=0.15.0",
+    "minecraft": "~1.20",
+    "fabric-api": "*"
   }
 }
