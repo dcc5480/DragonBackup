@@ -8,10 +8,12 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.CompletableFuture;
@@ -77,11 +79,7 @@ public class BackupProcess {
                 CompletableFuture<Void> saveOff = new CompletableFuture<>();
                 server.execute(() -> {
                     try {
-                        server.getPlayerManager().saveAllPlayerData();
-                        for (var world : server.getWorlds()) {
-                            world.savingDisabled = true;
-                            world.save(null, true, false);
-                        }
+                        pauseWorldSaving();
                         McBackupMod.LOGGER.info("World saving paused (save-off)");
                     } catch (Exception e) {
                         McBackupMod.LOGGER.error("Error during save-off", e);
@@ -131,8 +129,8 @@ public class BackupProcess {
             CompletableFuture<Void> saveOn = new CompletableFuture<>();
             server.execute(() -> {
                 try {
-                    for (var world : server.getWorlds()) {
-                        world.savingDisabled = false;
+                    for (Object world : getWorlds()) {
+                        setBooleanFieldIfPresent(world, "savingDisabled", false);
                     }
                     McBackupMod.LOGGER.info("World saving resumed (save-on)");
                 } catch (Exception e) {
@@ -158,18 +156,24 @@ public class BackupProcess {
 
                 new File(tempCopyPath).getParentFile().mkdirs();
 
-                // Get world root directory via Fabric 1.20.1 API (Yarn: WorldSavePath.ROOT)
-                Path worldRoot = server.getSavePath(WorldSavePath.ROOT);
+                Path worldRoot = resolveWorldRoot();
 
                 // Copy world using system command (cp on Unix, xcopy on Windows)
                 ProcessBuilder pb = new ProcessBuilder();
                 String os = System.getProperty("os.name").toLowerCase();
 
                 if (os.contains("win")) {
-                    pb.command("xcopy", worldRoot.toAbsolutePath().toString(), tempCopyPath, "/I", "/E", "/Y");
+                    pb.command(
+                        "xcopy",
+                        worldRoot.toAbsolutePath().toString() + "\\*",
+                        tempCopyPath,
+                        "/I",
+                        "/E",
+                        "/Y"
+                    );
                 } else {
-                    // Unix: use cp -rp to preserve permissions/timestamps
-                    pb.command("cp", "-rp", worldRoot.toAbsolutePath().toString(), tempCopyPath);
+                    // Unix: copy directory contents (including dotfiles)
+                    pb.command("cp", "-a", worldRoot.toAbsolutePath().toString() + "/.", tempCopyPath);
                 }
 
                 pb.redirectErrorStream(true);
@@ -180,7 +184,8 @@ public class BackupProcess {
                     try (var sc = new Scanner(copyProcess.getInputStream())) {
                         while (sc.hasNextLine()) sc.nextLine();
                     }
-                                Path worldRoot = resolveWorldRoot();
+                }, "McBackup-CopyOutputReader").start();
+
                 boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
                 if (!finished || copyProcess.exitValue() != 0) {
                     McBackupMod.LOGGER.error("World copy failed (finished={}, exitCode={})",
@@ -200,7 +205,7 @@ public class BackupProcess {
         private Process spawnBackupProcess() {
             try {
                 // Get world root directory
-                Path worldRoot = server.getSavePath(WorldSavePath.ROOT);
+                Path worldRoot = resolveWorldRoot();
 
                 // Unique notify file per session so concurrent attempts don't collide
                 String notifyPath = new File(
@@ -222,7 +227,7 @@ public class BackupProcess {
                 command.add(tempCopyPath);
 
                 if (cfg.validate) {
-                                Path worldRoot = resolveWorldRoot();
+                    command.add("--validate");
                 } else {
                     command.add("--no-validate");
                 }
@@ -274,35 +279,6 @@ public class BackupProcess {
                 }
 
                 return process.exitValue();
-                        private Path resolveWorldRoot() {
-                            // Modern API path (1.16+): MinecraftServer#getSavePath(WorldSavePath.ROOT)
-                            try {
-                                Class<?> wspClass = Class.forName("net.minecraft.util.WorldSavePath");
-                                Object root = wspClass.getField("ROOT").get(null);
-                                Method getSavePath = server.getClass().getMethod("getSavePath", wspClass);
-                                Object pathObj = getSavePath.invoke(server, root);
-                                if (pathObj instanceof Path) {
-                                    return (Path) pathObj;
-                                }
-                            } catch (Exception ignored) {
-                            }
-
-                            // Older fallback: infer from level name
-                            try {
-                                Method getSaveProperties = server.getClass().getMethod("getSaveProperties");
-                                Object saveProps = getSaveProperties.invoke(server);
-                                if (saveProps != null) {
-                                    Method getLevelName = saveProps.getClass().getMethod("getLevelName");
-                                    Object levelName = getLevelName.invoke(saveProps);
-                                    if (levelName instanceof String) {
-                                        return Path.of(System.getProperty("user.dir"), (String) levelName);
-                                    }
-                                }
-                            } catch (Exception ignored) {
-                            }
-
-                            return Path.of(System.getProperty("user.dir"), "world");
-                        }
 
             } catch (InterruptedException e) {
                 McBackupMod.LOGGER.error("Backup process interrupted", e);
@@ -361,7 +337,14 @@ public class BackupProcess {
             String copyPath = tempCopyPath;
 
             try (FileReader reader = new FileReader(notifyPath)) {
-                JsonObject notify = JsonParser.parseReader(reader).getAsJsonObject();
+                JsonObject notify;
+                try {
+                    Method parseReader = JsonParser.class.getMethod("parseReader", java.io.Reader.class);
+                    Object parsed = parseReader.invoke(null, reader);
+                    notify = ((com.google.gson.JsonElement) parsed).getAsJsonObject();
+                } catch (Exception ignored) {
+                    notify = new JsonParser().parse(reader).getAsJsonObject();
+                }
                 if (notify.has("reason")) {
                     reason = notify.get("reason").getAsString();
                 }
@@ -493,6 +476,110 @@ public class BackupProcess {
             }
 
             return null;
+        }
+
+        private Path resolveWorldRoot() {
+            // Modern API path: MinecraftServer#getSavePath(WorldSavePath.ROOT)
+            try {
+                Class<?> wspClass = Class.forName("net.minecraft.util.WorldSavePath");
+                Object root = wspClass.getField("ROOT").get(null);
+                Method getSavePath = server.getClass().getMethod("getSavePath", wspClass);
+                Object pathObj = getSavePath.invoke(server, root);
+                if (pathObj instanceof Path) {
+                    return (Path) pathObj;
+                }
+            } catch (Exception ignored) {
+            }
+
+            // Older fallback: infer from save properties
+            try {
+                Method getSaveProperties = server.getClass().getMethod("getSaveProperties");
+                Object saveProps = getSaveProperties.invoke(server);
+                if (saveProps != null) {
+                    Method getLevelName = saveProps.getClass().getMethod("getLevelName");
+                    Object levelName = getLevelName.invoke(saveProps);
+                    if (levelName instanceof String) {
+                        return Path.of(System.getProperty("user.dir"), "saves", (String) levelName);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            return Path.of(System.getProperty("user.dir"), "world");
+        }
+
+        private Iterable<Object> getWorlds() {
+            try {
+                Method getWorlds = server.getClass().getMethod("getWorlds");
+                Object result = getWorlds.invoke(server);
+                if (result instanceof Iterable) {
+                    @SuppressWarnings("unchecked")
+                    Iterable<Object> worlds = (Iterable<Object>) result;
+                    return worlds;
+                }
+            } catch (Exception ignored) {
+            }
+            return Collections::emptyIterator;
+        }
+
+        private void pauseWorldSaving() {
+            Object playerManager = invokeNoArg(server, "getPlayerManager");
+            if (playerManager != null) {
+                invokeNoArg(playerManager, "saveAllPlayerData");
+            }
+
+            for (Object world : getWorlds()) {
+                setBooleanFieldIfPresent(world, "savingDisabled", true);
+                invokeWorldSaveCompat(world);
+            }
+        }
+
+        private void invokeWorldSaveCompat(Object world) {
+            for (Method method : world.getClass().getMethods()) {
+                if (!method.getName().equals("save")) {
+                    continue;
+                }
+
+                Class<?>[] params = method.getParameterTypes();
+                Object[] args = new Object[params.length];
+                for (int i = 0; i < params.length; i++) {
+                    if (params[i] == boolean.class) {
+                        args[i] = Boolean.TRUE;
+                    } else if (params[i] == int.class) {
+                        args[i] = 0;
+                    } else {
+                        args[i] = null;
+                    }
+                }
+
+                try {
+                    method.invoke(world, args);
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        private void setBooleanFieldIfPresent(Object target, String fieldName, boolean value) {
+            try {
+                Field field = target.getClass().getField(fieldName);
+                if (field.getType() == boolean.class) {
+                    field.setBoolean(target, value);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        private Object invokeNoArg(Object target, String methodName) {
+            if (target == null) {
+                return null;
+            }
+            try {
+                Method method = target.getClass().getMethod(methodName);
+                return method.invoke(target);
+            } catch (Exception ignored) {
+                return null;
+            }
         }
 
 

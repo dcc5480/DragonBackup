@@ -2,6 +2,7 @@ package com.example.mcbackup;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 
@@ -33,6 +34,12 @@ public class McBackupCommands {
     }
 
     private static int startBackup(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance");
+            return 0;
+        }
+
         if (!McBackupConfig.isEnabled()) {
             sendSourceMessage(source, "§cMcBackup is disabled in config");
             return 0;
@@ -47,7 +54,7 @@ public class McBackupCommands {
         McBackupMod.LOGGER.info("Backup triggered by: {}", source.getName());
 
         // Start backup asynchronously
-        BackupProcess.startBackup(source.getServer());
+        BackupProcess.startBackup(server);
 
         return 1;
     }
@@ -143,6 +150,28 @@ public class McBackupCommands {
             Class<?> literalTextClass = Class.forName("net.minecraft.text.LiteralText");
             Constructor<?> ctor = literalTextClass.getConstructor(String.class);
             return ctor.newInstance(message);
+        } catch (Exception ignored) {
+        }
+
+        return null;
+    }
+
+    private static MinecraftServer resolveServer(ServerCommandSource source) {
+        try {
+            Method getServer = source.getClass().getMethod("getServer");
+            Object result = getServer.invoke(source);
+            if (result instanceof MinecraftServer) {
+                return (MinecraftServer) result;
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            Method getMinecraftServer = source.getClass().getMethod("getMinecraftServer");
+            Object result = getMinecraftServer.invoke(source);
+            if (result instanceof MinecraftServer) {
+                return (MinecraftServer) result;
+            }
         } catch (Exception ignored) {
         }
 
