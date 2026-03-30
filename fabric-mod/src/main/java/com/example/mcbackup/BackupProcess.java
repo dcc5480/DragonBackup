@@ -3,12 +3,12 @@ package com.example.mcbackup;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.text.Text;
-import net.minecraft.util.WorldSavePath;
 
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -180,8 +180,7 @@ public class BackupProcess {
                     try (var sc = new Scanner(copyProcess.getInputStream())) {
                         while (sc.hasNextLine()) sc.nextLine();
                     }
-                }).start();
-
+                                Path worldRoot = resolveWorldRoot();
                 boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
                 if (!finished || copyProcess.exitValue() != 0) {
                     McBackupMod.LOGGER.error("World copy failed (finished={}, exitCode={})",
@@ -223,7 +222,7 @@ public class BackupProcess {
                 command.add(tempCopyPath);
 
                 if (cfg.validate) {
-                    command.add("--validate");
+                                Path worldRoot = resolveWorldRoot();
                 } else {
                     command.add("--no-validate");
                 }
@@ -275,6 +274,35 @@ public class BackupProcess {
                 }
 
                 return process.exitValue();
+                        private Path resolveWorldRoot() {
+                            // Modern API path (1.16+): MinecraftServer#getSavePath(WorldSavePath.ROOT)
+                            try {
+                                Class<?> wspClass = Class.forName("net.minecraft.util.WorldSavePath");
+                                Object root = wspClass.getField("ROOT").get(null);
+                                Method getSavePath = server.getClass().getMethod("getSavePath", wspClass);
+                                Object pathObj = getSavePath.invoke(server, root);
+                                if (pathObj instanceof Path) {
+                                    return (Path) pathObj;
+                                }
+                            } catch (Exception ignored) {
+                            }
+
+                            // Older fallback: infer from level name
+                            try {
+                                Method getSaveProperties = server.getClass().getMethod("getSaveProperties");
+                                Object saveProps = getSaveProperties.invoke(server);
+                                if (saveProps != null) {
+                                    Method getLevelName = saveProps.getClass().getMethod("getLevelName");
+                                    Object levelName = getLevelName.invoke(saveProps);
+                                    if (levelName instanceof String) {
+                                        return Path.of(System.getProperty("user.dir"), (String) levelName);
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                            }
+
+                            return Path.of(System.getProperty("user.dir"), "world");
+                        }
 
             } catch (InterruptedException e) {
                 McBackupMod.LOGGER.error("Backup process interrupted", e);
@@ -309,14 +337,14 @@ public class BackupProcess {
             );
 
             server.execute(() -> {
-                Text text = Text.of("§a[McBackup] ✓ " + message);
-                // Broadcast to all ops if configured, or all players
+                String chatMessage = "§a[McBackup] ✓ " + message;
                 if (McBackupConfig.shouldNotifyOpsOnly()) {
                     server.getPlayerManager().getPlayerList().stream()
-                        .filter(p -> server.getPlayerManager().isOperator(p.getGameProfile()))
-                        .forEach(p -> p.sendMessage(text, false));
+                        .filter(this::isOperatorPlayer)
+                        .forEach(p -> sendPlayerMessage(p, chatMessage));
                 } else {
-                    server.getPlayerManager().broadcast(text, false);
+                    server.getPlayerManager().getPlayerList()
+                        .forEach(p -> sendPlayerMessage(p, chatMessage));
                 }
             });
 
@@ -365,11 +393,106 @@ public class BackupProcess {
 
         private void notifyOps(String message) {
             server.execute(() -> {
-                Text text = Text.of("§c[McBackup] ⚠ " + message);
+                String chatMessage = "§c[McBackup] ⚠ " + message;
                 server.getPlayerManager().getPlayerList().stream()
-                    .filter(p -> server.getPlayerManager().isOperator(p.getGameProfile()))
-                    .forEach(p -> p.sendMessage(text, false));
+                    .filter(this::isOperatorPlayer)
+                    .forEach(p -> sendPlayerMessage(p, chatMessage));
             });
+        }
+
+        private boolean isOperatorPlayer(Object player) {
+            // Newer versions: player.hasPermissionLevel(int)
+            try {
+                Method m = player.getClass().getMethod("hasPermissionLevel", int.class);
+                Object r = m.invoke(player, 4);
+                if (r instanceof Boolean) return (Boolean) r;
+            } catch (Exception ignored) {
+            }
+
+            // Older versions: PlayerManager#isOperator(GameProfile)
+            try {
+                Method getProfile = player.getClass().getMethod("getGameProfile");
+                Object profile = getProfile.invoke(player);
+
+                Method isOperator = server.getPlayerManager().getClass()
+                    .getMethod("isOperator", profile.getClass());
+                Object r = isOperator.invoke(server.getPlayerManager(), profile);
+                if (r instanceof Boolean) return (Boolean) r;
+            } catch (Exception ignored) {
+            }
+
+            // Fallback for API shapes that use op-list entries.
+            try {
+                Method getProfile = player.getClass().getMethod("getGameProfile");
+                Object profile = getProfile.invoke(player);
+
+                Method getOpList = server.getPlayerManager().getClass().getMethod("getOpList");
+                Object opList = getOpList.invoke(server.getPlayerManager());
+                Method get = opList.getClass().getMethod("get", profile.getClass());
+                return get.invoke(opList, profile) != null;
+            } catch (Exception ignored) {
+            }
+
+            return false;
+        }
+
+        private void sendPlayerMessage(Object player, String message) {
+            Object text = createTextObject(message);
+            if (text == null) {
+                return;
+            }
+
+            // Newer versions: sendMessage(Text, boolean)
+            for (Method m : player.getClass().getMethods()) {
+                if (m.getName().equals("sendMessage") && m.getParameterCount() == 2) {
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p[1] == boolean.class) {
+                        try {
+                            m.invoke(player, text, false);
+                            return;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+
+            // Older versions: addMessage(Text) / sendMessage(Text)
+            for (Method m : player.getClass().getMethods()) {
+                if ((m.getName().equals("addMessage") || m.getName().equals("sendMessage"))
+                    && m.getParameterCount() == 1) {
+                    try {
+                        m.invoke(player, text);
+                        return;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        private Object createTextObject(String message) {
+            try {
+                Class<?> textClass = Class.forName("net.minecraft.text.Text");
+                try {
+                    Method literal = textClass.getMethod("literal", String.class);
+                    return literal.invoke(null, message);
+                } catch (NoSuchMethodException ignored) {
+                }
+                try {
+                    Method of = textClass.getMethod("of", String.class);
+                    return of.invoke(null, message);
+                } catch (NoSuchMethodException ignored) {
+                }
+            } catch (Exception ignored) {
+            }
+
+            try {
+                Class<?> literalTextClass = Class.forName("net.minecraft.text.LiteralText");
+                Constructor<?> ctor = literalTextClass.getConstructor(String.class);
+                return ctor.newInstance(message);
+            } catch (Exception ignored) {
+            }
+
+            return null;
         }
 
 

@@ -1,18 +1,78 @@
 package com.example.mcbackup;
 
 import net.fabricmc.api.DedicatedServerModInitializer;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.server.command.ServerCommandSource;
-import com.mojang.brigadier.Command;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 
 public class McBackupServerMod implements DedicatedServerModInitializer {
     @Override
     public void onInitializeServer() {
         McBackupMod.LOGGER.info("McBackup server initializing...");
-        
-        // Register the /mcbackup command
-        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            McBackupCommands.register(dispatcher);
-        });
+
+        // Register /mcbackup across Fabric API variants:
+        // - v2: net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
+        // - v1: net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback
+        registerCommandsCompat();
+    }
+
+    private void registerCommandsCompat() {
+        try {
+            if (tryRegister("net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback")) {
+                McBackupMod.LOGGER.info("Registered command callback via Fabric API v2");
+                return;
+            }
+            if (tryRegister("net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback")) {
+                McBackupMod.LOGGER.info("Registered command callback via Fabric API v1");
+                return;
+            }
+
+            McBackupMod.LOGGER.error("No compatible Fabric CommandRegistrationCallback API found");
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to register mcbackup command", e);
+        }
+    }
+
+    private boolean tryRegister(String callbackClassName) throws Exception {
+        Class<?> callbackClass;
+        try {
+            callbackClass = Class.forName(callbackClassName);
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+
+        Object event = callbackClass.getField("EVENT").get(null);
+        Method registerMethod = null;
+        for (Method m : event.getClass().getMethods()) {
+            if (m.getName().equals("register") && m.getParameterCount() == 1) {
+                registerMethod = m;
+                break;
+            }
+        }
+        if (registerMethod == null) {
+            throw new IllegalStateException("No register(callback) method found on command callback event");
+        }
+
+        Class<?> callbackInterface = registerMethod.getParameterTypes()[0];
+        InvocationHandler handler = (proxy, method, args) -> {
+            // The first callback argument is always the Brigadier dispatcher.
+            if (args != null && args.length > 0 && args[0] instanceof com.mojang.brigadier.CommandDispatcher) {
+                @SuppressWarnings("unchecked")
+                com.mojang.brigadier.CommandDispatcher<net.minecraft.server.command.ServerCommandSource> dispatcher =
+                    (com.mojang.brigadier.CommandDispatcher<net.minecraft.server.command.ServerCommandSource>) args[0];
+                McBackupCommands.register(dispatcher);
+            }
+            return null;
+        };
+
+        Object callbackProxy = Proxy.newProxyInstance(
+            callbackInterface.getClassLoader(),
+            new Class<?>[]{callbackInterface},
+            handler
+        );
+
+        registerMethod.invoke(event, callbackProxy);
+        return true;
     }
 }
