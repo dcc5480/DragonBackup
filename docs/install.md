@@ -222,6 +222,16 @@ If you want the mod to clone the repository for the user, also set:
 `git` must be available on the host system. If the target directory already exists,
 the mod will not overwrite it.
 
+#### Apple Silicon (M1/M2/M3) Note
+
+If you see import errors like `ImportError: dlopen(...blake3...so, 0x0002): 
+incompatible architecture (have 'x86_64', need 'arm64')`, see the separate guide:
+
+➜ [Python venv Architecture on Apple Silicon](python-venv-architecture.md)
+
+This is a macOS-specific architecture mismatch issue that requires recreating the venv
+with the correct architecture (usually x86_64 under Rosetta 2 to match Minecraft Java).
+
 ### Relative path behavior
 
 Relative paths like `./backups`, `./Minecraft-Compression`, and `./world` are resolved
