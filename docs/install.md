@@ -13,7 +13,7 @@ Two mod variants are provided:
 
 | Mod | MC Versions | Platform | JAR name |
 |-----|-------------|----------|----------|
-| Fabric mod | 1.20.1 ✅  1.21.1 1.21.11 (WIP) | Fabric Loader | `mcbackup-0.1.0.jar` |
+| Fabric mod | 1.20.1 ✅ 1.21.1 1.21.11 | Fabric Loader | `mcbackup-0.1.0-mc.1.21.11-fabric.jar` (per-version build) |
 | Forge mod  | 1.7.10      | MinecraftForge | `mcbackup-forge-1710-0.1.0.jar` |
 
 > **Multi-version note:** Fabric 1.20.1 is fully supported. Other Fabric
@@ -132,13 +132,15 @@ You should see the McBackup CLI help message.
 
 ### Step 2 — Install the mod
 
-Copy `mcbackup-0.1.0.jar` (from `fabric-mod/build/libs/` or from the
+Copy the Fabric JAR for your exact MC version from `fabric-mod/build/libs/` (or from the
 GitHub Actions artifacts) into your server's `mods/` folder.
+
+Example (for MC 1.21.11): `mcbackup-0.1.0-mc.1.21.11-fabric.jar`
 
 ```
 server/
   mods/
-    mcbackup-0.1.0.jar     ← add this
+    mcbackup-0.1.0-mc.<mc_version>-fabric.jar  ← add this
     fabric-api-*.jar       ← required dependency
   fabric-server-launch.jar
   server.properties
@@ -159,7 +161,10 @@ Edit it to match your setup:
   "verbose": false,
   "notifyOpsOnly": true,
   "pythonExecutable": "python3",
-  "pythonPath": "/path/to/Minecraft-Compression/src"
+  "pythonPath": "/path/to/Minecraft-Compression/src",
+  "autoSetupVenv": false,
+  "venvPath": null,
+  "projectRoot": null
 }
 ```
 
@@ -173,6 +178,43 @@ Edit it to match your setup:
 | `notifyOpsOnly` | Send backup result messages only to ops | `true` |
 | `pythonExecutable` | Python command or absolute path | `"python3"` |
 | `pythonPath` | Value to set as `PYTHONPATH` env var | `null` |
+| `autoSetupVenv` | Auto-create/use a venv before first backup | `false` |
+| `venvPath` | Custom venv directory path | `null` (`<projectRoot>/.venv`) |
+| `projectRoot` | Minecraft-Compression repository root | `null` (auto-detected) |
+
+### Optional: First-run venv bootstrap (recommended)
+
+If you keep `Minecraft-Compression` next to your Minecraft instance or modpack,
+you can let the mod create and use an isolated venv automatically.
+
+Set:
+
+```json
+{
+  "pythonExecutable": "python3",
+  "projectRoot": "../Minecraft-Compression",
+  "autoSetupVenv": true,
+  "venvPath": null,
+  "pythonPath": null
+}
+```
+
+Behavior on first backup:
+1. Create venv at `<projectRoot>/.venv` (or `venvPath` if set)
+2. Upgrade `pip` in that venv
+3. Install dependencies from `<projectRoot>/requirements.txt` if present
+4. Execute `python -m mcbackup ...` using the venv interpreter
+
+This keeps dependencies project-local instead of system-wide.
+
+### Singleplayer troubleshooting
+
+If the mod does not appear in the in-game mod list or `/mcbackup` is missing:
+1. Confirm the JAR matches your exact Minecraft version (for example, `mcbackup-0.1.0-mc.1.21.11-fabric.jar`).
+2. Confirm `fabric-api` for the same MC version is in `mods/`.
+3. Open `logs/latest.log` and search for `mcbackup` and `Registered command callback`.
+4. Ensure `config/mcbackup.json` exists and `backupEnabled` is `true`.
+5. In singleplayer, enable cheats or operator permissions so the command can be used.
 
 ### Step 4 — Start the server and run a backup
 
@@ -257,7 +299,7 @@ Requirements: JDK 21 (or 17), internet access (Gradle downloads dependencies).
 ```bash
 cd fabric-mod
 ./gradlew build
-# Output: build/libs/mcbackup-0.1.0.jar
+# Output example: build/libs/mcbackup-0.1.0-mc.1.20.1-fabric.jar
 ```
 
 To build for a different MC version (may fail until API shims are added):

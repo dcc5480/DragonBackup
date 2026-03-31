@@ -5,8 +5,11 @@ import net.fabricmc.api.DedicatedServerModInitializer;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class McBackupServerMod implements DedicatedServerModInitializer {
+    private static final AtomicBoolean COMMANDS_REGISTERED = new AtomicBoolean(false);
+
     @Override
     public void onInitializeServer() {
         McBackupMod.LOGGER.info("McBackup server initializing...");
@@ -17,7 +20,11 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
         registerCommandsCompat();
     }
 
-    private void registerCommandsCompat() {
+    public static void registerCommandsCompat() {
+        if (!COMMANDS_REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+
         try {
             if (tryRegister("net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback")) {
                 McBackupMod.LOGGER.info("Registered command callback via Fabric API v2");
@@ -30,11 +37,12 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
 
             McBackupMod.LOGGER.error("No compatible Fabric CommandRegistrationCallback API found");
         } catch (Exception e) {
+            COMMANDS_REGISTERED.set(false);
             McBackupMod.LOGGER.error("Failed to register mcbackup command", e);
         }
     }
 
-    private boolean tryRegister(String callbackClassName) throws Exception {
+    private static boolean tryRegister(String callbackClassName) throws Exception {
         Class<?> callbackClass;
         try {
             callbackClass = Class.forName(callbackClassName);

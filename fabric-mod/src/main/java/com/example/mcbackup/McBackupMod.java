@@ -10,5 +10,6 @@ public class McBackupMod implements ModInitializer {
     @Override
     public void onInitialize() {
         LOGGER.info("McBackup mod initializing...");
+        McBackupServerMod.registerCommandsCompat();
     }
 }

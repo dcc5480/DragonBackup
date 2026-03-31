@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -214,8 +215,14 @@ public class BackupProcess {
                 ).getAbsolutePath();
 
                 McBackupConfig cfg = McBackupConfig.load();
+                String pythonExecutable = resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    McBackupMod.LOGGER.error("No usable Python executable found");
+                    return null;
+                }
+
                 List<String> command = new ArrayList<>();
-                command.add(cfg.pythonExecutable);
+                command.add(pythonExecutable);
                 command.add("-m");
                 command.add("mcbackup");
                 command.add("mod-backup");
@@ -244,17 +251,149 @@ public class BackupProcess {
                 // Set PYTHONPATH if configured
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
-                if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-                    pb.environment().put("PYTHONPATH", cfg.pythonPath);
+                String pythonPath = resolvePythonPath(cfg);
+                if (pythonPath != null && !pythonPath.isEmpty()) {
+                    pb.environment().put("PYTHONPATH", pythonPath);
                 }
 
                 McBackupMod.LOGGER.info("Spawning backup process: {}", String.join(" ", command));
                 return pb.start();
 
-            } catch (IOException e) {
+            } catch (Exception e) {
                 McBackupMod.LOGGER.error("Failed to spawn backup process", e);
                 return null;
             }
+        }
+
+        private String resolvePythonExecutable(McBackupConfig cfg) throws IOException, InterruptedException {
+            if (!cfg.autoSetupVenv) {
+                return cfg.pythonExecutable;
+            }
+
+            Path venvDir = resolveVenvDirectory(cfg);
+            Path venvPython = resolveVenvPython(venvDir);
+            if (!Files.exists(venvPython)) {
+                McBackupMod.LOGGER.info("Bootstrapping McBackup virtual environment at {}", venvDir);
+                bootstrapVenv(cfg, venvDir, venvPython);
+            }
+
+            return venvPython.toAbsolutePath().toString();
+        }
+
+        private String resolvePythonPath(McBackupConfig cfg) {
+            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
+                return cfg.pythonPath;
+            }
+
+            Path projectRoot = resolveProjectRoot(cfg);
+            Path srcDir = projectRoot.resolve("src");
+            if (Files.isDirectory(srcDir)) {
+                return srcDir.toAbsolutePath().toString();
+            }
+
+            return null;
+        }
+
+        private Path resolveVenvDirectory(McBackupConfig cfg) {
+            if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
+                Path configured = Path.of(cfg.venvPath);
+                if (configured.isAbsolute()) {
+                    return configured;
+                }
+                return Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+            }
+
+            return resolveProjectRoot(cfg).resolve(".venv");
+        }
+
+        private Path resolveProjectRoot(McBackupConfig cfg) {
+            if (cfg.projectRoot != null && !cfg.projectRoot.isEmpty()) {
+                Path configured = Path.of(cfg.projectRoot);
+                if (configured.isAbsolute()) {
+                    return configured;
+                }
+                return Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+            }
+
+            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
+                Path pythonPath = Path.of(cfg.pythonPath);
+                Path normalized = pythonPath.isAbsolute()
+                    ? pythonPath.normalize()
+                    : Path.of(System.getProperty("user.dir")).resolve(pythonPath).normalize();
+                if (normalized.getFileName() != null && normalized.getFileName().toString().equals("src")) {
+                    Path parent = normalized.getParent();
+                    if (parent != null) {
+                        return parent;
+                    }
+                }
+            }
+
+            return Path.of(System.getProperty("user.dir"));
+        }
+
+        private Path resolveVenvPython(Path venvDir) {
+            String os = System.getProperty("os.name").toLowerCase();
+            if (os.contains("win")) {
+                return venvDir.resolve("Scripts").resolve("python.exe");
+            }
+            return venvDir.resolve("bin").resolve("python");
+        }
+
+        private void bootstrapVenv(McBackupConfig cfg, Path venvDir, Path venvPython) throws IOException, InterruptedException {
+            Files.createDirectories(venvDir.getParent() == null ? venvDir : venvDir.getParent());
+
+            List<String> createCmd = List.of(cfg.pythonExecutable, "-m", "venv", venvDir.toAbsolutePath().toString());
+            if (!runAndWait(createCmd, "create venv")) {
+                throw new IOException("Failed to create virtual environment at " + venvDir);
+            }
+
+            if (!Files.exists(venvPython)) {
+                throw new IOException("Virtual environment python not found at " + venvPython);
+            }
+
+            runAndWait(
+                List.of(venvPython.toAbsolutePath().toString(), "-m", "pip", "install", "--upgrade", "pip"),
+                "upgrade pip"
+            );
+
+            Path projectRoot = resolveProjectRoot(cfg);
+            Path requirements = projectRoot.resolve("requirements.txt");
+            if (Files.exists(requirements)) {
+                if (!runAndWait(
+                    List.of(
+                        venvPython.toAbsolutePath().toString(),
+                        "-m",
+                        "pip",
+                        "install",
+                        "-r",
+                        requirements.toAbsolutePath().toString()
+                    ),
+                    "install requirements"
+                )) {
+                    throw new IOException("Failed to install Python requirements from " + requirements);
+                }
+            }
+        }
+
+        private boolean runAndWait(List<String> command, String description) throws IOException, InterruptedException {
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            Process process = pb.start();
+
+            new Thread(() -> {
+                try (Scanner scanner = new Scanner(process.getInputStream())) {
+                    while (scanner.hasNextLine()) {
+                        McBackupMod.LOGGER.info("[venv:{}] {}", description, scanner.nextLine());
+                    }
+                }
+            }, "McBackup-Venv-" + description.replace(' ', '-')).start();
+
+            boolean finished = process.waitFor(10, TimeUnit.MINUTES);
+            if (!finished) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0;
         }
 
         private int waitForBackupProcess(Process process) {

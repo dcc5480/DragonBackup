@@ -34,6 +34,9 @@ public class McBackupConfig {
     // Python process configuration
     public String pythonExecutable = "python3";  // python executable (or full path)
     public String pythonPath = null;             // PYTHONPATH env var, if needed
+    public boolean autoSetupVenv = false;        // create/use venv automatically on first backup
+    public String venvPath = null;               // optional absolute/relative path to venv dir
+    public String projectRoot = null;            // optional path to Minecraft-Compression repository root
 
     // Scheduler configuration (Slice B)
     public boolean schedulerEnabled = false;
@@ -135,5 +138,17 @@ public class McBackupConfig {
 
     public static boolean shouldNotifyOpsOnly() {
         return load().notifyOpsOnly;
+    }
+
+    public static boolean shouldAutoSetupVenv() {
+        return load().autoSetupVenv;
+    }
+
+    public static String getVenvPath() {
+        return load().venvPath;
+    }
+
+    public static String getProjectRoot() {
+        return load().projectRoot;
     }
 }

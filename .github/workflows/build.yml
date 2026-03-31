@@ -52,7 +52,7 @@ jobs:
           - mc_version: "1.21.1"
             yarn_mappings: "1.21.1+build.3"
             fabric_loader_version: "0.18.5"
-            fabric_version: "0.138.4+1.21.1"
+            fabric_version: "0.116.9+1.21.1"
             java_version: "21"
             loom_version: "1.8.13"
             yarn_use_v2: "true"

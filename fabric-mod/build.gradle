@@ -48,9 +48,14 @@ processResources {
     inputs.property "version", project.version
     inputs.property "minecraft_version", project.minecraft_version
     inputs.property "mod_version", project.mod_version
+    inputs.property "fabric_loader_version", project.fabric_loader_version
 
     filesMatching("fabric.mod.json") {
-        expand "version": project.version, "minecraft_version": project.minecraft_version
+        expand(
+            "version": project.version,
+            "minecraft_version": project.minecraft_version,
+            "fabric_loader_version": project.fabric_loader_version
+        )
     }
 }
 
@@ -59,7 +64,12 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 jar {
+    archiveFileName = "mcbackup-${project.mod_version}-mc.${project.minecraft_version}-fabric-dev.jar"
     from "LICENSE"
+}
+
+tasks.named("remapJar") {
+    archiveFileName = "mcbackup-${project.mod_version}-mc.${project.minecraft_version}-fabric.jar"
 }
 
 publishing {
