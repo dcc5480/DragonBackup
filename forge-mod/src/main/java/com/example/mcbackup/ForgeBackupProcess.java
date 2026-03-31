@@ -215,8 +215,12 @@ public class ForgeBackupProcess {
         private boolean createTempCopy(ForgeBackupConfig cfg) {
             try {
                 String ts = String.valueOf(Instant.now().getEpochSecond());
+                File tempBaseDir = cfg.getTempCopyBaseDir();
+                // Ensure parent directory exists
+                tempBaseDir.mkdirs();
+                
                 tempCopyPath = new File(
-                    cfg.getTempCopyBaseDir(),
+                    tempBaseDir,
                     "mcbackup_" + ts + "_" + (System.nanoTime() % 10000)
                 ).getAbsolutePath();
 

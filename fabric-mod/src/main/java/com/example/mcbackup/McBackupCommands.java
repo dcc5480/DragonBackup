@@ -43,11 +43,15 @@ public class McBackupCommands {
     }
 
     private static int startBackup(ServerCommandSource source) {
+        McBackupMod.LOGGER.info("[McBackup] Start command received from: {}", source.getName());
+        
         MinecraftServer server = resolveServer(source);
         if (server == null) {
-            sendSourceMessage(source, "§cFailed to resolve server instance");
+            McBackupMod.LOGGER.error("[McBackup] Failed to resolve server instance (source class: {})", source.getClass().getName());
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
             return 0;
         }
+        McBackupMod.LOGGER.info("[McBackup] Server resolved: {}", server.getClass().getName());
 
         if (!McBackupConfig.isEnabled()) {
             sendSourceMessage(source, "§cMcBackup is disabled in config");
