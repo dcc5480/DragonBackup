@@ -2,6 +2,7 @@ package com.example.mcbackup;
 
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.Mod.EventHandler;
+import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -23,6 +24,11 @@ public class McBackupMod {
 
     public static final String MODID  = "mcbackup";
     public static final Logger LOGGER = LogManager.getLogger(MODID);
+
+    @EventHandler
+    public void preInit(FMLPreInitializationEvent event) {
+        ForgeBackupConfig.load();
+    }
 
     @EventHandler
     public void serverStarting(FMLServerStartingEvent event) {

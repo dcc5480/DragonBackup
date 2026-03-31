@@ -26,7 +26,7 @@ public class ForgeBackupConfig {
     /** Explicit world path override. If null, the mod auto-detects from server API. */
     public String  worldPath       = null;
     public String  backupStore     = "./backups";
-    public String  tempCopyBase    = System.getProperty("java.io.tmpdir", "/tmp");
+    public String  tempCopyBase    = null;
     public boolean validate        = true;
     public String  diffChain       = "jump";
     public boolean verbose         = false;
@@ -80,7 +80,25 @@ public class ForgeBackupConfig {
 
     public File getBackupStoreDir() {
         Path store = Paths.get(backupStore);
+        if (!store.isAbsolute() && backupStore.equals("./backups")) {
+            Path cwd = Paths.get(System.getProperty("user.dir")).normalize();
+            if (cwd.getFileName() != null && "bin".equals(cwd.getFileName().toString())) {
+                Path parent = cwd.getParent();
+                if (parent != null) {
+                    return parent.resolve("backups").toFile();
+                }
+            }
+        }
         return store.isAbsolute() ? store.toFile() : new File(System.getProperty("user.dir"), backupStore);
+    }
+
+    public File getTempCopyBaseDir() {
+        if (tempCopyBase == null || tempCopyBase.isEmpty()) {
+            return new File(getBackupStoreDir(), "temp-copies");
+        }
+
+        Path temp = Paths.get(tempCopyBase);
+        return temp.isAbsolute() ? temp.toFile() : new File(System.getProperty("user.dir"), tempCopyBase);
     }
 
     public File getProjectRootDir() {

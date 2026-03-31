@@ -216,7 +216,7 @@ public class ForgeBackupProcess {
             try {
                 String ts = String.valueOf(Instant.now().getEpochSecond());
                 tempCopyPath = new File(
-                    cfg.tempCopyBase,
+                    cfg.getTempCopyBaseDir(),
                     "mcbackup_" + ts + "_" + (System.nanoTime() % 10000)
                 ).getAbsolutePath();
 
@@ -282,7 +282,7 @@ public class ForgeBackupProcess {
 
         private Process spawnPython(ForgeBackupConfig cfg) {
             String notifyPath = new File(
-                cfg.tempCopyBase,
+                cfg.getTempCopyBaseDir(),
                 "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
 
@@ -299,7 +299,7 @@ public class ForgeBackupProcess {
             cmd.add("-m"); cmd.add("mcbackup");
             cmd.add("mod-backup");
             cmd.add("--world-path"); cmd.add(getWorldDirectory().getAbsolutePath());
-            cmd.add("--store-path"); cmd.add(cfg.backupStore);
+            cmd.add("--store-path"); cmd.add(cfg.getBackupStoreDir().getAbsolutePath());
             cmd.add("--restore-path"); cmd.add(tempCopyPath);
             cmd.add(cfg.validate ? "--validate" : "--no-validate");
             cmd.add("--diff-chain"); cmd.add(cfg.diffChain);
@@ -489,7 +489,7 @@ public class ForgeBackupProcess {
                 case 2:
                     // Exit code 2: validation failed — Python wrote notify JSON
                     String notifyPath = new File(
-                        cfg.tempCopyBase, "mcbackup_notify_" + startTime + ".json"
+                        cfg.getTempCopyBaseDir(), "mcbackup_notify_" + startTime + ".json"
                     ).getAbsolutePath();
                     String reason = null;
                     try (FileReader r = new FileReader(notifyPath)) {

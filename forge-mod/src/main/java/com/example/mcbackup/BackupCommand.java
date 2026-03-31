@@ -99,6 +99,13 @@ public class BackupCommand extends CommandBase {
     }
 
     private void handleSetup(ICommandSender sender) {
+        ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        if (!cfg.autoSetupVenv && !cfg.autoCloneRepo) {
+            sender.addChatMessage(new ChatComponentText(
+                "\u00a7e[McBackup] Automatic setup is disabled in config. Enable autoSetupVenv or autoCloneRepo first."));
+            return;
+        }
+
         if (setupRunning) {
             sender.addChatMessage(new ChatComponentText("\u00a7e[McBackup] Setup is already running."));
             return;

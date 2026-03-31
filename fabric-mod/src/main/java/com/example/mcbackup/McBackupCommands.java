@@ -91,6 +91,12 @@ public class McBackupCommands {
     }
 
     private static int setupEnvironment(ServerCommandSource source) {
+        McBackupConfig cfg = McBackupConfig.load();
+        if (!cfg.autoSetupVenv && !cfg.autoCloneRepo) {
+            sendSourceMessage(source, "§eAutomatic setup is disabled in config. Enable autoSetupVenv or autoCloneRepo first.");
+            return 0;
+        }
+
         if (setupRunning) {
             sendSourceMessage(source, "§eSetup is already running.");
             return 0;

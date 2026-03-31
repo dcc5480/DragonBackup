@@ -62,7 +62,11 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
             throw new IllegalStateException("No register(callback) method found on command callback event");
         }
 
-        Class<?> callbackInterface = registerMethod.getParameterTypes()[0];
+        Class<?> callbackInterface = callbackClass.isInterface() ? callbackClass : registerMethod.getParameterTypes()[0];
+        if (!callbackInterface.isInterface()) {
+            throw new IllegalStateException("Command callback type is not an interface: " + callbackInterface.getName());
+        }
+
         InvocationHandler handler = (proxy, method, args) -> {
             // The first callback argument is always the Brigadier dispatcher.
             if (args != null && args.length > 0 && args[0] instanceof com.mojang.brigadier.CommandDispatcher) {

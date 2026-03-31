@@ -24,7 +24,7 @@ public class McBackupConfig {
     public boolean backupEnabled = true;
     public String worldPath = null;  // Unused; actual world path comes from server API
     public String backupStore = "./backups";
-    public String tempCopyBase = "/tmp";
+    public String tempCopyBase = null;
     public boolean validate = true;
     public String diffChain = "jump";
     public float diffThreshold = 0.5f;
@@ -94,6 +94,16 @@ public class McBackupConfig {
      */
     public File getBackupStoreDir() {
         Path store = Path.of(backupStore);
+        if (!store.isAbsolute() && backupStore.equals("./backups")) {
+            Path cwd = Path.of(System.getProperty("user.dir")).normalize();
+            if (cwd.getFileName() != null && cwd.getFileName().toString().equals("bin")) {
+                Path parent = cwd.getParent();
+                if (parent != null) {
+                    return parent.resolve("backups").toFile();
+                }
+            }
+        }
+
         if (store.isAbsolute()) {
             return store.toFile();
         } else {
@@ -106,6 +116,10 @@ public class McBackupConfig {
      * Get the temp copy base directory.
      */
     public File getTempCopyBaseDir() {
+        if (tempCopyBase == null || tempCopyBase.isEmpty()) {
+            return new File(getBackupStoreDir(), "temp-copies");
+        }
+
         Path temp = Path.of(tempCopyBase);
         if (temp.isAbsolute()) {
             return temp.toFile();
@@ -120,11 +134,11 @@ public class McBackupConfig {
     }
 
     public static String getBackupStore() {
-        return load().backupStore;
+        return load().getBackupStoreDir().getAbsolutePath();
     }
 
     public static String getTempCopyBase() {
-        return load().tempCopyBase;
+        return load().getTempCopyBaseDir().getAbsolutePath();
     }
 
     public static String getDiffChain() {

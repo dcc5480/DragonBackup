@@ -5,7 +5,7 @@ buildscript {
     }
     dependencies {
         // Allow per-version Loom selection from CI matrix via -Ploom_version.
-        classpath "net.fabricmc:fabric-loom:${project.findProperty('loom_version') ?: '1.8.13'}"
+        classpath "net.fabricmc:fabric-loom:${project.findProperty('loom_version') ?: '1.15.5'}"
     }
 }
 
@@ -66,12 +66,18 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 jar {
-    archiveFileName = "mcbackup-${project.mod_version}-mc.${project.minecraft_version}-fabric-dev.jar"
     from "LICENSE"
 }
 
-tasks.named("remapJar") {
-    archiveFileName = "mcbackup-${project.mod_version}-mc.${project.minecraft_version}-fabric.jar"
+tasks.register("packageNamedRuntimeJar", Copy) {
+    dependsOn tasks.named("remapJar")
+    from(tasks.named("remapJar").flatMap { it.archiveFile })
+    into(layout.buildDirectory.dir("dist"))
+    rename { "mcbackup-${project.mod_version}-mc.${project.minecraft_version}-fabric.jar" }
+}
+
+tasks.named("build") {
+    dependsOn tasks.named("packageNamedRuntimeJar")
 }
 
 publishing {
