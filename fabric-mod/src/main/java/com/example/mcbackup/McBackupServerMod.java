@@ -84,6 +84,8 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
             handler
         );
 
+        // Set accessible to allow invocation on internal Fabric API methods
+        registerMethod.setAccessible(true);
         registerMethod.invoke(event, callbackProxy);
         return true;
     }
