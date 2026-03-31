@@ -18,6 +18,9 @@ import java.util.List;
  * Requires op level 2 (operator).
  */
 public class BackupCommand extends CommandBase {
+    private static volatile long setupConfirmUntilMs = 0L;
+    private static volatile boolean setupRunning = false;
+
 
     @Override
     public String getCommandName() {
@@ -26,7 +29,7 @@ public class BackupCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/mcbackup <start|status>";
+        return "/mcbackup <start|status|setup>";
     }
 
     @Override
@@ -44,6 +47,14 @@ public class BackupCommand extends CommandBase {
                     sender.addChatMessage(new ChatComponentText(
                         "\u00a7e[McBackup] A backup is already in progress."));
                 } else {
+                    String envIssue = ForgeBackupProcess.getEnvironmentIssue();
+                    if (envIssue != null) {
+                        sender.addChatMessage(new ChatComponentText(
+                            "\u00a7e[McBackup] Prerequisites not ready: " + envIssue));
+                        sender.addChatMessage(new ChatComponentText(
+                            "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites."));
+                        return;
+                    }
                     sender.addChatMessage(new ChatComponentText(
                         "\u00a7a[McBackup] Starting backup\u2026"));
                     ForgeBackupProcess.startBackup(MinecraftServer.getServer());
@@ -54,10 +65,22 @@ public class BackupCommand extends CommandBase {
                 if (ForgeBackupProcess.isRunning()) {
                     sender.addChatMessage(new ChatComponentText(
                         "\u00a7e[McBackup] Backup is currently running."));
+                } else if (setupRunning) {
+                    sender.addChatMessage(new ChatComponentText(
+                        "\u00a7e[McBackup] Setup is currently running."));
                 } else {
                     sender.addChatMessage(new ChatComponentText(
                         "\u00a7a[McBackup] No backup in progress."));
+                    String envIssue = ForgeBackupProcess.getEnvironmentIssue();
+                    if (envIssue != null) {
+                        sender.addChatMessage(new ChatComponentText(
+                            "\u00a7e[McBackup] Prerequisites not ready: " + envIssue));
+                    }
                 }
+                break;
+
+            case "setup":
+                handleSetup(sender);
                 break;
 
             default:
@@ -73,5 +96,44 @@ public class BackupCommand extends CommandBase {
     @Override
     public int getRequiredPermissionLevel() {
         return 2;
+    }
+
+    private void handleSetup(ICommandSender sender) {
+        if (setupRunning) {
+            sender.addChatMessage(new ChatComponentText("\u00a7e[McBackup] Setup is already running."));
+            return;
+        }
+
+        String issue = ForgeBackupProcess.getEnvironmentIssue();
+        if (issue == null) {
+            sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Setup already complete. Environment is ready."));
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now > setupConfirmUntilMs) {
+            setupConfirmUntilMs = now + 60000;
+            sender.addChatMessage(new ChatComponentText(
+                "\u00a76[McBackup] Setup will run external commands (git clone, python -m venv, pip install)."));
+            sender.addChatMessage(new ChatComponentText(
+                "\u00a76[McBackup] Run /mcbackup setup again within 60s to proceed."));
+            return;
+        }
+
+        setupConfirmUntilMs = 0L;
+        setupRunning = true;
+        sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Starting setup in background..."));
+
+        new Thread(() -> {
+            try {
+                ForgeBackupProcess.setupEnvironment();
+                sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Setup complete. Prerequisites are ready."));
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("McBackup setup failed", e);
+                sender.addChatMessage(new ChatComponentText("\u00a7c[McBackup] Setup failed: " + e.getMessage()));
+            } finally {
+                setupRunning = false;
+            }
+        }, "McBackup-SetupTask").start();
     }
 }

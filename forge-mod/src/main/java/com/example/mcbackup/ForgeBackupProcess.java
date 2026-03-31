@@ -49,6 +49,49 @@ public class ForgeBackupProcess {
         return currentTask != null && currentTask.isAlive();
     }
 
+    public static String getEnvironmentIssue() {
+        ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        if (!cfg.autoSetupVenv) {
+            return null;
+        }
+
+        File projectRoot = cfg.getProjectRootDir();
+        if (!new File(projectRoot, "src").isDirectory() && !cfg.autoCloneRepo) {
+            return "Missing project repository at " + projectRoot
+                + ". Set projectRoot correctly or enable autoCloneRepo.";
+        }
+
+        File venvPython = resolveVenvPythonForConfig(cfg, projectRoot);
+        if (!venvPython.exists()) {
+            return "Python virtual environment is not initialized (expected " + venvPython + ")";
+        }
+
+        return null;
+    }
+
+    public static void setupEnvironment() throws IOException, InterruptedException {
+        ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        BackupTask task = new BackupTask(null);
+        task.resolvePythonExecutable(cfg);
+    }
+
+    private static File resolveVenvPythonForConfig(ForgeBackupConfig cfg, File projectRoot) {
+        File venvDir;
+        if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
+            File configured = new File(cfg.venvPath);
+            venvDir = configured.isAbsolute()
+                ? configured
+                : new File(System.getProperty("user.dir"), cfg.venvPath);
+        } else {
+            venvDir = new File(projectRoot, ".venv");
+        }
+
+        String os = System.getProperty("os.name").toLowerCase();
+        return os.contains("win")
+            ? new File(new File(venvDir, "Scripts"), "python.exe")
+            : new File(new File(venvDir, "bin"), "python");
+    }
+
     // ─── Background task ──────────────────────────────────────────
 
     static class BackupTask extends Thread {

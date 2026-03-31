@@ -10,6 +10,9 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
 public class McBackupCommands {
+    private static volatile long setupConfirmUntilMs = 0L;
+    private static volatile boolean setupRunning = false;
+
     /**
      * Register the /mcbackup command and subcommands.
      */
@@ -28,6 +31,12 @@ public class McBackupCommands {
         rootCommand.then(
             CommandManager.literal("status")
                 .executes(context -> showStatus(context.getSource()))
+        );
+
+        // /mcbackup setup - Clone/bootstrap Python environment (two-step confirm)
+        rootCommand.then(
+            CommandManager.literal("setup")
+                .executes(context -> setupEnvironment(context.getSource()))
         );
 
         dispatcher.register(rootCommand);
@@ -50,6 +59,13 @@ public class McBackupCommands {
             return 0;
         }
 
+        String envIssue = BackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendSourceMessage(source, "§ePrerequisites not ready: " + envIssue);
+            sendSourceMessage(source, "§eRun /mcbackup setup twice to initialize prerequisites.");
+            return 0;
+        }
+
         sendSourceMessage(source, "§aStarting backup...");
         McBackupMod.LOGGER.info("Backup triggered by: {}", source.getName());
 
@@ -62,9 +78,59 @@ public class McBackupCommands {
     private static int showStatus(ServerCommandSource source) {
         if (BackupProcess.isBackupRunning()) {
             sendSourceMessage(source, "§aBackup in progress...");
+        } else if (setupRunning) {
+            sendSourceMessage(source, "§eSetup in progress...");
         } else {
             sendSourceMessage(source, "§eNo backup currently running");
+            String envIssue = BackupProcess.getEnvironmentIssue();
+            if (envIssue != null) {
+                sendSourceMessage(source, "§ePrerequisites not ready: " + envIssue);
+            }
         }
+        return 1;
+    }
+
+    private static int setupEnvironment(ServerCommandSource source) {
+        if (setupRunning) {
+            sendSourceMessage(source, "§eSetup is already running.");
+            return 0;
+        }
+
+        String issue = BackupProcess.getEnvironmentIssue();
+        if (issue == null) {
+            sendSourceMessage(source, "§aSetup already complete. Environment is ready.");
+            return 1;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now > setupConfirmUntilMs) {
+            setupConfirmUntilMs = now + 60000;
+            sendSourceMessage(source, "§6Setup will run external commands (git clone, python -m venv, pip install)." );
+            sendSourceMessage(source, "§6Run /mcbackup setup again within 60s to proceed.");
+            return 1;
+        }
+
+        setupConfirmUntilMs = 0L;
+        setupRunning = true;
+        MinecraftServer server = resolveServer(source);
+        sendSourceMessage(source, "§aStarting setup in background...");
+
+        new Thread(() -> {
+            try {
+                BackupProcess.setupEnvironment();
+                if (server != null) {
+                    server.execute(() -> sendSourceMessage(source, "§aSetup complete. Prerequisites are ready."));
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("McBackup setup failed", e);
+                if (server != null) {
+                    server.execute(() -> sendSourceMessage(source, "§cSetup failed: " + e.getMessage()));
+                }
+            } finally {
+                setupRunning = false;
+            }
+        }, "McBackup-SetupTask").start();
+
         return 1;
     }
 
@@ -83,11 +149,33 @@ public class McBackupCommands {
             Method isExecutedByPlayer = source.getClass().getMethod("isExecutedByPlayer");
             Object result = isExecutedByPlayer.invoke(source);
             if (result instanceof Boolean) {
-                return !((Boolean) result);
+                if (!((Boolean) result)) {
+                    return true;
+                }
             }
         } catch (Exception ignored) {
         }
 
+        // Fallback: query player manager operator state directly.
+        try {
+            MinecraftServer server = resolveServer(source);
+            if (server != null) {
+                Method getPlayer = source.getClass().getMethod("getPlayer");
+                Object player = getPlayer.invoke(source);
+                if (player != null) {
+                    Method getProfile = player.getClass().getMethod("getGameProfile");
+                    Object profile = getProfile.invoke(player);
+                    Method isOperator = server.getPlayerManager().getClass().getMethod("isOperator", profile.getClass());
+                    Object op = isOperator.invoke(server.getPlayerManager(), profile);
+                    if (op instanceof Boolean) {
+                        return (Boolean) op;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Avoid hiding the command entirely if API/mappings differ.
         return true;
     }
 

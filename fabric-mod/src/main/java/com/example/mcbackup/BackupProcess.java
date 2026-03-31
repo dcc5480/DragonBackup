@@ -53,6 +53,75 @@ public class BackupProcess {
         return currentBackupTask != null && currentBackupTask.isRunning();
     }
 
+    public static String getEnvironmentIssue() {
+        McBackupConfig cfg = McBackupConfig.load();
+        if (!cfg.autoSetupVenv) {
+            return null;
+        }
+
+        Path projectRoot = resolveProjectRootForConfig(cfg);
+        if (!Files.isDirectory(projectRoot.resolve("src")) && !cfg.autoCloneRepo) {
+            return "Missing project repository at " + projectRoot
+                + ". Set projectRoot correctly or enable autoCloneRepo.";
+        }
+
+        Path venvPython = resolveVenvPythonForConfig(cfg, projectRoot);
+        if (!Files.exists(venvPython)) {
+            return "Python virtual environment is not initialized (expected " + venvPython + ")";
+        }
+
+        return null;
+    }
+
+    public static void setupEnvironment() throws IOException, InterruptedException {
+        McBackupConfig cfg = McBackupConfig.load();
+        AbstractBackupTask task = new AbstractBackupTask(null);
+        task.resolvePythonExecutable(cfg);
+    }
+
+    private static Path resolveProjectRootForConfig(McBackupConfig cfg) {
+        if (cfg.projectRoot != null && !cfg.projectRoot.isEmpty()) {
+            Path configured = Path.of(cfg.projectRoot);
+            if (configured.isAbsolute()) {
+                return configured;
+            }
+            return Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+        }
+
+        if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
+            Path pythonPath = Path.of(cfg.pythonPath);
+            Path normalized = pythonPath.isAbsolute()
+                ? pythonPath.normalize()
+                : Path.of(System.getProperty("user.dir")).resolve(pythonPath).normalize();
+            if (normalized.getFileName() != null && normalized.getFileName().toString().equals("src")) {
+                Path parent = normalized.getParent();
+                if (parent != null) {
+                    return parent;
+                }
+            }
+        }
+
+        return Path.of(System.getProperty("user.dir")).resolve("Minecraft-Compression");
+    }
+
+    private static Path resolveVenvPythonForConfig(McBackupConfig cfg, Path projectRoot) {
+        Path venvDir;
+        if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
+            Path configured = Path.of(cfg.venvPath);
+            venvDir = configured.isAbsolute()
+                ? configured
+                : Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+        } else {
+            venvDir = projectRoot.resolve(".venv");
+        }
+
+        String os = System.getProperty("os.name").toLowerCase();
+        if (os.contains("win")) {
+            return venvDir.resolve("Scripts").resolve("python.exe");
+        }
+        return venvDir.resolve("bin").resolve("python");
+    }
+
     /**
      * Background task for running the backup.
      */

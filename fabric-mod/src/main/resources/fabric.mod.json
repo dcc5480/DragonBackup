@@ -3,7 +3,7 @@
   "id": "mcbackup",
   "version": "${version}",
   "name": "Minecraft Backup Mod",
-  "description": "Server-side mod for automated world backups with chunk-level deduplication",
+  "description": "Automated world backups with chunk-level deduplication for dedicated and integrated servers",
   "authors": [
     "Backup Team"
   ],
