@@ -192,10 +192,11 @@ public class McBackupCommands {
             return;
         }
 
-        // Prefer sendMessage(Text) where present.
+        // Prefer sendMessage(Text) where present (1.14-1.20.3).
         for (Method m : source.getClass().getMethods()) {
             if (m.getName().equals("sendMessage") && m.getParameterCount() == 1) {
                 try {
+                    m.setAccessible(true);
                     m.invoke(source, text);
                     return;
                 } catch (Exception ignored) {
@@ -203,12 +204,29 @@ public class McBackupCommands {
             }
         }
 
-        // Legacy fallback: sendFeedback(Text, boolean broadcastToOps)
+        // Modern variant: sendFeedback(Supplier<Text>, boolean) added in 1.20.4+
         for (Method m : source.getClass().getMethods()) {
             if (m.getName().equals("sendFeedback") && m.getParameterCount() == 2) {
                 Class<?>[] p = m.getParameterTypes();
-                if (p[1] == boolean.class) {
+                if (p[1] == boolean.class && java.util.function.Supplier.class.isAssignableFrom(p[0])) {
+                    final Object textFinal = text;
                     try {
+                        m.setAccessible(true);
+                        m.invoke(source, (java.util.function.Supplier<?>) () -> textFinal, false);
+                        return;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        // Legacy fallback: sendFeedback(Text, boolean) (pre-1.20.4)
+        for (Method m : source.getClass().getMethods()) {
+            if (m.getName().equals("sendFeedback") && m.getParameterCount() == 2) {
+                Class<?>[] p = m.getParameterTypes();
+                if (p[1] == boolean.class && !java.util.function.Supplier.class.isAssignableFrom(p[0])) {
+                    try {
+                        m.setAccessible(true);
                         m.invoke(source, text, false);
                         return;
                     } catch (Exception ignored) {
@@ -251,24 +269,17 @@ public class McBackupCommands {
     }
 
     private static MinecraftServer resolveServer(ServerCommandSource source) {
-        try {
-            Method getServer = source.getClass().getMethod("getServer");
-            Object result = getServer.invoke(source);
-            if (result instanceof MinecraftServer) {
-                return (MinecraftServer) result;
+        for (String methodName : new String[]{"getServer", "getMinecraftServer"}) {
+            try {
+                Method m = source.getClass().getMethod(methodName);
+                m.setAccessible(true);
+                Object result = m.invoke(source);
+                if (result instanceof MinecraftServer) {
+                    return (MinecraftServer) result;
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
-
-        try {
-            Method getMinecraftServer = source.getClass().getMethod("getMinecraftServer");
-            Object result = getMinecraftServer.invoke(source);
-            if (result instanceof MinecraftServer) {
-                return (MinecraftServer) result;
-            }
-        } catch (Exception ignored) {
-        }
-
         return null;
     }
 }
