@@ -37,6 +37,9 @@ public class McBackupConfig {
     public boolean autoSetupVenv = false;        // create/use venv automatically on first backup
     public String venvPath = null;               // optional absolute/relative path to venv dir
     public String projectRoot = null;            // optional path to Minecraft-Compression repository root
+    public boolean autoCloneRepo = false;        // clone Minecraft-Compression automatically if missing
+    public String gitExecutable = "git";        // git executable used for auto-clone
+    public String repositoryUrl = "https://github.com/dcc5480/Minecraft-Compression.git";
 
     // Scheduler configuration (Slice B)
     public boolean schedulerEnabled = false;
@@ -150,5 +153,17 @@ public class McBackupConfig {
 
     public static String getProjectRoot() {
         return load().projectRoot;
+    }
+
+    public static boolean shouldAutoCloneRepo() {
+        return load().autoCloneRepo;
+    }
+
+    public static String getGitExecutable() {
+        return load().gitExecutable;
+    }
+
+    public static String getRepositoryUrl() {
+        return load().repositoryUrl;
     }
 }

@@ -7,6 +7,7 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.file.Path;
 
 /**
  * JSON configuration for the Forge 1.7.10 McBackup mod.
@@ -35,6 +36,12 @@ public class ForgeBackupConfig {
     public String  pythonExecutable = "python3";
     /** Optional PYTHONPATH env var. Set if mcbackup is not on the system path. */
     public String  pythonPath       = null;
+    public boolean autoSetupVenv    = false;
+    public String  venvPath         = null;
+    public String  projectRoot      = null;
+    public boolean autoCloneRepo    = false;
+    public String  gitExecutable    = "git";
+    public String  repositoryUrl    = "https://github.com/dcc5480/Minecraft-Compression.git";
 
     // ──────────────────────────────────────────────────────────────
 
@@ -68,5 +75,18 @@ public class ForgeBackupConfig {
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Could not write default config: {}", e.getMessage());
         }
+    }
+
+    public File getBackupStoreDir() {
+        Path store = Path.of(backupStore);
+        return store.isAbsolute() ? store.toFile() : new File(System.getProperty("user.dir"), backupStore);
+    }
+
+    public File getProjectRootDir() {
+        if (projectRoot != null && !projectRoot.isEmpty()) {
+            Path path = Path.of(projectRoot);
+            return path.isAbsolute() ? path.toFile() : new File(System.getProperty("user.dir"), projectRoot);
+        }
+        return new File(System.getProperty("user.dir"), "Minecraft-Compression");
     }
 }

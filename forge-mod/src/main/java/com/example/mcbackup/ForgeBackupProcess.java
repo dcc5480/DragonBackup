@@ -11,8 +11,11 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +41,7 @@ public class ForgeBackupProcess {
     public static synchronized void startBackup(MinecraftServer server) {
         if (currentTask != null && currentTask.isAlive()) return;
         currentTask = new BackupTask(server);
+        currentTask.disableSaving();
         currentTask.start();
     }
 
@@ -65,11 +69,6 @@ public class ForgeBackupProcess {
             ForgeBackupConfig cfg = ForgeBackupConfig.load();
 
             try {
-                // ── Step 1: Save-off (runs from command thread initially, so this
-                //    is already on the main thread when startBackup() was called).
-                //    Flush all dirty chunks, then pause level saving.
-                disableSaving();
-
                 // ── Step 2: Create temp world copy while saves are paused
                 if (!createTempCopy(cfg)) {
                     enableSaving();
@@ -131,12 +130,12 @@ public class ForgeBackupProcess {
 
         private void setWorldSavingDisabled(WorldServer world, boolean disabled) {
             // MCP names differ by mapping set; support common 1.7.10 field names.
-            String[] candidateFields = new String[] { "disableLevelSaving", "levelSaving" };
+            String[] candidateFields = new String[] { "disableLevelSaving", "levelSaving", "field_73058_d" };
             boolean applied = false;
 
             for (String fieldName : candidateFields) {
                 try {
-                    Field f = WorldServer.class.getDeclaredField(fieldName);
+                    Field f = findField(world.getClass(), fieldName);
                     f.setAccessible(true);
 
                     // If the field is levelSaving (positive semantics), invert the value.
@@ -154,6 +153,18 @@ public class ForgeBackupProcess {
             if (!applied && disabled) {
                 McBackupMod.LOGGER.warn("Could not pause world saving; no known save-disable field found.");
             }
+        }
+
+        private Field findField(Class<?> type, String fieldName) throws NoSuchFieldException {
+            Class<?> current = type;
+            while (current != null) {
+                try {
+                    return current.getDeclaredField(fieldName);
+                } catch (NoSuchFieldException ignored) {
+                    current = current.getSuperclass();
+                }
+            }
+            throw new NoSuchFieldException(fieldName);
         }
 
         // ── Step 2: temp copy ─────────────────────────────────────
@@ -232,8 +243,16 @@ public class ForgeBackupProcess {
                 "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
 
+            String pythonExecutable;
+            try {
+                pythonExecutable = resolvePythonExecutable(cfg);
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to prepare Python environment", e);
+                return null;
+            }
+
             List<String> cmd = new ArrayList<>();
-            cmd.add(cfg.pythonExecutable);
+            cmd.add(pythonExecutable);
             cmd.add("-m"); cmd.add("mcbackup");
             cmd.add("mod-backup");
             cmd.add("--world-path"); cmd.add(getWorldDirectory().getAbsolutePath());
@@ -245,8 +264,9 @@ public class ForgeBackupProcess {
 
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
-            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-                pb.environment().put("PYTHONPATH", cfg.pythonPath);
+            String pythonPath = resolvePythonPath(cfg);
+            if (pythonPath != null && !pythonPath.isEmpty()) {
+                pb.environment().put("PYTHONPATH", pythonPath);
             }
 
             McBackupMod.LOGGER.info("Spawning: {}", String.join(" ", cmd));
@@ -256,6 +276,141 @@ public class ForgeBackupProcess {
                 McBackupMod.LOGGER.error("Failed to spawn Python process", e);
                 return null;
             }
+        }
+
+        private String resolvePythonExecutable(ForgeBackupConfig cfg) throws IOException, InterruptedException {
+            if (!cfg.autoSetupVenv) {
+                return cfg.pythonExecutable;
+            }
+
+            File projectRoot = ensureProjectRootAvailable(cfg);
+            File venvDir = resolveVenvDir(cfg, projectRoot);
+            File venvPython = resolveVenvPython(venvDir);
+            if (!venvPython.exists()) {
+                bootstrapVenv(cfg, projectRoot, venvDir, venvPython);
+            }
+            return venvPython.getAbsolutePath();
+        }
+
+        private String resolvePythonPath(ForgeBackupConfig cfg) {
+            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
+                return resolveAgainstGameDir(cfg.pythonPath).getAbsolutePath();
+            }
+
+            File projectRoot = cfg.getProjectRootDir();
+            File srcDir = new File(projectRoot, "src");
+            return srcDir.isDirectory() ? srcDir.getAbsolutePath() : null;
+        }
+
+        private File ensureProjectRootAvailable(ForgeBackupConfig cfg) throws IOException, InterruptedException {
+            File projectRoot = cfg.getProjectRootDir();
+            File srcDir = new File(projectRoot, "src");
+            if (srcDir.isDirectory()) {
+                return projectRoot;
+            }
+
+            if (!cfg.autoCloneRepo) {
+                return projectRoot;
+            }
+
+            File parent = projectRoot.getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+
+            if (!runAndWait(Arrays.asList(
+                cfg.gitExecutable,
+                "clone",
+                "--depth",
+                "1",
+                cfg.repositoryUrl,
+                projectRoot.getAbsolutePath()
+            ), "clone repository")) {
+                throw new IOException("Failed to clone repository into " + projectRoot);
+            }
+
+            return projectRoot;
+        }
+
+        private File resolveVenvDir(ForgeBackupConfig cfg, File projectRoot) {
+            if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
+                return resolveAgainstGameDir(cfg.venvPath);
+            }
+            return new File(projectRoot, ".venv");
+        }
+
+        private File resolveVenvPython(File venvDir) {
+            String os = System.getProperty("os.name").toLowerCase();
+            return os.contains("win")
+                ? new File(new File(venvDir, "Scripts"), "python.exe")
+                : new File(new File(venvDir, "bin"), "python");
+        }
+
+        private void bootstrapVenv(ForgeBackupConfig cfg, File projectRoot, File venvDir, File venvPython) throws IOException, InterruptedException {
+            File parent = venvDir.getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+
+            if (!runAndWait(Arrays.asList(
+                cfg.pythonExecutable,
+                "-m",
+                "venv",
+                venvDir.getAbsolutePath()
+            ), "create venv")) {
+                throw new IOException("Failed to create virtual environment at " + venvDir);
+            }
+
+            if (!venvPython.exists()) {
+                throw new IOException("Virtual environment python not found at " + venvPython);
+            }
+
+            runAndWait(Arrays.asList(
+                venvPython.getAbsolutePath(),
+                "-m",
+                "pip",
+                "install",
+                "--upgrade",
+                "pip"
+            ), "upgrade pip");
+
+            File requirements = new File(projectRoot, "requirements.txt");
+            if (requirements.isFile() && !runAndWait(Arrays.asList(
+                venvPython.getAbsolutePath(),
+                "-m",
+                "pip",
+                "install",
+                "-r",
+                requirements.getAbsolutePath()
+            ), "install requirements")) {
+                throw new IOException("Failed to install Python requirements from " + requirements);
+            }
+        }
+
+        private boolean runAndWait(List<String> command, String description) throws IOException, InterruptedException {
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            Process process = pb.start();
+
+            new Thread(() -> {
+                try (Scanner scanner = new Scanner(process.getInputStream())) {
+                    while (scanner.hasNextLine()) {
+                        McBackupMod.LOGGER.info("[venv:{}] {}", description, scanner.nextLine());
+                    }
+                }
+            }, "McBackup-Forge-" + description.replace(' ', '-')).start();
+
+            boolean finished = process.waitFor(10, TimeUnit.MINUTES);
+            if (!finished) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0;
+        }
+
+        private File resolveAgainstGameDir(String pathValue) {
+            File file = new File(pathValue);
+            return file.isAbsolute() ? file : new File(System.getProperty("user.dir"), pathValue);
         }
 
         // ── Step 5: wait ──────────────────────────────────────────

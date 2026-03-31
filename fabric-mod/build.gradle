@@ -49,12 +49,14 @@ processResources {
     inputs.property "minecraft_version", project.minecraft_version
     inputs.property "mod_version", project.mod_version
     inputs.property "fabric_loader_version", project.fabric_loader_version
+    inputs.property "minimum_fabric_loader_version", project.findProperty('minimum_fabric_loader_version') ?: project.fabric_loader_version
 
     filesMatching("fabric.mod.json") {
         expand(
             "version": project.version,
             "minecraft_version": project.minecraft_version,
-            "fabric_loader_version": project.fabric_loader_version
+            "fabric_loader_version": project.fabric_loader_version,
+            "minimum_fabric_loader_version": project.findProperty('minimum_fabric_loader_version') ?: project.fabric_loader_version
         )
     }
 }

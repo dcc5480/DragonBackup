@@ -328,7 +328,7 @@ public class BackupProcess {
                 }
             }
 
-            return Path.of(System.getProperty("user.dir"));
+            return Path.of(System.getProperty("user.dir")).resolve("Minecraft-Compression");
         }
 
         private Path resolveVenvPython(Path venvDir) {
@@ -340,6 +340,7 @@ public class BackupProcess {
         }
 
         private void bootstrapVenv(McBackupConfig cfg, Path venvDir, Path venvPython) throws IOException, InterruptedException {
+            ensureProjectRootAvailable(cfg);
             Files.createDirectories(venvDir.getParent() == null ? venvDir : venvDir.getParent());
 
             List<String> createCmd = List.of(cfg.pythonExecutable, "-m", "venv", venvDir.toAbsolutePath().toString());
@@ -372,6 +373,29 @@ public class BackupProcess {
                 )) {
                     throw new IOException("Failed to install Python requirements from " + requirements);
                 }
+            }
+        }
+
+        private void ensureProjectRootAvailable(McBackupConfig cfg) throws IOException, InterruptedException {
+            Path projectRoot = resolveProjectRoot(cfg);
+            if (Files.isDirectory(projectRoot.resolve("src"))) {
+                return;
+            }
+
+            if (!cfg.autoCloneRepo) {
+                return;
+            }
+
+            Path parent = projectRoot.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+
+            if (!runAndWait(
+                List.of(cfg.gitExecutable, "clone", "--depth", "1", cfg.repositoryUrl, projectRoot.toAbsolutePath().toString()),
+                "clone repository"
+            )) {
+                throw new IOException("Failed to clone Minecraft-Compression into " + projectRoot);
             }
         }
 

@@ -192,8 +192,9 @@ Set:
 ```json
 {
   "pythonExecutable": "python3",
-  "projectRoot": "../Minecraft-Compression",
+  "projectRoot": "./Minecraft-Compression",
   "autoSetupVenv": true,
+  "autoCloneRepo": false,
   "venvPath": null,
   "pythonPath": null
 }
@@ -206,6 +207,28 @@ Behavior on first backup:
 4. Execute `python -m mcbackup ...` using the venv interpreter
 
 This keeps dependencies project-local instead of system-wide.
+
+If you want the mod to clone the repository for the user, also set:
+
+```json
+{
+  "projectRoot": "./Minecraft-Compression",
+  "autoCloneRepo": true,
+  "gitExecutable": "git",
+  "repositoryUrl": "https://github.com/dcc5480/Minecraft-Compression.git"
+}
+```
+
+`git` must be available on the host system. If the target directory already exists,
+the mod will not overwrite it.
+
+### Relative path behavior
+
+Relative paths like `./backups`, `./Minecraft-Compression`, and `./world` are resolved
+relative to the Minecraft process working directory:
+
+1. Dedicated server: the server root directory
+2. Singleplayer/integrated server: the game instance directory containing `saves/`, `config/`, and `mods/`
 
 ### Singleplayer troubleshooting
 
