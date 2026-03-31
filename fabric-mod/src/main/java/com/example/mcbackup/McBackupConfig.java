@@ -116,7 +116,10 @@ public class McBackupConfig {
      * Get the temp copy base directory.
      */
     public File getTempCopyBaseDir() {
-        if (tempCopyBase == null || tempCopyBase.isEmpty()) {
+        // If tempCopyBase is null/empty, or points to system temp dir, use backup-local temp
+        String tmpDir = System.getProperty("java.io.tmpdir");
+        if (tempCopyBase == null || tempCopyBase.isEmpty() || 
+            (tmpDir != null && tempCopyBase.startsWith(tmpDir))) {
             return new File(getBackupStoreDir(), "temp-copies");
         }
 
