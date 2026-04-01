@@ -12,8 +12,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Scanner;
@@ -81,18 +83,18 @@ public class BackupProcess {
 
     private static Path resolveProjectRootForConfig(McBackupConfig cfg) {
         if (cfg.projectRoot != null && !cfg.projectRoot.isEmpty()) {
-            Path configured = Path.of(cfg.projectRoot);
+            Path configured = Paths.get(cfg.projectRoot);
             if (configured.isAbsolute()) {
                 return configured;
             }
-            return Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+            return Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
         }
 
         if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-            Path pythonPath = Path.of(cfg.pythonPath);
+            Path pythonPath = Paths.get(cfg.pythonPath);
             Path normalized = pythonPath.isAbsolute()
                 ? pythonPath.normalize()
-                : Path.of(System.getProperty("user.dir")).resolve(pythonPath).normalize();
+                : Paths.get(System.getProperty("user.dir")).resolve(pythonPath).normalize();
             if (normalized.getFileName() != null && normalized.getFileName().toString().equals("src")) {
                 Path parent = normalized.getParent();
                 if (parent != null) {
@@ -101,16 +103,16 @@ public class BackupProcess {
             }
         }
 
-        return Path.of(System.getProperty("user.dir")).resolve("Minecraft-Compression");
+        return Paths.get(System.getProperty("user.dir")).resolve("Minecraft-Compression");
     }
 
     private static Path resolveVenvPythonForConfig(McBackupConfig cfg, Path projectRoot) {
         Path venvDir;
         if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
-            Path configured = Path.of(cfg.venvPath);
+            Path configured = Paths.get(cfg.venvPath);
             venvDir = configured.isAbsolute()
                 ? configured
-                : Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+                : Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
         } else {
             venvDir = projectRoot.resolve(".venv");
         }
@@ -224,7 +226,9 @@ public class BackupProcess {
                     "mcbackup_" + timestamp + "_" + System.nanoTime() % 10000
                 ).getAbsolutePath();
 
-                new File(tempCopyPath).getParentFile().mkdirs();
+                File tempCopyDir = new File(tempCopyPath);
+                tempCopyDir.getParentFile().mkdirs();
+                tempCopyDir.mkdirs();
 
                 Path worldRoot = resolveWorldRoot();
 
@@ -251,7 +255,7 @@ public class BackupProcess {
 
                 // Drain output so the copy process doesn't block
                 new Thread(() -> {
-                    try (var sc = new Scanner(copyProcess.getInputStream())) {
+                    try (Scanner sc = new Scanner(copyProcess.getInputStream())) {
                         while (sc.hasNextLine()) sc.nextLine();
                     }
                 }, "McBackup-CopyOutputReader").start();
@@ -381,11 +385,11 @@ public class BackupProcess {
 
         private Path resolveVenvDirectory(McBackupConfig cfg) {
             if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
-                Path configured = Path.of(cfg.venvPath);
+                Path configured = Paths.get(cfg.venvPath);
                 if (configured.isAbsolute()) {
                     return configured;
                 }
-                return Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+                return Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
             }
 
             return resolveProjectRoot(cfg).resolve(".venv");
@@ -393,18 +397,18 @@ public class BackupProcess {
 
         private Path resolveProjectRoot(McBackupConfig cfg) {
             if (cfg.projectRoot != null && !cfg.projectRoot.isEmpty()) {
-                Path configured = Path.of(cfg.projectRoot);
+                Path configured = Paths.get(cfg.projectRoot);
                 if (configured.isAbsolute()) {
                     return configured;
                 }
-                return Path.of(System.getProperty("user.dir")).resolve(configured).normalize();
+                return Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
             }
 
             if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-                Path pythonPath = Path.of(cfg.pythonPath);
+                Path pythonPath = Paths.get(cfg.pythonPath);
                 Path normalized = pythonPath.isAbsolute()
                     ? pythonPath.normalize()
-                    : Path.of(System.getProperty("user.dir")).resolve(pythonPath).normalize();
+                    : Paths.get(System.getProperty("user.dir")).resolve(pythonPath).normalize();
                 if (normalized.getFileName() != null && normalized.getFileName().toString().equals("src")) {
                     Path parent = normalized.getParent();
                     if (parent != null) {
@@ -413,7 +417,7 @@ public class BackupProcess {
                 }
             }
 
-            return Path.of(System.getProperty("user.dir")).resolve("Minecraft-Compression");
+            return Paths.get(System.getProperty("user.dir")).resolve("Minecraft-Compression");
         }
 
         private Path resolveVenvPython(Path venvDir) {
@@ -428,7 +432,7 @@ public class BackupProcess {
             ensureProjectRootAvailable(cfg);
             Files.createDirectories(venvDir.getParent() == null ? venvDir : venvDir.getParent());
 
-            List<String> createCmd = List.of(cfg.pythonExecutable, "-m", "venv", venvDir.toAbsolutePath().toString());
+            List<String> createCmd = Arrays.asList(cfg.pythonExecutable, "-m", "venv", venvDir.toAbsolutePath().toString());
             if (!runAndWait(createCmd, "create venv")) {
                 throw new IOException("Failed to create virtual environment at " + venvDir);
             }
@@ -438,7 +442,7 @@ public class BackupProcess {
             }
 
             runAndWait(
-                List.of(venvPython.toAbsolutePath().toString(), "-m", "pip", "install", "--upgrade", "pip"),
+                Arrays.asList(venvPython.toAbsolutePath().toString(), "-m", "pip", "install", "--upgrade", "pip"),
                 "upgrade pip"
             );
 
@@ -446,7 +450,7 @@ public class BackupProcess {
             Path requirements = projectRoot.resolve("requirements.txt");
             if (Files.exists(requirements)) {
                 if (!runAndWait(
-                    List.of(
+                    Arrays.asList(
                         venvPython.toAbsolutePath().toString(),
                         "-m",
                         "pip",
@@ -477,7 +481,7 @@ public class BackupProcess {
             }
 
             if (!runAndWait(
-                List.of(cfg.gitExecutable, "clone", "--depth", "1", cfg.repositoryUrl, projectRoot.toAbsolutePath().toString()),
+                Arrays.asList(cfg.gitExecutable, "clone", "--depth", "1", cfg.repositoryUrl, projectRoot.toAbsolutePath().toString()),
                 "clone repository"
             )) {
                 throw new IOException("Failed to clone Minecraft-Compression into " + projectRoot);
@@ -673,12 +677,15 @@ public class BackupProcess {
                 return;
             }
 
+            Class<?> textClass = text.getClass();
+
             // Newer versions: sendMessage(Text, boolean)
             for (Method m : player.getClass().getMethods()) {
-                if (m.getName().equals("sendMessage") && m.getParameterCount() == 2) {
+                if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
                     Class<?>[] p = m.getParameterTypes();
-                    if (p[1] == boolean.class) {
+                    if (p[1] == boolean.class && p[0].isAssignableFrom(textClass)) {
                         try {
+                            m.setAccessible(true);
                             m.invoke(player, text, false);
                             return;
                         } catch (Exception ignored) {
@@ -689,9 +696,10 @@ public class BackupProcess {
 
             // Older versions: addMessage(Text) / sendMessage(Text)
             for (Method m : player.getClass().getMethods()) {
-                if ((m.getName().equals("addMessage") || m.getName().equals("sendMessage"))
-                    && m.getParameterCount() == 1) {
+                if (m.getParameterCount() == 1 && m.getReturnType() == void.class
+                    && m.getParameterTypes()[0].isAssignableFrom(textClass)) {
                     try {
+                        m.setAccessible(true);
                         m.invoke(player, text);
                         return;
                     } catch (Exception ignored) {
@@ -747,13 +755,13 @@ public class BackupProcess {
                     Method getLevelName = saveProps.getClass().getMethod("getLevelName");
                     Object levelName = getLevelName.invoke(saveProps);
                     if (levelName instanceof String) {
-                        return Path.of(System.getProperty("user.dir"), "saves", (String) levelName);
+                        return Paths.get(System.getProperty("user.dir"), "saves", (String) levelName);
                     }
                 }
             } catch (Exception ignored) {
             }
 
-            return Path.of(System.getProperty("user.dir"), "world");
+            return Paths.get(System.getProperty("user.dir"), "world");
         }
 
         private Iterable<Object> getWorlds() {

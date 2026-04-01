@@ -8,6 +8,7 @@ import net.minecraft.server.command.ServerCommandSource;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.Collection;
 
 public class McBackupCommands {
     private static volatile long setupConfirmUntilMs = 0L;
@@ -196,6 +197,11 @@ public class McBackupCommands {
             return;
         }
 
+        Object player = resolveSourcePlayer(source);
+        if (player != null && sendPlayerMessage(player, text)) {
+            return;
+        }
+
         Class<?> textClass = text.getClass();
 
         // Try single-argument text message methods without relying on runtime names.
@@ -245,6 +251,88 @@ public class McBackupCommands {
         }
 
         McBackupMod.LOGGER.info("[McBackup] {}", message);
+    }
+
+    private static Object resolveSourcePlayer(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            return null;
+        }
+
+        String sourceName = source.getName();
+        try {
+            Object playerManager = server.getPlayerManager();
+            Method getPlayerList = playerManager.getClass().getMethod("getPlayerList");
+            Object players = getPlayerList.invoke(playerManager);
+            if (players instanceof Collection) {
+                for (Object player : (Collection<?>) players) {
+                    if (matchesPlayerName(player, sourceName)) {
+                        return player;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        return null;
+    }
+
+    private static boolean matchesPlayerName(Object player, String sourceName) {
+        try {
+            Method getGameProfile = player.getClass().getMethod("getGameProfile");
+            Object profile = getGameProfile.invoke(player);
+            if (profile != null) {
+                Method getName = profile.getClass().getMethod("getName");
+                Object result = getName.invoke(profile);
+                if (sourceName.equals(result)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            Method getEntityName = player.getClass().getMethod("getEntityName");
+            Object result = getEntityName.invoke(player);
+            if (sourceName.equals(result)) {
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+
+        return false;
+    }
+
+    private static boolean sendPlayerMessage(Object player, Object text) {
+        Class<?> textClass = text.getClass();
+
+        for (Method m : player.getClass().getMethods()) {
+            if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
+                Class<?>[] p = m.getParameterTypes();
+                if (p[1] == boolean.class && p[0].isAssignableFrom(textClass)) {
+                    try {
+                        m.setAccessible(true);
+                        m.invoke(player, text, false);
+                        return true;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        for (Method m : player.getClass().getMethods()) {
+            if (m.getParameterCount() == 1 && m.getReturnType() == void.class
+                && m.getParameterTypes()[0].isAssignableFrom(textClass)) {
+                try {
+                    m.setAccessible(true);
+                    m.invoke(player, text);
+                    return true;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        return false;
     }
 
     private static Object createTextObject(String message) {

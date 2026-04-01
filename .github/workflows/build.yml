@@ -35,6 +35,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.92.7+1.20.1"
             java_version: "21"
+            java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
@@ -45,6 +46,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.141.3+1.21.11"
             java_version: "21"
+            java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
@@ -54,6 +56,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.116.9+1.21.1"
             java_version: "21"
+            java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: true
@@ -63,6 +66,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.87.2+1.19.4"
             java_version: "21"
+            java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: true
@@ -72,6 +76,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.77.0+1.18.2"
             java_version: "21"
+            java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: true
@@ -82,6 +87,7 @@ jobs:
             fabric_loader_version: "0.18.5"
             fabric_version: "0.42.0+1.16"
             java_version: "21"
+            java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: true
@@ -91,6 +97,7 @@ jobs:
             fabric_loader_version: "0.14.25"
             fabric_version: "0.28.4+1.14"
             java_version: "21"
+            java_release: "8"
             loom_version: "1.15.5"
             yarn_use_v2: "false"
             experimental: true
@@ -100,6 +107,7 @@ jobs:
             fabric_loader_version: "0.14.25"
             fabric_version: "0.28.4+1.14"
             java_version: "21"
+            java_release: "8"
             loom_version: "1.15.5"
             yarn_use_v2: "false"
             experimental: false
@@ -130,6 +138,7 @@ jobs:
             -Pyarn_mappings="${{ matrix.yarn_mappings }}" \
             -Pfabric_loader_version=${{ matrix.fabric_loader_version }} \
             -Pfabric_version="${{ matrix.fabric_version }}" \
+            -Pjava_release="${{ matrix.java_release }}" \
             -Ploom_version="${{ matrix.loom_version }}" \
             -Pyarn_use_v2="${{ matrix.yarn_use_v2 }}"
 

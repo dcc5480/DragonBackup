@@ -10,6 +10,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 
 /**
  * Configuration for the McBackup mod.
@@ -93,9 +94,9 @@ public class McBackupConfig {
      * Handles relative paths (relative to server root).
      */
     public File getBackupStoreDir() {
-        Path store = Path.of(backupStore);
+        Path store = Paths.get(backupStore);
         if (!store.isAbsolute() && backupStore.equals("./mc_backups")) {
-            Path cwd = Path.of(System.getProperty("user.dir")).normalize();
+            Path cwd = Paths.get(System.getProperty("user.dir")).normalize();
             if (cwd.getFileName() != null && cwd.getFileName().toString().equals("bin")) {
                 Path parent = cwd.getParent();
                 if (parent != null) {
@@ -120,7 +121,7 @@ public class McBackupConfig {
             return new File(getBackupStoreDir(), "temp-copies");
         }
 
-        Path temp = Path.of(tempCopyBase);
+        Path temp = Paths.get(tempCopyBase);
         if (temp.isAbsolute()) {
             return temp.toFile();
         } else {

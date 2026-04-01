@@ -12,9 +12,11 @@ buildscript {
 apply plugin: 'fabric-loom'
 apply plugin: 'maven-publish'
 
+def targetJavaRelease = (project.findProperty('java_release') ?: '17') as int
+
 java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
+    sourceCompatibility = JavaVersion.toVersion(targetJavaRelease)
+    targetCompatibility = JavaVersion.toVersion(targetJavaRelease)
 }
 
 base {
@@ -62,7 +64,7 @@ processResources {
 }
 
 tasks.withType(JavaCompile).configureEach {
-    it.options.release = 17
+    it.options.release = targetJavaRelease
 }
 
 jar {
