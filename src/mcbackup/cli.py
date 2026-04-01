@@ -223,6 +223,15 @@ def cmd_mod_backup(args):
                 print(f"[mod-backup] ERROR: Validation failed with exception: {e}", file=sys.stderr)
             store.close()
             return 1
+
+        for err in result.get('chunk_errors', []):
+            log_error(f"Chunk error: {err}")
+        for err in result.get('file_errors', []):
+            log_error(f"File error: {err}")
+        for err in result.get('nbt_file_errors', []):
+            log_error(f"NBT file error: {err}")
+        for err in result.get('binary_file_errors', []):
+            log_error(f"Binary file error: {err}")
         
         # Log validation result
         log_command_end("validation", result['valid'],

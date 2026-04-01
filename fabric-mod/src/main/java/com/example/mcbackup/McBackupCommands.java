@@ -198,57 +198,17 @@ public class McBackupCommands {
             return;
         }
 
+        if (sendSourceFeedback(source, text, true)) {
+            return;
+        }
+
         Object player = resolveSourcePlayer(source);
         if (player != null && sendPlayerMessage(player, text)) {
             return;
         }
 
-        Class<?> textClass = text.getClass();
-
-        // Try single-argument text message methods without relying on runtime names.
-        for (Method m : source.getClass().getMethods()) {
-            if (m.getParameterCount() == 1 && m.getReturnType() == void.class
-                && m.getParameterTypes()[0].isAssignableFrom(textClass)) {
-                try {
-                    m.setAccessible(true);
-                    m.invoke(source, text);
-                    return;
-                } catch (Exception ignored) {
-                }
-            }
-        }
-
-        // Modern variant: sendFeedback(Supplier<Text>, boolean) in 1.20.4+.
-        for (Method m : source.getClass().getMethods()) {
-            if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
-                Class<?>[] p = m.getParameterTypes();
-                if (p[1] == boolean.class && java.util.function.Supplier.class.isAssignableFrom(p[0])) {
-                    final Object textFinal = text;
-                    try {
-                        m.setAccessible(true);
-                        m.invoke(source, (java.util.function.Supplier<?>) () -> textFinal, false);
-                        return;
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        }
-
-        // Legacy fallback: sendFeedback(Text, boolean) (pre-1.20.4).
-        for (Method m : source.getClass().getMethods()) {
-            if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
-                Class<?>[] p = m.getParameterTypes();
-                if (p[1] == boolean.class
-                    && !java.util.function.Supplier.class.isAssignableFrom(p[0])
-                    && p[0].isAssignableFrom(textClass)) {
-                    try {
-                        m.setAccessible(true);
-                        m.invoke(source, text, false);
-                        return;
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
+        if (sendSourceTextMethod(source, text, "sendMessage", "sendSystemMessage", "sendError")) {
+            return;
         }
 
         MinecraftServer server = resolveServer(source);
@@ -375,6 +335,10 @@ public class McBackupCommands {
     }
 
     private static boolean sendPlayerMessage(Object player, Object text) {
+        if (invokeNamedTextMethod(player, text, "sendMessage", "sendSystemMessage", "addMessage")) {
+            return true;
+        }
+
         Class<?> textClass = text.getClass();
 
         for (Method m : player.getClass().getMethods()) {
@@ -398,6 +362,70 @@ public class McBackupCommands {
                     m.setAccessible(true);
                     m.invoke(player, text);
                     return true;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean sendSourceFeedback(ServerCommandSource source, Object text, boolean broadcastToOps) {
+        for (Method method : source.getClass().getMethods()) {
+            if (!"sendFeedback".equals(method.getName()) || method.getReturnType() != void.class) {
+                continue;
+            }
+
+            Class<?>[] params = method.getParameterTypes();
+            try {
+                method.setAccessible(true);
+                if (params.length == 2 && params[1] == boolean.class) {
+                    if (java.util.function.Supplier.class.isAssignableFrom(params[0])) {
+                        final Object textFinal = text;
+                        method.invoke(source, (java.util.function.Supplier<?>) () -> textFinal, broadcastToOps);
+                        return true;
+                    }
+                    if (params[0].isAssignableFrom(text.getClass())) {
+                        method.invoke(source, text, broadcastToOps);
+                        return true;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean sendSourceTextMethod(ServerCommandSource source, Object text, String... methodNames) {
+        for (String methodName : methodNames) {
+            if (invokeNamedTextMethod(source, text, methodName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean invokeNamedTextMethod(Object target, Object text, String... methodNames) {
+        Class<?> textClass = text.getClass();
+
+        for (String methodName : methodNames) {
+            for (Method method : target.getClass().getMethods()) {
+                if (!methodName.equals(method.getName()) || method.getReturnType() != void.class) {
+                    continue;
+                }
+
+                Class<?>[] params = method.getParameterTypes();
+                try {
+                    method.setAccessible(true);
+                    if (params.length == 2 && params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
+                        method.invoke(target, text, false);
+                        return true;
+                    }
+                    if (params.length == 1 && params[0].isAssignableFrom(textClass)) {
+                        method.invoke(target, text);
+                        return true;
+                    }
                 } catch (Exception ignored) {
                 }
             }
