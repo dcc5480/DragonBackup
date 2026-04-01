@@ -163,6 +163,13 @@ def cmd_mod_backup(args):
     # Use restore-path if provided (temp world copy), otherwise original world
     backup_source = args.restore_path if args.restore_path else args.world_path
     validate_source = args.world_path  # Always validate against the original world
+    temp_copy_root = None
+    if args.restore_path:
+        temp_parent = args.restore_path.parent
+        if temp_parent.name.startswith('mcbackup_') and temp_parent.parent.name == '.temp-copies':
+            temp_copy_root = temp_parent
+        else:
+            temp_copy_root = args.restore_path
     
     store = BackupStoreV2(args.store, store_uncompressed=False)
     
@@ -178,7 +185,7 @@ def cmd_mod_backup(args):
         version = create_snapshot_v2(
             backup_source,
             store,
-            name=args.world_name,
+            world_name=args.world_name,
             enable_diffs=True,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
@@ -239,7 +246,7 @@ def cmd_mod_backup(args):
                     "files_total": result['files_total'],
                     "store_path": str(args.store),
                     "latest_snapshot_version": version,
-                    "temp_copy_path": str(args.restore_path) if args.restore_path else None,
+                    "temp_copy_path": str(temp_copy_root) if temp_copy_root else None,
                     "keep_for_troubleshooting": True,
                     "next_steps": "Administrator should investigate the backup copy and compare against live world data."
                 }
@@ -261,14 +268,15 @@ def cmd_mod_backup(args):
             print(f"[mod-backup] Validation PASSED", file=sys.stderr)
     
     # Clean up temp copy if backup succeeded
-    if args.restore_path and args.restore_path.exists():
+    cleanup_target = temp_copy_root if temp_copy_root is not None else args.restore_path
+    if cleanup_target and cleanup_target.exists():
         try:
             if args.verbose:
-                print(f"[mod-backup] Cleaning up temp world copy: {args.restore_path}", file=sys.stderr)
-            shutil.rmtree(args.restore_path)
-            log_info(f"Cleaned up temp world copy: {args.restore_path}")
+                print(f"[mod-backup] Cleaning up temp world copy: {cleanup_target}", file=sys.stderr)
+            shutil.rmtree(cleanup_target)
+            log_info(f"Cleaned up temp world copy: {cleanup_target}")
         except Exception as e:
-            log_warning(f"Failed to clean up temp copy {args.restore_path}: {e}")
+            log_warning(f"Failed to clean up temp copy {cleanup_target}: {e}")
             if args.verbose:
                 print(f"[mod-backup] WARNING: Failed to clean up temp copy: {e}", file=sys.stderr)
     

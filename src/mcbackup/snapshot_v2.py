@@ -186,6 +186,7 @@ def create_snapshot_v2(
     world_path: Path,
     store: BackupStoreV2,
     name: Optional[str] = None,
+    world_name: Optional[str] = None,
     enable_diffs: bool = True,
     diff_chain_mode: str = 'jump',
     diff_threshold: float = 0.5,
@@ -198,6 +199,7 @@ def create_snapshot_v2(
         world_path: Path to Minecraft world directory
         store: BackupStoreV2 instance for storage
         name: Optional human-readable name for snapshot
+        world_name: Optional human-readable world name for manifest metadata
         enable_diffs: Enable chunk diff storage for changed chunks
         diff_chain_mode: Diff-chain mode ('jump' or legacy 'linear')
         diff_threshold: Only store diff if diff_size < full_size * threshold
@@ -232,10 +234,11 @@ def create_snapshot_v2(
             prev_version = None
     
     now = datetime.now(timezone.utc)
+    manifest_world_name = world_name if world_name else world_path.name
     
     if verbose:
         print(f"Creating snapshot: version {version}", file=sys.stderr)
-        print(f"World: {world_path.name}", file=sys.stderr)
+        print(f"World: {manifest_world_name}", file=sys.stderr)
         print(f"Minecraft version: {mc_version or 'unknown'}", file=sys.stderr)
         if prev_version is not None:
             print(f"Previous version: {prev_version}", file=sys.stderr)
@@ -250,7 +253,7 @@ def create_snapshot_v2(
         "name": name,
         "minecraft_version": mc_version,
         "data_version": data_version,
-        "world_name": world_path.name,
+        "world_name": manifest_world_name,
         "created_at": now.isoformat(),
         "normalize_profile": "strict",
         "enable_diffs": enable_diffs,

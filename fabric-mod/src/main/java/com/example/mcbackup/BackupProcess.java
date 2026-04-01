@@ -132,6 +132,9 @@ public class BackupProcess {
         private volatile boolean running = false;
         private volatile boolean completed = false;
         private String tempCopyPath = null;
+        private String tempCopySessionPath = null;
+        private String backupWorldName = "default";
+        private Path liveWorldRoot = null;
         private long startTime;
 
         public AbstractBackupTask(MinecraftServer server) {
@@ -221,16 +224,21 @@ public class BackupProcess {
         private boolean createTempWorldCopy() {
             try {
                 String timestamp = String.valueOf(Instant.now().getEpochSecond());
-                tempCopyPath = new File(
+                Path worldRoot = resolveWorldRoot();
+                liveWorldRoot = worldRoot;
+                backupWorldName = resolveWorldName(worldRoot);
+
+                File tempSessionDir = new File(
                     McBackupConfig.getTempCopyBase(),
                     "mcbackup_" + timestamp + "_" + System.nanoTime() % 10000
-                ).getAbsolutePath();
+                );
+                tempCopySessionPath = tempSessionDir.getAbsolutePath();
 
-                File tempCopyDir = new File(tempCopyPath);
-                tempCopyDir.getParentFile().mkdirs();
+                File tempCopyDir = new File(tempSessionDir, backupWorldName);
+                tempCopyPath = tempCopyDir.getAbsolutePath();
+                tempSessionDir.mkdirs();
                 tempCopyDir.mkdirs();
 
-                Path worldRoot = resolveWorldRoot();
                 McBackupMod.LOGGER.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
 
                 // Copy world using system command (cp on Unix, xcopy on Windows)
@@ -293,9 +301,8 @@ public class BackupProcess {
 
         private Process spawnBackupProcess() {
             try {
-                // Get world root directory
-                Path worldRoot = resolveWorldRoot();
-                String worldName = resolveWorldName(worldRoot);
+                Path worldRoot = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
+                String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(worldRoot);
 
                 // Unique notify file per session so concurrent attempts don't collide
                 String notifyPath = new File(
@@ -316,11 +323,15 @@ public class BackupProcess {
                 command.add("mcbackup");
                 command.add("mod-backup");
                 command.add("--world-path");
-                command.add(tempCopyPath);
+                command.add(worldRoot.toAbsolutePath().toString());
                 command.add("--store-path");
-                command.add(new File(McBackupConfig.getBackupStore(), worldName).getAbsolutePath());
+                File storeDir = new File(McBackupConfig.getBackupStore(), worldName);
+                storeDir.mkdirs();
+                command.add(storeDir.getAbsolutePath());
                 command.add("--restore-path");
                 command.add(tempCopyPath);
+                command.add("--world-name");
+                command.add(worldName);
 
                 if (cfg.validate) {
                     command.add("--validate");
@@ -594,7 +605,7 @@ public class BackupProcess {
             ).getAbsolutePath();
 
             String reason = null;
-            String copyPath = tempCopyPath;
+            String copyPath = tempCopySessionPath != null ? tempCopySessionPath : tempCopyPath;
 
             try (FileReader reader = new FileReader(notifyPath)) {
                 JsonObject notify;
@@ -956,28 +967,29 @@ public class BackupProcess {
             } catch (Exception ignored) {
             }
 
-            for (Method method : value.getClass().getMethods()) {
-                if (method.getParameterCount() != 0) {
-                    continue;
-                }
-                try {
-                    method.setAccessible(true);
-                    Path candidate = toPath(method.invoke(value));
-                    if (isWorldRoot(candidate)) {
-                        return candidate;
-                    }
-                } catch (Exception ignored) {
-                }
+            Path fromFields = resolvePathFromFields(value);
+            if (isWorldRoot(fromFields)) {
+                return fromFields;
             }
 
-            for (Field field : value.getClass().getDeclaredFields()) {
-                try {
-                    field.setAccessible(true);
-                    Path candidate = toPath(field.get(value));
-                    if (isWorldRoot(candidate)) {
-                        return candidate;
+            return null;
+        }
+
+        private Path resolvePathFromFields(Object value) {
+            if (value == null || value instanceof Iterable || value.getClass().isArray()) {
+                return null;
+            }
+
+            for (Class<?> type = value.getClass(); type != null; type = type.getSuperclass()) {
+                for (Field field : type.getDeclaredFields()) {
+                    try {
+                        field.setAccessible(true);
+                        Path candidate = toPath(field.get(value));
+                        if (isWorldRoot(candidate)) {
+                            return candidate;
+                        }
+                    } catch (Exception ignored) {
                     }
-                } catch (Exception ignored) {
                 }
             }
 

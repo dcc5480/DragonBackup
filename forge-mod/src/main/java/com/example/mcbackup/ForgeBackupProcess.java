@@ -11,8 +11,6 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -99,6 +97,8 @@ public class ForgeBackupProcess {
         private final MinecraftServer server;
         private final long startTime;
         private String tempCopyPath;
+        private String backupWorldName = "default";
+        private File liveWorldDir;
 
         BackupTask(MinecraftServer server) {
             super("McBackup-BackupThread");
@@ -216,15 +216,21 @@ public class ForgeBackupProcess {
             try {
                 String ts = String.valueOf(Instant.now().getEpochSecond());
                 File tempBaseDir = cfg.getTempCopyBaseDir();
-                // Ensure parent directory exists
                 tempBaseDir.mkdirs();
-                
-                tempCopyPath = new File(
-                    tempBaseDir,
-                    "mcbackup_" + ts + "_" + (System.nanoTime() % 10000)
-                ).getAbsolutePath();
 
                 File worldDir = getWorldDirectory();
+                liveWorldDir = worldDir;
+                backupWorldName = resolveWorldName(worldDir);
+
+                File tempSessionDir = new File(
+                    tempBaseDir,
+                    "mcbackup_" + ts + "_" + (System.nanoTime() % 10000)
+                );
+                File tempWorldDir = new File(tempSessionDir, backupWorldName);
+                tempCopyPath = tempWorldDir.getAbsolutePath();
+                tempSessionDir.mkdirs();
+                tempWorldDir.mkdirs();
+
                 McBackupMod.LOGGER.info("Copying {} → {}", worldDir, tempCopyPath);
 
                 ProcessBuilder pb = buildCopyCommand(worldDir.getAbsolutePath(), tempCopyPath);
@@ -289,7 +295,7 @@ public class ForgeBackupProcess {
                 cfg.getTempCopyBaseDir(),
                 "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
-            String worldName = resolveWorldName(getWorldDirectory());
+            String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(liveWorldDir != null ? liveWorldDir : getWorldDirectory());
 
             String pythonExecutable;
             try {
@@ -303,9 +309,12 @@ public class ForgeBackupProcess {
             cmd.add(pythonExecutable);
             cmd.add("-m"); cmd.add("mcbackup");
             cmd.add("mod-backup");
-            cmd.add("--world-path"); cmd.add(tempCopyPath);
-            cmd.add("--store-path"); cmd.add(new File(cfg.getBackupStoreDir(), worldName).getAbsolutePath());
+            cmd.add("--world-path"); cmd.add((liveWorldDir != null ? liveWorldDir : getWorldDirectory()).getAbsolutePath());
+            File storeDir = new File(cfg.getBackupStoreDir(), worldName);
+            storeDir.mkdirs();
+            cmd.add("--store-path"); cmd.add(storeDir.getAbsolutePath());
             cmd.add("--restore-path"); cmd.add(tempCopyPath);
+            cmd.add("--world-name"); cmd.add(worldName);
             cmd.add(cfg.validate ? "--validate" : "--no-validate");
             cmd.add("--diff-chain"); cmd.add(cfg.diffChain);
             cmd.add("--notify-failure-path"); cmd.add(notifyPath);
@@ -529,7 +538,6 @@ public class ForgeBackupProcess {
          * Sends a chat message to all online operators.
          * Logs the message regardless.
          */
-        @SuppressWarnings("unchecked")
         private void notifyOps(String message) {
             String chatMsg = "\u00a7e[McBackup] " + message;
             McBackupMod.LOGGER.info(message);
