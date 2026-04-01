@@ -5,6 +5,7 @@ import net.fabricmc.api.DedicatedServerModInitializer;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class McBackupServerMod implements DedicatedServerModInitializer {
@@ -32,6 +33,10 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
             }
             if (tryRegister("net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback")) {
                 McBackupMod.LOGGER.info("Registered command callback via Fabric API v1");
+                return;
+            }
+            if (tryRegisterLegacyV0()) {
+                McBackupMod.LOGGER.info("Registered command callback via Fabric commands-v0 CommandRegistry");
                 return;
             }
 
@@ -87,6 +92,27 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
         // Set accessible to allow invocation on internal Fabric API methods
         registerMethod.setAccessible(true);
         registerMethod.invoke(event, callbackProxy);
+        return true;
+    }
+
+    private static boolean tryRegisterLegacyV0() throws Exception {
+        Class<?> registryClass;
+        try {
+            registryClass = Class.forName("net.fabricmc.fabric.api.registry.CommandRegistry");
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+
+        Object registry = registryClass.getField("INSTANCE").get(null);
+        Method registerMethod = registryClass.getMethod("register", boolean.class, Consumer.class);
+        registerMethod.setAccessible(true);
+
+        Consumer<com.mojang.brigadier.CommandDispatcher<net.minecraft.server.command.ServerCommandSource>> consumer =
+            McBackupCommands::register;
+
+        // Register for both dedicated and integrated environments; the v0 API filters by the boolean at runtime.
+        registerMethod.invoke(registry, false, consumer);
+        registerMethod.invoke(registry, true, consumer);
         return true;
     }
 }

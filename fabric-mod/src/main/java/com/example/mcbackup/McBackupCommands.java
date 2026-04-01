@@ -260,21 +260,61 @@ public class McBackupCommands {
         }
 
         String sourceName = source.getName();
+        for (Object player : getOnlinePlayers(server)) {
+            if (matchesPlayerName(player, sourceName)) {
+                return player;
+            }
+        }
+
+        return null;
+    }
+
+    private static Iterable<Object> getOnlinePlayers(MinecraftServer server) {
         try {
             Object playerManager = server.getPlayerManager();
-            Method getPlayerList = playerManager.getClass().getMethod("getPlayerList");
-            Object players = getPlayerList.invoke(playerManager);
-            if (players instanceof Collection) {
-                for (Object player : (Collection<?>) players) {
-                    if (matchesPlayerName(player, sourceName)) {
-                        return player;
+            for (Method method : playerManager.getClass().getMethods()) {
+                if (method.getParameterCount() != 0) {
+                    continue;
+                }
+                try {
+                    method.setAccessible(true);
+                    Object result = method.invoke(playerManager);
+                    if (!(result instanceof Collection)) {
+                        continue;
                     }
+                    Collection<?> collection = (Collection<?>) result;
+                    if (collection.isEmpty()) {
+                        continue;
+                    }
+                    Object sample = collection.iterator().next();
+                    if (!looksLikePlayer(sample)) {
+                        continue;
+                    }
+                    @SuppressWarnings("unchecked")
+                    Collection<Object> players = (Collection<Object>) collection;
+                    return players;
+                } catch (Exception ignored) {
                 }
             }
         } catch (Exception ignored) {
         }
 
-        return null;
+        return java.util.Collections.emptyList();
+    }
+
+    private static boolean looksLikePlayer(Object value) {
+        if (value == null) {
+            return false;
+        }
+        for (Method method : value.getClass().getMethods()) {
+            if (method.getParameterCount() == 0) {
+                String name = method.getName();
+                if ("getGameProfile".equals(name) || "getEntityName".equals(name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean matchesPlayerName(Object player, String sourceName) {

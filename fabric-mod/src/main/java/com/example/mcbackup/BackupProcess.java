@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -231,6 +232,7 @@ public class BackupProcess {
                 tempCopyDir.mkdirs();
 
                 Path worldRoot = resolveWorldRoot();
+                McBackupMod.LOGGER.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
 
                 // Copy world using system command (cp on Unix, xcopy on Windows)
                 ProcessBuilder pb = new ProcessBuilder();
@@ -253,10 +255,19 @@ public class BackupProcess {
                 pb.redirectErrorStream(true);
                 Process copyProcess = pb.start();
 
+                StringBuilder copyOutput = new StringBuilder();
+
                 // Drain output so the copy process doesn't block
                 new Thread(() -> {
                     try (Scanner sc = new Scanner(copyProcess.getInputStream())) {
-                        while (sc.hasNextLine()) sc.nextLine();
+                        while (sc.hasNextLine()) {
+                            String line = sc.nextLine();
+                            synchronized (copyOutput) {
+                                if (copyOutput.length() < 4000) {
+                                    copyOutput.append(line).append('\n');
+                                }
+                            }
+                        }
                     }
                 }, "McBackup-CopyOutputReader").start();
 
@@ -264,6 +275,11 @@ public class BackupProcess {
                 if (!finished || copyProcess.exitValue() != 0) {
                     McBackupMod.LOGGER.error("World copy failed (finished={}, exitCode={})",
                         finished, finished ? copyProcess.exitValue() : "timeout");
+                    synchronized (copyOutput) {
+                        if (copyOutput.length() > 0) {
+                            McBackupMod.LOGGER.error("World copy output: {}", copyOutput.toString().trim());
+                        }
+                    }
                     return false;
                 }
 
@@ -567,11 +583,11 @@ public class BackupProcess {
             server.execute(() -> {
                 String chatMessage = "§a[McBackup] ✓ " + message;
                 if (McBackupConfig.shouldNotifyOpsOnly()) {
-                    server.getPlayerManager().getPlayerList().stream()
+                    getOnlinePlayers().stream()
                         .filter(this::isOperatorPlayer)
                         .forEach(p -> sendPlayerMessage(p, chatMessage));
                 } else {
-                    server.getPlayerManager().getPlayerList()
+                    getOnlinePlayers()
                         .forEach(p -> sendPlayerMessage(p, chatMessage));
                 }
             });
@@ -629,10 +645,59 @@ public class BackupProcess {
         private void notifyOps(String message) {
             server.execute(() -> {
                 String chatMessage = "§c[McBackup] ⚠ " + message;
-                server.getPlayerManager().getPlayerList().stream()
+                getOnlinePlayers().stream()
                     .filter(this::isOperatorPlayer)
                     .forEach(p -> sendPlayerMessage(p, chatMessage));
             });
+        }
+
+        private List<Object> getOnlinePlayers() {
+            try {
+                Object playerManager = server.getPlayerManager();
+                for (Method method : playerManager.getClass().getMethods()) {
+                    if (method.getParameterCount() != 0) {
+                        continue;
+                    }
+                    try {
+                        method.setAccessible(true);
+                        Object result = method.invoke(playerManager);
+                        if (!(result instanceof java.util.Collection)) {
+                            continue;
+                        }
+                        java.util.Collection<?> collection = (java.util.Collection<?>) result;
+                        if (collection.isEmpty()) {
+                            continue;
+                        }
+                        Object sample = collection.iterator().next();
+                        if (!looksLikePlayer(sample)) {
+                            continue;
+                        }
+                        List<Object> players = new ArrayList<Object>();
+                        for (Object player : collection) {
+                            players.add(player);
+                        }
+                        return players;
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return Collections.emptyList();
+        }
+
+        private boolean looksLikePlayer(Object value) {
+            if (value == null) {
+                return false;
+            }
+            for (Method method : value.getClass().getMethods()) {
+                if (method.getParameterCount() == 0) {
+                    String name = method.getName();
+                    if ("getGameProfile".equals(name) || "getEntityName".equals(name)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private boolean isOperatorPlayer(Object player) {
@@ -755,13 +820,24 @@ public class BackupProcess {
                     Method getLevelName = saveProps.getClass().getMethod("getLevelName");
                     Object levelName = getLevelName.invoke(saveProps);
                     if (levelName instanceof String) {
-                        return Paths.get(System.getProperty("user.dir"), "saves", (String) levelName);
+                        return resolveGameRoot().resolve("saves").resolve((String) levelName);
                     }
                 }
             } catch (Exception ignored) {
             }
 
-            return Paths.get(System.getProperty("user.dir"), "world");
+            return resolveGameRoot().resolve("world");
+        }
+
+        private Path resolveGameRoot() {
+            Path cwd = Paths.get(System.getProperty("user.dir")).normalize();
+            if (cwd.getFileName() != null && "bin".equals(cwd.getFileName().toString())) {
+                Path parent = cwd.getParent();
+                if (parent != null) {
+                    return parent;
+                }
+            }
+            return cwd;
         }
 
         private Iterable<Object> getWorlds() {
