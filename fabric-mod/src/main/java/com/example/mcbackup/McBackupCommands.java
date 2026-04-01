@@ -7,6 +7,7 @@ import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collection;
 
@@ -250,10 +251,40 @@ public class McBackupCommands {
             }
         }
 
+        MinecraftServer server = resolveServer(source);
+        if (server != null && broadcastMessage(server, text)) {
+            return;
+        }
+
         McBackupMod.LOGGER.info("[McBackup] {}", message);
     }
 
     private static Object resolveSourcePlayer(ServerCommandSource source) {
+        for (Method method : source.getClass().getMethods()) {
+            if (method.getParameterCount() != 0) {
+                continue;
+            }
+            try {
+                method.setAccessible(true);
+                Object result = method.invoke(source);
+                if (matchesPlayerName(result, source.getName())) {
+                    return result;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        for (Field field : source.getClass().getDeclaredFields()) {
+            try {
+                field.setAccessible(true);
+                Object result = field.get(source);
+                if (matchesPlayerName(result, source.getName())) {
+                    return result;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
         MinecraftServer server = resolveServer(source);
         if (server == null) {
             return null;
@@ -370,6 +401,42 @@ public class McBackupCommands {
                 } catch (Exception ignored) {
                 }
             }
+        }
+
+        return false;
+    }
+
+    private static boolean broadcastMessage(MinecraftServer server, Object text) {
+        try {
+            Object playerManager = server.getPlayerManager();
+            Class<?> textClass = text.getClass();
+
+            for (Method method : playerManager.getClass().getMethods()) {
+                if (method.getParameterCount() == 2 && method.getReturnType() == void.class) {
+                    Class<?>[] params = method.getParameterTypes();
+                    if (params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
+                        try {
+                            method.setAccessible(true);
+                            method.invoke(playerManager, text, false);
+                            return true;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+
+            for (Method method : playerManager.getClass().getMethods()) {
+                if (method.getParameterCount() == 1 && method.getReturnType() == void.class
+                    && method.getParameterTypes()[0].isAssignableFrom(textClass)) {
+                    try {
+                        method.setAccessible(true);
+                        method.invoke(playerManager, text);
+                        return true;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
         }
 
         return false;

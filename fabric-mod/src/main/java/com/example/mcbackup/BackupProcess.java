@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -582,14 +581,7 @@ public class BackupProcess {
 
             server.execute(() -> {
                 String chatMessage = "§a[McBackup] ✓ " + message;
-                if (McBackupConfig.shouldNotifyOpsOnly()) {
-                    getOnlinePlayers().stream()
-                        .filter(this::isOperatorPlayer)
-                        .forEach(p -> sendPlayerMessage(p, chatMessage));
-                } else {
-                    getOnlinePlayers()
-                        .forEach(p -> sendPlayerMessage(p, chatMessage));
-                }
+                broadcastMessage(chatMessage, McBackupConfig.shouldNotifyOpsOnly());
             });
 
             McBackupMod.LOGGER.info("Backup succeeded in {} seconds", durationSeconds);
@@ -645,10 +637,29 @@ public class BackupProcess {
         private void notifyOps(String message) {
             server.execute(() -> {
                 String chatMessage = "§c[McBackup] ⚠ " + message;
-                getOnlinePlayers().stream()
-                    .filter(this::isOperatorPlayer)
-                    .forEach(p -> sendPlayerMessage(p, chatMessage));
+                broadcastMessage(chatMessage, true);
             });
+        }
+
+        private void broadcastMessage(String message, boolean opsOnly) {
+            Object text = createTextObject(message);
+            if (text == null) {
+                return;
+            }
+
+            boolean delivered = false;
+            for (Object player : getOnlinePlayers()) {
+                if (opsOnly && !isOperatorPlayer(player)) {
+                    continue;
+                }
+                if (sendPlayerMessage(player, text)) {
+                    delivered = true;
+                }
+            }
+
+            if (!delivered) {
+                broadcastViaPlayerManager(text);
+            }
         }
 
         private List<Object> getOnlinePlayers() {
@@ -736,12 +747,7 @@ public class BackupProcess {
             return false;
         }
 
-        private void sendPlayerMessage(Object player, String message) {
-            Object text = createTextObject(message);
-            if (text == null) {
-                return;
-            }
-
+        private boolean sendPlayerMessage(Object player, Object text) {
             Class<?> textClass = text.getClass();
 
             // Newer versions: sendMessage(Text, boolean)
@@ -752,7 +758,7 @@ public class BackupProcess {
                         try {
                             m.setAccessible(true);
                             m.invoke(player, text, false);
-                            return;
+                            return true;
                         } catch (Exception ignored) {
                         }
                     }
@@ -766,11 +772,48 @@ public class BackupProcess {
                     try {
                         m.setAccessible(true);
                         m.invoke(player, text);
-                        return;
+                        return true;
                     } catch (Exception ignored) {
                     }
                 }
             }
+
+            return false;
+        }
+
+        private boolean broadcastViaPlayerManager(Object text) {
+            try {
+                Object playerManager = server.getPlayerManager();
+                Class<?> textClass = text.getClass();
+                for (Method method : playerManager.getClass().getMethods()) {
+                    if (method.getParameterCount() == 2 && method.getReturnType() == void.class) {
+                        Class<?>[] params = method.getParameterTypes();
+                        if (params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
+                            try {
+                                method.setAccessible(true);
+                                method.invoke(playerManager, text, false);
+                                return true;
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+
+                for (Method method : playerManager.getClass().getMethods()) {
+                    if (method.getParameterCount() == 1 && method.getReturnType() == void.class
+                        && method.getParameterTypes()[0].isAssignableFrom(textClass)) {
+                        try {
+                            method.setAccessible(true);
+                            method.invoke(playerManager, text);
+                            return true;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            return false;
         }
 
         private Object createTextObject(String message) {
@@ -800,33 +843,177 @@ public class BackupProcess {
         }
 
         private Path resolveWorldRoot() {
-            // Modern API path: MinecraftServer#getSavePath(WorldSavePath.ROOT)
+            Path candidate = tryResolveSavePathRoot();
+            if (isWorldRoot(candidate)) {
+                McBackupMod.LOGGER.info("Resolved world root via getSavePath: {}", candidate.toAbsolutePath());
+                return candidate;
+            }
+
+            candidate = resolveWorldRootFromServerFields();
+            if (isWorldRoot(candidate)) {
+                McBackupMod.LOGGER.info("Resolved world root via server fields: {}", candidate.toAbsolutePath());
+                return candidate;
+            }
+
+            candidate = resolveWorldRootFromSaveProperties();
+            if (isWorldRoot(candidate)) {
+                McBackupMod.LOGGER.info("Resolved world root via save properties: {}", candidate.toAbsolutePath());
+                return candidate;
+            }
+
+            candidate = resolveGameRoot().resolve("world");
+            if (isWorldRoot(candidate)) {
+                McBackupMod.LOGGER.info("Resolved world root via legacy fallback: {}", candidate.toAbsolutePath());
+                return candidate;
+            }
+
+            McBackupMod.LOGGER.warn("Falling back to non-validated world root path: {}", candidate.toAbsolutePath());
+            return candidate;
+        }
+
+        private Path tryResolveSavePathRoot() {
             try {
                 Class<?> wspClass = Class.forName("net.minecraft.util.WorldSavePath");
                 Object root = wspClass.getField("ROOT").get(null);
                 Method getSavePath = server.getClass().getMethod("getSavePath", wspClass);
                 Object pathObj = getSavePath.invoke(server, root);
-                if (pathObj instanceof Path) {
-                    return (Path) pathObj;
-                }
+                return toPath(pathObj);
             } catch (Exception ignored) {
             }
+            return null;
+        }
 
-            // Older fallback: infer from save properties
+        private Path resolveWorldRootFromServerFields() {
+            for (Class<?> type = server.getClass(); type != null; type = type.getSuperclass()) {
+                for (Field field : type.getDeclaredFields()) {
+                    try {
+                        field.setAccessible(true);
+                        Object value = field.get(server);
+                        Path candidate = resolvePathFromSaveHandle(value);
+                        if (isWorldRoot(candidate)) {
+                            return candidate;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            return null;
+        }
+
+        private Path resolveWorldRootFromSaveProperties() {
             try {
                 Method getSaveProperties = server.getClass().getMethod("getSaveProperties");
                 Object saveProps = getSaveProperties.invoke(server);
-                if (saveProps != null) {
-                    Method getLevelName = saveProps.getClass().getMethod("getLevelName");
-                    Object levelName = getLevelName.invoke(saveProps);
-                    if (levelName instanceof String) {
-                        return resolveGameRoot().resolve("saves").resolve((String) levelName);
+                if (saveProps == null) {
+                    return null;
+                }
+                Method getLevelName = saveProps.getClass().getMethod("getLevelName");
+                Object levelName = getLevelName.invoke(saveProps);
+                if (!(levelName instanceof String)) {
+                    return null;
+                }
+
+                Path gameRoot = resolveGameRoot();
+                Path savesCandidate = gameRoot.resolve("saves").resolve((String) levelName);
+                if (isWorldRoot(savesCandidate)) {
+                    return savesCandidate;
+                }
+
+                Path directCandidate = gameRoot.resolve((String) levelName);
+                if (isWorldRoot(directCandidate)) {
+                    return directCandidate;
+                }
+            } catch (Exception ignored) {
+            }
+            return null;
+        }
+
+        private Path resolvePathFromSaveHandle(Object value) {
+            if (value == null) {
+                return null;
+            }
+
+            Path direct = toPath(value);
+            if (isWorldRoot(direct)) {
+                return direct;
+            }
+
+            try {
+                Class<?> wspClass = Class.forName("net.minecraft.util.WorldSavePath");
+                Object root = wspClass.getField("ROOT").get(null);
+                for (Method method : value.getClass().getMethods()) {
+                    if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == wspClass) {
+                        try {
+                            method.setAccessible(true);
+                            Path candidate = toPath(method.invoke(value, root));
+                            if (isWorldRoot(candidate)) {
+                                return candidate;
+                            }
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
             } catch (Exception ignored) {
             }
 
-            return resolveGameRoot().resolve("world");
+            for (Method method : value.getClass().getMethods()) {
+                if (method.getParameterCount() != 0) {
+                    continue;
+                }
+                try {
+                    method.setAccessible(true);
+                    Path candidate = toPath(method.invoke(value));
+                    if (isWorldRoot(candidate)) {
+                        return candidate;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            for (Field field : value.getClass().getDeclaredFields()) {
+                try {
+                    field.setAccessible(true);
+                    Path candidate = toPath(field.get(value));
+                    if (isWorldRoot(candidate)) {
+                        return candidate;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            return null;
+        }
+
+        private Path toPath(Object value) {
+            if (value instanceof Path) {
+                return ((Path) value).toAbsolutePath().normalize();
+            }
+            if (value instanceof File) {
+                return ((File) value).toPath().toAbsolutePath().normalize();
+            }
+            if (value instanceof String) {
+                String text = ((String) value).trim();
+                if (!text.isEmpty()) {
+                    Path candidate = Paths.get(text);
+                    if (!candidate.isAbsolute()) {
+                        candidate = resolveGameRoot().resolve(candidate);
+                    }
+                    return candidate.normalize();
+                }
+            }
+            return null;
+        }
+
+        private boolean isWorldRoot(Path candidate) {
+            if (candidate == null || !Files.isDirectory(candidate)) {
+                return false;
+            }
+            return Files.exists(candidate.resolve("level.dat"))
+                || Files.isDirectory(candidate.resolve("region"))
+                || Files.isDirectory(candidate.resolve("DIM-1"))
+                || Files.isDirectory(candidate.resolve("DIM1"))
+                || Files.isDirectory(candidate.resolve("data"))
+                || Files.exists(candidate.resolve("session.lock"));
         }
 
         private Path resolveGameRoot() {

@@ -94,7 +94,7 @@ public class ForgeBackupConfig {
 
     public File getTempCopyBaseDir() {
         if (tempCopyBase == null || tempCopyBase.isEmpty()) {
-            return new File(getBackupStoreDir(), "temp-copies");
+            return new File(getBackupStoreDir(), ".temp-copies");
         }
 
         Path temp = Paths.get(tempCopyBase);
