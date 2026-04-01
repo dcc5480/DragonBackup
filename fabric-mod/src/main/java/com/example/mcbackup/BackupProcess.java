@@ -13,10 +13,12 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.CompletableFuture;
@@ -860,15 +862,21 @@ public class BackupProcess {
                 return candidate;
             }
 
+            candidate = resolveWorldRootFromSaveProperties();
+            if (isWorldRoot(candidate)) {
+                McBackupMod.LOGGER.info("Resolved world root via save properties: {}", candidate.toAbsolutePath());
+                return candidate;
+            }
+
             candidate = resolveWorldRootFromServerFields();
             if (isWorldRoot(candidate)) {
                 McBackupMod.LOGGER.info("Resolved world root via server fields: {}", candidate.toAbsolutePath());
                 return candidate;
             }
 
-            candidate = resolveWorldRootFromSaveProperties();
+            candidate = resolveWorldRootFromSavesDirectory();
             if (isWorldRoot(candidate)) {
-                McBackupMod.LOGGER.info("Resolved world root via save properties: {}", candidate.toAbsolutePath());
+                McBackupMod.LOGGER.info("Resolved world root via saves directory scan: {}", candidate.toAbsolutePath());
                 return candidate;
             }
 
@@ -918,8 +926,7 @@ public class BackupProcess {
                 if (saveProps == null) {
                     return null;
                 }
-                Method getLevelName = saveProps.getClass().getMethod("getLevelName");
-                Object levelName = getLevelName.invoke(saveProps);
+                Object levelName = invokeStringNoArg(saveProps, "getLevelName", "getLevelName", "method_27424");
                 if (!(levelName instanceof String)) {
                     return null;
                 }
@@ -936,6 +943,41 @@ public class BackupProcess {
                 }
             } catch (Exception ignored) {
             }
+            return null;
+        }
+
+        private Path resolveWorldRootFromSavesDirectory() {
+            Path savesDir = resolveGameRoot().resolve("saves");
+            if (!Files.isDirectory(savesDir)) {
+                return null;
+            }
+
+            try {
+                List<Path> candidates = new ArrayList<Path>();
+                try (java.util.stream.Stream<Path> stream = Files.list(savesDir)) {
+                    stream.filter(Files::isDirectory)
+                        .filter(this::isWorldRoot)
+                        .forEach(candidates::add);
+                }
+
+                if (candidates.isEmpty()) {
+                    return null;
+                }
+
+                if (candidates.size() == 1) {
+                    return candidates.get(0);
+                }
+
+                Collections.sort(candidates, new Comparator<Path>() {
+                    @Override
+                    public int compare(Path a, Path b) {
+                        return getLastModifiedSafe(b).compareTo(getLastModifiedSafe(a));
+                    }
+                });
+                return candidates.get(0);
+            } catch (Exception ignored) {
+            }
+
             return null;
         }
 
@@ -1020,12 +1062,39 @@ public class BackupProcess {
             if (candidate == null || !Files.isDirectory(candidate)) {
                 return false;
             }
-            return Files.exists(candidate.resolve("level.dat"))
-                || Files.isDirectory(candidate.resolve("region"))
+            if (Files.exists(candidate.resolve("level.dat"))) {
+                return true;
+            }
+            return Files.isDirectory(candidate.resolve("region"))
                 || Files.isDirectory(candidate.resolve("DIM-1"))
-                || Files.isDirectory(candidate.resolve("DIM1"))
-                || Files.isDirectory(candidate.resolve("data"))
-                || Files.exists(candidate.resolve("session.lock"));
+                || Files.isDirectory(candidate.resolve("DIM1"));
+        }
+
+        private Object invokeStringNoArg(Object target, String... methodNames) {
+            if (target == null) {
+                return null;
+            }
+
+            for (String methodName : methodNames) {
+                try {
+                    Method method = target.getClass().getMethod(methodName);
+                    Object result = method.invoke(target);
+                    if (result instanceof String) {
+                        return result;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            return null;
+        }
+
+        private FileTime getLastModifiedSafe(Path path) {
+            try {
+                return Files.getLastModifiedTime(path);
+            } catch (Exception ignored) {
+                return FileTime.fromMillis(0L);
+            }
         }
 
         private Path resolveGameRoot() {

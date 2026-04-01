@@ -171,14 +171,14 @@ def cmd_mod_backup(args):
         else:
             temp_copy_root = args.restore_path
     
-    store = BackupStoreV2(args.store, store_uncompressed=False)
+    store = BackupStoreV2(args.store_path, store_uncompressed=False)
     
     # Set up logging
-    setup_logging(args.store, "mod-backup")
+    setup_logging(args.store_path, "mod-backup")
     log_command_start("mod-backup", 
                       world_path=str(args.world_path),
                       backup_source=str(backup_source),
-                      store=str(args.store))
+                      store=str(args.store_path))
     
     try:
         # Create backup from the provided source (original or temp copy)
@@ -244,7 +244,7 @@ def cmd_mod_backup(args):
                     "chunks_total": result['chunks_total'],
                     "files_valid": result['files_valid'],
                     "files_total": result['files_total'],
-                    "store_path": str(args.store),
+                    "store_path": str(args.store_path),
                     "latest_snapshot_version": version,
                     "temp_copy_path": str(temp_copy_root) if temp_copy_root else None,
                     "keep_for_troubleshooting": True,
