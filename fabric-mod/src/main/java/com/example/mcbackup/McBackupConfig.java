@@ -23,7 +23,7 @@ public class McBackupConfig {
     // Backup configuration
     public boolean backupEnabled = true;
     public String worldPath = null;  // Unused; actual world path comes from server API
-    public String backupStore = "./backups";
+    public String backupStore = "./mc_backups";
     public String tempCopyBase = null;
     public boolean validate = true;
     public String diffChain = "jump";
@@ -94,12 +94,12 @@ public class McBackupConfig {
      */
     public File getBackupStoreDir() {
         Path store = Path.of(backupStore);
-        if (!store.isAbsolute() && backupStore.equals("./backups")) {
+        if (!store.isAbsolute() && backupStore.equals("./mc_backups")) {
             Path cwd = Path.of(System.getProperty("user.dir")).normalize();
             if (cwd.getFileName() != null && cwd.getFileName().toString().equals("bin")) {
                 Path parent = cwd.getParent();
                 if (parent != null) {
-                    return parent.resolve("backups").toFile();
+                    return parent.resolve("mc_backups").toFile();
                 }
             }
         }
@@ -116,10 +116,7 @@ public class McBackupConfig {
      * Get the temp copy base directory.
      */
     public File getTempCopyBaseDir() {
-        // If tempCopyBase is null/empty, or points to system temp dir, use backup-local temp
-        String tmpDir = System.getProperty("java.io.tmpdir");
-        if (tempCopyBase == null || tempCopyBase.isEmpty() || 
-            (tmpDir != null && tempCopyBase.startsWith(tmpDir))) {
+        if (tempCopyBase == null || tempCopyBase.isEmpty()) {
             return new File(getBackupStoreDir(), "temp-copies");
         }
 

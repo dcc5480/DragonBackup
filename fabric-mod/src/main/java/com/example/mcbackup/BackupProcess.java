@@ -276,6 +276,7 @@ public class BackupProcess {
             try {
                 // Get world root directory
                 Path worldRoot = resolveWorldRoot();
+                String worldName = resolveWorldName(worldRoot);
 
                 // Unique notify file per session so concurrent attempts don't collide
                 String notifyPath = new File(
@@ -296,9 +297,9 @@ public class BackupProcess {
                 command.add("mcbackup");
                 command.add("mod-backup");
                 command.add("--world-path");
-                command.add(worldRoot.toAbsolutePath().toString());
+                command.add(tempCopyPath);
                 command.add("--store-path");
-                command.add(McBackupConfig.getBackupStore());
+                command.add(new File(McBackupConfig.getBackupStore(), worldName).getAbsolutePath());
                 command.add("--restore-path");
                 command.add(tempCopyPath);
 
@@ -332,6 +333,21 @@ public class BackupProcess {
                 McBackupMod.LOGGER.error("Failed to spawn backup process", e);
                 return null;
             }
+        }
+
+        private String resolveWorldName(Path worldRoot) {
+            try {
+                Path fileName = worldRoot.getFileName();
+                if (fileName != null) {
+                    String raw = fileName.toString();
+                    String safe = raw.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+                    if (!safe.isEmpty()) {
+                        return safe;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return "default";
         }
 
         private String resolvePythonExecutable(McBackupConfig cfg) throws IOException, InterruptedException {

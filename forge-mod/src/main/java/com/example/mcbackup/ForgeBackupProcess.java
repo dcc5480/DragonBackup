@@ -289,6 +289,7 @@ public class ForgeBackupProcess {
                 cfg.getTempCopyBaseDir(),
                 "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
+            String worldName = resolveWorldName(getWorldDirectory());
 
             String pythonExecutable;
             try {
@@ -302,8 +303,8 @@ public class ForgeBackupProcess {
             cmd.add(pythonExecutable);
             cmd.add("-m"); cmd.add("mcbackup");
             cmd.add("mod-backup");
-            cmd.add("--world-path"); cmd.add(getWorldDirectory().getAbsolutePath());
-            cmd.add("--store-path"); cmd.add(cfg.getBackupStoreDir().getAbsolutePath());
+            cmd.add("--world-path"); cmd.add(tempCopyPath);
+            cmd.add("--store-path"); cmd.add(new File(cfg.getBackupStoreDir(), worldName).getAbsolutePath());
             cmd.add("--restore-path"); cmd.add(tempCopyPath);
             cmd.add(cfg.validate ? "--validate" : "--no-validate");
             cmd.add("--diff-chain"); cmd.add(cfg.diffChain);
@@ -323,6 +324,18 @@ public class ForgeBackupProcess {
                 McBackupMod.LOGGER.error("Failed to spawn Python process", e);
                 return null;
             }
+        }
+
+        private String resolveWorldName(File worldDir) {
+            if (worldDir == null) {
+                return "default";
+            }
+            String raw = worldDir.getName();
+            if (raw == null || raw.trim().isEmpty()) {
+                return "default";
+            }
+            String safe = raw.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+            return safe.isEmpty() ? "default" : safe;
         }
 
         private String resolvePythonExecutable(ForgeBackupConfig cfg) throws IOException, InterruptedException {

@@ -25,7 +25,7 @@ public class ForgeBackupConfig {
     public boolean backupEnabled   = true;
     /** Explicit world path override. If null, the mod auto-detects from server API. */
     public String  worldPath       = null;
-    public String  backupStore     = "./backups";
+    public String  backupStore     = "./mc_backups";
     public String  tempCopyBase    = null;
     public boolean validate        = true;
     public String  diffChain       = "jump";
@@ -80,12 +80,12 @@ public class ForgeBackupConfig {
 
     public File getBackupStoreDir() {
         Path store = Paths.get(backupStore);
-        if (!store.isAbsolute() && backupStore.equals("./backups")) {
+        if (!store.isAbsolute() && backupStore.equals("./mc_backups")) {
             Path cwd = Paths.get(System.getProperty("user.dir")).normalize();
             if (cwd.getFileName() != null && "bin".equals(cwd.getFileName().toString())) {
                 Path parent = cwd.getParent();
                 if (parent != null) {
-                    return parent.resolve("backups").toFile();
+                    return parent.resolve("mc_backups").toFile();
                 }
             }
         }
@@ -93,10 +93,7 @@ public class ForgeBackupConfig {
     }
 
     public File getTempCopyBaseDir() {
-        // If tempCopyBase is null/empty, or points to system temp dir, use backup-local temp
-        String tmpDir = System.getProperty("java.io.tmpdir");
-        if (tempCopyBase == null || tempCopyBase.isEmpty() || 
-            (tmpDir != null && tempCopyBase.startsWith(tmpDir))) {
+        if (tempCopyBase == null || tempCopyBase.isEmpty()) {
             return new File(getBackupStoreDir(), "temp-copies");
         }
 

@@ -196,9 +196,12 @@ public class McBackupCommands {
             return;
         }
 
-        // Prefer sendMessage(Text) where present (1.14-1.20.3).
+        Class<?> textClass = text.getClass();
+
+        // Try single-argument text message methods without relying on runtime names.
         for (Method m : source.getClass().getMethods()) {
-            if (m.getName().equals("sendMessage") && m.getParameterCount() == 1) {
+            if (m.getParameterCount() == 1 && m.getReturnType() == void.class
+                && m.getParameterTypes()[0].isAssignableFrom(textClass)) {
                 try {
                     m.setAccessible(true);
                     m.invoke(source, text);
@@ -208,9 +211,9 @@ public class McBackupCommands {
             }
         }
 
-        // Modern variant: sendFeedback(Supplier<Text>, boolean) added in 1.20.4+
+        // Modern variant: sendFeedback(Supplier<Text>, boolean) in 1.20.4+.
         for (Method m : source.getClass().getMethods()) {
-            if (m.getName().equals("sendFeedback") && m.getParameterCount() == 2) {
+            if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
                 Class<?>[] p = m.getParameterTypes();
                 if (p[1] == boolean.class && java.util.function.Supplier.class.isAssignableFrom(p[0])) {
                     final Object textFinal = text;
@@ -224,11 +227,13 @@ public class McBackupCommands {
             }
         }
 
-        // Legacy fallback: sendFeedback(Text, boolean) (pre-1.20.4)
+        // Legacy fallback: sendFeedback(Text, boolean) (pre-1.20.4).
         for (Method m : source.getClass().getMethods()) {
-            if (m.getName().equals("sendFeedback") && m.getParameterCount() == 2) {
+            if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
                 Class<?>[] p = m.getParameterTypes();
-                if (p[1] == boolean.class && !java.util.function.Supplier.class.isAssignableFrom(p[0])) {
+                if (p[1] == boolean.class
+                    && !java.util.function.Supplier.class.isAssignableFrom(p[0])
+                    && p[0].isAssignableFrom(textClass)) {
                     try {
                         m.setAccessible(true);
                         m.invoke(source, text, false);
@@ -273,9 +278,14 @@ public class McBackupCommands {
     }
 
     private static MinecraftServer resolveServer(ServerCommandSource source) {
-        for (String methodName : new String[]{"getServer", "getMinecraftServer"}) {
+        for (Method m : source.getClass().getMethods()) {
             try {
-                Method m = source.getClass().getMethod(methodName);
+                if (m.getParameterCount() != 0) {
+                    continue;
+                }
+                if (!MinecraftServer.class.isAssignableFrom(m.getReturnType())) {
+                    continue;
+                }
                 m.setAccessible(true);
                 Object result = m.invoke(source);
                 if (result instanceof MinecraftServer) {
