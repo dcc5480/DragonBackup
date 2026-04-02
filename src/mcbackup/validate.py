@@ -434,6 +434,8 @@ def validate_snapshot_v2(
         "original_world": str(original_world),
         "normalize_profile": normalize_profile,
         "chunks_total": 0,
+        "chunks_manifest_total": 0,
+        "chunks_removed": 0,
         "chunks_valid": 0,
         "chunks_invalid": 0,
         "chunk_errors": [],
@@ -482,15 +484,17 @@ def validate_snapshot_v2(
         for coord, ver_info in chunk_versions.items():
             if coord.startswith('_'):
                 continue
-            
-            result["chunks_total"] += 1
+
+            result["chunks_manifest_total"] += 1
             
             x, z = map(int, coord.split(','))
             
             # Parse chunk version from manifest (same as restore does)
             chunk_version, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
             if is_removed:
+                result["chunks_removed"] += 1
                 continue
+            result["chunks_total"] += 1
             if chunk_version is None:
                 result["chunks_invalid"] += 1
                 if len(result["chunk_errors"]) < max_errors:

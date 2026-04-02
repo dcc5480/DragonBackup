@@ -162,7 +162,7 @@ def cmd_mod_backup(args):
     
     # Use restore-path if provided (temp world copy), otherwise original world
     backup_source = args.restore_path if args.restore_path else args.world_path
-    validate_source = args.world_path  # Always validate against the original world
+    validate_source = backup_source  # Validate against the copied snapshot source used for backup
     temp_copy_root = None
     if args.restore_path:
         temp_parent = args.restore_path.parent
@@ -237,6 +237,7 @@ def cmd_mod_backup(args):
         log_command_end("validation", result['valid'],
             chunks_valid=result['chunks_valid'],
             chunks_total=result['chunks_total'],
+            chunks_removed=result.get('chunks_removed', 0),
             files_valid=result['files_valid'],
             files_total=result['files_total'])
         
@@ -251,6 +252,8 @@ def cmd_mod_backup(args):
                     "reason": f"Backup validation failed: {result['chunks_total'] - result['chunks_valid']} chunk(s) have differences",
                     "chunks_valid": result['chunks_valid'],
                     "chunks_total": result['chunks_total'],
+                    "chunks_removed": result.get('chunks_removed', 0),
+                    "chunks_invalid": result.get('chunks_invalid', 0),
                     "files_valid": result['files_valid'],
                     "files_total": result['files_total'],
                     "store_path": str(args.store_path),

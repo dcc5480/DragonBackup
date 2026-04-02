@@ -220,6 +220,11 @@ public class McBackupCommands {
     }
 
     private static Object resolveSourcePlayer(ServerCommandSource source) {
+        Object directPlayer = invokeSourcePlayerAccessor(source, "getPlayer", "getPlayerOrThrow");
+        if (matchesPlayerName(directPlayer, source.getName())) {
+            return directPlayer;
+        }
+
         for (Method method : source.getClass().getMethods()) {
             if (method.getParameterCount() != 0) {
                 continue;
@@ -254,6 +259,22 @@ public class McBackupCommands {
         for (Object player : getOnlinePlayers(server)) {
             if (matchesPlayerName(player, sourceName)) {
                 return player;
+            }
+        }
+
+        return null;
+    }
+
+    private static Object invokeSourcePlayerAccessor(ServerCommandSource source, String... methodNames) {
+        for (String methodName : methodNames) {
+            try {
+                Method method = source.getClass().getMethod(methodName);
+                method.setAccessible(true);
+                Object result = method.invoke(source);
+                if (looksLikePlayer(result)) {
+                    return result;
+                }
+            } catch (Exception ignored) {
             }
         }
 
