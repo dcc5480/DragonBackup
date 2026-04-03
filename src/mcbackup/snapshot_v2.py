@@ -9,6 +9,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Dict, List, Optional, Tuple
 
 from .region import RegionFile
@@ -182,6 +183,192 @@ def _select_chunk_diff_base_version(
     return segment[parent_index][0]
 
 
+def format_duration(seconds: float) -> str:
+    """Format a duration in human-readable units."""
+    if seconds < 1.0:
+        return f"{seconds * 1000:.1f}ms"
+    if seconds < 60.0:
+        return f"{seconds:.2f}s"
+    minutes = int(seconds // 60)
+    remaining = seconds - (minutes * 60)
+    return f"{minutes}m{remaining:04.1f}s"
+
+
+def format_size(size_bytes: int) -> str:
+    """Format size in human-readable units."""
+    if size_bytes < 1024:
+        return f"{size_bytes}B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f}KB"
+    return f"{size_bytes / 1024 / 1024:.2f}MB"
+
+
+def build_snapshot_stats_lines(manifest: Dict[str, Any]) -> List[str]:
+    """Build human-readable snapshot storage and timing summary lines."""
+    stats = manifest.get("stats", {})
+    has_timing = any(key.endswith("_time_sec") for key in stats)
+
+    lines: List[str] = []
+
+    chunk_parts = [f"{stats.get('total_chunks', 0)} total"]
+    if has_timing and "total_chunks_time_sec" in stats:
+        chunk_parts[0] += f" ({format_duration(stats.get('total_chunks_time_sec', 0.0))})"
+    if stats.get("added_chunks", 0) > 0:
+        part = f"{stats['added_chunks']} added ({format_size(stats.get('added_chunks_size', 0))}"
+        if has_timing:
+            part += f", {format_duration(stats.get('added_chunks_time_sec', 0.0))}"
+        part += ")"
+        chunk_parts.append(part)
+    if stats.get("updated_chunks", 0) > 0:
+        part = f"{stats['updated_chunks']} updated ({format_size(stats.get('updated_chunks_size', 0))}"
+        if has_timing:
+            part += f", {format_duration(stats.get('updated_chunks_time_sec', 0.0))}"
+        part += ")"
+        chunk_parts.append(part)
+    if stats.get("diff_chunks", 0) > 0:
+        part = f"{stats['diff_chunks']} diff ({format_size(stats.get('diff_chunks_size', 0))}"
+        if has_timing:
+            part += f", {format_duration(stats.get('diff_chunks_time_sec', 0.0))}"
+        part += ")"
+        chunk_parts.append(part)
+    if stats.get("unchanged_chunks", 0) > 0:
+        part = f"{stats['unchanged_chunks']} unchanged"
+        if has_timing:
+            part += f" ({format_duration(stats.get('unchanged_chunks_time_sec', 0.0))})"
+        chunk_parts.append(part)
+    lines.append(f"  Chunks: {', '.join(chunk_parts)}")
+
+    file_parts = [f"{stats.get('total_files', 0)} total"]
+    if has_timing and "total_files_time_sec" in stats:
+        file_parts[0] += f" ({format_duration(stats.get('total_files_time_sec', 0.0))})"
+    if stats.get("added_files", 0) > 0:
+        part = f"{stats['added_files']} added ({format_size(stats.get('added_files_size', 0))}"
+        if has_timing:
+            part += f", {format_duration(stats.get('added_files_time_sec', 0.0))}"
+        part += ")"
+        file_parts.append(part)
+    if stats.get("updated_files", 0) > 0:
+        part = f"{stats['updated_files']} updated ({format_size(stats.get('updated_files_size', 0))}"
+        if has_timing:
+            part += f", {format_duration(stats.get('updated_files_time_sec', 0.0))}"
+        part += ")"
+        file_parts.append(part)
+    if stats.get("diff_files", 0) > 0:
+        part = f"{stats['diff_files']} diff ({format_size(stats.get('diff_files_size', 0))}"
+        if has_timing:
+            part += f", {format_duration(stats.get('diff_files_time_sec', 0.0))}"
+        part += ")"
+        file_parts.append(part)
+    if stats.get("unchanged_files", 0) > 0:
+        part = f"{stats['unchanged_files']} unchanged"
+        if has_timing:
+            part += f" ({format_duration(stats.get('unchanged_files_time_sec', 0.0))})"
+        file_parts.append(part)
+    lines.append(f"  Files: {', '.join(file_parts)}")
+
+    nbt_total = stats.get("nbt_files_total", 0)
+    binary_total = stats.get("binary_files_total", 0)
+    if nbt_total > 0 or binary_total > 0:
+        nbt_size = (
+            stats.get("nbt_files_added_size", 0)
+            + stats.get("nbt_files_updated_size", 0)
+            + stats.get("nbt_files_diff_size", 0)
+        )
+        nbt_parts = []
+        if stats.get("nbt_files_added", 0) > 0:
+            part = f"{stats['nbt_files_added']} added ({format_size(stats.get('nbt_files_added_size', 0))}"
+            if has_timing:
+                part += f", {format_duration(stats.get('nbt_files_added_time_sec', 0.0))}"
+            part += ")"
+            nbt_parts.append(part)
+        if stats.get("nbt_files_updated", 0) > 0:
+            part = f"{stats['nbt_files_updated']} updated ({format_size(stats.get('nbt_files_updated_size', 0))}"
+            if has_timing:
+                part += f", {format_duration(stats.get('nbt_files_updated_time_sec', 0.0))}"
+            part += ")"
+            nbt_parts.append(part)
+        if stats.get("nbt_files_diff", 0) > 0:
+            part = f"{stats['nbt_files_diff']} diff ({format_size(stats.get('nbt_files_diff_size', 0))}"
+            if has_timing:
+                part += f", {format_duration(stats.get('nbt_files_diff_time_sec', 0.0))}"
+            part += ")"
+            nbt_parts.append(part)
+        if stats.get("nbt_files_unchanged", 0) > 0:
+            part = f"{stats['nbt_files_unchanged']} unchanged"
+            if has_timing:
+                part += f" ({format_duration(stats.get('nbt_files_unchanged_time_sec', 0.0))})"
+            nbt_parts.append(part)
+        nbt_line = f"    NBT files: {nbt_total} total ({format_size(nbt_size)}"
+        if has_timing:
+            nbt_line += f", {format_duration(stats.get('nbt_files_time_sec', 0.0))}"
+        nbt_line += ")"
+        if nbt_parts:
+            nbt_line += f"; {', '.join(nbt_parts)}"
+        lines.append(nbt_line)
+
+        binary_size = (
+            stats.get("binary_files_added_size", 0)
+            + stats.get("binary_files_updated_size", 0)
+            + stats.get("binary_files_diff_size", 0)
+        )
+        binary_parts = []
+        if stats.get("binary_files_added", 0) > 0:
+            part = f"{stats['binary_files_added']} added ({format_size(stats.get('binary_files_added_size', 0))}"
+            if has_timing:
+                part += f", {format_duration(stats.get('binary_files_added_time_sec', 0.0))}"
+            part += ")"
+            binary_parts.append(part)
+        if stats.get("binary_files_updated", 0) > 0:
+            part = f"{stats['binary_files_updated']} updated ({format_size(stats.get('binary_files_updated_size', 0))}"
+            if has_timing:
+                part += f", {format_duration(stats.get('binary_files_updated_time_sec', 0.0))}"
+            part += ")"
+            binary_parts.append(part)
+        if stats.get("binary_files_diff", 0) > 0:
+            part = f"{stats['binary_files_diff']} diff ({format_size(stats.get('binary_files_diff_size', 0))}"
+            if has_timing:
+                part += f", {format_duration(stats.get('binary_files_diff_time_sec', 0.0))}"
+            part += ")"
+            binary_parts.append(part)
+        if stats.get("binary_files_unchanged", 0) > 0:
+            part = f"{stats['binary_files_unchanged']} unchanged"
+            if has_timing:
+                part += f" ({format_duration(stats.get('binary_files_unchanged_time_sec', 0.0))})"
+            binary_parts.append(part)
+        binary_line = f"    Binary files: {binary_total} total ({format_size(binary_size)}"
+        if has_timing:
+            binary_line += f", {format_duration(stats.get('binary_files_time_sec', 0.0))}"
+        binary_line += ")"
+        if binary_parts:
+            binary_line += f"; {', '.join(binary_parts)}"
+        lines.append(binary_line)
+
+    manifest_size = stats.get("manifest_size", 0)
+    manifest_line = f"  Manifest: {format_size(manifest_size)}"
+    if has_timing and "manifest_write_time_sec" in stats:
+        manifest_line += f" ({format_duration(stats.get('manifest_write_time_sec', 0.0))})"
+    lines.append(manifest_line)
+
+    total_files_size = (
+        stats.get("added_files_size", stats.get("new_files_size", 0))
+        + stats.get("updated_files_size", 0)
+        + stats.get("diff_files_size", 0)
+    )
+    total_size = (
+        stats.get("added_chunks_size", 0)
+        + stats.get("updated_chunks_size", 0)
+        + stats.get("diff_chunks_size", 0)
+        + total_files_size
+        + manifest_size
+    )
+    total_line = f"  Total new storage: {format_size(total_size)}"
+    if has_timing and "snapshot_total_time_sec" in stats:
+        total_line += f" ({format_duration(stats.get('snapshot_total_time_sec', 0.0))})"
+    lines.append(total_line)
+
+    return lines
+
+
 def create_snapshot_v2(
     world_path: Path,
     store: BackupStoreV2,
@@ -214,6 +401,8 @@ def create_snapshot_v2(
 
     if diff_chain_mode not in ('jump', 'linear'):
         raise ValueError(f"Invalid diff_chain_mode: {diff_chain_mode}")
+
+    snapshot_start = perf_counter()
     
     # Get next version number
     version = store.get_next_version()
@@ -272,6 +461,11 @@ def create_snapshot_v2(
     chunks_diff = 0
     chunks_diff_size = 0
     chunks_unchanged = 0
+    chunks_total_time = 0.0
+    chunks_added_time = 0.0
+    chunks_updated_time = 0.0
+    chunks_diff_time = 0.0
+    chunks_unchanged_time = 0.0
     
     # Build version lookup from previous manifest for change detection.
     # prev_versions[(region_key, coord)] = (version, is_diff, is_removed, diff_base, diff_payload)
@@ -310,7 +504,9 @@ def create_snapshot_v2(
             region_unchanged = 0
             
             for x, z, chunk in region.iter_chunks():
+                chunk_start = perf_counter()
                 coord = f"{x},{z}"
+                chunk_result = ""
                 
                 # Get raw compressed blob
                 raw_blob = chunk.get_raw_blob()
@@ -353,6 +549,7 @@ def create_snapshot_v2(
                         chunk_versions[coord] = prev_ver
                     chunks_unchanged += 1
                     region_unchanged += 1
+                    chunk_result = "unchanged"
                 elif prev_ver is not None and enable_diffs:
                     # Changed - try to compute diff (we already have prev_blob from above)
                     from .chunk_diff import compute_chunk_diff, serialize_diff
@@ -383,6 +580,7 @@ def create_snapshot_v2(
                             chunk_versions[coord] = format_chunk_diff_ref(
                                 version, diff_base_version, diff_chain_mode
                             )
+                            chunk_result = "diff"
                         else:
                             # Diff not efficient, store full
                             store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
@@ -390,6 +588,7 @@ def create_snapshot_v2(
                             chunks_updated_size += len(raw_blob)
                             region_updated += 1
                             chunk_versions[coord] = version
+                            chunk_result = "updated"
                     else:
                         # Couldn't get base, store full
                         store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
@@ -397,6 +596,7 @@ def create_snapshot_v2(
                         chunks_updated_size += len(raw_blob)
                         region_updated += 1
                         chunk_versions[coord] = version
+                        chunk_result = "updated"
                 elif prev_ver is not None:
                     # Changed but diffs disabled
                     store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
@@ -404,6 +604,7 @@ def create_snapshot_v2(
                     chunks_updated_size += len(raw_blob)
                     region_updated += 1
                     chunk_versions[coord] = version
+                    chunk_result = "updated"
                 else:
                     # New chunk
                     store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False)
@@ -411,8 +612,19 @@ def create_snapshot_v2(
                     chunks_added_size += len(raw_blob)
                     region_added += 1
                     chunk_versions[coord] = version
+                    chunk_result = "added"
                 
                 chunks_processed += 1
+                chunk_elapsed = perf_counter() - chunk_start
+                chunks_total_time += chunk_elapsed
+                if chunk_result == "added":
+                    chunks_added_time += chunk_elapsed
+                elif chunk_result == "updated":
+                    chunks_updated_time += chunk_elapsed
+                elif chunk_result == "diff":
+                    chunks_diff_time += chunk_elapsed
+                elif chunk_result == "unchanged":
+                    chunks_unchanged_time += chunk_elapsed
             
             manifest["regions"][region_key] = chunk_versions
             
@@ -472,6 +684,11 @@ def create_snapshot_v2(
     files_diff = 0
     files_diff_size = 0
     files_unchanged = 0
+    files_total_time = 0.0
+    files_added_time = 0.0
+    files_updated_time = 0.0
+    files_diff_time = 0.0
+    files_unchanged_time = 0.0
     
     # NBT vs non-NBT file tracking (counts and sizes)
     nbt_files_total = 0
@@ -482,12 +699,24 @@ def create_snapshot_v2(
     nbt_files_diff = 0
     nbt_files_diff_size = 0
     nbt_files_unchanged = 0
+    nbt_files_added_time = 0.0
+    nbt_files_updated_time = 0.0
+    nbt_files_diff_time = 0.0
+    nbt_files_unchanged_time = 0.0
+    nbt_files_time = 0.0
     binary_files_total = 0
     binary_files_added = 0
     binary_files_added_size = 0
     binary_files_updated = 0
     binary_files_updated_size = 0
+    binary_files_diff = 0
+    binary_files_diff_size = 0
     binary_files_unchanged = 0
+    binary_files_added_time = 0.0
+    binary_files_updated_time = 0.0
+    binary_files_diff_time = 0.0
+    binary_files_unchanged_time = 0.0
+    binary_files_time = 0.0
     
     # Build file version lookup from previous manifest
     prev_file_versions: Dict[str, Tuple[int, bool, bool]] = {}  # path -> (version, is_diff, is_removed)
@@ -510,7 +739,10 @@ def create_snapshot_v2(
                         prev_file_versions[path] = (ver, False, True)
     
     for file_path in sorted(files['other_files']):
+        file_start = perf_counter()
         rel_path = str(file_path.relative_to(world_path))
+        file_result = ""
+        is_nbt = False
         
         try:
             file_data = file_path.read_bytes()
@@ -549,6 +781,7 @@ def create_snapshot_v2(
                 else:
                     binary_files_unchanged += 1
                     binary_files_total += 1
+                file_result = "unchanged"
             elif prev_ver is not None and enable_diffs:
                 # Changed - try to compute diff for NBT files
                 from .chunk_diff import is_nbt_file, compute_nbt_file_diff, serialize_diff
@@ -571,6 +804,7 @@ def create_snapshot_v2(
                         nbt_files_diff += 1
                         nbt_files_diff_size += len(diff_data)
                         manifest["other_files"][rel_path] = f"D:{version}"
+                        file_result = "diff"
                     else:
                         # Diff not efficient, store full
                         store.files.put(rel_path, version, file_data, is_diff=False)
@@ -579,6 +813,7 @@ def create_snapshot_v2(
                         nbt_files_updated += 1
                         nbt_files_updated_size += len(file_data)
                         manifest["other_files"][rel_path] = version
+                        file_result = "updated"
                     nbt_files_total += 1
                 else:
                     # Not an NBT file or no prev_data - store full
@@ -594,6 +829,7 @@ def create_snapshot_v2(
                         binary_files_updated_size += len(file_data)
                         binary_files_total += 1
                     manifest["other_files"][rel_path] = version
+                    file_result = "updated"
             elif prev_ver is not None:
                 # Changed but diffs disabled - store full
                 from .chunk_diff import is_nbt_file, is_nbt_data
@@ -610,6 +846,7 @@ def create_snapshot_v2(
                     binary_files_updated_size += len(file_data)
                     binary_files_total += 1
                 manifest["other_files"][rel_path] = version
+                file_result = "updated"
             else:
                 # New file
                 from .chunk_diff import is_nbt_file, is_nbt_data
@@ -626,8 +863,40 @@ def create_snapshot_v2(
                     binary_files_added += 1
                     binary_files_added_size += len(file_data)
                     binary_files_total += 1
+                file_result = "added"
             
             files_processed += 1
+            file_elapsed = perf_counter() - file_start
+            files_total_time += file_elapsed
+            if file_result == "added":
+                files_added_time += file_elapsed
+            elif file_result == "updated":
+                files_updated_time += file_elapsed
+            elif file_result == "diff":
+                files_diff_time += file_elapsed
+            elif file_result == "unchanged":
+                files_unchanged_time += file_elapsed
+
+            if is_nbt:
+                nbt_files_time += file_elapsed
+                if file_result == "added":
+                    nbt_files_added_time += file_elapsed
+                elif file_result == "updated":
+                    nbt_files_updated_time += file_elapsed
+                elif file_result == "diff":
+                    nbt_files_diff_time += file_elapsed
+                elif file_result == "unchanged":
+                    nbt_files_unchanged_time += file_elapsed
+            else:
+                binary_files_time += file_elapsed
+                if file_result == "added":
+                    binary_files_added_time += file_elapsed
+                elif file_result == "updated":
+                    binary_files_updated_time += file_elapsed
+                elif file_result == "diff":
+                    binary_files_diff_time += file_elapsed
+                elif file_result == "unchanged":
+                    binary_files_unchanged_time += file_elapsed
         except Exception as e:
             manifest["other_files"][rel_path] = {"_error": str(e)}
     
@@ -660,6 +929,11 @@ def create_snapshot_v2(
         "diff_chunks": chunks_diff,
         "diff_chunks_size": chunks_diff_size,
         "unchanged_chunks": chunks_unchanged,
+        "total_chunks_time_sec": chunks_total_time,
+        "added_chunks_time_sec": chunks_added_time,
+        "updated_chunks_time_sec": chunks_updated_time,
+        "diff_chunks_time_sec": chunks_diff_time,
+        "unchanged_chunks_time_sec": chunks_unchanged_time,
         "total_files": files_processed,
         "added_files": files_added,
         "added_files_size": files_added_size,
@@ -668,19 +942,55 @@ def create_snapshot_v2(
         "diff_files": files_diff,
         "diff_files_size": files_diff_size,
         "unchanged_files": files_unchanged,
+        "total_files_time_sec": files_total_time,
+        "added_files_time_sec": files_added_time,
+        "updated_files_time_sec": files_updated_time,
+        "diff_files_time_sec": files_diff_time,
+        "unchanged_files_time_sec": files_unchanged_time,
+        "nbt_files_total": nbt_files_total,
+        "nbt_files_added": nbt_files_added,
+        "nbt_files_added_size": nbt_files_added_size,
+        "nbt_files_updated": nbt_files_updated,
+        "nbt_files_updated_size": nbt_files_updated_size,
+        "nbt_files_diff": nbt_files_diff,
+        "nbt_files_diff_size": nbt_files_diff_size,
+        "nbt_files_unchanged": nbt_files_unchanged,
+        "nbt_files_added_time_sec": nbt_files_added_time,
+        "nbt_files_updated_time_sec": nbt_files_updated_time,
+        "nbt_files_diff_time_sec": nbt_files_diff_time,
+        "nbt_files_unchanged_time_sec": nbt_files_unchanged_time,
+        "nbt_files_time_sec": nbt_files_time,
+        "binary_files_total": binary_files_total,
+        "binary_files_added": binary_files_added,
+        "binary_files_added_size": binary_files_added_size,
+        "binary_files_updated": binary_files_updated,
+        "binary_files_updated_size": binary_files_updated_size,
+        "binary_files_diff": binary_files_diff,
+        "binary_files_diff_size": binary_files_diff_size,
+        "binary_files_unchanged": binary_files_unchanged,
+        "binary_files_added_time_sec": binary_files_added_time,
+        "binary_files_updated_time_sec": binary_files_updated_time,
+        "binary_files_diff_time_sec": binary_files_diff_time,
+        "binary_files_unchanged_time_sec": binary_files_unchanged_time,
+        "binary_files_time_sec": binary_files_time,
     }
     
-    # Write manifest with timestamp_version filename
+    # Write manifest with timestamp_version filename.
+    # Manifest size depends on the stats we embed, so iterate until the stored
+    # size converges on the actual on-disk size.
     manifest_path = store.create_snapshot_path(version)
-    with open(manifest_path, 'w') as f:
-        json.dump(manifest, f, indent=2)
-    
-    manifest_size = manifest_path.stat().st_size
-    manifest["stats"]["manifest_size"] = manifest_size
-    
-    # Rewrite with size
-    with open(manifest_path, 'w') as f:
-        json.dump(manifest, f, indent=2)
+    manifest_write_start = perf_counter()
+    previous_size = -1
+    for _ in range(6):
+        manifest["stats"]["manifest_write_time_sec"] = perf_counter() - manifest_write_start
+        manifest["stats"]["snapshot_total_time_sec"] = perf_counter() - snapshot_start
+        with open(manifest_path, 'w') as f:
+            json.dump(manifest, f, indent=2)
+        manifest_size = manifest_path.stat().st_size
+        manifest["stats"]["manifest_size"] = manifest_size
+        if manifest_size == previous_size:
+            break
+        previous_size = manifest_size
     
     # Check for region errors
     region_errors = {k: v for k, v in manifest["regions"].items() if isinstance(v, dict) and "_error" in v}
@@ -700,8 +1010,6 @@ def create_snapshot_v2(
             print(f"Snapshot version {version} is incomplete and should not be relied upon.", file=sys.stderr)
     
     if verbose:
-        total_new = (chunks_added_size + chunks_updated_size + chunks_diff_size +
-                     files_added_size + files_updated_size + files_diff_size + manifest_size)
         print(file=sys.stderr)
         if region_errors:
             print(f"Snapshot created WITH ERRORS: version {version}", file=sys.stderr)
@@ -709,57 +1017,8 @@ def create_snapshot_v2(
                 print("CRITICAL ERROR: No chunks were stored. This backup is INVALID.", file=sys.stderr)
         else:
             print(f"Snapshot created: version {version}", file=sys.stderr)
-        
-        # Chunk stats
-        parts = [f"{chunks_processed} total"]
-        if chunks_added > 0:
-            parts.append(f"{chunks_added} added ({chunks_added_size / 1024:.1f} KB)")
-        if chunks_updated > 0:
-            parts.append(f"{chunks_updated} updated ({chunks_updated_size / 1024:.1f} KB)")
-        if chunks_diff > 0:
-            parts.append(f"{chunks_diff} diff ({chunks_diff_size / 1024:.1f} KB)")
-        if chunks_unchanged > 0:
-            parts.append(f"{chunks_unchanged} unchanged")
-        print(f"  Chunks: {', '.join(parts)}", file=sys.stderr)
-        
-        # File stats
-        file_parts = [f"{files_processed} total"]
-        if files_added > 0:
-            file_parts.append(f"{files_added} added ({files_added_size / 1024:.1f} KB)")
-        if files_updated > 0:
-            file_parts.append(f"{files_updated} updated ({files_updated_size / 1024:.1f} KB)")
-        if files_diff > 0:
-            file_parts.append(f"{files_diff} diff ({files_diff_size / 1024:.1f} KB)")
-        if files_unchanged > 0:
-            file_parts.append(f"{files_unchanged} unchanged")
-        print(f"  Files: {', '.join(file_parts)}", file=sys.stderr)
-        
-        # NBT vs Binary file breakdown with sizes
-        if nbt_files_total > 0 or binary_files_total > 0:
-            nbt_parts = []
-            if nbt_files_added > 0:
-                nbt_parts.append(f"{nbt_files_added} added ({nbt_files_added_size / 1024:.1f} KB)")
-            if nbt_files_updated > 0:
-                nbt_parts.append(f"{nbt_files_updated} updated ({nbt_files_updated_size / 1024:.1f} KB)")
-            if nbt_files_diff > 0:
-                nbt_parts.append(f"{nbt_files_diff} diff ({nbt_files_diff_size / 1024:.1f} KB)")
-            if nbt_files_unchanged > 0:
-                nbt_parts.append(f"{nbt_files_unchanged} unchanged")
-            nbt_str = f"{nbt_files_total} NBT" + (f" ({', '.join(nbt_parts)})" if nbt_parts else "")
-            
-            bin_parts = []
-            if binary_files_added > 0:
-                bin_parts.append(f"{binary_files_added} added ({binary_files_added_size / 1024:.1f} KB)")
-            if binary_files_updated > 0:
-                bin_parts.append(f"{binary_files_updated} updated ({binary_files_updated_size / 1024:.1f} KB)")
-            if binary_files_unchanged > 0:
-                bin_parts.append(f"{binary_files_unchanged} unchanged")
-            bin_str = f"{binary_files_total} binary" + (f" ({', '.join(bin_parts)})" if bin_parts else "")
-            
-            print(f"    {nbt_str}, {bin_str}", file=sys.stderr)
-        
-        print(f"  Manifest: {manifest_size / 1024:.1f} KB", file=sys.stderr)
-        print(f"  Total new storage: {total_new / 1024:.1f} KB", file=sys.stderr)
+        for line in build_snapshot_stats_lines(manifest):
+            print(line, file=sys.stderr)
     
     return version
 

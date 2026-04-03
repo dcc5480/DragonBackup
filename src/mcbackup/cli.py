@@ -17,7 +17,7 @@ import shutil
 from pathlib import Path
 
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
+from .snapshot_v2 import build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
 from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
@@ -41,6 +41,9 @@ def cmd_backup(args):
             diff_threshold=args.diff_threshold,
             verbose=not args.quiet
         )
+        manifest = load_snapshot_v2(store, version)
+        for line in build_snapshot_stats_lines(manifest):
+            log_info(line.strip())
         log_info(f"Snapshot version {version} created successfully")
     except Exception as e:
         log_exception(f"Backup failed: {e}")
@@ -191,6 +194,9 @@ def cmd_mod_backup(args):
             diff_threshold=args.diff_threshold,
             verbose=args.verbose
         )
+        manifest = load_snapshot_v2(store, version)
+        for line in build_snapshot_stats_lines(manifest):
+            log_info(line.strip())
         log_info(f"Snapshot version {version} created successfully")
         
         if args.verbose:
@@ -561,13 +567,6 @@ def cmd_info(args):
     if args.json:
         print(json.dumps(manifest, indent=2))
     else:
-        stats = manifest.get('stats', {})
-        added_chunks_size = stats.get('added_chunks_size', 0)
-        updated_chunks_size = stats.get('updated_chunks_size', 0)
-        diff_chunks_size = stats.get('diff_chunks_size', 0)
-        new_files_size = stats.get('new_files_size', 0)
-        manifest_size = stats.get('manifest_size', 0)
-        
         print(f"Snapshot: version {manifest['version']}")
         print(f"  Name: {manifest.get('name') or '(none)'}")
         print(f"  World: {manifest.get('world_name')}")
@@ -576,34 +575,8 @@ def cmd_info(args):
         print(f"  Normalize: {manifest.get('normalize_profile', 'strict')}")
         print(f"  Diffs: {'enabled' if manifest.get('enable_diffs') else 'disabled'}")
         print(f"  Regions: {len(manifest.get('regions', {}))}")
-        print(f"  Total chunks: {stats.get('total_chunks', 0)}")
-        if stats.get('added_chunks', 0) > 0:
-            print(f"  Added chunks: {stats['added_chunks']} ({format_size(added_chunks_size)})")
-        if stats.get('updated_chunks', 0) > 0:
-            print(f"  Updated chunks: {stats['updated_chunks']} ({format_size(updated_chunks_size)})")
-        if stats.get('diff_chunks', 0) > 0:
-            print(f"  Diff chunks: {stats['diff_chunks']} ({format_size(diff_chunks_size)})")
-        if stats.get('unchanged_chunks', 0) > 0:
-            print(f"  Unchanged chunks: {stats['unchanged_chunks']}")
-        print(f"  Total files: {stats.get('total_files', 0)}")
-        added_files = stats.get('added_files', stats.get('new_files', 0))
-        added_files_size = stats.get('added_files_size', new_files_size)
-        updated_files = stats.get('updated_files', 0)
-        updated_files_size = stats.get('updated_files_size', 0)
-        diff_files = stats.get('diff_files', 0)
-        diff_files_size = stats.get('diff_files_size', 0)
-        if added_files > 0:
-            print(f"  Added files: {added_files} ({format_size(added_files_size)})")
-        if updated_files > 0:
-            print(f"  Updated files: {updated_files} ({format_size(updated_files_size)})")
-        if diff_files > 0:
-            print(f"  Diff files: {diff_files} ({format_size(diff_files_size)})")
-        if stats.get('unchanged_files', 0) > 0:
-            print(f"  Unchanged files: {stats['unchanged_files']}")
-        print(f"  Manifest size: {format_size(manifest_size)}")
-        total_files_size = added_files_size + updated_files_size + diff_files_size
-        total_size = added_chunks_size + updated_chunks_size + diff_chunks_size + total_files_size + manifest_size
-        print(f"  Total new storage: {format_size(total_size)}")
+        for line in build_snapshot_stats_lines(manifest):
+            print(line)
     
     return 0
 
