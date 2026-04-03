@@ -5,6 +5,7 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
+import net.minecraft.server.network.ServerPlayerEntity;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -221,7 +222,7 @@ public class McBackupCommands {
 
     private static Object resolveSourcePlayer(ServerCommandSource source) {
         Object directPlayer = invokeSourcePlayerAccessor(source, "getPlayer", "getPlayerOrThrow");
-        if (matchesPlayerName(directPlayer, source.getName())) {
+        if (directPlayer instanceof ServerPlayerEntity) {
             return directPlayer;
         }
 
@@ -232,7 +233,7 @@ public class McBackupCommands {
             try {
                 method.setAccessible(true);
                 Object result = method.invoke(source);
-                if (matchesPlayerName(result, source.getName())) {
+                if (result instanceof ServerPlayerEntity) {
                     return result;
                 }
             } catch (Exception ignored) {
@@ -243,7 +244,7 @@ public class McBackupCommands {
             try {
                 field.setAccessible(true);
                 Object result = field.get(source);
-                if (matchesPlayerName(result, source.getName())) {
+                if (result instanceof ServerPlayerEntity) {
                     return result;
                 }
             } catch (Exception ignored) {
@@ -271,7 +272,7 @@ public class McBackupCommands {
                 Method method = source.getClass().getMethod(methodName);
                 method.setAccessible(true);
                 Object result = method.invoke(source);
-                if (looksLikePlayer(result)) {
+                if (result instanceof ServerPlayerEntity) {
                     return result;
                 }
             } catch (Exception ignored) {
@@ -299,7 +300,7 @@ public class McBackupCommands {
                         continue;
                     }
                     Object sample = collection.iterator().next();
-                    if (!looksLikePlayer(sample)) {
+                    if (!(sample instanceof ServerPlayerEntity)) {
                         continue;
                     }
                     @SuppressWarnings("unchecked")
@@ -314,22 +315,17 @@ public class McBackupCommands {
         return java.util.Collections.emptyList();
     }
 
-    private static boolean looksLikePlayer(Object value) {
-        if (value == null) {
-            return false;
-        }
-        for (Method method : value.getClass().getMethods()) {
-            if (method.getParameterCount() == 0) {
-                String name = method.getName();
-                if ("getGameProfile".equals(name) || "getEntityName".equals(name)) {
+    private static boolean matchesPlayerName(Object player, String sourceName) {
+        if (player instanceof ServerPlayerEntity) {
+            ServerPlayerEntity serverPlayer = (ServerPlayerEntity) player;
+            try {
+                if (sourceName.equals(serverPlayer.getName().getString())) {
                     return true;
                 }
+            } catch (Exception ignored) {
             }
         }
-        return false;
-    }
 
-    private static boolean matchesPlayerName(Object player, String sourceName) {
         try {
             Method getGameProfile = player.getClass().getMethod("getGameProfile");
             Object profile = getGameProfile.invoke(player);

@@ -3,6 +3,7 @@ package com.example.mcbackup;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
 
 import java.io.File;
 import java.io.FileReader;
@@ -693,7 +694,7 @@ public class BackupProcess {
                             continue;
                         }
                         Object sample = collection.iterator().next();
-                        if (!looksLikePlayer(sample)) {
+                        if (!(sample instanceof ServerPlayerEntity)) {
                             continue;
                         }
                         List<Object> players = new ArrayList<Object>();
@@ -707,21 +708,6 @@ public class BackupProcess {
             } catch (Exception ignored) {
             }
             return Collections.emptyList();
-        }
-
-        private boolean looksLikePlayer(Object value) {
-            if (value == null) {
-                return false;
-            }
-            for (Method method : value.getClass().getMethods()) {
-                if (method.getParameterCount() == 0) {
-                    String name = method.getName();
-                    if ("getGameProfile".equals(name) || "getEntityName".equals(name)) {
-                        return true;
-                    }
-                }
-            }
-            return false;
         }
 
         private boolean isOperatorPlayer(Object player) {
