@@ -36,6 +36,12 @@ public class McBackupCommands {
                 .executes(context -> showStatus(context.getSource()))
         );
 
+        // /mcbackup debugchat - Temporary chat delivery diagnostics
+        rootCommand.then(
+            CommandManager.literal("debugchat")
+                .executes(context -> debugChat(context.getSource()))
+        );
+
         // /mcbackup setup - Clone/bootstrap Python environment (two-step confirm)
         rootCommand.then(
             CommandManager.literal("setup")
@@ -147,6 +153,36 @@ public class McBackupCommands {
         return 1;
     }
 
+    private static int debugChat(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
+        McBackupMod.LOGGER.info("[McBackup] Running chat diagnostics for source={} class={}", source.getName(), source.getClass().getName());
+
+        sendSourceMessage(source, "§b[McBackup Debug] baseline sendSourceMessage");
+
+        Object feedbackText = createTextObject("§b[McBackup Debug] explicit sendFeedback");
+        boolean feedbackSent = feedbackText != null && sendSourceFeedback(source, feedbackText, true);
+        McBackupMod.LOGGER.info("[McBackup] debugchat sendFeedback result={}", feedbackSent);
+
+        Object player = resolveSourcePlayer(source);
+        boolean playerSent = false;
+        if (player != null) {
+            Object playerText = createTextObject("§b[McBackup Debug] direct player message");
+            playerSent = playerText != null && sendPlayerMessage(player, playerText);
+        }
+        McBackupMod.LOGGER.info("[McBackup] debugchat resolvedPlayer={} playerSendResult={}", player != null ? player.getClass().getName() : "null", playerSent);
+
+        Object sourceText = createTextObject("§b[McBackup Debug] named source method");
+        boolean sourceTextSent = sourceText != null
+            && sendSourceTextMethod(source, sourceText, "sendMessage", "sendSystemMessage", "sendError");
+        McBackupMod.LOGGER.info("[McBackup] debugchat namedSourceMethod result={}", sourceTextSent);
+
+        Object broadcastText = createTextObject("§b[McBackup Debug] broadcast fallback");
+        boolean broadcastSent = server != null && broadcastText != null && broadcastMessage(server, broadcastText);
+        McBackupMod.LOGGER.info("[McBackup] debugchat broadcast result={} onlinePlayers={}", broadcastSent, server != null ? countOnlinePlayers(server) : -1);
+
+        return 1;
+    }
+
     private static boolean hasOpPermission(ServerCommandSource source) {
         // 1.20.x: hasPermissionLevel(int)
         // 1.21.x: hasPermissionLevel(int) renamed/removed in some mappings; fall back to hasPermissionLevel(?) lookup.
@@ -200,23 +236,28 @@ public class McBackupCommands {
         }
 
         if (sendSourceFeedback(source, text, true)) {
+            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via sendFeedback");
             return;
         }
 
         Object player = resolveSourcePlayer(source);
         if (player != null && sendPlayerMessage(player, text)) {
+            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via direct player message ({})", player.getClass().getName());
             return;
         }
 
         if (sendSourceTextMethod(source, text, "sendMessage", "sendSystemMessage", "sendError")) {
+            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via named source text method");
             return;
         }
 
         MinecraftServer server = resolveServer(source);
         if (server != null && broadcastMessage(server, text)) {
+            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via broadcast fallback");
             return;
         }
 
+        McBackupMod.LOGGER.warn("[McBackup] sendSourceMessage fell back to logger only");
         McBackupMod.LOGGER.info("[McBackup] {}", message);
     }
 
@@ -282,7 +323,7 @@ public class McBackupCommands {
         return null;
     }
 
-    private static Iterable<Object> getOnlinePlayers(MinecraftServer server) {
+        private static Collection<Object> getOnlinePlayers(MinecraftServer server) {
         try {
             Object playerManager = server.getPlayerManager();
             for (Method method : playerManager.getClass().getMethods()) {
@@ -313,6 +354,10 @@ public class McBackupCommands {
         }
 
         return java.util.Collections.emptyList();
+    }
+
+    private static int countOnlinePlayers(MinecraftServer server) {
+        return getOnlinePlayers(server).size();
     }
 
     private static boolean matchesPlayerName(Object player, String sourceName) {
