@@ -816,8 +816,22 @@ public class BackupProcess {
         }
 
         private Object createTextObject(String message) {
+            Object text = tryCreateTextObject(message, "net.minecraft.class_2561", "net.minecraft.class_2585");
+            if (text != null) {
+                return text;
+            }
+
+            text = tryCreateTextObject(message, "net.minecraft.text.Text", "net.minecraft.text.LiteralText");
+            if (text != null) {
+                return text;
+            }
+
+            return tryCreateTextObject(message, "net.minecraft.network.chat.Component", "net.minecraft.network.chat.TextComponent");
+        }
+
+        private Object tryCreateTextObject(String message, String textClassName, String literalClassName) {
             try {
-                Class<?> textClass = Class.forName("net.minecraft.text.Text");
+                Class<?> textClass = Class.forName(textClassName);
                 try {
                     Method literal = textClass.getMethod("literal", String.class);
                     return literal.invoke(null, message);
@@ -828,11 +842,27 @@ public class BackupProcess {
                     return of.invoke(null, message);
                 } catch (NoSuchMethodException ignored) {
                 }
+                for (Method method : textClass.getMethods()) {
+                    if (!java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                        continue;
+                    }
+                    if (method.getParameterCount() != 1 || method.getParameterTypes()[0] != String.class) {
+                        continue;
+                    }
+                    if (!textClass.isAssignableFrom(method.getReturnType())) {
+                        continue;
+                    }
+                    try {
+                        method.setAccessible(true);
+                        return method.invoke(null, message);
+                    } catch (Exception ignored) {
+                    }
+                }
             } catch (Exception ignored) {
             }
 
             try {
-                Class<?> literalTextClass = Class.forName("net.minecraft.text.LiteralText");
+                Class<?> literalTextClass = Class.forName(literalClassName);
                 Constructor<?> ctor = literalTextClass.getConstructor(String.class);
                 return ctor.newInstance(message);
             } catch (Exception ignored) {

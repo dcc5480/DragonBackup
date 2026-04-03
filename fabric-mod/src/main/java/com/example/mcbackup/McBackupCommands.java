@@ -246,7 +246,7 @@ public class McBackupCommands {
             return;
         }
 
-        if (sendSourceTextMethod(source, text, "sendMessage", "sendSystemMessage", "sendError")) {
+        if (sendSourceTextMethod(source, text, "sendMessage", "sendSystemMessage", "sendError", "method_45068", "method_9213")) {
             McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via named source text method");
             return;
         }
@@ -262,7 +262,7 @@ public class McBackupCommands {
     }
 
     private static Object resolveSourcePlayer(ServerCommandSource source) {
-        Object directPlayer = invokeSourcePlayerAccessor(source, "getPlayer", "getPlayerOrThrow");
+        Object directPlayer = invokeSourcePlayerAccessor(source, "getPlayer", "getPlayerOrThrow", "method_44023", "method_9207");
         if (directPlayer instanceof ServerPlayerEntity) {
             return directPlayer;
         }
@@ -434,7 +434,12 @@ public class McBackupCommands {
 
     private static boolean sendSourceFeedback(ServerCommandSource source, Object text, boolean broadcastToOps) {
         for (Method method : source.getClass().getMethods()) {
-            if (!"sendFeedback".equals(method.getName()) || method.getReturnType() != void.class) {
+            if (method.getReturnType() != void.class) {
+                continue;
+            }
+
+            String methodName = method.getName();
+            if (!"sendFeedback".equals(methodName) && !"method_9226".equals(methodName)) {
                 continue;
             }
 
@@ -533,27 +538,55 @@ public class McBackupCommands {
     }
 
     private static Object createTextObject(String message) {
+        Object text = tryCreateTextObject(message, "net.minecraft.class_2561", "net.minecraft.class_2585");
+        if (text != null) {
+            return text;
+        }
+
+        text = tryCreateTextObject(message, "net.minecraft.text.Text", "net.minecraft.text.LiteralText");
+        if (text != null) {
+            return text;
+        }
+
+        return tryCreateTextObject(message, "net.minecraft.network.chat.Component", "net.minecraft.network.chat.TextComponent");
+    }
+
+    private static Object tryCreateTextObject(String message, String textClassName, String literalClassName) {
         try {
-            // Modern API: Text.literal(String)
-            Class<?> textClass = Class.forName("net.minecraft.text.Text");
+            Class<?> textClass = Class.forName(textClassName);
             try {
                 Method literal = textClass.getMethod("literal", String.class);
                 return literal.invoke(null, message);
             } catch (NoSuchMethodException ignored) {
             }
 
-            // Older variant: Text.of(String)
             try {
                 Method of = textClass.getMethod("of", String.class);
                 return of.invoke(null, message);
             } catch (NoSuchMethodException ignored) {
             }
+
+            for (Method method : textClass.getMethods()) {
+                if (!java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                    continue;
+                }
+                if (method.getParameterCount() != 1 || method.getParameterTypes()[0] != String.class) {
+                    continue;
+                }
+                if (!textClass.isAssignableFrom(method.getReturnType())) {
+                    continue;
+                }
+                try {
+                    method.setAccessible(true);
+                    return method.invoke(null, message);
+                } catch (Exception ignored) {
+                }
+            }
         } catch (Exception ignored) {
         }
 
         try {
-            // Legacy API: new LiteralText(String)
-            Class<?> literalTextClass = Class.forName("net.minecraft.text.LiteralText");
+            Class<?> literalTextClass = Class.forName(literalClassName);
             Constructor<?> ctor = literalTextClass.getConstructor(String.class);
             return ctor.newInstance(message);
         } catch (Exception ignored) {
