@@ -2,6 +2,7 @@ package com.example.mcbackup;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
@@ -36,11 +37,13 @@ public class McBackupCommands {
                 .executes(context -> showStatus(context.getSource()))
         );
 
-        // /mcbackup debugchat - Temporary chat delivery diagnostics
-        rootCommand.then(
-            CommandManager.literal("debugchat")
-                .executes(context -> debugChat(context.getSource()))
-        );
+        if (isDevelopmentEnvironment()) {
+            // /mcbackup debugchat - Development-only chat delivery diagnostics
+            rootCommand.then(
+                CommandManager.literal("debugchat")
+                    .executes(context -> debugChat(context.getSource()))
+            );
+        }
 
         // /mcbackup setup - Clone/bootstrap Python environment (two-step confirm)
         rootCommand.then(
@@ -181,6 +184,10 @@ public class McBackupCommands {
         McBackupMod.LOGGER.info("[McBackup] debugchat broadcast result={} onlinePlayers={}", broadcastSent, server != null ? countOnlinePlayers(server) : -1);
 
         return 1;
+    }
+
+    private static boolean isDevelopmentEnvironment() {
+        return FabricLoader.getInstance().isDevelopmentEnvironment();
     }
 
     private static boolean hasOpPermission(ServerCommandSource source) {
