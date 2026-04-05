@@ -116,7 +116,7 @@ def profile_specific_worlds(world_paths: list, name: str):
     from mcbackup.snapshot_v2 import create_snapshot_v2
     from mcbackup.validate import validate_snapshot_v2
     from mcbackup.store_v2 import BackupStoreV2
-    from mcbackup.normalize import NormalizeProfile
+    #from mcbackup.normalize import NormalizeProfile
     
     for wp in world_paths:
         if not os.path.exists(wp):
@@ -135,7 +135,7 @@ def profile_specific_worlds(world_paths: list, name: str):
         os.makedirs(backup_dir)
         
         store = BackupStoreV2(backup_dir)
-        normalize = NormalizeProfile.STRICT
+        #normalize = NormalizeProfile.STRICT
         
         from pathlib import Path
         
@@ -148,7 +148,7 @@ def profile_specific_worlds(world_paths: list, name: str):
             t0 = time.perf_counter()
             pr = cProfile.Profile()
             pr.enable()
-            create_snapshot_v2(Path(world_path), store, name=f"v{i+1}", normalize=normalize)
+            create_snapshot_v2(Path(world_path), store, name=f"v{i+1}")#, normalize=normalize)
             pr.disable()
             backup_time = time.perf_counter() - t0
             print(f"Time: {backup_time:.2f}s")
