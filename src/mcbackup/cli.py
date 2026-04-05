@@ -561,7 +561,7 @@ def cmd_info(args):
     except ValueError:
         print(f"Error: Requires integer version number, got: {args.snapshot}", file=sys.stderr)
         return 1
-    manifest = load_snapshot_v2(store, version)
+    manifest = load_snapshot_v2(store, version, include_regions=args.json)
     store.close()
     
     if args.json:
@@ -574,7 +574,7 @@ def cmd_info(args):
         print(f"  Created: {manifest.get('created_at')}")
         print(f"  Normalize: {manifest.get('normalize_profile', 'strict')}")
         print(f"  Diffs: {'enabled' if manifest.get('enable_diffs') else 'disabled'}")
-        print(f"  Regions: {len(manifest.get('regions', {}))}")
+        print(f"  Regions: {manifest.get('regions_count', len(manifest.get('regions', {})))}")
         for line in build_snapshot_stats_lines(manifest):
             print(line)
     

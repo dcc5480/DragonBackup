@@ -6,12 +6,12 @@ Find which files are in the manifest but not being counted during validation.
 """
 
 import sys
-import json
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
 from mcbackup.store_v2 import BackupStoreV2
+from mcbackup.snapshot_v2 import load_snapshot_v2
 from mcbackup.nbt import parse_nbt
 from mcbackup.chunk_diff import is_nbt_file, is_nbt_data
 
@@ -30,8 +30,7 @@ if not manifest_path.exists():
     print(f"No manifest for snapshot {SNAPSHOT_ID}")
     sys.exit(1)
 
-with open(manifest_path, 'r') as f:
-    manifest = json.load(f)
+manifest = load_snapshot_v2(store, SNAPSHOT_ID)
 
 print(f"Manifest path: {manifest_path}")
 print(f"World path: {WORLD_PATH}")

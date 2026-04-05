@@ -18,6 +18,27 @@ from pathlib import Path
 from typing import Optional, Set, Tuple, Dict, List
 
 
+class CommitBatcher:
+    """Batch SQLite commits to avoid one commit per stored chunk or file."""
+
+    def __init__(self, batch_size: int = 1000):
+        self.batch_size = batch_size
+        self.pending_writes = 0
+
+    def after_write(self, conn: sqlite3.Connection) -> None:
+        """Record a write and commit only when the batch threshold is reached."""
+        self.pending_writes += 1
+        if self.pending_writes >= self.batch_size:
+            conn.commit()
+            self.pending_writes = 0
+
+    def flush(self, conn: sqlite3.Connection) -> None:
+        """Commit any buffered writes immediately."""
+        if self.pending_writes > 0:
+            conn.commit()
+            self.pending_writes = 0
+
+
 def decompress_chunk_for_storage(blob: bytes) -> bytes:
     """
     Decompress a chunk blob for uncompressed storage.
@@ -102,8 +123,9 @@ def recompress_chunk_from_storage(stored: bytes) -> bytes:
 class RegionStore:
     """Manages region path to ID mapping."""
     
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, commit_batcher: CommitBatcher):
         self.conn = conn
+        self.commit_batcher = commit_batcher
         self._cache: Dict[str, int] = {}  # path -> region_id
         self._reverse_cache: Dict[int, str] = {}  # region_id -> path
         self._ensure_table()
@@ -135,7 +157,7 @@ class RegionStore:
             (path,)
         )
         region_id = cursor.lastrowid
-        self.conn.commit()
+        self.commit_batcher.after_write(self.conn)
         
         self._cache[path] = region_id
         self._reverse_cache[region_id] = path
@@ -167,10 +189,12 @@ class ChunkStoreV2:
     compression removed, allowing the database to be compressed as a whole.
     """
     
-    def __init__(self, conn: sqlite3.Connection, regions: RegionStore, 
+    def __init__(self, conn: sqlite3.Connection, regions: RegionStore,
+                 commit_batcher: CommitBatcher,
                  store_uncompressed: bool = False):
         self.conn = conn
         self.regions = regions
+        self.commit_batcher = commit_batcher
         self.store_uncompressed = store_uncompressed
         self._ensure_table()
     
@@ -216,7 +240,7 @@ class ChunkStoreV2:
                VALUES (?, ?, ?, ?, ?, ?)""",
             (region_id, cx, cz, version, 1 if is_diff else 0, store_data)
         )
-        self.conn.commit()
+        self.commit_batcher.after_write(self.conn)
     
     def get(self, region_path: str, cx: int, cz: int, version: int) -> Optional[bytes]:
         """Retrieve a specific chunk version."""
@@ -366,8 +390,9 @@ class FileStoreV2:
     - version: Snapshot number when this file version was created
     """
     
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, commit_batcher: CommitBatcher):
         self.conn = conn
+        self.commit_batcher = commit_batcher
         self._ensure_table()
     
     def _ensure_table(self):
@@ -401,7 +426,7 @@ class FileStoreV2:
             "INSERT OR REPLACE INTO files (path, version, is_diff, data) VALUES (?, ?, ?, ?)",
             (path, version, 1 if is_diff else 0, data)
         )
-        self.conn.commit()
+        self.commit_batcher.after_write(self.conn)
     
     def get(self, path: str, version: int) -> Optional[bytes]:
         """Retrieve a specific file version."""
@@ -501,6 +526,7 @@ class BackupStoreV2:
         self.store_path = Path(store_path)
         self.store_path.mkdir(parents=True, exist_ok=True)
         self.store_uncompressed = store_uncompressed
+        self.commit_batcher = CommitBatcher()
         
         db_path = self.store_path / self.DB_FILENAME
         is_new_db = not db_path.exists()
@@ -514,12 +540,19 @@ class BackupStoreV2:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         
-        self.regions = RegionStore(self.conn)
-        self.chunks = ChunkStoreV2(self.conn, self.regions, store_uncompressed=store_uncompressed)
-        self.files = FileStoreV2(self.conn)
+        self.regions = RegionStore(self.conn, self.commit_batcher)
+        self.chunks = ChunkStoreV2(
+            self.conn,
+            self.regions,
+            self.commit_batcher,
+            store_uncompressed=store_uncompressed,
+        )
+        self.files = FileStoreV2(self.conn, self.commit_batcher)
         
         self.snapshots_path = self.store_path / "snapshots"
         self.snapshots_path.mkdir(parents=True, exist_ok=True)
+        self.snapshot_regions_path = self.snapshots_path / "regions"
+        self.snapshot_regions_path.mkdir(parents=True, exist_ok=True)
     
     def get_snapshot_path(self, version: int) -> Path:
         """Get path for a snapshot manifest file by version number."""
@@ -535,6 +568,10 @@ class BackupStoreV2:
         """Create a new snapshot manifest path with timestamp and version."""
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
         return self.snapshots_path / f"{timestamp}_{version}.json"
+
+    def get_snapshot_regions_path(self, manifest_path: Path) -> Path:
+        """Get the compressed regions sidecar path for a snapshot manifest."""
+        return self.snapshot_regions_path / f"{manifest_path.stem}.regions.json.gz"
     
     def get_next_version(self) -> int:
         """Get the next available snapshot version number."""
@@ -597,7 +634,12 @@ class BackupStoreV2:
                 self.conn.execute("PRAGMA incremental_vacuum")
         else:
             self.conn.execute("VACUUM")
+
+    def flush_pending_writes(self):
+        """Flush any batched SQLite writes to disk immediately."""
+        self.commit_batcher.flush(self.conn)
     
     def close(self):
         """Close database connection."""
+        self.flush_pending_writes()
         self.conn.close()

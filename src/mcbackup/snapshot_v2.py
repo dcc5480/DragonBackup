@@ -7,6 +7,7 @@ Each chunk/file references the snapshot version when it was last changed.
 
 import json
 import sys
+import gzip
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
@@ -203,6 +204,38 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes / 1024 / 1024:.2f}MB"
 
 
+def _write_snapshot_regions(store: BackupStoreV2, manifest_path: Path, regions: Dict[str, Any]) -> Tuple[str, int]:
+    """Write the large regions mapping to a gzipped JSON sidecar file."""
+    regions_path = store.get_snapshot_regions_path(manifest_path)
+    with gzip.open(regions_path, 'wt', encoding='utf-8') as handle:
+        json.dump(regions, handle, indent=2)
+    relative_path = regions_path.relative_to(store.snapshots_path).as_posix()
+    return relative_path, regions_path.stat().st_size
+
+
+def _load_snapshot_regions(store: BackupStoreV2, manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """Load the regions mapping from the inline manifest or its sidecar file."""
+    if "regions_file" not in manifest:
+        return manifest.get("regions", {})
+
+    regions_path = store.snapshots_path / manifest["regions_file"]
+    if not regions_path.exists():
+        raise ValueError(f"Snapshot regions file not found: {regions_path}")
+
+    with gzip.open(regions_path, 'rt', encoding='utf-8') as handle:
+        return json.load(handle)
+
+
+def _load_snapshot_manifest(store: BackupStoreV2, version: int) -> Dict[str, Any]:
+    """Load the metadata manifest JSON without inflating the regions sidecar."""
+    manifest_path = store.get_snapshot_path(version)
+    if not manifest_path.exists():
+        raise ValueError(f"Snapshot not found: version {version}")
+
+    with open(manifest_path, 'r') as handle:
+        return json.load(handle)
+
+
 def build_snapshot_stats_lines(manifest: Dict[str, Any]) -> List[str]:
     """Build human-readable snapshot storage and timing summary lines."""
     stats = manifest.get("stats", {})
@@ -344,7 +377,14 @@ def build_snapshot_stats_lines(manifest: Dict[str, Any]) -> List[str]:
         lines.append(binary_line)
 
     manifest_size = stats.get("manifest_size", 0)
+    manifest_main_size = stats.get("manifest_main_size", manifest_size)
+    manifest_regions_size = stats.get("manifest_regions_size", 0)
     manifest_line = f"  Manifest: {format_size(manifest_size)}"
+    if manifest_regions_size > 0:
+        manifest_line += (
+            f" [main {format_size(manifest_main_size)}"
+            f" + regions {format_size(manifest_regions_size)}]"
+        )
     if has_timing and "manifest_write_time_sec" in stats:
         manifest_line += f" ({format_duration(stats.get('manifest_write_time_sec', 0.0))})"
     lines.append(manifest_line)
@@ -974,26 +1014,35 @@ def create_snapshot_v2(
         "binary_files_unchanged_time_sec": binary_files_unchanged_time,
         "binary_files_time_sec": binary_files_time,
     }
+
+    store.flush_pending_writes()
     
     # Write manifest with timestamp_version filename.
     # Manifest size depends on the stats we embed, so iterate until the stored
     # size converges on the actual on-disk size.
     manifest_path = store.create_snapshot_path(version)
+    regions_data = manifest.pop("regions")
+    region_errors = {k: v for k, v in regions_data.items() if isinstance(v, dict) and "_error" in v}
+    regions_file, regions_size = _write_snapshot_regions(store, manifest_path, regions_data)
+    manifest["regions_file"] = regions_file
+    manifest["regions_format"] = "json.gz"
+    manifest["regions_count"] = len(regions_data)
     manifest_write_start = perf_counter()
     previous_size = -1
     for _ in range(6):
+        manifest["stats"]["manifest_regions_size"] = regions_size
         manifest["stats"]["manifest_write_time_sec"] = perf_counter() - manifest_write_start
         manifest["stats"]["snapshot_total_time_sec"] = perf_counter() - snapshot_start
         with open(manifest_path, 'w') as f:
             json.dump(manifest, f, indent=2)
-        manifest_size = manifest_path.stat().st_size
-        manifest["stats"]["manifest_size"] = manifest_size
-        if manifest_size == previous_size:
+        manifest_main_size = manifest_path.stat().st_size
+        manifest["stats"]["manifest_main_size"] = manifest_main_size
+        manifest["stats"]["manifest_size"] = manifest_main_size + regions_size
+        if manifest_main_size == previous_size:
             break
-        previous_size = manifest_size
+        previous_size = manifest_main_size
     
     # Check for region errors
-    region_errors = {k: v for k, v in manifest["regions"].items() if isinstance(v, dict) and "_error" in v}
     if region_errors:
         if not verbose:
             # Always show region errors, even in non-verbose mode, as this indicates backup failure
@@ -1213,14 +1262,12 @@ def _resolve_file_diff(
         return None
 
 
-def load_snapshot_v2(store: BackupStoreV2, version: int) -> Dict[str, Any]:
+def load_snapshot_v2(store: BackupStoreV2, version: int, include_regions: bool = True) -> Dict[str, Any]:
     """Load a snapshot manifest by version number."""
-    manifest_path = store.get_snapshot_path(version)
-    if not manifest_path.exists():
-        raise ValueError(f"Snapshot not found: version {version}")
-    
-    with open(manifest_path, 'r') as f:
-        return json.load(f)
+    manifest = _load_snapshot_manifest(store, version)
+    if include_regions:
+        manifest["regions"] = _load_snapshot_regions(store, manifest)
+    return manifest
 
 
 def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[str, Any]]:
@@ -1229,7 +1276,7 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
     
     for version in store.list_snapshot_versions():
         try:
-            manifest = load_snapshot_v2(store, version)
+            manifest = load_snapshot_v2(store, version, include_regions=verbose)
             stats = manifest.get("stats", {})
             
             new_chunks_size = stats.get("added_chunks_size", 0) + stats.get("updated_chunks_size", 0)

@@ -6,6 +6,11 @@ import sys
 from pathlib import Path
 from collections import Counter
 
+sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
+
+from mcbackup.store_v2 import BackupStoreV2
+from mcbackup.snapshot_v2 import load_snapshot_v2
+
 
 def analyze_duplicates(store_path):
     """Analyze duplicate chunk hashes across all snapshots in a store."""
@@ -15,15 +20,15 @@ def analyze_duplicates(store_path):
         print(f"Store not found: {store_path}")
         return
     
+    store = BackupStoreV2(store_path)
+
     # Collect all chunk hashes from all snapshots
     all_hashes = []
     snapshot_hashes = {}
     
-    for manifest_file in sorted(snapshots_path.glob('*.json')):
-        with open(manifest_file) as f:
-            manifest = json.load(f)
-        
-        snapshot_id = manifest_file.stem
+    for version in store.list_snapshot_versions():
+        manifest = load_snapshot_v2(store, version)
+        snapshot_id = str(version)
         hashes = []
         
         for region_key, chunks in manifest.get('regions', {}).items():
@@ -61,6 +66,8 @@ def analyze_duplicates(store_path):
     print(f'  Hashes appearing 2+ times: {duplicated}')
     print(f'  Within-snapshot duplicates: {within_snapshot_dups}')
     print()
+
+    store.close()
     
     # Show most duplicated
     most_common = hash_counts.most_common(5)
