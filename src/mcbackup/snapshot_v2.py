@@ -204,26 +204,49 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes / 1024 / 1024:.2f}MB"
 
 
-def _write_snapshot_regions(store: BackupStoreV2, manifest_path: Path, regions: Dict[str, Any]) -> Tuple[str, int]:
-    """Write the large regions mapping to a gzipped JSON sidecar file."""
-    regions_path = store.get_snapshot_regions_path(manifest_path)
-    with gzip.open(regions_path, 'wt', encoding='utf-8') as handle:
-        json.dump(regions, handle, indent=2)
-    relative_path = regions_path.relative_to(store.snapshots_path).as_posix()
-    return relative_path, regions_path.stat().st_size
+def _write_snapshot_payload(
+    store: BackupStoreV2,
+    manifest_path: Path,
+    regions: Dict[str, Any],
+    other_files: Dict[str, Any],
+) -> Tuple[str, int]:
+    """Write large manifest sections to a gzipped JSON sidecar file."""
+    payload_path = store.get_snapshot_payload_path(manifest_path)
+    payload = {
+        "regions": regions,
+        "other_files": other_files,
+    }
+    with gzip.open(payload_path, 'wt', encoding='utf-8') as handle:
+        json.dump(payload, handle, indent=2)
+    relative_path = payload_path.relative_to(store.snapshots_path).as_posix()
+    return relative_path, payload_path.stat().st_size
 
 
-def _load_snapshot_regions(store: BackupStoreV2, manifest: Dict[str, Any]) -> Dict[str, Any]:
-    """Load the regions mapping from the inline manifest or its sidecar file."""
-    if "regions_file" not in manifest:
-        return manifest.get("regions", {})
+def _load_snapshot_payload(store: BackupStoreV2, manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """Load large manifest sections from their sidecar file when present."""
+    if "payload_file" in manifest:
+        payload_path = store.snapshots_path / manifest["payload_file"]
+        if not payload_path.exists():
+            raise ValueError(f"Snapshot payload file not found: {payload_path}")
+        with gzip.open(payload_path, 'rt', encoding='utf-8') as handle:
+            return json.load(handle)
 
-    regions_path = store.snapshots_path / manifest["regions_file"]
-    if not regions_path.exists():
-        raise ValueError(f"Snapshot regions file not found: {regions_path}")
+    # Compatibility for the previous regions-only sidecar format.
+    if "regions_file" in manifest:
+        regions_path = store.snapshots_path / manifest["regions_file"]
+        if not regions_path.exists():
+            raise ValueError(f"Snapshot regions file not found: {regions_path}")
+        with gzip.open(regions_path, 'rt', encoding='utf-8') as handle:
+            regions = json.load(handle)
+        return {
+            "regions": regions,
+            "other_files": manifest.get("other_files", {}),
+        }
 
-    with gzip.open(regions_path, 'rt', encoding='utf-8') as handle:
-        return json.load(handle)
+    return {
+        "regions": manifest.get("regions", {}),
+        "other_files": manifest.get("other_files", {}),
+    }
 
 
 def _load_snapshot_manifest(store: BackupStoreV2, version: int) -> Dict[str, Any]:
@@ -378,12 +401,15 @@ def build_snapshot_stats_lines(manifest: Dict[str, Any]) -> List[str]:
 
     manifest_size = stats.get("manifest_size", 0)
     manifest_main_size = stats.get("manifest_main_size", manifest_size)
-    manifest_regions_size = stats.get("manifest_regions_size", 0)
+    manifest_payload_size = stats.get(
+        "manifest_payload_size",
+        stats.get("manifest_regions_size", 0),
+    )
     manifest_line = f"  Manifest: {format_size(manifest_size)}"
-    if manifest_regions_size > 0:
+    if manifest_payload_size > 0:
         manifest_line += (
             f" [main {format_size(manifest_main_size)}"
-            f" + regions {format_size(manifest_regions_size)}]"
+            f" + payload {format_size(manifest_payload_size)}]"
         )
     if has_timing and "manifest_write_time_sec" in stats:
         manifest_line += f" ({format_duration(stats.get('manifest_write_time_sec', 0.0))})"
@@ -1022,22 +1048,24 @@ def create_snapshot_v2(
     # size converges on the actual on-disk size.
     manifest_path = store.create_snapshot_path(version)
     regions_data = manifest.pop("regions")
+    other_files_data = manifest.pop("other_files")
     region_errors = {k: v for k, v in regions_data.items() if isinstance(v, dict) and "_error" in v}
-    regions_file, regions_size = _write_snapshot_regions(store, manifest_path, regions_data)
-    manifest["regions_file"] = regions_file
-    manifest["regions_format"] = "json.gz"
+    payload_file, payload_size = _write_snapshot_payload(store, manifest_path, regions_data, other_files_data)
+    manifest["payload_file"] = payload_file
+    manifest["payload_format"] = "json.gz"
     manifest["regions_count"] = len(regions_data)
+    manifest["other_files_count"] = len(other_files_data)
     manifest_write_start = perf_counter()
     previous_size = -1
     for _ in range(6):
-        manifest["stats"]["manifest_regions_size"] = regions_size
+        manifest["stats"]["manifest_payload_size"] = payload_size
         manifest["stats"]["manifest_write_time_sec"] = perf_counter() - manifest_write_start
         manifest["stats"]["snapshot_total_time_sec"] = perf_counter() - snapshot_start
         with open(manifest_path, 'w') as f:
             json.dump(manifest, f, indent=2)
         manifest_main_size = manifest_path.stat().st_size
         manifest["stats"]["manifest_main_size"] = manifest_main_size
-        manifest["stats"]["manifest_size"] = manifest_main_size + regions_size
+        manifest["stats"]["manifest_size"] = manifest_main_size + payload_size
         if manifest_main_size == previous_size:
             break
         previous_size = manifest_main_size
@@ -1262,11 +1290,13 @@ def _resolve_file_diff(
         return None
 
 
-def load_snapshot_v2(store: BackupStoreV2, version: int, include_regions: bool = True) -> Dict[str, Any]:
+def load_snapshot_v2(store: BackupStoreV2, version: int, include_payload: bool = True) -> Dict[str, Any]:
     """Load a snapshot manifest by version number."""
     manifest = _load_snapshot_manifest(store, version)
-    if include_regions:
-        manifest["regions"] = _load_snapshot_regions(store, manifest)
+    if include_payload:
+        payload = _load_snapshot_payload(store, manifest)
+        manifest["regions"] = payload.get("regions", {})
+        manifest["other_files"] = payload.get("other_files", {})
     return manifest
 
 
@@ -1276,7 +1306,7 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
     
     for version in store.list_snapshot_versions():
         try:
-            manifest = load_snapshot_v2(store, version, include_regions=verbose)
+            manifest = load_snapshot_v2(store, version, include_payload=verbose)
             stats = manifest.get("stats", {})
             
             new_chunks_size = stats.get("added_chunks_size", 0) + stats.get("updated_chunks_size", 0)

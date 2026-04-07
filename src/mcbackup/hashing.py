@@ -7,9 +7,15 @@ Uses BLAKE3 for fast, secure hashing. Provides utilities for:
 - Computing file hashes for non-region files
 """
 
-import blake3
+from collections import OrderedDict
 from pathlib import Path
-from typing import Union
+from typing import Any, Dict, Optional, Tuple, Union
+
+import blake3
+
+
+_CHUNK_PARSE_CACHE_MAX_SIZE = 256
+_chunk_parse_cache: "OrderedDict[str, Tuple[bytes, Any]]" = OrderedDict()
 
 
 def hash_bytes(data: bytes) -> str:
@@ -115,6 +121,42 @@ def decompress_chunk_blob(compressed_blob: bytes) -> Union[bytes, None]:
         return None
 
 
+def get_cached_chunk_parse(compressed_blob: bytes) -> Tuple[Optional[bytes], Optional[Any]]:
+    """Return cached raw bytes and parsed NBT for a chunk blob when available.
+
+    The cache is intentionally small and process-local. It exists to share the
+    decompress+parse work between canonical hashing and diff generation within a
+    single backup or validation run.
+    """
+    from .nbt import parse_nbt
+
+    blob_hash = hash_bytes(compressed_blob)
+    cached = _chunk_parse_cache.get(blob_hash)
+    if cached is not None:
+        _chunk_parse_cache.move_to_end(blob_hash)
+        return cached
+
+    decompressed = decompress_chunk_blob(compressed_blob)
+    if decompressed is None:
+        return None, None
+
+    try:
+        _, nbt = parse_nbt(decompressed, compressed=False)
+    except Exception:
+        return decompressed, None
+
+    _chunk_parse_cache[blob_hash] = (decompressed, nbt)
+    if len(_chunk_parse_cache) > _CHUNK_PARSE_CACHE_MAX_SIZE:
+        _chunk_parse_cache.popitem(last=False)
+
+    return decompressed, nbt
+
+
+def clear_chunk_parse_cache() -> None:
+    """Clear the shared chunk parse cache."""
+    _chunk_parse_cache.clear()
+
+
 def hash_chunk_canonical(
     compressed_blob: bytes,
     use_level2: bool = False
@@ -133,32 +175,28 @@ def hash_chunk_canonical(
     Returns:
         64-character hex string
     """
-    from .nbt import parse_nbt, serialize_nbt_canonical
-    
-    # Decompress
-    decompressed = decompress_chunk_blob(compressed_blob)
+    from .nbt import serialize_nbt_canonical
+
+    decompressed, nbt = get_cached_chunk_parse(compressed_blob)
     if decompressed is None:
         return hash_bytes(compressed_blob)
-    
-    # Parse NBT
-    try:
-        name, nbt = parse_nbt(decompressed, compressed=False)
-    except Exception:
+
+    if nbt is None:
         # Fall back to content hash if parsing fails
         return hash_bytes(decompressed)
-    
+
     # Apply Level 2 canonicalization if requested (decode blocks/biomes to global IDs)
     if use_level2:
         from .chunk_diff import canonicalize_chunk_level2_for_hash
         try:
-            # Use hash-based version for fast comparison (non-reversible but much faster)
-            nbt = canonicalize_chunk_level2_for_hash(nbt)
+            # Keep cached parsed NBT immutable by canonicalizing a section-only copy.
+            nbt = canonicalize_chunk_level2_for_hash(nbt, deepcopy='shallow')
         except Exception:
             pass  # Continue with uncanonicalized if it fails
-    
+
     # Serialize canonically (sorted keys) and hash
     try:
-        canonical = serialize_nbt_canonical(name, nbt)
+        canonical = serialize_nbt_canonical('', nbt)
         return hash_bytes(canonical)
     except Exception:
         # Fall back to content hash if serialization fails

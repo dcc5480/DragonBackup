@@ -553,6 +553,8 @@ class BackupStoreV2:
         self.snapshots_path.mkdir(parents=True, exist_ok=True)
         self.snapshot_regions_path = self.snapshots_path / "regions"
         self.snapshot_regions_path.mkdir(parents=True, exist_ok=True)
+        self.snapshot_payloads_path = self.snapshots_path / "payloads"
+        self.snapshot_payloads_path.mkdir(parents=True, exist_ok=True)
     
     def get_snapshot_path(self, version: int) -> Path:
         """Get path for a snapshot manifest file by version number."""
@@ -572,6 +574,10 @@ class BackupStoreV2:
     def get_snapshot_regions_path(self, manifest_path: Path) -> Path:
         """Get the compressed regions sidecar path for a snapshot manifest."""
         return self.snapshot_regions_path / f"{manifest_path.stem}.regions.json.gz"
+
+    def get_snapshot_payload_path(self, manifest_path: Path) -> Path:
+        """Get the compressed payload sidecar path for a snapshot manifest."""
+        return self.snapshot_payloads_path / f"{manifest_path.stem}.payload.json.gz"
     
     def get_next_version(self) -> int:
         """Get the next available snapshot version number."""
