@@ -461,6 +461,25 @@ class FileStoreV2:
         
         row = cursor.fetchone()
         return row[0] if row and row[0] is not None else None
+
+    def get_version_chain(self, path: str, max_version: Optional[int] = None) -> List[Tuple[int, bool]]:
+        """Get all stored versions for a file in ascending order."""
+        if max_version is None:
+            cursor = self.conn.execute(
+                """SELECT version, is_diff FROM files
+                   WHERE path = ?
+                   ORDER BY version ASC""",
+                (path,)
+            )
+        else:
+            cursor = self.conn.execute(
+                """SELECT version, is_diff FROM files
+                   WHERE path = ? AND version <= ?
+                   ORDER BY version ASC""",
+                (path, max_version)
+            )
+
+        return [(ver, bool(is_diff)) for ver, is_diff in cursor.fetchall()]
     
     def list_files_at_version(self, version: int) -> Dict[str, int]:
         """
@@ -552,9 +571,13 @@ class BackupStoreV2:
         self.snapshots_path = self.store_path / "snapshots"
         self.snapshots_path.mkdir(parents=True, exist_ok=True)
         self.snapshot_regions_path = self.snapshots_path / "regions"
-        self.snapshot_regions_path.mkdir(parents=True, exist_ok=True)
         self.snapshot_payloads_path = self.snapshots_path / "payloads"
         self.snapshot_payloads_path.mkdir(parents=True, exist_ok=True)
+        if self.snapshot_regions_path.exists():
+            try:
+                self.snapshot_regions_path.rmdir()
+            except OSError:
+                pass
     
     def get_snapshot_path(self, version: int) -> Path:
         """Get path for a snapshot manifest file by version number."""

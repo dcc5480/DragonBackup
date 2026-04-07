@@ -142,6 +142,13 @@ def format_chunk_diff_ref(version: int, base_version: Optional[int], diff_chain_
     return f"D:{version}"
 
 
+def format_file_diff_ref(version: int, base_version: Optional[int], diff_chain_mode: str) -> str:
+    """Format a file diff manifest reference for the selected diff-chain mode."""
+    if diff_chain_mode == 'jump' and base_version is not None:
+        return f"D:{version}:{base_version}"
+    return f"D:{version}"
+
+
 def _select_chunk_diff_base_version(
     store: BackupStoreV2,
     region_path: str,
@@ -178,6 +185,39 @@ def _select_chunk_diff_base_version(
         return prev_version
 
     # segment[0] is full base, segment[1:] are existing diffs in this segment
+    existing_diffs = len(segment) - 1
+    new_diff_index = existing_diffs + 1
+    parent_index = new_diff_index - (new_diff_index & -new_diff_index)
+    return segment[parent_index][0]
+
+
+def _select_file_diff_base_version(
+    store: BackupStoreV2,
+    path: str,
+    prev_version: int,
+    diff_chain_mode: str,
+) -> int:
+    """Select the base version for a new file diff."""
+    if diff_chain_mode == 'linear':
+        return prev_version
+
+    chain = store.files.get_version_chain(path, max_version=prev_version)
+    if not chain:
+        return prev_version
+
+    last_full_idx = None
+    for idx in range(len(chain) - 1, -1, -1):
+        if not chain[idx][1]:
+            last_full_idx = idx
+            break
+
+    if last_full_idx is None:
+        return prev_version
+
+    segment = chain[last_full_idx:]
+    if not segment or segment[-1][0] != prev_version:
+        return prev_version
+
     existing_diffs = len(segment) - 1
     new_diff_index = existing_diffs + 1
     parent_index = new_diff_index - (new_diff_index & -new_diff_index)
@@ -785,24 +825,24 @@ def create_snapshot_v2(
     binary_files_time = 0.0
     
     # Build file version lookup from previous manifest
-    prev_file_versions: Dict[str, Tuple[int, bool, bool]] = {}  # path -> (version, is_diff, is_removed)
+    prev_file_versions: Dict[str, Tuple[int, bool, bool, Optional[int], Optional[str]]] = {}
     if prev_manifest:
         for path, ver_info in prev_manifest.get("other_files", {}).items():
             if isinstance(ver_info, int):
-                prev_file_versions[path] = (ver_info, False, False)
+                prev_file_versions[path] = (ver_info, False, False, None, None)
             elif isinstance(ver_info, str):
                 if ver_info.startswith("D:"):
-                    ver, _ = parse_diff_ref(ver_info[2:])
+                    ver, base = parse_diff_ref(ver_info[2:])
                     if ver is not None:
-                        prev_file_versions[path] = (ver, True, False)
+                        prev_file_versions[path] = (ver, True, False, base, ver_info[2:])
                 elif ver_info.startswith("RD:"):
-                    ver, _ = parse_diff_ref(ver_info[3:])
+                    ver, base = parse_diff_ref(ver_info[3:])
                     if ver is not None:
-                        prev_file_versions[path] = (ver, True, True)
+                        prev_file_versions[path] = (ver, True, True, base, ver_info[3:])
                 elif ver_info.startswith("R:"):
                     ver, _ = parse_diff_ref(ver_info[2:])
                     if ver is not None:
-                        prev_file_versions[path] = (ver, False, True)
+                        prev_file_versions[path] = (ver, False, True, None, None)
     
     for file_path in sorted(files['other_files']):
         file_start = perf_counter()
@@ -819,11 +859,13 @@ def create_snapshot_v2(
             prev_ver = None
             prev_was_diff = False
             was_removed = False
+            prev_diff_base = None
+            prev_diff_payload = None
             prev_data = None
             prev_file_hash = None
             
             if prev_info is not None:
-                prev_ver, prev_was_diff, was_removed = prev_info
+                prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload = prev_info
                 prev_data = store.files.get(rel_path, prev_ver)
                 if prev_data:
                     # If previous was a diff, we need to resolve it first
@@ -837,7 +879,10 @@ def create_snapshot_v2(
                 from .chunk_diff import is_nbt_file, is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 if prev_was_diff:
-                    manifest["other_files"][rel_path] = f"D:{prev_ver}"
+                    if prev_diff_payload is not None:
+                        manifest["other_files"][rel_path] = f"D:{prev_diff_payload}"
+                    else:
+                        manifest["other_files"][rel_path] = f"D:{prev_ver}"
                 else:
                     manifest["other_files"][rel_path] = prev_ver
                 files_unchanged += 1
@@ -857,8 +902,23 @@ def create_snapshot_v2(
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 
                 if is_nbt and prev_data:
+                    diff_base_version = _select_file_diff_base_version(
+                        store, rel_path, prev_ver, diff_chain_mode
+                    )
+                    base_for_diff = store.files.get(rel_path, diff_base_version)
+                    if base_for_diff is None:
+                        base_for_diff = prev_data
+                        diff_base_version = prev_ver
+                    elif store.files.is_diff(rel_path, diff_base_version):
+                        resolved_base = _resolve_file_diff(store, rel_path, diff_base_version)
+                        if resolved_base is None:
+                            base_for_diff = prev_data
+                            diff_base_version = prev_ver
+                        else:
+                            base_for_diff = resolved_base
+
                     diff = compute_nbt_file_diff(
-                        prev_data, file_data, f"{rel_path}:{prev_ver}"
+                        base_for_diff, file_data, f"{rel_path}:{diff_base_version}"
                     )
                     
                     if diff and diff.is_efficient(len(file_data), diff_threshold):
@@ -869,7 +929,9 @@ def create_snapshot_v2(
                         files_diff_size += len(diff_data)
                         nbt_files_diff += 1
                         nbt_files_diff_size += len(diff_data)
-                        manifest["other_files"][rel_path] = f"D:{version}"
+                        manifest["other_files"][rel_path] = format_file_diff_ref(
+                            version, diff_base_version, diff_chain_mode
+                        )
                         file_result = "diff"
                     else:
                         # Diff not efficient, store full
