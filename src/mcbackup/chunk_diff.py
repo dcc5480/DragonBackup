@@ -810,6 +810,69 @@ def _shallow_copy_chunk_for_section_modification(nbt_data: Dict[str, Any]) -> Di
     return result
 
 
+def _shallow_copy_chunk_structure(nbt_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Create a shallow chunk copy when no section contents will be modified."""
+    result = dict(nbt_data)
+
+    if 'Level' in result:
+        result['Level'] = dict(result['Level'])
+        level = result['Level']
+    else:
+        level = result
+
+    sections_key = 'Sections' if 'Sections' in level else 'sections'
+    if sections_key in level and isinstance(level[sections_key], list):
+        level[sections_key] = list(level[sections_key])
+
+    return result
+
+
+def _chunk_uses_level2_storage(nbt_data: Dict[str, Any]) -> bool:
+    """Return True when a chunk contains palette-backed block or biome data."""
+    if not isinstance(nbt_data, dict):
+        return False
+
+    level = nbt_data.get('Level', nbt_data)
+    if not isinstance(level, dict):
+        return False
+
+    sections = level.get('Sections', level.get('sections', []))
+    if not isinstance(sections, list):
+        return False
+
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+
+        palette = section.get('Palette', section.get('palette', []))
+        block_states = section.get('BlockStates')
+        if palette and block_states:
+            return True
+
+        block_states_compound = section.get('block_states')
+        if isinstance(block_states_compound, dict):
+            if block_states_compound.get('palette') and block_states_compound.get('data'):
+                return True
+
+        biomes = section.get('biomes')
+        if isinstance(biomes, dict) and biomes.get('palette') and biomes.get('data'):
+            return True
+
+    return False
+
+
+def _copy_chunk_for_read_only_level2_skip(
+    nbt_data: Dict[str, Any],
+    deepcopy: Union[bool, str] = False,
+) -> Dict[str, Any]:
+    """Copy chunk NBT for callers that requested preservation but will not mutate sections."""
+    if deepcopy is True:
+        return copy.deepcopy(nbt_data)
+    if deepcopy == 'shallow':
+        return _shallow_copy_chunk_structure(nbt_data)
+    return nbt_data
+
+
 def _copy_chunk_for_section_modification(
     nbt_data: Dict[str, Any],
     deepcopy: Union[bool, str] = False,
@@ -851,6 +914,9 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: Union
     preserves list order. Sorting was causing hash mismatches for chunks
     with TileEntities that sorted to different positions.
     """
+    if not _chunk_uses_level2_storage(nbt_data):
+        return _canonicalize_nbt_for_hash(nbt_data, sort_lists=False)
+
     result = _copy_chunk_for_section_modification(nbt_data, deepcopy)
     
     level = result.get('Level', result)
@@ -919,6 +985,9 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
     For biomes (1.18+ only):
     - biomes compound with palette + data
     """
+    if not _chunk_uses_level2_storage(nbt_data):
+        return _copy_chunk_for_read_only_level2_skip(nbt_data, deepcopy)
+
     result = _copy_chunk_for_section_modification(nbt_data, deepcopy)
     
     level = result.get('Level', result)
