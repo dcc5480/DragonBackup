@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import shutil
+
+import pathspec
+
+
+DEFAULT_ENVIRONMENT_POLICY_FILE = ".mcbackupignore"
+DEFAULT_ENVIRONMENT_PATTERNS = (
+    "mc_backups/",
+    ".temp-copies/",
+    "_environments/",
+    "__pycache__/",
+    ".pytest_cache/",
+    "saves/",
+    "world/",
+    "world_nether/",
+    "world_the_end/",
+)
+
+
+def _normalize_policy_path(path: str) -> str:
+    normalized = path.replace('\\', '/').strip()
+    if normalized.startswith('./'):
+        normalized = normalized[2:]
+    return normalized.rstrip('/')
+
+
+def _exclude_path_patterns(root_path: Path, exclude_path: Path) -> list[str]:
+    try:
+        relative = exclude_path.resolve().relative_to(root_path.resolve())
+    except ValueError:
+        return []
+
+    rel_posix = _normalize_policy_path(relative.as_posix())
+    if not rel_posix:
+        return []
+
+    return [
+        f"/{rel_posix}",
+        f"/{rel_posix}/**",
+    ]
+
+
+@dataclass(frozen=True)
+class BackupScanPolicy:
+    base_patterns: tuple[str, ...] = ()
+    patterns: tuple[str, ...] = ()
+    policy_files: tuple[Path, ...] = ()
+    exclude_paths: tuple[Path, ...] = ()
+
+    def compile(self, root_path: Path) -> "CompiledBackupScanPolicy":
+        policy_patterns: list[str] = []
+        policy_patterns.extend(self.base_patterns)
+        for policy_file in self.policy_files:
+            if not policy_file.exists():
+                continue
+            for line in policy_file.read_text(encoding='utf-8').splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith('#'):
+                    continue
+                policy_patterns.append(stripped)
+
+        policy_patterns.extend(self.patterns)
+        for exclude_path in self.exclude_paths:
+            policy_patterns.extend(_exclude_path_patterns(root_path, exclude_path))
+
+        spec = pathspec.PathSpec.from_lines('gitignore', policy_patterns)
+        return CompiledBackupScanPolicy(root_path=root_path.resolve(), spec=spec)
+
+
+@dataclass(frozen=True)
+class CompiledBackupScanPolicy:
+    root_path: Path
+    spec: pathspec.PathSpec
+
+    def should_exclude(self, path: Path) -> bool:
+        relative = path.resolve().relative_to(self.root_path).as_posix()
+        if not relative:
+            return False
+        candidate = relative + '/' if path.is_dir() else relative
+        return self.spec.match_file(candidate)
+
+
+def copy_filtered_tree(source_root: Path, dest_root: Path, policy: BackupScanPolicy) -> dict[str, int]:
+    compiled_policy = policy.compile(source_root)
+    files_copied = 0
+    bytes_copied = 0
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    for path in source_root.rglob('*'):
+        if compiled_policy.should_exclude(path):
+            continue
+
+        relative = path.relative_to(source_root)
+        target = dest_root / relative
+        if path.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if not path.is_file():
+            continue
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        files_copied += 1
+        try:
+            bytes_copied += path.stat().st_size
+        except OSError:
+            pass
+
+    return {
+        'files_copied': files_copied,
+        'bytes_copied': bytes_copied,
+    }

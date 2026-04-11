@@ -34,6 +34,13 @@ pip install -r requirements.txt
 # Create a backup
 python -m mcbackup backup /path/to/world --name "Before exploring the nether"
 
+# Create a world backup plus linked environment backup
+python -m mcbackup --store ./world-store backup /path/to/world \
+	--environment /path/to/minecraft-root
+
+# Create a world-only backup when no environment should be recorded
+python -m mcbackup --store ./world-store backup /path/to/world --no-environment
+
 # List backups
 python -m mcbackup list
 
@@ -42,6 +49,18 @@ python -m mcbackup restore <snapshot_id> /path/to/output
 ```
 
 ## How It Works
+
+## Environment Backups
+
+The CLI can now create a linked environment snapshot alongside a world snapshot. By default, `backup` requires `--environment`; use `--no-environment` only when you intentionally want a world-only backup.
+
+Environment snapshots use a separate store from the world store. If you do not pass `--environment-store`, the CLI creates a sibling store under `_environments/<environment-name>`.
+
+When a world snapshot is linked to an environment snapshot, `backup --validate` validates them in separate passes by default, and `validate` will also follow that link unless you pass `--no-associated-environment`. `restore` remains world-only by default, but `--restore-environment` will restore the linked environment snapshot in a separate pass as well.
+
+Environment file filtering uses gitignore-style rules. The CLI will automatically load `.mcbackupignore` from the environment root when present, and you can add more patterns with `--environment-exclude`, `--environment-include`, and `--environment-policy-file`.
+
+The default environment policy is conservative about excluding data. It keeps logs and crash reports, and mainly excludes known backup directories, caches, and common world-save locations so the environment store stays separate from world stores.
 
 ### Region Files & Chunks
 

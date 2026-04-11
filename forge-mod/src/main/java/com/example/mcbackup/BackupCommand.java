@@ -55,6 +55,9 @@ public class BackupCommand extends CommandBase {
                             "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites."));
                         return;
                     }
+                    for (String warning : ForgeBackupProcess.getBackupSpaceWarnings(MinecraftServer.getServer())) {
+                        sender.addChatMessage(new ChatComponentText("\u00a7e[McBackup] " + warning));
+                    }
                     sender.addChatMessage(new ChatComponentText(
                         "\u00a7a[McBackup] Starting backup\u2026"));
                     ForgeBackupProcess.startBackup(MinecraftServer.getServer());

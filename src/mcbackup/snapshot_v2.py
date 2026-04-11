@@ -13,6 +13,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Dict, List, Optional, Tuple
 
+from .backup_policy import BackupScanPolicy
 from .region import RegionFile
 from .nbt import parse_nbt
 from .store_v2 import BackupStoreV2
@@ -52,26 +53,42 @@ def get_minecraft_version(world_path: Path) -> Tuple[Optional[str], Optional[int
         return None, None
 
 
-def scan_world_files(world_path: Path) -> Dict[str, List[Path]]:
-    """Scan a Minecraft world directory for all files."""
+def scan_snapshot_files(
+    root_path: Path,
+    *,
+    classify_regions: bool = True,
+    policy: Optional[BackupScanPolicy] = None,
+) -> Dict[str, List[Path]]:
+    """Scan a snapshot source directory for region files and regular files."""
     result = {
         'region_files': [],
         'other_files': [],
         'excluded': [],
     }
+
+    compiled_policy = policy.compile(root_path) if policy else None
     
-    for path in world_path.rglob('*'):
+    for path in root_path.rglob('*'):
+        if compiled_policy and compiled_policy.should_exclude(path):
+            result['excluded'].append(path)
+            continue
+
         if path.is_file():
             if path.name in EXCLUDED_FILES:
                 result['excluded'].append(path)
                 continue
             
-            if path.suffix in REGION_EXTENSIONS:
+            if classify_regions and path.suffix in REGION_EXTENSIONS:
                 result['region_files'].append(path)
             else:
                 result['other_files'].append(path)
     
     return result
+
+
+def scan_world_files(world_path: Path) -> Dict[str, List[Path]]:
+    """Scan a Minecraft world directory for all files."""
+    return scan_snapshot_files(world_path, classify_regions=True)
 
 
 def parse_diff_ref(value: str) -> Tuple[Optional[int], Optional[int]]:
@@ -299,10 +316,16 @@ def _load_snapshot_manifest(store: BackupStoreV2, version: int) -> Dict[str, Any
         return json.load(handle)
 
 
-def build_snapshot_stats_lines(manifest: Dict[str, Any]) -> List[str]:
+def build_snapshot_stats_lines(
+    manifest: Dict[str, Any],
+    *,
+    include_file_type_breakdown: Optional[bool] = None,
+) -> List[str]:
     """Build human-readable snapshot storage and timing summary lines."""
     stats = manifest.get("stats", {})
     has_timing = any(key.endswith("_time_sec") for key in stats)
+    if include_file_type_breakdown is None:
+        include_file_type_breakdown = manifest.get("snapshot_kind") != "environment"
 
     lines: List[str] = []
 
@@ -364,7 +387,7 @@ def build_snapshot_stats_lines(manifest: Dict[str, Any]) -> List[str]:
 
     nbt_total = stats.get("nbt_files_total", 0)
     binary_total = stats.get("binary_files_total", 0)
-    if nbt_total > 0 or binary_total > 0:
+    if include_file_type_breakdown and (nbt_total > 0 or binary_total > 0):
         nbt_size = (
             stats.get("nbt_files_added_size", 0)
             + stats.get("nbt_files_updated_size", 0)
@@ -483,7 +506,10 @@ def create_snapshot_v2(
     enable_diffs: bool = True,
     diff_chain_mode: str = 'jump',
     diff_threshold: float = 0.5,
-    verbose: bool = False
+    verbose: bool = False,
+    snapshot_kind: str = 'world',
+    scan_policy: Optional[BackupScanPolicy] = None,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> int:
     """
     Create a snapshot of a Minecraft world using version-based storage.
@@ -497,6 +523,9 @@ def create_snapshot_v2(
         diff_chain_mode: Diff-chain mode ('jump' or legacy 'linear')
         diff_threshold: Only store diff if diff_size < full_size * threshold
         verbose: Print progress information
+        snapshot_kind: Source type: 'world' or 'environment'
+        scan_policy: Optional scan policy for path exclusions/includes
+        metadata: Optional manifest metadata payload
         
     Returns:
         Snapshot version number (0-indexed)
@@ -507,6 +536,8 @@ def create_snapshot_v2(
 
     if diff_chain_mode not in ('jump', 'linear'):
         raise ValueError(f"Invalid diff_chain_mode: {diff_chain_mode}")
+    if snapshot_kind not in ('world', 'environment'):
+        raise ValueError(f"Invalid snapshot_kind: {snapshot_kind}")
 
     snapshot_start = perf_counter()
     
@@ -514,10 +545,17 @@ def create_snapshot_v2(
     version = store.get_next_version()
     
     # Get version info
-    mc_version, data_version = get_minecraft_version(world_path)
+    if snapshot_kind == 'world':
+        mc_version, data_version = get_minecraft_version(world_path)
+    else:
+        mc_version, data_version = None, None
     
-    # Scan world files
-    files = scan_world_files(world_path)
+    # Scan source files
+    files = scan_snapshot_files(
+        world_path,
+        classify_regions=snapshot_kind == 'world',
+        policy=scan_policy,
+    )
     
     # Load previous snapshot for change detection (if exists)
     prev_version = version - 1 if version > 0 else None
@@ -530,10 +568,11 @@ def create_snapshot_v2(
     
     now = datetime.now(timezone.utc)
     manifest_world_name = world_name if world_name else world_path.name
+    source_label = 'World' if snapshot_kind == 'world' else 'Environment'
     
     if verbose:
         print(f"Creating snapshot: version {version}", file=sys.stderr)
-        print(f"World: {manifest_world_name}", file=sys.stderr)
+        print(f"{source_label}: {manifest_world_name}", file=sys.stderr)
         print(f"Minecraft version: {mc_version or 'unknown'}", file=sys.stderr)
         if prev_version is not None:
             print(f"Previous version: {prev_version}", file=sys.stderr)
@@ -546,6 +585,7 @@ def create_snapshot_v2(
     manifest = {
         "version": version,
         "name": name,
+        "snapshot_kind": snapshot_kind,
         "minecraft_version": mc_version,
         "data_version": data_version,
         "world_name": manifest_world_name,
@@ -553,6 +593,7 @@ def create_snapshot_v2(
         "normalize_profile": "strict",
         "enable_diffs": enable_diffs,
         "diff_chain_mode": diff_chain_mode,
+        "metadata": metadata or {},
         "regions": {},
         "other_files": {},
         "stats": {}

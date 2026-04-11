@@ -436,6 +436,8 @@ public class BackupProcess {
             try {
                 Path worldRoot = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
                 String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(worldRoot);
+                Path gameRoot = resolveGameRoot();
+                String environmentName = resolveEnvironmentName(gameRoot);
 
                 // Unique notify file per session so concurrent attempts don't collide
                 String notifyPath = new File(
@@ -465,6 +467,10 @@ public class BackupProcess {
                 command.add(tempCopyPath);
                 command.add("--world-name");
                 command.add(worldName);
+                command.add("--environment-path");
+                command.add(gameRoot.toAbsolutePath().toString());
+                command.add("--environment-name");
+                command.add(environmentName);
 
                 if (cfg.validate) {
                     command.add("--validate");
@@ -502,15 +508,30 @@ public class BackupProcess {
             try {
                 Path fileName = worldRoot.getFileName();
                 if (fileName != null) {
-                    String raw = fileName.toString();
-                    String safe = raw.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-                    if (!safe.isEmpty()) {
-                        return safe;
-                    }
+                    return sanitizeName(fileName.toString(), "default");
                 }
             } catch (Exception ignored) {
             }
             return "default";
+        }
+
+        private String resolveEnvironmentName(Path gameRoot) {
+            try {
+                Path fileName = gameRoot.getFileName();
+                if (fileName != null) {
+                    return sanitizeName(fileName.toString(), "environment");
+                }
+            } catch (Exception ignored) {
+            }
+            return "environment";
+        }
+
+        private String sanitizeName(String raw, String fallback) {
+            if (raw == null || raw.trim().isEmpty()) {
+                return fallback;
+            }
+            String safe = raw.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+            return safe.isEmpty() ? fallback : safe;
         }
 
         private String resolvePythonExecutable(McBackupConfig cfg) throws IOException, InterruptedException {

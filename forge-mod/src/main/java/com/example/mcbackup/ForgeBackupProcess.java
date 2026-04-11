@@ -11,6 +11,9 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -35,6 +38,8 @@ import java.util.concurrent.TimeUnit;
 public class ForgeBackupProcess {
 
     private static volatile BackupTask currentTask = null;
+    private static final double SPACE_WARNING_FRACTION = 0.25;
+    private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
 
     public static synchronized void startBackup(MinecraftServer server) {
         if (currentTask != null && currentTask.isAlive()) return;
@@ -71,6 +76,134 @@ public class ForgeBackupProcess {
         ForgeBackupConfig cfg = ForgeBackupConfig.load();
         BackupTask task = new BackupTask(null);
         task.resolvePythonExecutable(cfg);
+    }
+
+    public static List<String> getBackupSpaceWarnings(MinecraftServer server) {
+        List<String> warnings = new ArrayList<String>();
+        if (server == null) {
+            return warnings;
+        }
+
+        try {
+            ForgeBackupConfig cfg = ForgeBackupConfig.load();
+            BackupTask probe = new BackupTask(server);
+            File worldDir = probe.getWorldDirectory();
+            if (worldDir == null || !worldDir.isDirectory()) {
+                return warnings;
+            }
+
+            String worldName = probe.resolveWorldName(worldDir);
+            Path storeDir = new File(cfg.getBackupStoreDir(), worldName).toPath();
+            Path tempBase = cfg.getTempCopyBaseDir().toPath();
+            boolean firstBackup = !Files.exists(storeDir.resolve("store.db"));
+            long worldSize = estimateDirectorySize(worldDir.toPath());
+            if (worldSize <= 0L) {
+                return warnings;
+            }
+
+            long tempRequired = worldSize;
+            long storeRequired = firstBackup ? worldSize : 0L;
+            if (firstBackup) {
+                warnings.add(
+                    "First backup estimate: temporary copy " + formatBytes(tempRequired)
+                        + " + backup storage up to " + formatBytes(storeRequired)
+                        + "; worst-case total about " + formatBytes(tempRequired + storeRequired) + "."
+                );
+            }
+
+            long tempFree = findUsableSpace(tempBase);
+            long storeFree = findUsableSpace(storeDir);
+
+            if (isSameFilesystem(tempBase, storeDir)) {
+                long combinedRequired = tempRequired + storeRequired;
+                if (shouldWarnForUsage(combinedRequired, tempFree)) {
+                    warnings.add(
+                        "Backup may use about " + formatBytes(combinedRequired)
+                            + " on the same filesystem as the temp copy and backup store; available space is "
+                            + formatBytes(tempFree) + "."
+                    );
+                }
+            } else {
+                if (shouldWarnForUsage(tempRequired, tempFree)) {
+                    warnings.add(
+                        "Temporary world copy may use about " + formatBytes(tempRequired)
+                            + "; available space on that filesystem is " + formatBytes(tempFree) + "."
+                    );
+                }
+                if (storeRequired > 0L && shouldWarnForUsage(storeRequired, storeFree)) {
+                    warnings.add(
+                        "Backup store may need up to " + formatBytes(storeRequired)
+                            + " for this first snapshot; available space is " + formatBytes(storeFree) + "."
+                    );
+                } else if (!firstBackup && storeFree > 0L && storeFree < SPACE_WARNING_HEADROOM) {
+                    warnings.add("Backup store filesystem has low free space remaining: " + formatBytes(storeFree) + ".");
+                }
+            }
+        } catch (Exception e) {
+            McBackupMod.LOGGER.warn("Failed to estimate backup disk space: {}", e.getMessage());
+        }
+
+        return warnings;
+    }
+
+    private static long estimateDirectorySize(Path root) throws IOException {
+        final long[] total = new long[] {0L};
+        try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
+            stream.filter(Files::isRegularFile).forEach(path -> {
+                try {
+                    total[0] += Files.size(path);
+                } catch (IOException ignored) {
+                }
+            });
+        }
+        return total[0];
+    }
+
+    private static Path existingPathForUsage(Path path) {
+        Path candidate = path.toAbsolutePath().normalize();
+        while (candidate != null && !Files.exists(candidate)) {
+            candidate = candidate.getParent();
+        }
+        return candidate != null ? candidate : path.toAbsolutePath().normalize();
+    }
+
+    private static long findUsableSpace(Path path) {
+        try {
+            return existingPathForUsage(path).toFile().getUsableSpace();
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    private static boolean isSameFilesystem(Path a, Path b) {
+        try {
+            FileStore storeA = Files.getFileStore(existingPathForUsage(a));
+            FileStore storeB = Files.getFileStore(existingPathForUsage(b));
+            return storeA.equals(storeB);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean shouldWarnForUsage(long requiredBytes, long freeBytes) {
+        if (requiredBytes <= 0L || freeBytes <= 0L) {
+            return false;
+        }
+        return requiredBytes >= (long) (freeBytes * SPACE_WARNING_FRACTION)
+            || (freeBytes - requiredBytes) < SPACE_WARNING_HEADROOM;
+    }
+
+    private static String formatBytes(long sizeBytes) {
+        if (sizeBytes < 1024L) {
+            return sizeBytes + " B";
+        }
+        if (sizeBytes < 1024L * 1024L) {
+            return String.format("%.1f KiB", sizeBytes / 1024.0);
+        }
+        if (sizeBytes < 1024L * 1024L * 1024L) {
+            return String.format("%.1f MiB", sizeBytes / 1024.0 / 1024.0);
+        }
+        return String.format("%.2f GiB", sizeBytes / 1024.0 / 1024.0 / 1024.0);
     }
 
     private static File resolveVenvPythonForConfig(ForgeBackupConfig cfg, File projectRoot) {
@@ -296,6 +429,8 @@ public class ForgeBackupProcess {
                 "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
             String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(liveWorldDir != null ? liveWorldDir : getWorldDirectory());
+            File gameRoot = getGameRootDirectory();
+            String environmentName = resolveEnvironmentName(gameRoot);
 
             String pythonExecutable;
             try {
@@ -315,6 +450,8 @@ public class ForgeBackupProcess {
             cmd.add("--store-path"); cmd.add(storeDir.getAbsolutePath());
             cmd.add("--restore-path"); cmd.add(tempCopyPath);
             cmd.add("--world-name"); cmd.add(worldName);
+            cmd.add("--environment-path"); cmd.add(gameRoot.getAbsolutePath());
+            cmd.add("--environment-name"); cmd.add(environmentName);
             cmd.add(cfg.validate ? "--validate" : "--no-validate");
             cmd.add("--diff-chain"); cmd.add(cfg.diffChain);
             cmd.add("--notify-failure-path"); cmd.add(notifyPath);
@@ -339,12 +476,30 @@ public class ForgeBackupProcess {
             if (worldDir == null) {
                 return "default";
             }
-            String raw = worldDir.getName();
+            return sanitizeName(worldDir.getName(), "default");
+        }
+
+        private String resolveEnvironmentName(File gameRoot) {
+            if (gameRoot == null) {
+                return "environment";
+            }
+            return sanitizeName(gameRoot.getName(), "environment");
+        }
+
+        private String sanitizeName(String raw, String fallback) {
             if (raw == null || raw.trim().isEmpty()) {
-                return "default";
+                return fallback;
             }
             String safe = raw.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-            return safe.isEmpty() ? "default" : safe;
+            return safe.isEmpty() ? fallback : safe;
+        }
+
+        private File getGameRootDirectory() {
+            File cwd = new File(System.getProperty("user.dir")).getAbsoluteFile();
+            if (cwd.getName().equals("bin") && cwd.getParentFile() != null) {
+                return cwd.getParentFile();
+            }
+            return cwd;
         }
 
         private String resolvePythonExecutable(ForgeBackupConfig cfg) throws IOException, InterruptedException {

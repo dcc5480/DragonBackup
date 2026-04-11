@@ -17,6 +17,7 @@ import sys
 import shutil
 from pathlib import Path
 
+from .backup_policy import BackupScanPolicy, DEFAULT_ENVIRONMENT_PATTERNS, DEFAULT_ENVIRONMENT_POLICY_FILE, copy_filtered_tree
 from .store_v2 import BackupStoreV2
 from .snapshot_v2 import build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
 from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
@@ -129,13 +130,308 @@ def _emit_backup_space_warnings(warnings: list[str], *, quiet: bool) -> None:
             print(f"Warning: {warning}", file=sys.stderr)
 
 
+def _sanitize_store_name(name: str) -> str:
+    safe = ''.join(ch if ch.isalnum() or ch in ('-', '_', '.') else '_' for ch in name.strip())
+    return safe or 'environment'
+
+
+def _default_environment_store_path(world_store_path: Path, environment_path: Path, environment_name: str | None) -> Path:
+    base_name = environment_name or environment_path.name or 'environment'
+    return world_store_path.resolve().parent / '_environments' / _sanitize_store_name(base_name)
+
+
+def _snapshot_manifest_path(store: BackupStoreV2, version: int) -> Path:
+    return store.get_snapshot_path(version)
+
+
+def _update_snapshot_metadata(store: BackupStoreV2, version: int, metadata_updates: dict[str, object]) -> None:
+    manifest_path = _snapshot_manifest_path(store, version)
+    with open(manifest_path, 'r', encoding='utf-8') as handle:
+        manifest = json.load(handle)
+    metadata = manifest.get('metadata')
+    if not isinstance(metadata, dict):
+        metadata = {}
+    metadata.update(metadata_updates)
+    manifest['metadata'] = metadata
+    with open(manifest_path, 'w', encoding='utf-8') as handle:
+        json.dump(manifest, handle, indent=2)
+
+
+def _build_environment_scan_policy(
+    *,
+    environment_path: Path,
+    environment_store_path: Path,
+    world_path: Path,
+    world_store_path: Path,
+    environment_exclude: list[str] | None = None,
+    environment_include: list[str] | None = None,
+    environment_policy_file: Path | None = None,
+) -> BackupScanPolicy:
+    patterns = []
+    patterns.extend(environment_exclude or [])
+    patterns.extend(f"!{pattern}" for pattern in (environment_include or []))
+
+    policy_files: list[Path] = []
+    default_policy_file = environment_path / DEFAULT_ENVIRONMENT_POLICY_FILE
+    if default_policy_file.exists():
+        policy_files.append(default_policy_file)
+    if environment_policy_file is not None:
+        policy_files.append(environment_policy_file)
+
+    exclude_paths = [world_path.resolve(), world_store_path.resolve(), environment_store_path.resolve()]
+    return BackupScanPolicy(
+        base_patterns=tuple(DEFAULT_ENVIRONMENT_PATTERNS),
+        patterns=tuple(patterns),
+        policy_files=tuple(policy_files),
+        exclude_paths=tuple(exclude_paths),
+    )
+
+
+def _log_snapshot_summary(manifest: dict, *, prefix: str = '') -> None:
+    for line in build_snapshot_stats_lines(manifest):
+        log_info(f"{prefix}{line.strip()}")
+
+
+def _resolve_linked_environment(manifest: dict, environment_override: Path | None = None) -> dict[str, object] | None:
+    metadata = manifest.get('metadata')
+    if not isinstance(metadata, dict):
+        return None
+
+    version = metadata.get('linked_environment_snapshot_version')
+    store_path = metadata.get('linked_environment_store')
+    if version is None or not isinstance(store_path, str) or not store_path:
+        return None
+
+    environment_root = environment_override or (
+        Path(metadata['linked_environment_root']) if isinstance(metadata.get('linked_environment_root'), str) else None
+    )
+    linked_name = metadata.get('linked_environment_name')
+    return {
+        'version': int(version),
+        'store_path': Path(store_path),
+        'environment_root': environment_root,
+        'environment_name': linked_name if isinstance(linked_name, str) else None,
+    }
+
+
+def _resolve_linked_world(manifest: dict) -> dict[str, object] | None:
+    metadata = manifest.get('metadata')
+    if not isinstance(metadata, dict):
+        return None
+
+    version = metadata.get('linked_world_snapshot_version')
+    store_path = metadata.get('linked_world_store')
+    if version is None or not isinstance(store_path, str) or not store_path:
+        return None
+
+    world_root = Path(metadata['linked_world_root']) if isinstance(metadata.get('linked_world_root'), str) else None
+    world_name = metadata.get('linked_world_name')
+    return {
+        'version': int(version),
+        'store_path': Path(store_path),
+        'world_root': world_root,
+        'world_name': world_name if isinstance(world_name, str) else None,
+    }
+
+
+def _print_validation_result(result: dict, *, quiet: bool, label: str) -> None:
+    if quiet:
+        return
+
+    print(f"\n{label} validation {'PASSED' if result['valid'] else 'FAILED'}")
+    print(f"  Chunks: {result['chunks_valid']}/{result['chunks_total']} valid")
+    if result['chunks_invalid'] > 0:
+        for err in result['chunk_errors'][:5]:
+            print(f"    - {err}")
+        if len(result['chunk_errors']) > 5:
+            print(f"    ... and {len(result['chunk_errors']) - 5} more")
+
+    print(f"  Files: {result['files_valid']}/{result['files_total']} valid")
+    nbt_total = result.get('nbt_files_total', 0)
+    nbt_valid = result.get('nbt_files_valid', 0)
+    if nbt_total > 0:
+        print(f"    NBT files: {nbt_valid}/{nbt_total} valid")
+        for err in result.get('nbt_file_errors', [])[:3]:
+            print(f"      - {err}")
+    bin_total = result.get('binary_files_total', 0)
+    bin_valid = result.get('binary_files_valid', 0)
+    if bin_total > 0:
+        print(f"    Binary files: {bin_valid}/{bin_total} valid")
+        for err in result.get('binary_file_errors', [])[:3]:
+            print(f"      - {err}")
+
+    missing_in_orig = result.get('files_missing_in_original', [])
+    if missing_in_orig:
+        print(f"  Files in backup but not in original source: {len(missing_in_orig)}")
+        for file_name in missing_in_orig[:10]:
+            print(f"    - {file_name}")
+        if len(missing_in_orig) > 10:
+            print(f"    ... and {len(missing_in_orig) - 10} more")
+
+
+def _run_validation_pass(
+    store: BackupStoreV2,
+    version: int,
+    source_path: Path,
+    *,
+    quiet: bool,
+    label: str,
+    max_errors: int,
+    tag_tracker=None,
+    verbose: bool | None = None,
+) -> dict:
+    if verbose is None:
+        verbose = not quiet
+
+    log_info(f"Starting {label.lower()} validation of snapshot {version}")
+    if not quiet:
+        print(f"\nValidating {label.lower()} snapshot {version}...")
+
+    result = validate_snapshot_v2(
+        store,
+        version,
+        source_path,
+        verbose=verbose,
+        max_errors=max_errors,
+        tag_tracker=tag_tracker,
+    )
+
+    for err in result.get('chunk_errors', []):
+        log_error(f"{label} chunk error: {err}")
+    for err in result.get('file_errors', []):
+        log_error(f"{label} file error: {err}")
+    for err in result.get('nbt_file_errors', []):
+        log_error(f"{label} NBT file error: {err}")
+    for err in result.get('binary_file_errors', []):
+        log_error(f"{label} binary file error: {err}")
+
+    log_command_end(
+        f"validation-{label.lower().replace(' ', '-')}",
+        result['valid'],
+        chunks_valid=result['chunks_valid'],
+        chunks_total=result['chunks_total'],
+        chunks_removed=result.get('chunks_removed', 0),
+        files_valid=result['files_valid'],
+        files_total=result['files_total'],
+    )
+    _print_validation_result(result, quiet=quiet, label=label)
+    return result
+
+
+def _prepare_environment_copy(
+    *,
+    environment_path: Path,
+    environment_store_path: Path,
+    world_path: Path,
+    world_store_path: Path,
+    environment_policy: BackupScanPolicy,
+    temp_parent: Path,
+    environment_name: str,
+    verbose: bool,
+) -> tuple[Path, Path]:
+    staged_root = temp_parent / '__environment__' / _sanitize_store_name(environment_name)
+    if staged_root.exists():
+        shutil.rmtree(staged_root)
+    if verbose:
+        print(f"[mod-backup] Creating filtered environment copy: {environment_path} -> {staged_root}", file=sys.stderr)
+    copy_stats = copy_filtered_tree(environment_path, staged_root, environment_policy)
+    log_info(
+        f"Prepared environment copy with {copy_stats['files_copied']} files ({_format_bytes(copy_stats['bytes_copied'])}) at {staged_root}"
+    )
+    return staged_root, staged_root.parent
+
+
 def cmd_backup(args):
     """Create a snapshot of a Minecraft world."""
+    if not args.no_environment and args.environment is None:
+        print("Error: --environment is required unless --no-environment is set.", file=sys.stderr)
+        return 1
+
+    if args.environment is not None:
+        args.environment = args.environment.resolve()
+        if not args.environment.exists():
+            print(f"Error: environment path does not exist: {args.environment}", file=sys.stderr)
+            return 1
+        if args.environment == args.world.resolve():
+            print("Error: environment path must be separate from the world path.", file=sys.stderr)
+            return 1
+
+    args.world = args.world.resolve()
+    args.store = args.store.resolve()
+
     store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
+    environment_store = None
+    environment_store_path = None
+    environment_version = None
     
     # Set up logging
     setup_logging(args.store, "backup")
     log_command_start("backup", world=str(args.world), store=str(args.store))
+
+    if args.environment is not None:
+        environment_store_path = (
+            args.environment_store.resolve()
+            if args.environment_store is not None
+            else _default_environment_store_path(args.store, args.environment, args.environment_name)
+        )
+        if environment_store_path == args.store:
+            print("Error: environment store must be separate from the world store.", file=sys.stderr)
+            store.close()
+            return 1
+
+        environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
+        environment_warnings = _build_backup_space_warnings(
+            args.environment,
+            environment_store_path,
+            include_temp_copy=False,
+            first_backup=len(environment_store.list_snapshot_versions()) == 0,
+        )
+        _emit_backup_space_warnings(environment_warnings, quiet=args.quiet)
+
+        environment_policy = _build_environment_scan_policy(
+            environment_path=args.environment,
+            environment_store_path=environment_store_path,
+            world_path=args.world,
+            world_store_path=args.store,
+            environment_exclude=args.environment_exclude,
+            environment_include=args.environment_include,
+            environment_policy_file=args.environment_policy_file,
+        )
+        environment_metadata = {
+            'environment_root': str(args.environment),
+            'environment_store': str(environment_store_path),
+            'linked_environment_name': args.environment_name or args.environment.name,
+            'policy_files': [str(path) for path in environment_policy.policy_files],
+            'policy_patterns': list(environment_policy.patterns),
+            'linked_world_store': str(args.store),
+            'linked_world_root': str(args.world),
+        }
+
+        try:
+            environment_version = create_snapshot_v2(
+                args.environment,
+                environment_store,
+                name=args.name,
+                world_name=args.environment_name or args.environment.name,
+                enable_diffs=not args.disable_diffs,
+                diff_chain_mode=args.diff_chain,
+                diff_threshold=args.diff_threshold,
+                verbose=not args.quiet,
+                snapshot_kind='environment',
+                scan_policy=environment_policy,
+                metadata=environment_metadata,
+            )
+            environment_manifest = load_snapshot_v2(environment_store, environment_version)
+            _log_snapshot_summary(environment_manifest, prefix='Environment ')
+            log_info(f"Environment snapshot version {environment_version} created successfully")
+        except Exception as e:
+            log_exception(f"Environment backup failed: {e}")
+            if not args.quiet:
+                print(f"Error: environment backup failed: {e}", file=sys.stderr)
+                print(f"See log file: {get_log_file()}", file=sys.stderr)
+            store.close()
+            environment_store.close()
+            return 1
 
     warning_messages = _build_backup_space_warnings(
         args.world,
@@ -150,32 +446,48 @@ def cmd_backup(args):
             args.world,
             store,
             name=args.name,
+            metadata={
+                'linked_environment_snapshot_version': environment_version,
+                'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
+                'linked_environment_root': str(args.environment) if args.environment is not None else None,
+                'linked_environment_name': args.environment_name or (args.environment.name if args.environment is not None else None),
+            },
             enable_diffs=not args.disable_diffs,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
             verbose=not args.quiet
         )
         manifest = load_snapshot_v2(store, version)
-        for line in build_snapshot_stats_lines(manifest):
-            log_info(line.strip())
+        _log_snapshot_summary(manifest)
         log_info(f"Snapshot version {version} created successfully")
+
+        if environment_store is not None and environment_version is not None:
+            _update_snapshot_metadata(
+                environment_store,
+                environment_version,
+                {
+                    'linked_world_snapshot_version': version,
+                    'linked_world_name': args.world.name,
+                },
+            )
     except Exception as e:
         log_exception(f"Backup failed: {e}")
         if not args.quiet:
             print(f"Error: {e}", file=sys.stderr)
             print(f"See log file: {get_log_file()}", file=sys.stderr)
         store.close()
+        if environment_store is not None:
+            environment_store.close()
         return 1
     
     if not args.quiet:
+        if environment_version is not None and environment_store_path is not None:
+            print(f"Environment snapshot version: {environment_version}")
+            print(f"Environment store: {environment_store_path}")
         print(f"\nSnapshot version: {version}")
     
     # Run validation if requested
     if args.validate:
-        log_info(f"Starting validation of snapshot {version}")
-        if not args.quiet:
-            print(f"\nValidating snapshot {version}...")
-        
         # Initialize tag tracker if requested
         tag_tracker = None
         if getattr(args, 'track_tags', None):
@@ -184,81 +496,65 @@ def cmd_backup(args):
             tag_tracker = TagTracker(name_depth=tag_depth)
             if not args.quiet:
                 print(f"Tag tracking enabled (depth={tag_depth}), output: {args.track_tags}")
-        
+        validation_failed = False
+
+        if environment_store is not None and environment_version is not None and args.environment is not None:
+            try:
+                environment_result = _run_validation_pass(
+                    environment_store,
+                    environment_version,
+                    args.environment,
+                    quiet=args.quiet,
+                    label='Environment',
+                    max_errors=10,
+                    tag_tracker=None,
+                )
+                validation_failed = validation_failed or (not environment_result['valid'])
+            except Exception as e:
+                validation_failed = True
+                log_exception(f"Environment validation failed with exception: {e}")
+                if not args.quiet:
+                    print(f"Environment validation error: {e}", file=sys.stderr)
+
         try:
-            result = validate_snapshot_v2(
-                store, version, args.world,
-                verbose=not args.quiet,
+            result = _run_validation_pass(
+                store,
+                version,
+                args.world,
+                quiet=args.quiet,
+                label='World',
                 max_errors=10,
-                tag_tracker=tag_tracker
+                tag_tracker=tag_tracker,
             )
         except Exception as e:
-            log_exception(f"Validation failed with exception: {e}")
+            log_exception(f"World validation failed with exception: {e}")
             if not args.quiet:
-                print(f"Validation error: {e}", file=sys.stderr)
+                print(f"World validation error: {e}", file=sys.stderr)
                 print(f"See log file: {get_log_file()}", file=sys.stderr)
             store.close()
+            if environment_store is not None:
+                environment_store.close()
             return 1
-        
-        # Log all errors to file
-        for err in result.get('chunk_errors', []):
-            log_error(f"Chunk error: {err}")
-        for err in result.get('file_errors', []):
-            log_error(f"File error: {err}")
-        
-        log_command_end("validation", result['valid'],
-            chunks_valid=result['chunks_valid'],
-            chunks_total=result['chunks_total'],
-            files_valid=result['files_valid'],
-            files_total=result['files_total'])
         
         # Write tag tracking report if enabled
         if tag_tracker and args.track_tags:
             tag_tracker.write_report(args.track_tags)
             if not args.quiet:
                 print(f"Tag tracking report written to: {args.track_tags}")
-        
+
         if not args.quiet:
-            print(f"\nValidation {'PASSED' if result['valid'] else 'FAILED'}")
-            print(f"  Chunks: {result['chunks_valid']}/{result['chunks_total']} valid")
-            if result['chunks_invalid'] > 0:
-                for err in result['chunk_errors'][:5]:
-                    print(f"    - {err}")
-                if len(result['chunk_errors']) > 5:
-                    print(f"    ... and {len(result['chunk_errors']) - 5} more")
-            
-            # Show file validation results
-            print(f"  Files: {result['files_valid']}/{result['files_total']} valid")
-            nbt_total = result.get('nbt_files_total', 0)
-            nbt_valid = result.get('nbt_files_valid', 0)
-            if nbt_total > 0:
-                print(f"    NBT files: {nbt_valid}/{nbt_total} valid")
-                for err in result.get('nbt_file_errors', [])[:3]:
-                    print(f"      - {err}")
-            bin_total = result.get('binary_files_total', 0)
-            bin_valid = result.get('binary_files_valid', 0)
-            if bin_total > 0:
-                print(f"    Binary files: {bin_valid}/{bin_total} valid")
-                for err in result.get('binary_file_errors', [])[:3]:
-                    print(f"      - {err}")
-            
-            # Show files missing in original (in manifest but not in world)
-            missing_in_orig = result.get('files_missing_in_original', [])
-            if missing_in_orig:
-                print(f"  Files in backup but not in original world: {len(missing_in_orig)}")
-                for f in missing_in_orig[:10]:
-                    print(f"    - {f}")
-                if len(missing_in_orig) > 10:
-                    print(f"    ... and {len(missing_in_orig) - 10} more")
-            
             print(f"  Log file: {get_log_file()}")
-        
-        if not result['valid']:
+
+        if validation_failed or not result['valid']:
             store.close()
+            if environment_store is not None:
+                environment_store.close()
             return 1
     
     log_command_end("backup", True, version=version)
     store.close()
+    if environment_store is not None:
+        environment_store.close()
     return 0
 
 
@@ -276,11 +572,27 @@ def cmd_mod_backup(args):
     failure details to that file for the mod to display to players.
     """
     from datetime import datetime, timezone
+
+    args.world_path = args.world_path.resolve()
+    args.store_path = args.store_path.resolve()
+    if args.restore_path is not None:
+        args.restore_path = args.restore_path.resolve()
+    if args.environment_path is not None:
+        args.environment_path = args.environment_path.resolve()
+    if args.environment_store_path is not None:
+        args.environment_store_path = args.environment_store_path.resolve()
+    if args.environment_restore_path is not None:
+        args.environment_restore_path = args.environment_restore_path.resolve()
     
     # Use restore-path if provided (temp world copy), otherwise original world
     backup_source = args.restore_path if args.restore_path else args.world_path
     validate_source = backup_source  # Validate against the copied snapshot source used for backup
     temp_copy_root = None
+    environment_store = None
+    environment_store_path = None
+    environment_version = None
+    environment_backup_source = None
+    environment_cleanup_root = None
     if args.restore_path:
         temp_parent = args.restore_path.parent
         if temp_parent.name.startswith('mcbackup_') and temp_parent.parent.name == '.temp-copies':
@@ -297,6 +609,76 @@ def cmd_mod_backup(args):
                       backup_source=str(backup_source),
                       store=str(args.store_path))
 
+    if args.environment_path is not None:
+        environment_store_path = (
+            args.environment_store_path.resolve()
+            if args.environment_store_path is not None
+            else _default_environment_store_path(args.store_path, args.environment_path, args.environment_name)
+        )
+        if environment_store_path == args.store_path:
+            log_error("Environment store must be separate from world store")
+            store.close()
+            return 1
+        environment_policy = _build_environment_scan_policy(
+            environment_path=args.environment_path,
+            environment_store_path=environment_store_path,
+            world_path=args.world_path,
+            world_store_path=args.store_path,
+        )
+        environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
+
+        if args.environment_restore_path is None and temp_copy_root is not None:
+            environment_backup_source, environment_cleanup_root = _prepare_environment_copy(
+                environment_path=args.environment_path,
+                environment_store_path=environment_store_path,
+                world_path=args.world_path,
+                world_store_path=args.store_path,
+                environment_policy=environment_policy,
+                temp_parent=temp_copy_root,
+                environment_name=args.environment_name or args.environment_path.name,
+                verbose=args.verbose,
+            )
+
+        environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
+        environment_warnings = _build_backup_space_warnings(
+            environment_backup_source,
+            environment_store_path,
+            include_temp_copy=False,
+            first_backup=len(environment_store.list_snapshot_versions()) == 0,
+        )
+        _emit_backup_space_warnings(environment_warnings, quiet=not args.verbose)
+
+        try:
+            environment_version = create_snapshot_v2(
+                environment_backup_source,
+                environment_store,
+                name=None,
+                world_name=args.environment_name or args.environment_path.name,
+                enable_diffs=True,
+                diff_chain_mode=args.diff_chain,
+                diff_threshold=args.diff_threshold,
+                verbose=args.verbose,
+                snapshot_kind='environment',
+                scan_policy=environment_policy,
+                metadata={
+                    'environment_root': str(args.environment_path),
+                    'environment_store': str(environment_store_path),
+                    'linked_world_store': str(args.store_path),
+                    'linked_world_root': str(args.world_path),
+                    'linked_environment_name': args.environment_name or args.environment_path.name,
+                },
+            )
+            environment_manifest = load_snapshot_v2(environment_store, environment_version)
+            _log_snapshot_summary(environment_manifest, prefix='Environment ')
+        except Exception as e:
+            log_exception(f"Environment backup failed: {e}")
+            if args.verbose:
+                print(f"[mod-backup] ERROR: Environment backup failed: {e}", file=sys.stderr)
+            store.close()
+            if environment_store is not None:
+                environment_store.close()
+            return 1
+
     warning_messages = _build_backup_space_warnings(
         backup_source,
         args.store_path,
@@ -311,6 +693,12 @@ def cmd_mod_backup(args):
             backup_source,
             store,
             world_name=args.world_name,
+            metadata={
+                'linked_environment_snapshot_version': environment_version,
+                'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
+                'linked_environment_root': str(args.environment_path) if args.environment_path is not None else None,
+                'linked_environment_name': args.environment_name or (args.environment_path.name if args.environment_path is not None else None),
+            },
             enable_diffs=True,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
@@ -323,53 +711,71 @@ def cmd_mod_backup(args):
         
         if args.verbose:
             print(f"[mod-backup] Snapshot version {version} created", file=sys.stderr)
+
+        if environment_store is not None and environment_version is not None:
+            _update_snapshot_metadata(
+                environment_store,
+                environment_version,
+                {
+                    'linked_world_snapshot_version': version,
+                    'linked_world_name': args.world_name,
+                },
+            )
         
     except Exception as e:
         log_exception(f"Backup failed: {e}")
         if args.verbose:
             print(f"[mod-backup] ERROR: Backup failed: {e}", file=sys.stderr)
         store.close()
+        if environment_store is not None:
+            environment_store.close()
         return 1
     
     # Validation is enabled by default for mod backups
     if args.validate:
         if args.verbose:
             print(f"[mod-backup] Running validation...", file=sys.stderr)
-        
-        log_info(f"Starting validation of snapshot {version}")
-        
-        try:
-            result = validate_snapshot_v2(
-                store, version, validate_source,
-                verbose=args.verbose,
-                max_errors=100,  # Collect all errors for troubleshooting
-                tag_tracker=None
-            )
-        except Exception as e:
-            log_exception(f"Validation error: {e}")
-            if args.verbose:
-                print(f"[mod-backup] ERROR: Validation failed with exception: {e}", file=sys.stderr)
-            store.close()
-            return 1
 
-        for err in result.get('chunk_errors', []):
-            log_error(f"Chunk error: {err}")
-        for err in result.get('file_errors', []):
-            log_error(f"File error: {err}")
-        for err in result.get('nbt_file_errors', []):
-            log_error(f"NBT file error: {err}")
-        for err in result.get('binary_file_errors', []):
-            log_error(f"Binary file error: {err}")
-        
-        # Log validation result
-        log_command_end("validation", result['valid'],
-            chunks_valid=result['chunks_valid'],
-            chunks_total=result['chunks_total'],
-            chunks_removed=result.get('chunks_removed', 0),
-            files_valid=result['files_valid'],
-            files_total=result['files_total'])
-        
-        if not result['valid']:
+        environment_result = None
+        world_result = None
+        validation_errors: list[str] = []
+
+        if environment_store is not None and environment_version is not None and environment_backup_source is not None:
+            try:
+                environment_result = _run_validation_pass(
+                    environment_store,
+                    environment_version,
+                    environment_backup_source,
+                    quiet=not args.verbose,
+                    label='Environment',
+                    max_errors=100,
+                    tag_tracker=None,
+                    verbose=args.verbose,
+                )
+                if not environment_result['valid']:
+                    validation_errors.append('environment validation failed')
+            except Exception as e:
+                validation_errors.append(f'environment validation error: {e}')
+                log_exception(f"Environment validation error: {e}")
+
+        try:
+            world_result = _run_validation_pass(
+                store,
+                version,
+                validate_source,
+                quiet=not args.verbose,
+                label='World',
+                max_errors=100,
+                tag_tracker=None,
+                verbose=args.verbose,
+            )
+            if not world_result['valid']:
+                validation_errors.append('world validation failed')
+        except Exception as e:
+            validation_errors.append(f'world validation error: {e}')
+            log_exception(f"Validation error: {e}")
+
+        if validation_errors:
             # Validation failed - write notify file and return exit code 2
             log_error(f"Validation failed for snapshot {version}")
             
@@ -377,16 +783,21 @@ def cmd_mod_backup(args):
                 notify_data = {
                     "status": "validation_failed",
                     "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "reason": f"Backup validation failed: {result['chunks_total'] - result['chunks_valid']} chunk(s) have differences",
-                    "chunks_valid": result['chunks_valid'],
-                    "chunks_total": result['chunks_total'],
-                    "chunks_removed": result.get('chunks_removed', 0),
-                    "chunks_invalid": result.get('chunks_invalid', 0),
-                    "files_valid": result['files_valid'],
-                    "files_total": result['files_total'],
+                    "reason": "; ".join(validation_errors),
+                    "chunks_valid": world_result['chunks_valid'] if world_result else 0,
+                    "chunks_total": world_result['chunks_total'] if world_result else 0,
+                    "chunks_removed": world_result.get('chunks_removed', 0) if world_result else 0,
+                    "chunks_invalid": world_result.get('chunks_invalid', 0) if world_result else 0,
+                    "files_valid": world_result['files_valid'] if world_result else 0,
+                    "files_total": world_result['files_total'] if world_result else 0,
+                    "environment_files_valid": environment_result['files_valid'] if environment_result else None,
+                    "environment_files_total": environment_result['files_total'] if environment_result else None,
                     "store_path": str(args.store_path),
+                    "environment_store_path": str(environment_store_path) if environment_store_path is not None else None,
                     "latest_snapshot_version": version,
+                    "latest_environment_snapshot_version": environment_version,
                     "temp_copy_path": str(temp_copy_root) if temp_copy_root else None,
+                    "temp_environment_copy_path": str(environment_cleanup_root) if environment_cleanup_root else None,
                     "keep_for_troubleshooting": True,
                     "next_steps": "Administrator should investigate the backup copy and compare against live world data."
                 }
@@ -402,6 +813,8 @@ def cmd_mod_backup(args):
                         print(f"[mod-backup] ERROR: Failed to write notify file: {e}", file=sys.stderr)
             
             store.close()
+            if environment_store is not None:
+                environment_store.close()
             return 2  # Validation failure exit code
         
         if args.verbose:
@@ -422,6 +835,8 @@ def cmd_mod_backup(args):
     
     log_command_end("mod-backup", True, version=version)
     store.close()
+    if environment_store is not None:
+        environment_store.close()
     
     if args.verbose:
         print(f"[mod-backup] Backup and validation completed successfully", file=sys.stderr)
@@ -463,6 +878,39 @@ def cmd_restore(args):
     
     if not args.quiet:
         print(f"Log file: {get_log_file()}")
+
+    if success and args.restore_environment:
+        manifest = load_snapshot_v2(store, version, include_payload=False)
+        if manifest.get('snapshot_kind') == 'world':
+            linked_environment = _resolve_linked_environment(manifest, args.environment_source)
+            if linked_environment is None:
+                if not args.quiet:
+                    print("No linked environment snapshot found for this world snapshot.", file=sys.stderr)
+                store.close()
+                return 1
+
+            environment_output = args.environment_output
+            if environment_output is None:
+                environment_name = linked_environment.get('environment_name')
+                if not isinstance(environment_name, str) or not environment_name:
+                    env_root = linked_environment.get('environment_root')
+                    environment_name = env_root.name if isinstance(env_root, Path) else 'environment'
+                environment_output = args.output.parent / _sanitize_store_name(environment_name)
+
+            environment_store = BackupStoreV2(linked_environment['store_path'])
+            try:
+                env_success = restore_snapshot_v2(
+                    environment_store,
+                    linked_environment['version'],
+                    environment_output,
+                    verbose=not args.quiet,
+                )
+            finally:
+                environment_store.close()
+
+            if not env_success:
+                store.close()
+                return 1
     store.close()
     return 0 if success else 1
 
@@ -546,9 +994,11 @@ def cmd_validate(args):
     
     original_world = Path(args.world)
     if not original_world.exists():
-        log_error(f"Original world not found: {original_world}")
-        print(f"Error: Original world not found: {original_world}", file=sys.stderr)
+        log_error(f"Original source not found: {original_world}")
+        print(f"Error: Original source not found: {original_world}", file=sys.stderr)
         return 1
+
+    manifest = load_snapshot_v2(store, version, include_payload=False)
     
     # Initialize tag tracker if requested
     tag_tracker = None
@@ -558,15 +1008,18 @@ def cmd_validate(args):
         if not args.quiet:
             print(f"Tag tracking enabled (depth={args.tag_depth}), output: {args.track_tags}")
     
-    if not args.quiet:
-        print(f"Validating snapshot {version} against {original_world}...")
-    
+    validation_failed = False
+    environment_result = None
+
     try:
-        result = validate_snapshot_v2(
-            store, version, original_world,
-            verbose=not args.quiet,
+        result = _run_validation_pass(
+            store,
+            version,
+            original_world,
+            quiet=args.quiet,
+            label='Environment' if manifest.get('snapshot_kind') == 'environment' else 'World',
             max_errors=args.max_errors,
-            tag_tracker=tag_tracker
+            tag_tracker=tag_tracker,
         )
     except Exception as e:
         log_exception(f"Validation failed with exception: {e}")
@@ -575,19 +1028,31 @@ def cmd_validate(args):
             print(f"See log file: {get_log_file()}", file=sys.stderr)
         store.close()
         return 1
-    
-    # Log all errors to file
-    for err in result.get('chunk_errors', []):
-        log_error(f"Chunk error: {err}")
-    for err in result.get('file_errors', []):
-        log_error(f"File error: {err}")
-    
-    log_command_end("validate", result['valid'],
-        chunks_valid=result['chunks_valid'],
-        chunks_total=result['chunks_total'],
-        files_valid=result['files_valid'],
-        files_total=result['files_total'])
-    
+
+    if manifest.get('snapshot_kind') == 'world' and not args.no_associated_environment:
+        linked_environment = _resolve_linked_environment(manifest, args.environment)
+        if linked_environment is not None:
+            environment_root = linked_environment.get('environment_root')
+            if not isinstance(environment_root, Path) or not environment_root.exists():
+                if not args.quiet:
+                    print("Associated environment path is unavailable. Use --environment to supply it or --no-associated-environment to skip it.", file=sys.stderr)
+                validation_failed = True
+            else:
+                environment_store = BackupStoreV2(linked_environment['store_path'])
+                try:
+                    environment_result = _run_validation_pass(
+                        environment_store,
+                        linked_environment['version'],
+                        environment_root,
+                        quiet=args.quiet,
+                        label='Environment',
+                        max_errors=args.max_errors,
+                        tag_tracker=None,
+                    )
+                    validation_failed = validation_failed or (not environment_result['valid'])
+                finally:
+                    environment_store.close()
+
     store.close()
     
     # Write tag tracking report if enabled
@@ -597,56 +1062,15 @@ def cmd_validate(args):
             print(f"\nTag tracking report written to: {args.track_tags}")
     
     if args.json:
-        print(json.dumps(result, indent=2))
+            payload = {
+                'primary': result,
+                'associated_environment': environment_result,
+            }
+            print(json.dumps(payload, indent=2))
     else:
-        print(f"\nValidation {'PASSED' if result['valid'] else 'FAILED'}")
-        print(f"  Normalization profile: {result.get('normalize_profile', 'unknown')}")
-        print(f"  Chunks: {result['chunks_valid']}/{result['chunks_total']} valid")
-        if result['chunks_invalid'] > 0:
-            print(f"  Invalid chunks: {result['chunks_invalid']}")
-            for err in result['chunk_errors'][:5]:
-                print(f"    - {err}")
-            if len(result['chunk_errors']) > 5:
-                print(f"    ... and {len(result['chunk_errors']) - 5} more")
-        
-        print(f"  Files: {result['files_valid']}/{result['files_total']} valid")
-        
-        # Show NBT file details
-        nbt_total = result.get('nbt_files_total', 0)
-        nbt_valid = result.get('nbt_files_valid', 0)
-        nbt_invalid = result.get('nbt_files_invalid', 0)
-        if nbt_total > 0:
-            print(f"    NBT files: {nbt_valid}/{nbt_total} valid")
-            if nbt_invalid > 0:
-                for err in result.get('nbt_file_errors', [])[:3]:
-                    print(f"      - {err}")
-                if len(result.get('nbt_file_errors', [])) > 3:
-                    print(f"      ... and {len(result['nbt_file_errors']) - 3} more")
-        
-        # Show binary file details
-        bin_total = result.get('binary_files_total', 0)
-        bin_valid = result.get('binary_files_valid', 0)
-        bin_invalid = result.get('binary_files_invalid', 0)
-        if bin_total > 0:
-            print(f"    Binary files: {bin_valid}/{bin_total} valid")
-            if bin_invalid > 0:
-                for err in result.get('binary_file_errors', [])[:3]:
-                    print(f"      - {err}")
-                if len(result.get('binary_file_errors', [])) > 3:
-                    print(f"      ... and {len(result['binary_file_errors']) - 3} more")
-        
-        # Show files missing in original (in manifest but not in world)
-        missing_in_orig = result.get('files_missing_in_original', [])
-        if missing_in_orig:
-            print(f"  Files in backup but not in original world: {len(missing_in_orig)}")
-            for f in missing_in_orig[:20]:
-                print(f"    - {f}")
-            if len(missing_in_orig) > 20:
-                print(f"    ... and {len(missing_in_orig) - 20} more")
-        
         print(f"  Log file: {get_log_file()}")
-    
-    return 0 if result['valid'] else 1
+
+    return 0 if (result['valid'] and not validation_failed) else 1
 
 
 def cmd_stats(args):
@@ -691,6 +1115,7 @@ def cmd_info(args):
     else:
         print(f"Snapshot: version {manifest['version']}")
         print(f"  Name: {manifest.get('name') or '(none)'}")
+        print(f"  Kind: {manifest.get('snapshot_kind', 'world')}")
         print(f"  World: {manifest.get('world_name')}")
         print(f"  Minecraft: {manifest.get('minecraft_version')}")
         print(f"  Created: {manifest.get('created_at')}")
@@ -698,6 +1123,13 @@ def cmd_info(args):
         print(f"  Diffs: {'enabled' if manifest.get('enable_diffs') else 'disabled'}")
         print(f"  Regions: {manifest.get('regions_count', len(manifest.get('regions', {})))}")
         print(f"  Other files: {manifest.get('other_files_count', len(manifest.get('other_files', {})))}")
+        metadata = manifest.get('metadata') if isinstance(manifest.get('metadata'), dict) else {}
+        if metadata.get('linked_environment_snapshot_version') is not None:
+            print(f"  Linked environment snapshot: {metadata.get('linked_environment_snapshot_version')}")
+            print(f"  Linked environment store: {metadata.get('linked_environment_store')}")
+        if metadata.get('linked_world_snapshot_version') is not None:
+            print(f"  Linked world snapshot: {metadata.get('linked_world_snapshot_version')}")
+            print(f"  Linked world store: {metadata.get('linked_world_store')}")
         for line in build_snapshot_stats_lines(manifest):
             print(line)
     
@@ -1059,6 +1491,20 @@ Examples:
                           help='Diff chain mode: jump (default) or linear (legacy 1-step)')
     p_backup.add_argument('--store-uncompressed', action='store_true',
                           help='(V2 only) Store chunks without internal compression for better whole-database compression')
+    p_backup.add_argument('--environment', type=Path, default=None,
+                          help='Environment directory to snapshot alongside the world backup')
+    p_backup.add_argument('--no-environment', action='store_true',
+                          help='Skip environment backup for this run')
+    p_backup.add_argument('--environment-store', type=Path, default=None,
+                          help='Environment backup store path (default: sibling _environments/<environment-name>)')
+    p_backup.add_argument('--environment-name', type=str, default=None,
+                          help='Environment snapshot display/store name (default: environment directory name)')
+    p_backup.add_argument('--environment-exclude', action='append', default=[],
+                          help='Gitignore-style exclusion pattern for environment backup (repeatable)')
+    p_backup.add_argument('--environment-include', action='append', default=[],
+                          help='Gitignore-style re-include pattern for environment backup (repeatable)')
+    p_backup.add_argument('--environment-policy-file', type=Path, default=None,
+                          help='Additional gitignore-style policy file for environment backup')
     p_backup.add_argument('--validate', action='store_true',
                           help='(V2 only) Validate snapshot immediately after creation')
     p_backup.add_argument('--track-tags', type=Path, default=None,
@@ -1088,6 +1534,14 @@ Examples:
                                help='Diff chain mode (default: jump)')
     p_mod_backup.add_argument('--diff-threshold', type=float, default=0.5,
                                help='Diff efficiency threshold (default: 0.5)')
+    p_mod_backup.add_argument('--environment-path', type=Path, default=None,
+                               help='Path to Minecraft environment root for linked environment backups')
+    p_mod_backup.add_argument('--environment-store-path', type=Path, default=None,
+                               help='Path to environment backup store')
+    p_mod_backup.add_argument('--environment-restore-path', type=Path, default=None,
+                               help='Path to filtered environment copy for backup input')
+    p_mod_backup.add_argument('--environment-name', type=str, default=None,
+                               help='Environment display/store name')
     p_mod_backup.add_argument('-v', '--verbose', action='store_true',
                                help='Enable verbose logging')
     p_mod_backup.set_defaults(func=cmd_mod_backup)
@@ -1098,6 +1552,12 @@ Examples:
     p_restore.add_argument('output', type=Path, help='Output directory')
     p_restore.add_argument('--region', '-r', action='append',
                            help='Specific region to restore (can be repeated)')
+    p_restore.add_argument('--restore-environment', action='store_true',
+                           help='Also restore the environment linked to this world snapshot')
+    p_restore.add_argument('--environment-output', type=Path, default=None,
+                           help='Output directory for linked environment restore')
+    p_restore.add_argument('--environment-source', type=Path, default=None,
+                           help='Override source environment root when following linked environment metadata')
     p_restore.set_defaults(func=cmd_restore)
     
     # list command
@@ -1114,7 +1574,11 @@ Examples:
     # validate command
     p_validate = subparsers.add_parser('validate', help='Validate snapshot against original world')
     p_validate.add_argument('snapshot', help='Snapshot version to validate')
-    p_validate.add_argument('world', type=Path, help='Path to original world directory')
+    p_validate.add_argument('world', type=Path, help='Path to original world or environment directory')
+    p_validate.add_argument('--environment', type=Path, default=None,
+                            help='Override the associated environment path when validating a linked world snapshot')
+    p_validate.add_argument('--no-associated-environment', action='store_true',
+                            help='Skip validating a linked environment snapshot')
     p_validate.add_argument('--max-errors', type=int, default=10,
                             help='Maximum number of errors to report per category (default: 10)')
     p_validate.add_argument('--track-tags', type=Path, default=None,
