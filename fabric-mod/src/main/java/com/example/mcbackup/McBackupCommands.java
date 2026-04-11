@@ -82,6 +82,10 @@ public class McBackupCommands {
             return 0;
         }
 
+        for (String warning : BackupProcess.getBackupSpaceWarnings(server)) {
+            sendSourceMessage(source, "§e" + warning);
+        }
+
         sendSourceMessage(source, "§aStarting backup...");
         McBackupMod.LOGGER.info("Backup triggered by: {}", source.getName());
 

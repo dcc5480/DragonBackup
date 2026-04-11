@@ -12,6 +12,7 @@ Commands:
 
 import argparse
 import json
+import os
 import sys
 import shutil
 from pathlib import Path
@@ -23,6 +24,111 @@ from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
 
 
+_SPACE_WARNING_FRACTION = 0.25
+_SPACE_WARNING_HEADROOM = 5 * 1024 * 1024 * 1024
+
+
+def _format_bytes(size_bytes: int) -> str:
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KiB"
+    if size_bytes < 1024 * 1024 * 1024:
+        return f"{size_bytes / 1024 / 1024:.1f} MiB"
+    return f"{size_bytes / 1024 / 1024 / 1024:.2f} GiB"
+
+
+def _estimate_directory_size(root: Path) -> int:
+    total = 0
+    for path in root.rglob('*'):
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def _existing_path_for_usage(path: Path) -> Path:
+    candidate = path.resolve()
+    while not candidate.exists() and candidate.parent != candidate:
+        candidate = candidate.parent
+    return candidate
+
+
+def _same_filesystem(path_a: Path, path_b: Path) -> bool:
+    try:
+        return _existing_path_for_usage(path_a).stat().st_dev == _existing_path_for_usage(path_b).stat().st_dev
+    except OSError:
+        return False
+
+
+def _should_warn_for_usage(required_bytes: int, free_bytes: int) -> bool:
+    if required_bytes <= 0 or free_bytes <= 0:
+        return False
+    return required_bytes >= free_bytes * _SPACE_WARNING_FRACTION or (free_bytes - required_bytes) < _SPACE_WARNING_HEADROOM
+
+
+def _build_backup_space_warnings(
+    world_path: Path,
+    store_path: Path,
+    *,
+    include_temp_copy: bool,
+    first_backup: bool,
+) -> list[str]:
+    warnings = []
+    world_size = _estimate_directory_size(world_path)
+    if world_size <= 0:
+        return warnings
+
+    temp_required = world_size if include_temp_copy else 0
+    store_required = world_size if first_backup else 0
+
+    if first_backup:
+        total_required = temp_required + store_required
+        if include_temp_copy:
+            warnings.append(
+                f"First backup estimate: temporary copy {_format_bytes(temp_required)} + backup storage up to {_format_bytes(store_required)}; worst-case total about {_format_bytes(total_required)}."
+            )
+        else:
+            warnings.append(
+                f"First backup estimate: backup storage may grow by up to {_format_bytes(store_required)}."
+            )
+
+    temp_path = world_path if not include_temp_copy else store_path / ".temp-copies"
+    temp_free = shutil.disk_usage(_existing_path_for_usage(temp_path)).free
+    store_free = shutil.disk_usage(_existing_path_for_usage(store_path)).free
+
+    if include_temp_copy and _same_filesystem(temp_path, store_path):
+        combined_required = temp_required + store_required
+        if _should_warn_for_usage(combined_required, temp_free):
+            warnings.append(
+                f"Backup may use about {_format_bytes(combined_required)} on the same filesystem as the temp copy and backup store; available space is {_format_bytes(temp_free)}."
+            )
+    else:
+        if include_temp_copy and _should_warn_for_usage(temp_required, temp_free):
+            warnings.append(
+                f"Temporary world copy may use about {_format_bytes(temp_required)}; available space on that filesystem is {_format_bytes(temp_free)}."
+            )
+        if store_required > 0 and _should_warn_for_usage(store_required, store_free):
+            warnings.append(
+                f"Backup store may need up to {_format_bytes(store_required)} for this first snapshot; available space is {_format_bytes(store_free)}."
+            )
+        elif not first_backup and store_free < _SPACE_WARNING_HEADROOM:
+            warnings.append(
+                f"Backup store filesystem has low free space remaining: {_format_bytes(store_free)}."
+            )
+
+    return warnings
+
+
+def _emit_backup_space_warnings(warnings: list[str], *, quiet: bool) -> None:
+    for warning in warnings:
+        log_warning(warning)
+        if not quiet:
+            print(f"Warning: {warning}", file=sys.stderr)
+
+
 def cmd_backup(args):
     """Create a snapshot of a Minecraft world."""
     store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
@@ -30,6 +136,14 @@ def cmd_backup(args):
     # Set up logging
     setup_logging(args.store, "backup")
     log_command_start("backup", world=str(args.world), store=str(args.store))
+
+    warning_messages = _build_backup_space_warnings(
+        args.world,
+        args.store,
+        include_temp_copy=False,
+        first_backup=len(store.list_snapshot_versions()) == 0,
+    )
+    _emit_backup_space_warnings(warning_messages, quiet=args.quiet)
     
     try:
         version = create_snapshot_v2(
@@ -182,6 +296,14 @@ def cmd_mod_backup(args):
                       world_path=str(args.world_path),
                       backup_source=str(backup_source),
                       store=str(args.store_path))
+
+    warning_messages = _build_backup_space_warnings(
+        backup_source,
+        args.store_path,
+        include_temp_copy=False,
+        first_backup=len(store.list_snapshot_versions()) == 0,
+    )
+    _emit_backup_space_warnings(warning_messages, quiet=not args.verbose)
     
     try:
         # Create backup from the provided source (original or temp copy)
