@@ -43,5 +43,7 @@ ENV/
 .DS_Store
 Thumbs.db
 
-# Chunk store (generated data)
+# Chunk store and backup data (generated)
 chunk_store/
+mc_backups/
+*.db
