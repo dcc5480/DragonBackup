@@ -30,7 +30,7 @@ def _normalize_policy_path(path: str) -> str:
 
 def _exclude_path_patterns(root_path: Path, exclude_path: Path) -> list[str]:
     try:
-        relative = exclude_path.resolve().relative_to(root_path.resolve())
+        relative = exclude_path.absolute().relative_to(root_path.absolute())
     except ValueError:
         return []
 
@@ -44,6 +44,19 @@ def _exclude_path_patterns(root_path: Path, exclude_path: Path) -> list[str]:
     ]
 
 
+def _append_policy_pattern(patterns: list[str], pattern: str) -> None:
+    patterns.append(pattern)
+
+    stripped = pattern.strip()
+    is_negated = stripped.startswith('!')
+    body = stripped[1:] if is_negated else stripped
+    if not body.endswith('/'):
+        return
+
+    descendant_pattern = body + '**'
+    patterns.append(f"!{descendant_pattern}" if is_negated else descendant_pattern)
+
+
 @dataclass(frozen=True)
 class BackupScanPolicy:
     base_patterns: tuple[str, ...] = ()
@@ -53,7 +66,8 @@ class BackupScanPolicy:
 
     def compile(self, root_path: Path) -> "CompiledBackupScanPolicy":
         policy_patterns: list[str] = []
-        policy_patterns.extend(self.base_patterns)
+        for pattern in self.base_patterns:
+            _append_policy_pattern(policy_patterns, pattern)
         for policy_file in self.policy_files:
             if not policy_file.exists():
                 continue
@@ -61,14 +75,15 @@ class BackupScanPolicy:
                 stripped = line.strip()
                 if not stripped or stripped.startswith('#'):
                     continue
-                policy_patterns.append(stripped)
+                _append_policy_pattern(policy_patterns, stripped)
 
-        policy_patterns.extend(self.patterns)
+        for pattern in self.patterns:
+            _append_policy_pattern(policy_patterns, pattern)
         for exclude_path in self.exclude_paths:
             policy_patterns.extend(_exclude_path_patterns(root_path, exclude_path))
 
         spec = pathspec.PathSpec.from_lines('gitignore', policy_patterns)
-        return CompiledBackupScanPolicy(root_path=root_path.resolve(), spec=spec)
+        return CompiledBackupScanPolicy(root_path=root_path.absolute(), spec=spec)
 
 
 @dataclass(frozen=True)
@@ -76,8 +91,14 @@ class CompiledBackupScanPolicy:
     root_path: Path
     spec: pathspec.PathSpec
 
+    def _relative_posix(self, path: Path) -> str | None:
+        try:
+            return path.relative_to(self.root_path).as_posix()
+        except ValueError:
+            return None
+
     def should_exclude(self, path: Path) -> bool:
-        relative = path.resolve().relative_to(self.root_path).as_posix()
+        relative = self._relative_posix(path)
         if not relative:
             return False
         candidate = relative + '/' if path.is_dir() else relative

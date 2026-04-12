@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .backup_policy import BackupScanPolicy, DEFAULT_ENVIRONMENT_PATTERNS, DEFAULT_ENVIRONMENT_POLICY_FILE, copy_filtered_tree
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
+from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
 from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
@@ -190,6 +190,13 @@ def _build_environment_scan_policy(
 def _log_snapshot_summary(manifest: dict, *, prefix: str = '') -> None:
     for line in build_snapshot_stats_lines(manifest):
         log_info(f"{prefix}{line.strip()}")
+
+
+def _print_snapshot_summary(manifest: dict, *, file=None, include_file_type_breakdown: bool | None = None) -> None:
+    output = file if file is not None else sys.stdout
+    print(f"{build_snapshot_created_label(manifest)}: version {manifest['version']}", file=output)
+    for line in build_snapshot_stats_lines(manifest, include_file_type_breakdown=include_file_type_breakdown):
+        print(line, file=output)
 
 
 def _resolve_linked_environment(manifest: dict, environment_override: Path | None = None) -> dict[str, object] | None:
@@ -416,7 +423,7 @@ def cmd_backup(args):
                 enable_diffs=not args.disable_diffs,
                 diff_chain_mode=args.diff_chain,
                 diff_threshold=args.diff_threshold,
-                verbose=not args.quiet,
+                verbose=False,
                 snapshot_kind='environment',
                 scan_policy=environment_policy,
                 metadata=environment_metadata,
@@ -484,6 +491,8 @@ def cmd_backup(args):
         if environment_version is not None and environment_store_path is not None:
             print(f"Environment snapshot version: {environment_version}")
             print(f"Environment store: {environment_store_path}")
+            print()
+            _print_snapshot_summary(environment_manifest, include_file_type_breakdown=False)
         print(f"\nSnapshot version: {version}")
     
     # Run validation if requested
@@ -657,7 +666,7 @@ def cmd_mod_backup(args):
                 enable_diffs=True,
                 diff_chain_mode=args.diff_chain,
                 diff_threshold=args.diff_threshold,
-                verbose=args.verbose,
+                verbose=False,
                 snapshot_kind='environment',
                 scan_policy=environment_policy,
                 metadata={
@@ -670,6 +679,12 @@ def cmd_mod_backup(args):
             )
             environment_manifest = load_snapshot_v2(environment_store, environment_version)
             _log_snapshot_summary(environment_manifest, prefix='Environment ')
+            if args.verbose:
+                print(f"[mod-backup] Environment snapshot version: {environment_version}", file=sys.stderr)
+                print(f"[mod-backup] Environment store: {environment_store_path}", file=sys.stderr)
+                print(f"[mod-backup] {build_snapshot_created_label(environment_manifest)}: version {environment_version}", file=sys.stderr)
+                for line in build_snapshot_stats_lines(environment_manifest, include_file_type_breakdown=False):
+                    print(f"[mod-backup]{line}", file=sys.stderr)
         except Exception as e:
             log_exception(f"Environment backup failed: {e}")
             if args.verbose:
@@ -938,8 +953,8 @@ def cmd_list(args):
             print("No snapshots found.")
             return 0
         
-        print(f"{'Ver':<5} {'Name':<15} {'Profile':<12} {'Chunks':>7} {'Added':>6} {'Upd':>4} {'Diff':>5}   {'Files':>5} {'Add':>4} {'Upd':>4} {'Diff':>4} {'Size':>10}")
-        print("-" * 100)
+        print(f"{'Ver':<5} {'Name':<15} {'Profile':<12} {'Chunks':>7} {'Added':>6} {'Upd':>4} {'Diff':>5}   {'Files':>5} {'Add':>4} {'Upd':>4} {'Diff':>4} {'Size':>10} {'EnvFiles':>8} {'EnvSize':>10}")
+        print("-" * 121)
         for s in snapshots:
             name = (s.get('name') or '')[:15]
             profile = s.get('normalize_profile', 'strict')[:12]
@@ -951,11 +966,15 @@ def cmd_list(args):
             added_files = s.get('added_files', 0)
             updated_files = s.get('updated_files', 0)
             diff_files = s.get('diff_files', 0)
-            print(f"{s['version']:<5} {name:<15} {profile:<12} {s.get('chunks', 0):>7} {added:>6} {updated:>4} {diff_chunks:>5}   {files:>5} {added_files:>4} {updated_files:>4} {diff_files:>4} {format_size(total_size):>10}")
+            environment_files = s.get('environment_files')
+            environment_size = s.get('environment_total_new_size')
+            env_files_display = '-' if environment_files is None else str(environment_files)
+            env_size_display = '-' if environment_size is None else format_size(environment_size)
+            print(f"{s['version']:<5} {name:<15} {profile:<12} {s.get('chunks', 0):>7} {added:>6} {updated:>4} {diff_chunks:>5}   {files:>5} {added_files:>4} {updated_files:>4} {diff_files:>4} {format_size(total_size):>10} {env_files_display:>8} {env_size_display:>10}")
         
         total_all = sum(s.get('total_new_size', 0) for s in snapshots)
-        print("-" * 100)
-        print(f"{'Total':<5} {'':<15} {'':<12} {'':<7} {'':<6} {'':<4} {'':<5}   {'':<5} {'':<4} {'':<4} {'':<4} {format_size(total_all):>10}")
+        print("-" * 121)
+        print(f"{'Total':<5} {'':<15} {'':<12} {'':<7} {'':<6} {'':<4} {'':<5}   {'':<5} {'':<4} {'':<4} {'':<4} {format_size(total_all):>10} {'':>8} {'':>10}")
     
     return 0
 
@@ -1062,11 +1081,11 @@ def cmd_validate(args):
             print(f"\nTag tracking report written to: {args.track_tags}")
     
     if args.json:
-            payload = {
-                'primary': result,
-                'associated_environment': environment_result,
-            }
-            print(json.dumps(payload, indent=2))
+        payload = {
+            'primary': result,
+            'associated_environment': environment_result,
+        }
+        print(json.dumps(payload, indent=2))
     else:
         print(f"  Log file: {get_log_file()}")
 

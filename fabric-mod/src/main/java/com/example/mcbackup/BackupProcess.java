@@ -14,14 +14,15 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.FileStore;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Scanner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -76,6 +77,8 @@ public class BackupProcess {
 
             String worldName = probe.resolveWorldName(worldRoot);
             Path storeDir = new File(McBackupConfig.getBackupStore(), worldName).toPath();
+            Path gameRoot = probe.resolveGameRoot();
+            Path environmentStoreDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(gameRoot));
             Path tempBase = new File(McBackupConfig.getTempCopyBase()).toPath();
             boolean firstBackup = !Files.exists(storeDir.resolve("store.db"));
             long worldSize = estimateDirectorySize(worldRoot);
@@ -83,42 +86,45 @@ public class BackupProcess {
                 return warnings;
             }
 
-            long tempRequired = worldSize;
-            long storeRequired = firstBackup ? worldSize : 0L;
-            if (firstBackup) {
+            long environmentSize = estimateDirectorySize(
+                gameRoot,
+                Arrays.asList(worldRoot, tempBase, McBackupConfig.load().getBackupStoreDir().toPath())
+            );
+            boolean firstEnvironmentBackup = !Files.exists(environmentStoreDir.resolve("store.db"));
+
+            long worldTempRequired = worldSize;
+            long environmentTempRequired = environmentSize;
+            long worldStoreRequired = firstBackup ? worldSize : 0L;
+            long environmentStoreRequired = firstEnvironmentBackup ? environmentSize : 0L;
+            if (firstBackup || firstEnvironmentBackup) {
                 warnings.add(
-                    "First backup estimate: temporary copy " + formatBytes(tempRequired)
-                        + " + backup storage up to " + formatBytes(storeRequired)
-                        + "; worst-case total about " + formatBytes(tempRequired + storeRequired) + "."
+                    "First backup estimate: temporary world copy " + formatBytes(worldTempRequired)
+                        + " + temporary environment copy " + formatBytes(environmentTempRequired)
+                        + " + world backup storage up to " + formatBytes(worldStoreRequired)
+                        + " + environment backup storage up to " + formatBytes(environmentStoreRequired)
+                        + "; worst-case total about "
+                        + formatBytes(worldTempRequired + environmentTempRequired + worldStoreRequired + environmentStoreRequired) + "."
                 );
             }
 
-            long tempFree = findUsableSpace(tempBase);
-            long storeFree = findUsableSpace(storeDir);
+            List<SpaceRequirement> requirements = new ArrayList<SpaceRequirement>();
+            requirements.add(new SpaceRequirement(tempBase, worldTempRequired, "temporary world copy"));
+            requirements.add(new SpaceRequirement(tempBase, environmentTempRequired, "temporary environment copy"));
+            requirements.add(new SpaceRequirement(storeDir, worldStoreRequired, "world backup store"));
+            requirements.add(new SpaceRequirement(environmentStoreDir, environmentStoreRequired, "environment backup store"));
 
-            if (isSameFilesystem(tempBase, storeDir)) {
-                long combinedRequired = tempRequired + storeRequired;
-                if (shouldWarnForUsage(combinedRequired, tempFree)) {
-                    warnings.add(
-                        "Backup may use about " + formatBytes(combinedRequired)
-                            + " on the same filesystem as the temp copy and backup store; available space is "
-                            + formatBytes(tempFree) + "."
-                    );
+            warnings.addAll(buildGroupedSpaceWarnings(requirements));
+
+            if (!firstBackup) {
+                long storeFree = findUsableSpace(storeDir);
+                if (storeFree > 0L && storeFree < SPACE_WARNING_HEADROOM) {
+                    warnings.add("World backup store filesystem has low free space remaining: " + formatBytes(storeFree) + ".");
                 }
-            } else {
-                if (shouldWarnForUsage(tempRequired, tempFree)) {
-                    warnings.add(
-                        "Temporary world copy may use about " + formatBytes(tempRequired)
-                            + "; available space on that filesystem is " + formatBytes(tempFree) + "."
-                    );
-                }
-                if (storeRequired > 0L && shouldWarnForUsage(storeRequired, storeFree)) {
-                    warnings.add(
-                        "Backup store may need up to " + formatBytes(storeRequired)
-                            + " for this first snapshot; available space is " + formatBytes(storeFree) + "."
-                    );
-                } else if (!firstBackup && storeFree > 0L && storeFree < SPACE_WARNING_HEADROOM) {
-                    warnings.add("Backup store filesystem has low free space remaining: " + formatBytes(storeFree) + ".");
+            }
+            if (!firstEnvironmentBackup) {
+                long environmentStoreFree = findUsableSpace(environmentStoreDir);
+                if (environmentStoreFree > 0L && environmentStoreFree < SPACE_WARNING_HEADROOM) {
+                    warnings.add("Environment backup store filesystem has low free space remaining: " + formatBytes(environmentStoreFree) + ".");
                 }
             }
         } catch (Exception e) {
@@ -167,6 +173,29 @@ public class BackupProcess {
         return total[0];
     }
 
+    private static long estimateDirectorySize(Path root, List<Path> excludedRoots) throws IOException {
+        final long[] total = new long[] {0L};
+        List<Path> normalizedExcluded = new ArrayList<Path>();
+        for (Path excludedRoot : excludedRoots) {
+            normalizedExcluded.add(excludedRoot.toAbsolutePath().normalize());
+        }
+        try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
+            stream.filter(Files::isRegularFile).forEach(path -> {
+                Path normalized = path.toAbsolutePath().normalize();
+                for (Path excludedRoot : normalizedExcluded) {
+                    if (normalized.startsWith(excludedRoot)) {
+                        return;
+                    }
+                }
+                try {
+                    total[0] += Files.size(path);
+                } catch (IOException ignored) {
+                }
+            });
+        }
+        return total[0];
+    }
+
     private static Path existingPathForUsage(Path path) {
         Path candidate = path.toAbsolutePath().normalize();
         while (candidate != null && !Files.exists(candidate)) {
@@ -180,16 +209,6 @@ public class BackupProcess {
             return existingPathForUsage(path).toFile().getUsableSpace();
         } catch (Exception ignored) {
             return 0L;
-        }
-    }
-
-    private static boolean isSameFilesystem(Path a, Path b) {
-        try {
-            FileStore storeA = Files.getFileStore(existingPathForUsage(a));
-            FileStore storeB = Files.getFileStore(existingPathForUsage(b));
-            return storeA.equals(storeB);
-        } catch (Exception ignored) {
-            return false;
         }
     }
 
@@ -212,6 +231,77 @@ public class BackupProcess {
             return String.format("%.1f MiB", sizeBytes / 1024.0 / 1024.0);
         }
         return String.format("%.2f GiB", sizeBytes / 1024.0 / 1024.0 / 1024.0);
+    }
+
+    private static Path defaultEnvironmentStorePath(Path worldStoreDir, String environmentName) {
+        Path parent = worldStoreDir.toAbsolutePath().getParent();
+        if (parent == null) {
+            parent = worldStoreDir.toAbsolutePath();
+        }
+        return parent.resolve("_environments").resolve(environmentName);
+    }
+
+    private static List<String> buildGroupedSpaceWarnings(List<SpaceRequirement> requirements) {
+        Map<String, Long> requiredByFilesystem = new HashMap<String, Long>();
+        Map<String, Long> freeByFilesystem = new HashMap<String, Long>();
+        Map<String, List<String>> descriptionsByFilesystem = new HashMap<String, List<String>>();
+
+        for (SpaceRequirement requirement : requirements) {
+            if (requirement.requiredBytes <= 0L) {
+                continue;
+            }
+            String key = filesystemKey(requirement.path);
+            requiredByFilesystem.put(key, requiredByFilesystem.containsKey(key)
+                ? requiredByFilesystem.get(key) + requirement.requiredBytes
+                : requirement.requiredBytes);
+            freeByFilesystem.put(key, findUsableSpace(requirement.path));
+            if (!descriptionsByFilesystem.containsKey(key)) {
+                descriptionsByFilesystem.put(key, new ArrayList<String>());
+            }
+            descriptionsByFilesystem.get(key).add(requirement.description);
+        }
+
+        List<String> warnings = new ArrayList<String>();
+        for (Map.Entry<String, Long> entry : requiredByFilesystem.entrySet()) {
+            long requiredBytes = entry.getValue();
+            long freeBytes = freeByFilesystem.get(entry.getKey());
+            if (!shouldWarnForUsage(requiredBytes, freeBytes)) {
+                continue;
+            }
+            warnings.add(
+                "Backup may use about " + formatBytes(requiredBytes)
+                    + " on the filesystem containing " + joinDescriptions(descriptionsByFilesystem.get(entry.getKey()))
+                    + "; available space is " + formatBytes(freeBytes) + "."
+            );
+        }
+        return warnings;
+    }
+
+    private static String filesystemKey(Path path) {
+        try {
+            return Files.getFileStore(existingPathForUsage(path)).toString();
+        } catch (Exception ignored) {
+            return existingPathForUsage(path).toAbsolutePath().normalize().toString();
+        }
+    }
+
+    private static String joinDescriptions(List<String> descriptions) {
+        if (descriptions == null || descriptions.isEmpty()) {
+            return "backup data";
+        }
+        return String.join(", ", descriptions);
+    }
+
+    private static final class SpaceRequirement {
+        private final Path path;
+        private final long requiredBytes;
+        private final String description;
+
+        private SpaceRequirement(Path path, long requiredBytes, String description) {
+            this.path = path;
+            this.requiredBytes = requiredBytes;
+            this.description = description;
+        }
     }
 
     private static Path resolveProjectRootForConfig(McBackupConfig cfg) {

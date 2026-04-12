@@ -498,6 +498,14 @@ def build_snapshot_stats_lines(
     return lines
 
 
+def build_snapshot_created_label(manifest: Dict[str, Any], *, with_errors: bool = False) -> str:
+    snapshot_kind = manifest.get("snapshot_kind")
+    label = "Environment Snapshot" if snapshot_kind == "environment" else "Snapshot"
+    if with_errors:
+        return f"{label} created WITH ERRORS"
+    return f"{label} created"
+
+
 def create_snapshot_v2(
     world_path: Path,
     store: BackupStoreV2,
@@ -1192,11 +1200,11 @@ def create_snapshot_v2(
     if verbose:
         print(file=sys.stderr)
         if region_errors:
-            print(f"Snapshot created WITH ERRORS: version {version}", file=sys.stderr)
+            print(f"{build_snapshot_created_label(manifest, with_errors=True)}: version {version}", file=sys.stderr)
             if chunks_processed == 0:
                 print("CRITICAL ERROR: No chunks were stored. This backup is INVALID.", file=sys.stderr)
         else:
-            print(f"Snapshot created: version {version}", file=sys.stderr)
+            print(f"{build_snapshot_created_label(manifest)}: version {version}", file=sys.stderr)
         for line in build_snapshot_stats_lines(manifest):
             print(line, file=sys.stderr)
     
@@ -1424,6 +1432,7 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
             info = {
                 "version": version,
                 "name": manifest.get("name"),
+                "snapshot_kind": manifest.get("snapshot_kind", "world"),
                 "world_name": manifest.get("world_name"),
                 "created_at": manifest.get("created_at"),
                 "minecraft_version": manifest.get("minecraft_version"),
@@ -1445,7 +1454,36 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
                 "diff_files_size": diff_files_size,
                 "manifest_size": manifest_size,
                 "total_new_size": total_new_size,
+                "environment_files": None,
+                "environment_total_new_size": None,
             }
+
+            metadata = manifest.get("metadata") if isinstance(manifest.get("metadata"), dict) else {}
+            environment_store_path = metadata.get("linked_environment_store")
+            environment_version = metadata.get("linked_environment_snapshot_version")
+            if (
+                manifest.get("snapshot_kind", "world") == "world"
+                and isinstance(environment_store_path, str)
+                and environment_store_path
+                and environment_version is not None
+            ):
+                try:
+                    linked_store = BackupStoreV2(Path(environment_store_path))
+                    try:
+                        linked_manifest = load_snapshot_v2(linked_store, int(environment_version), include_payload=False)
+                    finally:
+                        linked_store.close()
+                    linked_stats = linked_manifest.get("stats", {})
+                    linked_total_new_size = (
+                        linked_stats.get("added_files_size", 0)
+                        + linked_stats.get("updated_files_size", 0)
+                        + linked_stats.get("diff_files_size", 0)
+                        + linked_stats.get("manifest_size", 0)
+                    )
+                    info["environment_files"] = linked_stats.get("total_files", 0)
+                    info["environment_total_new_size"] = linked_total_new_size
+                except Exception:
+                    pass
             if verbose:
                 info["manifest"] = manifest
             snapshots.append(info)
