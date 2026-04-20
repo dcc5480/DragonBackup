@@ -829,10 +829,8 @@ public class BackupProcess {
         }
 
         private void notifySuccess(long durationSeconds) {
-            String message = String.format(
-                "Backup successful (version unknown, %d seconds)",
-                durationSeconds
-            );
+            JsonObject notify = readNotificationFile();
+            String message = buildSuccessMessage(notify, durationSeconds);
 
             server.execute(() -> {
                 String chatMessage = "§a[McBackup] ✓ " + message;
@@ -843,22 +841,13 @@ public class BackupProcess {
         }
 
         private void notifyValidationFailure() {
-            String notifyPath = new File(
-                new File(McBackupConfig.getTempCopyBase()),
-                "mcbackup_notify_" + startTime + ".json"
-            ).getAbsolutePath();
-
             String reason = null;
             String copyPath = tempCopySessionPath != null ? tempCopySessionPath : tempCopyPath;
 
-            try (FileReader reader = new FileReader(notifyPath)) {
-                JsonObject notify;
-                try {
-                    Method parseReader = JsonParser.class.getMethod("parseReader", java.io.Reader.class);
-                    Object parsed = parseReader.invoke(null, reader);
-                    notify = ((com.google.gson.JsonElement) parsed).getAsJsonObject();
-                } catch (Exception ignored) {
-                    notify = new JsonParser().parse(reader).getAsJsonObject();
+            try {
+                JsonObject notify = readNotificationFile();
+                if (notify == null) {
+                    throw new IOException("notification file missing or unreadable");
                 }
                 if (notify.has("reason")) {
                     reason = notify.get("reason").getAsString();
@@ -887,6 +876,51 @@ public class BackupProcess {
             notifyOps("Backup failed: " + reason);
             //Keep temp copy for analysis
             McBackupMod.LOGGER.error("Backup failed: {}", reason);
+        }
+
+        private JsonObject readNotificationFile() {
+            String notifyPath = new File(
+                new File(McBackupConfig.getTempCopyBase()),
+                "mcbackup_notify_" + startTime + ".json"
+            ).getAbsolutePath();
+
+            try (FileReader reader = new FileReader(notifyPath)) {
+                return JsonParser.parseReader(reader).getAsJsonObject();
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not read notification file {}: {}", notifyPath, e.getMessage());
+                return null;
+            }
+        }
+
+        private String buildSuccessMessage(JsonObject notify, long durationSeconds) {
+            if (notify == null) {
+                return String.format("Backup successful (%d seconds)", durationSeconds);
+            }
+
+            String version = notify.has("latest_snapshot_version") ? notify.get("latest_snapshot_version").getAsString() : "unknown";
+            String sourceSize = formatBytes(jsonLong(notify, "source_size"));
+            String addedSize = formatBytes(jsonLong(notify, "snapshot_added_size"));
+            String totalStoreSize = formatBytes(jsonLong(notify, "store_total_size"));
+
+            return String.format(
+                "Backup #%s complete (%d seconds). Source: %s. Added: %s. Store total: %s.",
+                version,
+                durationSeconds,
+                sourceSize,
+                addedSize,
+                totalStoreSize
+            );
+        }
+
+        private long jsonLong(JsonObject object, String key) {
+            if (object == null || !object.has(key) || object.get(key).isJsonNull()) {
+                return 0L;
+            }
+            try {
+                return object.get(key).getAsLong();
+            } catch (Exception ignored) {
+                return 0L;
+            }
         }
 
         private void notifyOps(String message) {

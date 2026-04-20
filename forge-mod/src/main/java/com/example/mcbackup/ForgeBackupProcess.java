@@ -754,18 +754,17 @@ public class ForgeBackupProcess {
 
             switch (exit) {
                 case 0:
-                    notifyOps("\u00a7aBackup complete (" + secs + "s).");
+                    JsonObject successNotify = readNotificationFile(cfg);
+                    notifyOps("\u00a7a" + buildSuccessMessage(successNotify, secs));
                     break;
                 case 2:
                     // Exit code 2: validation failed — Python wrote notify JSON
-                    String notifyPath = new File(
-                        cfg.getTempCopyBaseDir(), "mcbackup_notify_" + startTime + ".json"
-                    ).getAbsolutePath();
                     String reason = null;
-                    try (FileReader r = new FileReader(notifyPath)) {
-                        // Gson 2.2.4 (bundled in MC 1.7.10) uses deprecated constructor API
-                        JsonObject obj = new JsonParser().parse(r).getAsJsonObject();
-                        if (obj.has("reason")) reason = obj.get("reason").getAsString();
+                    try {
+                        JsonObject obj = readNotificationFile(cfg);
+                        if (obj != null && obj.has("reason")) {
+                            reason = obj.get("reason").getAsString();
+                        }
                     } catch (Exception e) {
                         McBackupMod.LOGGER.warn("Could not read failure notification: {}", e.getMessage());
                     }
@@ -793,6 +792,48 @@ public class ForgeBackupProcess {
                         player.addChatMessage(new ChatComponentText(chatMsg));
                     }
                 }
+            }
+        }
+
+        private JsonObject readNotificationFile(ForgeBackupConfig cfg) {
+            String notifyPath = new File(
+                cfg.getTempCopyBaseDir(), "mcbackup_notify_" + startTime + ".json"
+            ).getAbsolutePath();
+
+            try (FileReader reader = new FileReader(notifyPath)) {
+                try {
+                    return (JsonObject) JsonParser.class.getMethod("parseReader", java.io.Reader.class)
+                        .invoke(null, reader);
+                } catch (Exception ignored) {
+                    return new JsonParser().parse(reader).getAsJsonObject();
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not read notification file {}: {}", notifyPath, e.getMessage());
+                return null;
+            }
+        }
+
+        private String buildSuccessMessage(JsonObject notify, long durationSeconds) {
+            if (notify == null) {
+                return "Backup complete (" + durationSeconds + "s).";
+            }
+
+            String version = notify.has("latest_snapshot_version") ? notify.get("latest_snapshot_version").getAsString() : "unknown";
+            String sourceSize = formatBytes(jsonLong(notify, "source_size"));
+            String addedSize = formatBytes(jsonLong(notify, "snapshot_added_size"));
+            String totalStoreSize = formatBytes(jsonLong(notify, "store_total_size"));
+            return "Backup #" + version + " complete (" + durationSeconds + "s). Source: "
+                + sourceSize + ". Added: " + addedSize + ". Store total: " + totalStoreSize + ".";
+        }
+
+        private long jsonLong(JsonObject object, String key) {
+            if (object == null || !object.has(key) || object.get(key).isJsonNull()) {
+                return 0L;
+            }
+            try {
+                return object.get(key).getAsLong();
+            } catch (Exception ignored) {
+                return 0L;
             }
         }
     }

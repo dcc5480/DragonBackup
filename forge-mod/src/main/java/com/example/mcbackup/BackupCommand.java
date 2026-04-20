@@ -29,7 +29,7 @@ public class BackupCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/mcbackup <start|status|setup>";
+        return "/mcbackup <start|status|setup|schedule>";
     }
 
     @Override
@@ -84,6 +84,10 @@ public class BackupCommand extends CommandBase {
 
             case "setup":
                 handleSetup(sender);
+                break;
+
+            case "schedule":
+                handleSchedule(sender, args);
                 break;
 
             default:
@@ -145,5 +149,42 @@ public class BackupCommand extends CommandBase {
                 setupRunning = false;
             }
         }, "McBackup-SetupTask").start();
+    }
+
+    private void handleSchedule(ICommandSender sender, String[] args) {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (args.length < 2) {
+            sender.addChatMessage(new ChatComponentText(ForgeBackupScheduler.describeSchedule(server)));
+            return;
+        }
+
+        if ("off".equalsIgnoreCase(args[1])) {
+            if (ForgeBackupScheduler.clearSchedule()) {
+                sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Scheduled backups disabled."));
+            } else {
+                sender.addChatMessage(new ChatComponentText("\u00a7e[McBackup] Scheduled backups were already disabled."));
+            }
+            return;
+        }
+
+        int hours;
+        try {
+            hours = Integer.parseInt(args[1]);
+        } catch (NumberFormatException e) {
+            sender.addChatMessage(new ChatComponentText("\u00a7c[McBackup] Schedule interval must be a positive integer number of gameplay hours."));
+            return;
+        }
+
+        if (hours < 1) {
+            sender.addChatMessage(new ChatComponentText("\u00a7c[McBackup] Schedule interval must be at least 1 gameplay hour."));
+            return;
+        }
+
+        Integer previous = ForgeBackupScheduler.setSchedule(server, hours);
+        if (previous != null) {
+            sender.addChatMessage(new ChatComponentText(
+                "\u00a7e[McBackup] Overwriting existing schedule of every " + previous + " gameplay hour(s)."));
+        }
+        sender.addChatMessage(new ChatComponentText(ForgeBackupScheduler.describeSchedule(server)));
     }
 }

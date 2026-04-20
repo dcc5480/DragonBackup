@@ -7,13 +7,19 @@ import shutil
 import pathspec
 
 
-DEFAULT_ENVIRONMENT_POLICY_FILE = ".mcbackupignore"
-DEFAULT_ENVIRONMENT_PATTERNS = (
+DEFAULT_BACKUP_POLICY_FILE = ".mcbackupignore"
+DEFAULT_ENVIRONMENT_POLICY_FILE = DEFAULT_BACKUP_POLICY_FILE
+DEFAULT_SHARED_BACKUP_PATTERNS = (
     "mc_backups/",
     ".temp-copies/",
     "_environments/",
     "__pycache__/",
     ".pytest_cache/",
+    "cache/",
+    "backups/",
+)
+DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS
+DEFAULT_ENVIRONMENT_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS + (
     "saves/",
     "world/",
     "world_nether/",

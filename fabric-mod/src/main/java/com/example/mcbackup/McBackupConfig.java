@@ -20,6 +20,7 @@ import java.nio.file.Paths;
 public class McBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static McBackupConfig instance;
+    private static Path configFilePath;
 
     // Backup configuration
     public boolean backupEnabled = true;
@@ -42,9 +43,10 @@ public class McBackupConfig {
     public String gitExecutable = "git";        // git executable used for auto-clone
     public String repositoryUrl = "https://github.com/dcc5480/Minecraft-Compression.git";
 
-    // Scheduler configuration (Slice B)
+    // Scheduler configuration
     public boolean schedulerEnabled = false;
-    public int schedulerIntervalMinutes = 120;
+    public int schedulerIntervalHours = 6;
+    public long schedulerNextRunTick = -1L;
 
     /**
      * Load configuration from config file.
@@ -57,6 +59,7 @@ public class McBackupConfig {
 
         Path configDir = FabricLoader.getInstance().getConfigDir();
         Path configFile = configDir.resolve("mcbackup.json");
+        configFilePath = configFile;
 
         if (Files.exists(configFile)) {
             try (FileReader reader = new FileReader(configFile.toFile())) {
@@ -86,6 +89,24 @@ public class McBackupConfig {
             }
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Failed to save default McBackup config: {}", e.getMessage());
+        }
+    }
+
+    public synchronized void save() {
+        Path configFile = configFilePath;
+        if (configFile == null) {
+            Path configDir = FabricLoader.getInstance().getConfigDir();
+            configFile = configDir.resolve("mcbackup.json");
+            configFilePath = configFile;
+        }
+
+        try {
+            Files.createDirectories(configFile.getParent());
+            try (FileWriter writer = new FileWriter(configFile.toFile())) {
+                GSON.toJson(this, writer);
+            }
+        } catch (IOException e) {
+            McBackupMod.LOGGER.error("Failed to save McBackup config to {}: {}", configFile, e.getMessage());
         }
     }
 

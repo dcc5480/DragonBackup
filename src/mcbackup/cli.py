@@ -17,7 +17,13 @@ import sys
 import shutil
 from pathlib import Path
 
-from .backup_policy import BackupScanPolicy, DEFAULT_ENVIRONMENT_PATTERNS, DEFAULT_ENVIRONMENT_POLICY_FILE, copy_filtered_tree
+from .backup_policy import (
+    BackupScanPolicy,
+    DEFAULT_BACKUP_POLICY_FILE,
+    DEFAULT_ENVIRONMENT_PATTERNS,
+    DEFAULT_WORLD_PATTERNS,
+    copy_filtered_tree,
+)
 from .store_v2 import BackupStoreV2
 from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
 from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
@@ -140,6 +146,37 @@ def _default_environment_store_path(world_store_path: Path, environment_path: Pa
     return world_store_path.resolve().parent / '_environments' / _sanitize_store_name(base_name)
 
 
+def _snapshot_total_new_size(manifest: dict) -> int:
+    stats = manifest.get('stats', {})
+    return (
+        stats.get('added_chunks_size', 0)
+        + stats.get('updated_chunks_size', 0)
+        + stats.get('diff_chunks_size', 0)
+        + stats.get('added_files_size', 0)
+        + stats.get('updated_files_size', 0)
+        + stats.get('new_files_size', 0)
+        + stats.get('diff_files_size', 0)
+        + stats.get('manifest_size', 0)
+    )
+
+
+def _store_total_size(store: BackupStoreV2) -> int:
+    stats = store.stats()
+    manifest_total = sum(snapshot.get('manifest_size', 0) for snapshot in list_snapshots_v2(store))
+    return stats['chunks_size'] + stats.get('files_size', 0) + manifest_total
+
+
+def _write_mod_notification(path: Path | None, payload: dict[str, object], *, verbose: bool) -> None:
+    if path is None:
+        return
+
+    with open(path, 'w', encoding='utf-8') as handle:
+        json.dump(payload, handle, indent=2)
+
+    if verbose:
+        print(f"[mod-backup] Wrote notification to {path}", file=sys.stderr)
+
+
 def _snapshot_manifest_path(store: BackupStoreV2, version: int) -> Path:
     return store.get_snapshot_path(version)
 
@@ -157,6 +194,59 @@ def _update_snapshot_metadata(store: BackupStoreV2, version: int, metadata_updat
         json.dump(manifest, handle, indent=2)
 
 
+def _build_scan_policy(
+    *,
+    root_path: Path,
+    base_patterns: tuple[str, ...],
+    store_path: Path | None = None,
+    exclude: list[str] | None = None,
+    include: list[str] | None = None,
+    policy_file: Path | None = None,
+    exclude_paths: list[Path] | None = None,
+) -> BackupScanPolicy:
+    patterns = []
+    patterns.extend(exclude or [])
+    patterns.extend(f"!{pattern}" for pattern in (include or []))
+
+    policy_files: list[Path] = []
+    default_policy_file = root_path / DEFAULT_BACKUP_POLICY_FILE
+    if default_policy_file.exists():
+        policy_files.append(default_policy_file)
+    if policy_file is not None:
+        policy_files.append(policy_file)
+
+    compiled_exclude_paths: list[Path] = []
+    if store_path is not None:
+        compiled_exclude_paths.append(store_path.resolve())
+    if exclude_paths is not None:
+        compiled_exclude_paths.extend(path.resolve() for path in exclude_paths)
+
+    return BackupScanPolicy(
+        base_patterns=base_patterns,
+        patterns=tuple(patterns),
+        policy_files=tuple(policy_files),
+        exclude_paths=tuple(compiled_exclude_paths),
+    )
+
+
+def _build_world_scan_policy(
+    *,
+    world_path: Path,
+    world_store_path: Path,
+    world_exclude: list[str] | None = None,
+    world_include: list[str] | None = None,
+    world_policy_file: Path | None = None,
+) -> BackupScanPolicy:
+    return _build_scan_policy(
+        root_path=world_path,
+        base_patterns=tuple(DEFAULT_WORLD_PATTERNS),
+        store_path=world_store_path,
+        exclude=world_exclude,
+        include=world_include,
+        policy_file=world_policy_file,
+    )
+
+
 def _build_environment_scan_policy(
     *,
     environment_path: Path,
@@ -167,23 +257,14 @@ def _build_environment_scan_policy(
     environment_include: list[str] | None = None,
     environment_policy_file: Path | None = None,
 ) -> BackupScanPolicy:
-    patterns = []
-    patterns.extend(environment_exclude or [])
-    patterns.extend(f"!{pattern}" for pattern in (environment_include or []))
-
-    policy_files: list[Path] = []
-    default_policy_file = environment_path / DEFAULT_ENVIRONMENT_POLICY_FILE
-    if default_policy_file.exists():
-        policy_files.append(default_policy_file)
-    if environment_policy_file is not None:
-        policy_files.append(environment_policy_file)
-
-    exclude_paths = [world_path.resolve(), world_store_path.resolve(), environment_store_path.resolve()]
-    return BackupScanPolicy(
+    return _build_scan_policy(
+        root_path=environment_path,
         base_patterns=tuple(DEFAULT_ENVIRONMENT_PATTERNS),
-        patterns=tuple(patterns),
-        policy_files=tuple(policy_files),
-        exclude_paths=tuple(exclude_paths),
+        store_path=environment_store_path,
+        exclude=environment_exclude,
+        include=environment_include,
+        policy_file=environment_policy_file,
+        exclude_paths=[world_path, world_store_path],
     )
 
 
@@ -366,6 +447,14 @@ def cmd_backup(args):
     args.world = args.world.resolve()
     args.store = args.store.resolve()
 
+    world_policy = _build_world_scan_policy(
+        world_path=args.world,
+        world_store_path=args.store,
+        world_exclude=args.exclude,
+        world_include=args.include,
+        world_policy_file=args.policy_file,
+    )
+
     store = BackupStoreV2(args.store, store_uncompressed=args.store_uncompressed)
     environment_store = None
     environment_store_path = None
@@ -458,11 +547,14 @@ def cmd_backup(args):
                 'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
                 'linked_environment_root': str(args.environment) if args.environment is not None else None,
                 'linked_environment_name': args.environment_name or (args.environment.name if args.environment is not None else None),
+                'policy_files': [str(path) for path in world_policy.policy_files],
+                'policy_patterns': list(world_policy.patterns),
             },
             enable_diffs=not args.disable_diffs,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
-            verbose=not args.quiet
+            verbose=not args.quiet,
+            scan_policy=world_policy,
         )
         manifest = load_snapshot_v2(store, version)
         _log_snapshot_summary(manifest)
@@ -610,6 +702,10 @@ def cmd_mod_backup(args):
             temp_copy_root = args.restore_path
     
     store = BackupStoreV2(args.store_path, store_uncompressed=False)
+    world_policy = _build_world_scan_policy(
+        world_path=backup_source,
+        world_store_path=args.store_path,
+    )
     
     # Set up logging
     setup_logging(args.store_path, "mod-backup")
@@ -713,11 +809,14 @@ def cmd_mod_backup(args):
                 'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
                 'linked_environment_root': str(args.environment_path) if args.environment_path is not None else None,
                 'linked_environment_name': args.environment_name or (args.environment_path.name if args.environment_path is not None else None),
+                    'policy_files': [str(path) for path in world_policy.policy_files],
+                    'policy_patterns': list(world_policy.patterns),
             },
             enable_diffs=True,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
-            verbose=args.verbose
+                verbose=args.verbose,
+                scan_policy=world_policy,
         )
         manifest = load_snapshot_v2(store, version)
         for line in build_snapshot_stats_lines(manifest):
@@ -739,6 +838,20 @@ def cmd_mod_backup(args):
         
     except Exception as e:
         log_exception(f"Backup failed: {e}")
+        try:
+            _write_mod_notification(
+                args.notify_failure_path,
+                {
+                    'status': 'backup_failed',
+                    'timestamp': datetime.now(timezone.utc).isoformat(),
+                    'reason': str(e),
+                    'store_path': str(args.store_path),
+                    'environment_store_path': str(environment_store_path) if environment_store_path is not None else None,
+                },
+                verbose=args.verbose,
+            )
+        except Exception as notify_error:
+            log_exception(f"Failed to write backup failure notification: {notify_error}")
         if args.verbose:
             print(f"[mod-backup] ERROR: Backup failed: {e}", file=sys.stderr)
         store.close()
@@ -818,10 +931,7 @@ def cmd_mod_backup(args):
                 }
                 
                 try:
-                    with open(args.notify_failure_path, 'w') as f:
-                        json.dump(notify_data, f, indent=2)
-                    if args.verbose:
-                        print(f"[mod-backup] Wrote failure notification to {args.notify_failure_path}", file=sys.stderr)
+                    _write_mod_notification(args.notify_failure_path, notify_data, verbose=args.verbose)
                 except Exception as e:
                     log_exception(f"Failed to write notify file: {e}")
                     if args.verbose:
@@ -834,6 +944,11 @@ def cmd_mod_backup(args):
         
         if args.verbose:
             print(f"[mod-backup] Validation PASSED", file=sys.stderr)
+
+    source_size = _estimate_directory_size(backup_source)
+    snapshot_added_size = _snapshot_total_new_size(manifest)
+    store_total_size = _store_total_size(store)
+    environment_snapshot_added_size = _snapshot_total_new_size(environment_manifest) if environment_store is not None and environment_version is not None else None
     
     # Clean up temp copy if backup succeeded
     cleanup_target = temp_copy_root if temp_copy_root is not None else args.restore_path
@@ -849,6 +964,29 @@ def cmd_mod_backup(args):
                 print(f"[mod-backup] WARNING: Failed to clean up temp copy: {e}", file=sys.stderr)
     
     log_command_end("mod-backup", True, version=version)
+
+    try:
+        _write_mod_notification(
+            args.notify_failure_path,
+            {
+                'status': 'success',
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+                'latest_snapshot_version': version,
+                'latest_environment_snapshot_version': environment_version,
+                'world_name': args.world_name or args.world_path.name,
+                'source_path': str(backup_source),
+                'source_size': source_size,
+                'snapshot_added_size': snapshot_added_size,
+                'store_path': str(args.store_path),
+                'store_total_size': store_total_size,
+                'environment_store_path': str(environment_store_path) if environment_store_path is not None else None,
+                'environment_snapshot_added_size': environment_snapshot_added_size,
+            },
+            verbose=args.verbose,
+        )
+    except Exception as e:
+        log_exception(f"Failed to write success notification: {e}")
+
     store.close()
     if environment_store is not None:
         environment_store.close()
@@ -1510,6 +1648,12 @@ Examples:
                           help='Diff chain mode: jump (default) or linear (legacy 1-step)')
     p_backup.add_argument('--store-uncompressed', action='store_true',
                           help='(V2 only) Store chunks without internal compression for better whole-database compression')
+    p_backup.add_argument('--exclude', action='append', default=[],
+                          help='Gitignore-style exclusion pattern for world backup (repeatable)')
+    p_backup.add_argument('--include', action='append', default=[],
+                          help='Gitignore-style re-include pattern for world backup (repeatable)')
+    p_backup.add_argument('--policy-file', type=Path, default=None,
+                          help='Additional gitignore-style policy file for world backup')
     p_backup.add_argument('--environment', type=Path, default=None,
                           help='Environment directory to snapshot alongside the world backup')
     p_backup.add_argument('--no-environment', action='store_true',

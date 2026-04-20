@@ -54,13 +54,48 @@ python -m mcbackup restore <snapshot_id> /path/to/output
 
 The CLI can now create a linked environment snapshot alongside a world snapshot. By default, `backup` requires `--environment`; use `--no-environment` only when you intentionally want a world-only backup.
 
+World backups also honor gitignore-style filtering now. The CLI automatically loads `.mcbackupignore` from the world root, and environment backups automatically load `.mcbackupignore` from the environment root.
+
 Environment snapshots use a separate store from the world store. If you do not pass `--environment-store`, the CLI creates a sibling store under `_environments/<environment-name>`.
 
 When a world snapshot is linked to an environment snapshot, `backup --validate` validates them in separate passes by default, and `validate` will also follow that link unless you pass `--no-associated-environment`. `restore` remains world-only by default, but `--restore-environment` will restore the linked environment snapshot in a separate pass as well.
 
-Environment file filtering uses gitignore-style rules. The CLI will automatically load `.mcbackupignore` from the environment root when present, and you can add more patterns with `--environment-exclude`, `--environment-include`, and `--environment-policy-file`.
+World and environment filtering both use gitignore-style rules. For world backups, place `.mcbackupignore` in the world root and optionally add more rules with `--exclude`, `--include`, and `--policy-file`. For environment backups, place `.mcbackupignore` in the environment root and optionally add more rules with `--environment-exclude`, `--environment-include`, and `--environment-policy-file`.
+
+By default, both world and environment scans exclude internal backup directories plus common transient folders such as `cache/` and `backups/`. Environment scans also exclude common world-save directories such as `saves/`, `world/`, `world_nether/`, and `world_the_end/`.
+
+Example `.mcbackupignore`:
+
+```gitignore
+# Exclude generated exports
+exports/
+
+# Skip local caches
+cache/
+
+# Keep one file even if its parent matches another rule
+!important-config.json
+```
 
 The default environment policy is conservative about excluding data. It keeps logs and crash reports, and mainly excludes known backup directories, caches, and common world-save locations so the environment store stays separate from world stores.
+
+## Mod Commands
+
+Fabric and Forge both support the same basic command set:
+
+```text
+/mcbackup start
+/mcbackup status
+/mcbackup setup
+/mcbackup schedule <hours>
+/mcbackup schedule off
+```
+
+`/mcbackup schedule <hours>` uses real-world-equivalent gameplay hours, counted only while the world is actively ticking. One scheduled hour is `72000` ticks, so `schedule 6` means one backup every `432000` ticks of active play time. If the game is paused and the world stops ticking, the schedule pauses too. The schedule is persisted in `config/mcbackup.json`, and if you set a new schedule while one already exists, the mod warns and replaces the old one.
+
+`/mcbackup status` reports both the current backup state and the scheduler state, including the next due run when one is configured.
+
+After a mod-triggered backup finishes, the completion message now includes the backup number, the size of the live world or temp copy used as input, the amount of data added by that snapshot, and the total world-store size after the backup.
 
 ### Region Files & Chunks
 

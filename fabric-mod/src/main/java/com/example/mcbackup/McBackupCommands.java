@@ -2,6 +2,7 @@ package com.example.mcbackup;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
@@ -35,6 +36,18 @@ public class McBackupCommands {
         rootCommand.then(
             CommandManager.literal("status")
                 .executes(context -> showStatus(context.getSource()))
+        );
+
+        rootCommand.then(
+            CommandManager.literal("schedule")
+                .executes(context -> showSchedule(context.getSource()))
+                .then(CommandManager.literal("off")
+                    .executes(context -> clearSchedule(context.getSource())))
+                .then(CommandManager.argument("hours", IntegerArgumentType.integer(1))
+                    .executes(context -> setSchedule(
+                        context.getSource(),
+                        IntegerArgumentType.getInteger(context, "hours")
+                    )))
         );
 
         if (isDevelopmentEnvironment()) {
@@ -96,6 +109,7 @@ public class McBackupCommands {
     }
 
     private static int showStatus(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
         if (BackupProcess.isBackupRunning()) {
             sendSourceMessage(source, "§aBackup in progress...");
         } else if (setupRunning) {
@@ -106,6 +120,36 @@ public class McBackupCommands {
             if (envIssue != null) {
                 sendSourceMessage(source, "§ePrerequisites not ready: " + envIssue);
             }
+        }
+        sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
+        return 1;
+    }
+
+    private static int showSchedule(ServerCommandSource source) {
+        sendSourceMessage(source, FabricBackupScheduler.describeSchedule(resolveServer(source)));
+        return 1;
+    }
+
+    private static int setSchedule(ServerCommandSource source, int hours) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
+            return 0;
+        }
+
+        Integer previous = FabricBackupScheduler.setSchedule(server, hours);
+        if (previous != null) {
+            sendSourceMessage(source, "§eOverwriting existing schedule of every " + previous + " gameplay hour(s).");
+        }
+        sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
+        return 1;
+    }
+
+    private static int clearSchedule(ServerCommandSource source) {
+        if (FabricBackupScheduler.clearSchedule()) {
+            sendSourceMessage(source, "§aScheduled backups disabled.");
+        } else {
+            sendSourceMessage(source, "§eScheduled backups were already disabled.");
         }
         return 1;
     }

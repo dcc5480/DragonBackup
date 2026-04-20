@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from mcbackup.backup_policy import BackupScanPolicy
+from mcbackup.cli import _build_world_scan_policy
 from mcbackup.snapshot_v2 import scan_snapshot_files
 
 
@@ -39,6 +40,38 @@ class BackupPolicyTests(unittest.TestCase):
             self.assertIn("logs/latest.log", excluded)
             self.assertIn("saves/world/level.dat", excluded)
             self.assertIn("env-store/store.db", excluded)
+
+    def test_world_policy_loads_mcbackupignore_and_default_world_patterns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            world_root = Path(tmp_dir) / "world"
+            world_root.mkdir()
+            store_root = Path(tmp_dir) / "store"
+            store_root.mkdir()
+
+            (world_root / ".mcbackupignore").write_text("keep.tmp\n", encoding="utf-8")
+            (world_root / "level.dat").write_bytes(b"nbt")
+            (world_root / "cache").mkdir()
+            (world_root / "cache" / "chunk-cache.bin").write_bytes(b"cache")
+            (world_root / "backups").mkdir()
+            (world_root / "backups" / "other-mod.zip").write_bytes(b"zip")
+            (world_root / "keep.tmp").write_text("ignore me\n", encoding="utf-8")
+
+            policy = _build_world_scan_policy(
+                world_path=world_root,
+                world_store_path=store_root,
+            )
+            scanned = scan_snapshot_files(world_root, classify_regions=False, policy=policy)
+
+            other_files = {path.relative_to(world_root).as_posix() for path in scanned["other_files"]}
+            excluded = {path.relative_to(world_root).as_posix() for path in scanned["excluded"]}
+
+            self.assertIn("level.dat", other_files)
+            self.assertNotIn("cache/chunk-cache.bin", other_files)
+            self.assertNotIn("backups/other-mod.zip", other_files)
+            self.assertNotIn("keep.tmp", other_files)
+            self.assertIn("cache/chunk-cache.bin", excluded)
+            self.assertIn("backups/other-mod.zip", excluded)
+            self.assertIn("keep.tmp", excluded)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ public class ForgeBackupConfig {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static ForgeBackupConfig instance;
+    private static File configFileRef;
 
     // ── Backup settings ────────────────────────────────────────────
     public boolean backupEnabled   = true;
@@ -44,6 +45,11 @@ public class ForgeBackupConfig {
     public String  gitExecutable    = "git";
     public String  repositoryUrl    = "https://github.com/dcc5480/Minecraft-Compression.git";
 
+    // ── Scheduler settings ───────────────────────────────────────
+    public boolean schedulerEnabled = false;
+    public int     schedulerIntervalHours = 6;
+    public long    schedulerNextRunTick = -1L;
+
     // ──────────────────────────────────────────────────────────────
 
     public static synchronized ForgeBackupConfig load() {
@@ -51,6 +57,7 @@ public class ForgeBackupConfig {
 
         File configDir  = new File("config");
         File configFile = new File(configDir, "mcbackup.json");
+        configFileRef = configFile;
 
         if (configFile.exists()) {
             try (FileReader reader = new FileReader(configFile)) {
@@ -75,6 +82,20 @@ public class ForgeBackupConfig {
             McBackupMod.LOGGER.info("Created default McBackup config at {}", configFile);
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Could not write default config: {}", e.getMessage());
+        }
+    }
+
+    public synchronized void save() {
+        File configFile = configFileRef != null ? configFileRef : new File(new File("config"), "mcbackup.json");
+        File parent = configFile.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+
+        try (FileWriter writer = new FileWriter(configFile)) {
+            GSON.toJson(this, writer);
+        } catch (IOException e) {
+            McBackupMod.LOGGER.error("Could not save config: {}", e.getMessage());
         }
     }
 

@@ -11,6 +11,7 @@ public class McBackupMod implements ModInitializer {
     public void onInitialize() {
         LOGGER.info("McBackup mod initializing...");
         McBackupConfig.load();
+        FabricBackupScheduler.register();
         McBackupServerMod.registerCommandsCompat();
     }
 }
