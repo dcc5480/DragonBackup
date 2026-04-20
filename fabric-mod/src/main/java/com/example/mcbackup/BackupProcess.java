@@ -885,7 +885,7 @@ public class BackupProcess {
             ).getAbsolutePath();
 
             try (FileReader reader = new FileReader(notifyPath)) {
-                return JsonParser.parseReader(reader).getAsJsonObject();
+                return new JsonParser().parse(reader).getAsJsonObject();
             } catch (Exception e) {
                 McBackupMod.LOGGER.warn("Could not read notification file {}: {}", notifyPath, e.getMessage());
                 return null;
