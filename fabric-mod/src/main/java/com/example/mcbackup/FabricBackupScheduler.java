@@ -1,9 +1,10 @@
 package com.example.mcbackup;
 
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.server.MinecraftServer;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.Collection;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -19,7 +20,54 @@ public final class FabricBackupScheduler {
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
         }
-        ServerTickEvents.END_SERVER_TICK.register(FabricBackupScheduler::onServerTick);
+
+        if (!registerTickCallback(
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
+            "END_SERVER_TICK"
+        )) {
+            REGISTERED.set(false);
+            McBackupMod.LOGGER.warn("No compatible Fabric server tick event API found; scheduled backups disabled.");
+        }
+    }
+
+    private static boolean registerTickCallback(String ownerClassName, String fieldName) {
+        try {
+            Class<?> ownerClass = Class.forName(ownerClassName);
+            Object event = ownerClass.getField(fieldName).get(null);
+
+            Method registerMethod = null;
+            for (Method method : event.getClass().getMethods()) {
+                if (method.getName().equals("register") && method.getParameterCount() == 1) {
+                    registerMethod = method;
+                    break;
+                }
+            }
+            if (registerMethod == null) {
+                return false;
+            }
+
+            Class<?> callbackType = registerMethod.getParameterTypes()[0];
+            InvocationHandler handler = (proxy, method, args) -> {
+                if (args != null && args.length > 0 && args[0] instanceof MinecraftServer) {
+                    onServerTick((MinecraftServer) args[0]);
+                }
+                return null;
+            };
+
+            Object callback = Proxy.newProxyInstance(
+                callbackType.getClassLoader(),
+                new Class<?>[] { callbackType },
+                handler
+            );
+            registerMethod.setAccessible(true);
+            registerMethod.invoke(event, callback);
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        } catch (Exception e) {
+            McBackupMod.LOGGER.warn("Failed to register Fabric scheduler tick callback", e);
+            return false;
+        }
     }
 
     public static synchronized Integer setSchedule(MinecraftServer server, int intervalHours) {

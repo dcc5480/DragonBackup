@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """
 Command-line interface for Minecraft world backup system.
 
@@ -783,6 +785,22 @@ def cmd_mod_backup(args):
                     print(f"[mod-backup]{line}", file=sys.stderr)
         except Exception as e:
             log_exception(f"Environment backup failed: {e}")
+            try:
+                _write_mod_notification(
+                    args.notify_failure_path,
+                    {
+                        'status': 'backup_failed',
+                        'timestamp': datetime.now(timezone.utc).isoformat(),
+                        'reason': f'environment backup failed: {e}',
+                        'store_path': str(args.store_path),
+                        'environment_store_path': str(environment_store_path) if environment_store_path is not None else None,
+                        'temp_copy_path': str(temp_copy_root) if temp_copy_root else None,
+                        'temp_environment_copy_path': str(environment_cleanup_root) if environment_cleanup_root else None,
+                    },
+                    verbose=args.verbose,
+                )
+            except Exception as notify_error:
+                log_exception(f"Failed to write environment backup failure notification: {notify_error}")
             if args.verbose:
                 print(f"[mod-backup] ERROR: Environment backup failed: {e}", file=sys.stderr)
             store.close()
