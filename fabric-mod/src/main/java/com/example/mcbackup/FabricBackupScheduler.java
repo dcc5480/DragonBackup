@@ -26,6 +26,9 @@ public final class FabricBackupScheduler {
         if (!registerTickCallback(
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
             "END_SERVER_TICK"
+        ) && !registerTickCallback(
+            "net.fabricmc.fabric.api.event.server.ServerTickCallback",
+            "EVENT"
         )) {
             REGISTERED.set(false);
             McBackupMod.LOGGER.warn("No compatible Fabric server tick event API found; scheduled backups disabled.");
@@ -96,6 +99,10 @@ public final class FabricBackupScheduler {
     }
 
     public static String describeSchedule(MinecraftServer server) {
+        if (!REGISTERED.get()) {
+            return "§eScheduled backups are unavailable on this Fabric API version.";
+        }
+
         McBackupConfig config = McBackupConfig.load();
         if (!config.schedulerEnabled) {
             return "§eNo scheduled backups.";

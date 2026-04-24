@@ -1036,7 +1036,7 @@ public class BackupProcess {
             }
 
             if (!delivered) {
-                broadcastViaPlayerManager(text);
+                McBackupMod.LOGGER.warn("No compatible direct player message path found for backup notification: {}", message);
             }
         }
 
@@ -1139,41 +1139,6 @@ public class BackupProcess {
                     } catch (Exception ignored) {
                     }
                 }
-            }
-
-            return false;
-        }
-
-        private boolean broadcastViaPlayerManager(Object text) {
-            try {
-                Object playerManager = server.getPlayerManager();
-                Class<?> textClass = text.getClass();
-                for (Method method : playerManager.getClass().getMethods()) {
-                    if (method.getParameterCount() == 2 && method.getReturnType() == void.class) {
-                        Class<?>[] params = method.getParameterTypes();
-                        if (params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
-                            try {
-                                method.setAccessible(true);
-                                method.invoke(playerManager, text, false);
-                                return true;
-                            } catch (Exception ignored) {
-                            }
-                        }
-                    }
-                }
-
-                for (Method method : playerManager.getClass().getMethods()) {
-                    if (method.getParameterCount() == 1 && method.getReturnType() == void.class
-                        && method.getParameterTypes()[0].isAssignableFrom(textClass)) {
-                        try {
-                            method.setAccessible(true);
-                            method.invoke(playerManager, text);
-                            return true;
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
             }
 
             return false;
