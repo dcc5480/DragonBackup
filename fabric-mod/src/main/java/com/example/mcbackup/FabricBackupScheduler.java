@@ -5,7 +5,9 @@ import net.minecraft.server.MinecraftServer;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class FabricBackupScheduler {
@@ -177,13 +179,61 @@ public final class FabricBackupScheduler {
             return -1L;
         }
 
-        Object world = invokeNoArg(server, "getOverworld");
-        if (world == null) {
-            Object worlds = invokeNoArg(server, "getWorlds");
-            if (worlds instanceof Collection && !((Collection<?>) worlds).isEmpty()) {
-                world = ((Collection<?>) worlds).iterator().next();
+        for (Object world : getWorlds(server)) {
+            long tick = extractWorldTick(world);
+            if (tick >= 0L) {
+                return tick;
             }
         }
+
+        Object world = invokeNoArg(server, "getOverworld");
+        if (world == null) {
+            return -1L;
+        }
+
+        return extractWorldTick(world);
+    }
+
+    private static Iterable<Object> getWorlds(MinecraftServer server) {
+        List<Object> worlds = new ArrayList<Object>();
+
+        Object directWorld = invokeNoArg(server, "getOverworld");
+        if (directWorld != null) {
+            worlds.add(directWorld);
+        }
+
+        Object worldContainer = invokeNoArg(server, "getWorlds");
+        if (worldContainer instanceof Iterable) {
+            for (Object world : (Iterable<?>) worldContainer) {
+                if (world != null && !worlds.contains(world)) {
+                    worlds.add(world);
+                }
+            }
+            return worlds;
+        }
+
+        if (worldContainer != null && worldContainer.getClass().isArray()) {
+            int length = java.lang.reflect.Array.getLength(worldContainer);
+            for (int i = 0; i < length; i++) {
+                Object world = java.lang.reflect.Array.get(worldContainer, i);
+                if (world != null && !worlds.contains(world)) {
+                    worlds.add(world);
+                }
+            }
+        }
+
+        if (worldContainer instanceof Collection) {
+            for (Object world : (Collection<?>) worldContainer) {
+                if (world != null && !worlds.contains(world)) {
+                    worlds.add(world);
+                }
+            }
+        }
+
+        return worlds;
+    }
+
+    private static long extractWorldTick(Object world) {
         if (world == null) {
             return -1L;
         }
@@ -196,6 +246,19 @@ public final class FabricBackupScheduler {
         time = invokeNoArg(world, "getTimeOfDay");
         if (time instanceof Long) {
             return ((Long) time).longValue();
+        }
+
+        Object properties = invokeNoArg(world, "getLevelProperties");
+        if (properties != null) {
+            time = invokeNoArg(properties, "getTime");
+            if (time instanceof Long) {
+                return ((Long) time).longValue();
+            }
+
+            time = invokeNoArg(properties, "getTimeOfDay");
+            if (time instanceof Long) {
+                return ((Long) time).longValue();
+            }
         }
 
         return -1L;

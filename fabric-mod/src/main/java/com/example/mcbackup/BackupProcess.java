@@ -840,6 +840,7 @@ public class BackupProcess {
                     // Success
                     lastSuccessfulBackupCompletedAtMs = System.currentTimeMillis();
                     notifySuccess(duration);
+                    cleanupSuccessfulArtifacts();
                     break;
                 case 2:
                     // Validation failed
@@ -856,10 +857,10 @@ public class BackupProcess {
             JsonObject notify = readNotificationFile();
             String message = buildSuccessMessage(notify, durationSeconds);
 
-            server.execute(() -> {
+            runServerTaskSafely(() -> {
                 String chatMessage = "§a[McBackup] ✓ " + message;
                 broadcastMessage(chatMessage, McBackupConfig.shouldNotifyOpsOnly());
-            });
+            }, "broadcast backup success");
 
             McBackupMod.LOGGER.info("Backup succeeded in {} seconds", durationSeconds);
         }
@@ -952,10 +953,70 @@ public class BackupProcess {
         }
 
         private void notifyOps(String message) {
-            server.execute(() -> {
+            runServerTaskSafely(() -> {
                 String chatMessage = "§c[McBackup] ⚠ " + message;
                 broadcastMessage(chatMessage, true);
-            });
+            }, "broadcast backup warning");
+        }
+
+        private void runServerTaskSafely(Runnable action, String description) {
+            try {
+                server.execute(() -> {
+                    try {
+                        action.run();
+                    } catch (Exception e) {
+                        McBackupMod.LOGGER.error("Failed to {}", description, e);
+                    }
+                });
+            } catch (IllegalStateException e) {
+                McBackupMod.LOGGER.warn("Server closed before it could {}: {}", description, e.getMessage());
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to queue task to {}", description, e);
+            }
+        }
+
+        private void cleanupSuccessfulArtifacts() {
+            deletePathQuietly(tempCopySessionPath != null ? Paths.get(tempCopySessionPath) : null, "temp world copy session");
+            deletePathQuietly(
+                Paths.get(
+                    new File(
+                        new File(McBackupConfig.getTempCopyBase()),
+                        "mcbackup_notify_" + startTime + ".json"
+                    ).getAbsolutePath()
+                ),
+                "notification file"
+            );
+        }
+
+        private void deletePathQuietly(Path path, String description) {
+            if (path == null || !Files.exists(path)) {
+                return;
+            }
+
+            try {
+                if (Files.isDirectory(path)) {
+                    Files.walk(path)
+                        .sorted(Comparator.reverseOrder())
+                        .forEach(current -> {
+                            try {
+                                Files.deleteIfExists(current);
+                            } catch (IOException e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+                } else {
+                    Files.deleteIfExists(path);
+                }
+            } catch (RuntimeException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof IOException) {
+                    McBackupMod.LOGGER.warn("Failed to delete {} at {}: {}", description, path, cause.getMessage());
+                } else {
+                    McBackupMod.LOGGER.warn("Failed to delete {} at {}: {}", description, path, e.getMessage());
+                }
+            } catch (IOException e) {
+                McBackupMod.LOGGER.warn("Failed to delete {} at {}: {}", description, path, e.getMessage());
+            }
         }
 
         private void broadcastMessage(String message, boolean opsOnly) {
