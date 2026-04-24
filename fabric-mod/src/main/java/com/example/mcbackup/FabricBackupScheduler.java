@@ -96,7 +96,7 @@ public final class FabricBackupScheduler {
     public static String describeSchedule(MinecraftServer server) {
         McBackupConfig config = McBackupConfig.load();
         if (!config.schedulerEnabled) {
-            return "§eScheduled backups are disabled.";
+            return "§eNo scheduled backups.";
         }
 
         long currentTick = resolveWorldTick(server);

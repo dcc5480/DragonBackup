@@ -112,6 +112,10 @@ public class McBackupCommands {
         MinecraftServer server = resolveServer(source);
         if (BackupProcess.isBackupRunning()) {
             sendSourceMessage(source, "§aBackup in progress...");
+            long runningFor = BackupProcess.getRunningBackupDurationMillis();
+            if (runningFor >= 0L) {
+                sendSourceMessage(source, "§aRunning for: " + formatDuration(runningFor));
+            }
         } else if (setupRunning) {
             sendSourceMessage(source, "§eSetup in progress...");
         } else {
@@ -121,8 +125,35 @@ public class McBackupCommands {
                 sendSourceMessage(source, "§ePrerequisites not ready: " + envIssue);
             }
         }
+        long sinceLastBackup = BackupProcess.getTimeSinceLastSuccessfulBackupMillis();
+        if (sinceLastBackup >= 0L) {
+            sendSourceMessage(source, "§aPrevious successful backup: " + formatDuration(sinceLastBackup) + " ago.");
+        } else {
+            sendSourceMessage(source, "§eNo successful backups completed since startup.");
+        }
         sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
         return 1;
+    }
+
+    private static String formatDuration(long durationMs) {
+        long totalSeconds = Math.max(0L, durationMs / 1000L);
+        long hours = totalSeconds / 3600L;
+        long minutes = (totalSeconds % 3600L) / 60L;
+        long seconds = totalSeconds % 60L;
+
+        if (hours > 0L) {
+            if (minutes > 0L) {
+                return String.format("%dh %dm", hours, minutes);
+            }
+            return String.format("%dh %ds", hours, seconds);
+        }
+        if (minutes > 0L) {
+            if (seconds > 0L) {
+                return String.format("%dm %ds", minutes, seconds);
+            }
+            return String.format("%dm", minutes);
+        }
+        return String.format("%ds", seconds);
     }
 
     private static int showSchedule(ServerCommandSource source) {

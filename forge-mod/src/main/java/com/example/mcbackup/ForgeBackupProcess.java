@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 public class ForgeBackupProcess {
 
     private static volatile BackupTask currentTask = null;
+    private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
 
@@ -51,6 +52,28 @@ public class ForgeBackupProcess {
 
     public static boolean isRunning() {
         return currentTask != null && currentTask.isAlive();
+    }
+
+    public static long getRunningBackupDurationMillis() {
+        BackupTask task = currentTask;
+        if (task == null || !task.isAlive()) {
+            return -1L;
+        }
+
+        long startedAt = task.getStartTimeMillis();
+        if (startedAt <= 0L) {
+            return -1L;
+        }
+
+        return Math.max(0L, System.currentTimeMillis() - startedAt);
+    }
+
+    public static long getTimeSinceLastSuccessfulBackupMillis() {
+        long completedAt = lastSuccessfulBackupCompletedAtMs;
+        if (completedAt <= 0L) {
+            return -1L;
+        }
+        return Math.max(0L, System.currentTimeMillis() - completedAt);
     }
 
     public static String getEnvironmentIssue() {
@@ -754,6 +777,7 @@ public class ForgeBackupProcess {
 
             switch (exit) {
                 case 0:
+                    lastSuccessfulBackupCompletedAtMs = System.currentTimeMillis();
                     JsonObject successNotify = readNotificationFile(cfg);
                     notifyOps("\u00a7a" + buildSuccessMessage(successNotify, secs));
                     break;
@@ -835,6 +859,10 @@ public class ForgeBackupProcess {
             } catch (Exception ignored) {
                 return 0L;
             }
+        }
+
+        long getStartTimeMillis() {
+            return startTime;
         }
     }
 }

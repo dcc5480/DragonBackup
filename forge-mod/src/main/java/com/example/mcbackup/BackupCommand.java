@@ -68,6 +68,11 @@ public class BackupCommand extends CommandBase {
                 if (ForgeBackupProcess.isRunning()) {
                     sender.addChatMessage(new ChatComponentText(
                         "\u00a7e[McBackup] Backup is currently running."));
+                    long runningFor = ForgeBackupProcess.getRunningBackupDurationMillis();
+                    if (runningFor >= 0L) {
+                        sender.addChatMessage(new ChatComponentText(
+                            "\u00a7a[McBackup] Running for: " + formatDuration(runningFor)));
+                    }
                 } else if (setupRunning) {
                     sender.addChatMessage(new ChatComponentText(
                         "\u00a7e[McBackup] Setup is currently running."));
@@ -80,6 +85,15 @@ public class BackupCommand extends CommandBase {
                             "\u00a7e[McBackup] Prerequisites not ready: " + envIssue));
                     }
                 }
+                long sinceLastBackup = ForgeBackupProcess.getTimeSinceLastSuccessfulBackupMillis();
+                if (sinceLastBackup >= 0L) {
+                    sender.addChatMessage(new ChatComponentText(
+                        "\u00a7a[McBackup] Previous successful backup: " + formatDuration(sinceLastBackup) + " ago."));
+                } else {
+                    sender.addChatMessage(new ChatComponentText(
+                        "\u00a7e[McBackup] No successful backups completed since startup."));
+                }
+                sender.addChatMessage(new ChatComponentText(ForgeBackupScheduler.describeSchedule(MinecraftServer.getServer())));
                 break;
 
             case "setup":
@@ -186,5 +200,26 @@ public class BackupCommand extends CommandBase {
                 "\u00a7e[McBackup] Overwriting existing schedule of every " + previous + " gameplay hour(s)."));
         }
         sender.addChatMessage(new ChatComponentText(ForgeBackupScheduler.describeSchedule(server)));
+    }
+
+    private String formatDuration(long durationMs) {
+        long totalSeconds = Math.max(0L, durationMs / 1000L);
+        long hours = totalSeconds / 3600L;
+        long minutes = (totalSeconds % 3600L) / 60L;
+        long seconds = totalSeconds % 60L;
+
+        if (hours > 0L) {
+            if (minutes > 0L) {
+                return hours + "h " + minutes + "m";
+            }
+            return hours + "h " + seconds + "s";
+        }
+        if (minutes > 0L) {
+            if (seconds > 0L) {
+                return minutes + "m " + seconds + "s";
+            }
+            return minutes + "m";
+        }
+        return seconds + "s";
     }
 }

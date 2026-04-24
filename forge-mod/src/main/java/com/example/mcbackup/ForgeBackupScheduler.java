@@ -35,7 +35,7 @@ public class ForgeBackupScheduler {
     public static String describeSchedule(MinecraftServer server) {
         ForgeBackupConfig config = ForgeBackupConfig.load();
         if (!config.schedulerEnabled) {
-            return "\u00a7e[McBackup] Scheduled backups are disabled.";
+            return "\u00a7e[McBackup] No scheduled backups.";
         }
 
         long currentTick = resolveWorldTick(server);

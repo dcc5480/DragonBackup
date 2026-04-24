@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class BackupProcess {
     private static volatile AbstractBackupTask currentBackupTask = null;
+    private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
 
@@ -60,6 +61,28 @@ public class BackupProcess {
      */
     public static boolean isBackupRunning() {
         return currentBackupTask != null && currentBackupTask.isRunning();
+    }
+
+    public static long getRunningBackupDurationMillis() {
+        AbstractBackupTask task = currentBackupTask;
+        if (task == null || !task.isRunning()) {
+            return -1L;
+        }
+
+        long startedAt = task.getStartTimeMillis();
+        if (startedAt <= 0L) {
+            return -1L;
+        }
+
+        return Math.max(0L, System.currentTimeMillis() - startedAt);
+    }
+
+    public static long getTimeSinceLastSuccessfulBackupMillis() {
+        long completedAt = lastSuccessfulBackupCompletedAtMs;
+        if (completedAt <= 0L) {
+            return -1L;
+        }
+        return Math.max(0L, System.currentTimeMillis() - completedAt);
     }
 
     public static List<String> getBackupSpaceWarnings(MinecraftServer server) {
@@ -815,6 +838,7 @@ public class BackupProcess {
             switch (exitCode) {
                 case 0:
                     // Success
+                    lastSuccessfulBackupCompletedAtMs = System.currentTimeMillis();
                     notifySuccess(duration);
                     break;
                 case 2:
@@ -876,6 +900,10 @@ public class BackupProcess {
             notifyOps("Backup failed: " + reason);
             //Keep temp copy for analysis
             McBackupMod.LOGGER.error("Backup failed: {}", reason);
+        }
+
+        long getStartTimeMillis() {
+            return startTime;
         }
 
         private JsonObject readNotificationFile() {
