@@ -995,10 +995,8 @@ public class BackupProcess {
         private void runServerTaskSafely(Runnable action, String description) {
             try {
                 server.execute(() -> {
-                    McBackupMod.LOGGER.info("Running server task to {}", description);
                     try {
                         action.run();
-                        McBackupMod.LOGGER.info("Completed server task to {}", description);
                     } catch (Exception e) {
                         McBackupMod.LOGGER.error("Failed to {}", description, e);
                     }
@@ -1018,16 +1016,9 @@ public class BackupProcess {
             }
 
             List<Object> onlinePlayers = getOnlinePlayers();
-            McBackupMod.LOGGER.info(
-                "Backup notification broadcast starting: opsOnly={}, onlinePlayers={}, message={}",
-                opsOnly,
-                onlinePlayers.size(),
-                message
-            );
             boolean delivered = false;
             for (Object player : onlinePlayers) {
                 if (opsOnly && !isOperatorPlayer(player)) {
-                    McBackupMod.LOGGER.info("Skipping non-operator player during backup notification: {}", player.getClass().getName());
                     continue;
                 }
                 String directMethod = trySendPlayerMessage(player, text);
@@ -1041,16 +1032,11 @@ public class BackupProcess {
                 }
             }
 
-            if (!delivered && (!opsOnly || onlinePlayers.size() <= 1)) {
-                String broadcastMethod = tryBroadcastViaPlayerManager(text);
-                if (broadcastMethod != null) {
-                    McBackupMod.LOGGER.info("Backup notification delivered via player manager method {}", broadcastMethod);
-                    delivered = true;
-                }
-            }
-
             if (!delivered) {
-                McBackupMod.LOGGER.warn("No compatible direct player message path found for backup notification: {}", message);
+                McBackupMod.LOGGER.warn(
+                    "Skipping player-manager broadcast fallback for backup notification after direct delivery failed: {}",
+                    message
+                );
             }
         }
 
@@ -1209,43 +1195,6 @@ public class BackupProcess {
                     } catch (Exception ignored) {
                     }
                 }
-            }
-
-            return null;
-        }
-
-        private String tryBroadcastViaPlayerManager(Object text) {
-            try {
-                Object playerManager = server.getPlayerManager();
-                Class<?> textClass = text.getClass();
-
-                for (Method method : playerManager.getClass().getMethods()) {
-                    if (method.getParameterCount() == 2 && method.getReturnType() == void.class) {
-                        Class<?>[] params = method.getParameterTypes();
-                        if (params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
-                            try {
-                                method.setAccessible(true);
-                                method.invoke(playerManager, text, false);
-                                return method.getName();
-                            } catch (Exception ignored) {
-                            }
-                        }
-                    }
-                }
-
-                for (Method method : playerManager.getClass().getMethods()) {
-                    if (method.getParameterCount() == 1
-                        && method.getReturnType() == void.class
-                        && method.getParameterTypes()[0].isAssignableFrom(textClass)) {
-                        try {
-                            method.setAccessible(true);
-                            method.invoke(playerManager, text);
-                            return method.getName();
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
             }
 
             return null;
