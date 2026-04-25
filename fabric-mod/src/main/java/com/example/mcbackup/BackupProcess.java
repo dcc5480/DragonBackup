@@ -875,6 +875,7 @@ public class BackupProcess {
         private void notifySuccess(long durationSeconds) {
             JsonObject notify = readNotificationFile();
             String message = buildSuccessMessage(notify, durationSeconds);
+            McBackupMod.LOGGER.info("Preparing Fabric backup success notification: {}", message);
 
             runServerTaskSafely(() -> {
                 String chatMessage = "§a[McBackup] ✓ " + message;
@@ -994,8 +995,10 @@ public class BackupProcess {
         private void runServerTaskSafely(Runnable action, String description) {
             try {
                 server.execute(() -> {
+                    McBackupMod.LOGGER.info("Running server task to {}", description);
                     try {
                         action.run();
+                        McBackupMod.LOGGER.info("Completed server task to {}", description);
                     } catch (Exception e) {
                         McBackupMod.LOGGER.error("Failed to {}", description, e);
                     }
@@ -1010,22 +1013,40 @@ public class BackupProcess {
         private void broadcastMessage(String message, boolean opsOnly) {
             Object text = createTextObject(message);
             if (text == null) {
+                McBackupMod.LOGGER.warn("Could not create text object for backup notification: {}", message);
                 return;
             }
 
             List<Object> onlinePlayers = getOnlinePlayers();
+            McBackupMod.LOGGER.info(
+                "Backup notification broadcast starting: opsOnly={}, onlinePlayers={}, message={}",
+                opsOnly,
+                onlinePlayers.size(),
+                message
+            );
             boolean delivered = false;
             for (Object player : onlinePlayers) {
                 if (opsOnly && !isOperatorPlayer(player)) {
+                    McBackupMod.LOGGER.info("Skipping non-operator player during backup notification: {}", player.getClass().getName());
                     continue;
                 }
-                if (sendPlayerMessage(player, text)) {
+                String directMethod = trySendPlayerMessage(player, text);
+                if (directMethod != null) {
+                    McBackupMod.LOGGER.info(
+                        "Backup notification delivered directly via {} to {}",
+                        directMethod,
+                        player.getClass().getName()
+                    );
                     delivered = true;
                 }
             }
 
-            if (!delivered && (!opsOnly || onlinePlayers.size() <= 1) && broadcastViaPlayerManager(text)) {
-                delivered = true;
+            if (!delivered && (!opsOnly || onlinePlayers.size() <= 1)) {
+                String broadcastMethod = tryBroadcastViaPlayerManager(text);
+                if (broadcastMethod != null) {
+                    McBackupMod.LOGGER.info("Backup notification delivered via player manager method {}", broadcastMethod);
+                    delivered = true;
+                }
             }
 
             if (!delivered) {
@@ -1126,9 +1147,10 @@ public class BackupProcess {
             return false;
         }
 
-        private boolean sendPlayerMessage(Object player, Object text) {
-            if (invokeNamedTextMethod(player, text, "sendMessage", "sendSystemMessage", "addMessage", "sendMessageToClient")) {
-                return true;
+        private String trySendPlayerMessage(Object player, Object text) {
+            String namedMethod = invokeNamedTextMethod(player, text, "sendMessage", "sendSystemMessage", "addMessage", "sendMessageToClient");
+            if (namedMethod != null) {
+                return namedMethod;
             }
 
             Class<?> textClass = text.getClass();
@@ -1141,7 +1163,7 @@ public class BackupProcess {
                         try {
                             m.setAccessible(true);
                             m.invoke(player, text, false);
-                            return true;
+                            return m.getName();
                         } catch (Exception ignored) {
                         }
                     }
@@ -1155,16 +1177,16 @@ public class BackupProcess {
                     try {
                         m.setAccessible(true);
                         m.invoke(player, text);
-                        return true;
+                        return m.getName();
                     } catch (Exception ignored) {
                     }
                 }
             }
 
-            return false;
+            return null;
         }
 
-        private boolean invokeNamedTextMethod(Object target, Object text, String... methodNames) {
+        private String invokeNamedTextMethod(Object target, Object text, String... methodNames) {
             Class<?> textClass = text.getClass();
 
             for (String methodName : methodNames) {
@@ -1178,21 +1200,21 @@ public class BackupProcess {
                         method.setAccessible(true);
                         if (params.length == 2 && params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
                             method.invoke(target, text, false);
-                            return true;
+                            return method.getName();
                         }
                         if (params.length == 1 && params[0].isAssignableFrom(textClass)) {
                             method.invoke(target, text);
-                            return true;
+                            return method.getName();
                         }
                     } catch (Exception ignored) {
                     }
                 }
             }
 
-            return false;
+            return null;
         }
 
-        private boolean broadcastViaPlayerManager(Object text) {
+        private String tryBroadcastViaPlayerManager(Object text) {
             try {
                 Object playerManager = server.getPlayerManager();
                 Class<?> textClass = text.getClass();
@@ -1204,7 +1226,7 @@ public class BackupProcess {
                             try {
                                 method.setAccessible(true);
                                 method.invoke(playerManager, text, false);
-                                return true;
+                                return method.getName();
                             } catch (Exception ignored) {
                             }
                         }
@@ -1218,7 +1240,7 @@ public class BackupProcess {
                         try {
                             method.setAccessible(true);
                             method.invoke(playerManager, text);
-                            return true;
+                            return method.getName();
                         } catch (Exception ignored) {
                         }
                     }
@@ -1226,7 +1248,7 @@ public class BackupProcess {
             } catch (Exception ignored) {
             }
 
-            return false;
+            return null;
         }
 
         private Object createTextObject(String message) {
