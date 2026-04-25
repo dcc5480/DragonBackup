@@ -875,7 +875,6 @@ public class BackupProcess {
         private void notifySuccess(long durationSeconds) {
             JsonObject notify = readNotificationFile();
             String message = buildSuccessMessage(notify, durationSeconds);
-            McBackupMod.LOGGER.info("Preparing Fabric backup success notification: {}", message);
 
             runServerTaskSafely(() -> {
                 String chatMessage = "§a[McBackup] ✓ " + message;
@@ -1033,10 +1032,15 @@ public class BackupProcess {
             }
 
             if (!delivered) {
-                McBackupMod.LOGGER.warn(
-                    "Skipping player-manager broadcast fallback for backup notification after direct delivery failed: {}",
-                    message
-                );
+                String broadcastMethod = tryBroadcastViaPlayerManager(text);
+                if (broadcastMethod != null) {
+                    McBackupMod.LOGGER.info("Backup notification delivered via player manager method {}", broadcastMethod);
+                    delivered = true;
+                }
+            }
+
+            if (!delivered) {
+                McBackupMod.LOGGER.warn("No compatible backup notification delivery path found: {}", message);
             }
         }
 
@@ -1223,6 +1227,43 @@ public class BackupProcess {
                     } catch (Exception ignored) {
                     }
                 }
+            }
+
+            return null;
+        }
+
+        private String tryBroadcastViaPlayerManager(Object text) {
+            try {
+                Object playerManager = server.getPlayerManager();
+                Class<?> textClass = text.getClass();
+
+                for (Method method : playerManager.getClass().getMethods()) {
+                    if (method.getParameterCount() == 2 && method.getReturnType() == void.class) {
+                        Class<?>[] params = method.getParameterTypes();
+                        if (params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
+                            try {
+                                method.setAccessible(true);
+                                method.invoke(playerManager, text, false);
+                                return method.getName();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+
+                for (Method method : playerManager.getClass().getMethods()) {
+                    if (method.getParameterCount() == 1
+                        && method.getReturnType() == void.class
+                        && method.getParameterTypes()[0].isAssignableFrom(textClass)) {
+                        try {
+                            method.setAccessible(true);
+                            method.invoke(playerManager, text);
+                            return method.getName();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
             }
 
             return null;

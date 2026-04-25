@@ -330,24 +330,20 @@ public class McBackupCommands {
         }
 
         if (sendSourceFeedback(source, text, true)) {
-            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via sendFeedback");
             return;
         }
 
         Object player = resolveSourcePlayer(source);
         if (player != null && sendPlayerMessage(player, text)) {
-            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via direct player message ({})", player.getClass().getName());
             return;
         }
 
         if (sendSourceTextMethod(source, text, "sendMessage", "sendSystemMessage", "sendError", "method_45068", "method_9213")) {
-            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via named source text method");
             return;
         }
 
         MinecraftServer server = resolveServer(source);
         if (server != null && broadcastMessage(server, text)) {
-            McBackupMod.LOGGER.info("[McBackup] sendSourceMessage delivered via broadcast fallback");
             return;
         }
 
