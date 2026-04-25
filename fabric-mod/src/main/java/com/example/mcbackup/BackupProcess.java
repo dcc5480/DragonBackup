@@ -1043,35 +1043,63 @@ public class BackupProcess {
         private List<Object> getOnlinePlayers() {
             try {
                 Object playerManager = server.getPlayerManager();
-                for (Method method : playerManager.getClass().getMethods()) {
-                    if (method.getParameterCount() != 0) {
-                        continue;
-                    }
-                    try {
-                        method.setAccessible(true);
-                        Object result = method.invoke(playerManager);
-                        if (!(result instanceof java.util.Collection)) {
-                            continue;
-                        }
-                        java.util.Collection<?> collection = (java.util.Collection<?>) result;
-                        if (collection.isEmpty()) {
-                            continue;
-                        }
-                        Object sample = collection.iterator().next();
-                        if (!looksLikeServerPlayer(sample)) {
-                            continue;
-                        }
-                        List<Object> players = new ArrayList<Object>();
-                        for (Object player : collection) {
-                            players.add(player);
-                        }
+                for (String methodName : new String[] {
+                    "getPlayers",
+                    "getPlayerList",
+                    "method_14571",
+                    "method_73766",
+                    "method_1204",
+                    "method_18456"
+                }) {
+                    List<Object> players = extractPlayersFromAccessor(playerManager, methodName);
+                    if (!players.isEmpty()) {
                         return players;
+                    }
+                }
+
+                for (Field field : playerManager.getClass().getDeclaredFields()) {
+                    try {
+                        field.setAccessible(true);
+                        List<Object> players = extractPlayers(field.get(playerManager));
+                        if (!players.isEmpty()) {
+                            return players;
+                        }
                     } catch (Exception ignored) {
                     }
                 }
             } catch (Exception ignored) {
             }
             return Collections.emptyList();
+        }
+
+        private List<Object> extractPlayersFromAccessor(Object playerManager, String methodName) {
+            try {
+                Method method = playerManager.getClass().getMethod(methodName);
+                method.setAccessible(true);
+                return extractPlayers(method.invoke(playerManager));
+            } catch (Exception ignored) {
+                return Collections.emptyList();
+            }
+        }
+
+        private List<Object> extractPlayers(Object result) {
+            if (!(result instanceof java.util.Collection)) {
+                return Collections.emptyList();
+            }
+
+            java.util.Collection<?> collection = (java.util.Collection<?>) result;
+            if (collection.isEmpty()) {
+                return Collections.emptyList();
+            }
+
+            List<Object> players = new ArrayList<Object>();
+            for (Object player : collection) {
+                if (!looksLikeServerPlayer(player)) {
+                    return Collections.emptyList();
+                }
+                players.add(player);
+            }
+            return players;
         }
 
         private boolean looksLikeServerPlayer(Object player) {

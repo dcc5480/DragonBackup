@@ -417,30 +417,30 @@ public class McBackupCommands {
         return null;
     }
 
-        private static Collection<Object> getOnlinePlayers(MinecraftServer server) {
+    private static Collection<Object> getOnlinePlayers(MinecraftServer server) {
         try {
             Object playerManager = server.getPlayerManager();
-            for (Method method : playerManager.getClass().getMethods()) {
-                if (method.getParameterCount() != 0) {
-                    continue;
-                }
-                try {
-                    method.setAccessible(true);
-                    Object result = method.invoke(playerManager);
-                    if (!(result instanceof Collection)) {
-                        continue;
-                    }
-                    Collection<?> collection = (Collection<?>) result;
-                    if (collection.isEmpty()) {
-                        continue;
-                    }
-                    Object sample = collection.iterator().next();
-                    if (!(sample instanceof ServerPlayerEntity)) {
-                        continue;
-                    }
-                    @SuppressWarnings("unchecked")
-                    Collection<Object> players = (Collection<Object>) collection;
+            for (String methodName : new String[] {
+                "getPlayers",
+                "getPlayerList",
+                "method_14571",
+                "method_73766",
+                "method_1204",
+                "method_18456"
+            }) {
+                Collection<Object> players = extractPlayersFromAccessor(playerManager, methodName);
+                if (!players.isEmpty()) {
                     return players;
+                }
+            }
+
+            for (Field field : playerManager.getClass().getDeclaredFields()) {
+                try {
+                    field.setAccessible(true);
+                    Collection<Object> players = extractPlayers(field.get(playerManager));
+                    if (!players.isEmpty()) {
+                        return players;
+                    }
                 } catch (Exception ignored) {
                 }
             }
@@ -448,6 +448,59 @@ public class McBackupCommands {
         }
 
         return java.util.Collections.emptyList();
+    }
+
+    private static Collection<Object> extractPlayersFromAccessor(Object playerManager, String methodName) {
+        try {
+            Method method = playerManager.getClass().getMethod(methodName);
+            method.setAccessible(true);
+            return extractPlayers(method.invoke(playerManager));
+        } catch (Exception ignored) {
+            return java.util.Collections.emptyList();
+        }
+    }
+
+    private static Collection<Object> extractPlayers(Object result) {
+        if (!(result instanceof Collection)) {
+            return java.util.Collections.emptyList();
+        }
+
+        Collection<?> collection = (Collection<?>) result;
+        if (collection.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+
+        java.util.ArrayList<Object> players = new java.util.ArrayList<Object>();
+        for (Object player : collection) {
+            if (!looksLikeServerPlayer(player)) {
+                return java.util.Collections.emptyList();
+            }
+            players.add(player);
+        }
+        return players;
+    }
+
+    private static boolean looksLikeServerPlayer(Object player) {
+        if (player == null) {
+            return false;
+        }
+        if (player instanceof ServerPlayerEntity) {
+            return true;
+        }
+        if (hasMethod(player.getClass(), "getGameProfile") || hasMethod(player.getClass(), "hasPermissionLevel", int.class)) {
+            return true;
+        }
+        String className = player.getClass().getName();
+        return className.contains("ServerPlayer") || className.contains("class_3222");
+    }
+
+    private static boolean hasMethod(Class<?> type, String methodName, Class<?>... parameterTypes) {
+        try {
+            type.getMethod(methodName, parameterTypes);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static int countOnlinePlayers(MinecraftServer server) {
