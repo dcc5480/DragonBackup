@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 public class BackupProcess {
     private static volatile AbstractBackupTask currentBackupTask = null;
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
+    private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
 
@@ -80,9 +81,28 @@ public class BackupProcess {
     public static long getTimeSinceLastSuccessfulBackupMillis() {
         long completedAt = lastSuccessfulBackupCompletedAtMs;
         if (completedAt <= 0L) {
+            completedAt = McBackupConfig.load().lastSuccessfulBackupCompletedAtMs;
+        }
+        if (completedAt <= 0L) {
             return -1L;
         }
         return Math.max(0L, System.currentTimeMillis() - completedAt);
+    }
+
+    public static long getTimeSinceLastSuccessfulBackupTicks(MinecraftServer server) {
+        long completedTick = lastSuccessfulBackupWorldTick;
+        if (completedTick < 0L) {
+            completedTick = McBackupConfig.load().lastSuccessfulBackupWorldTick;
+        }
+        if (completedTick < 0L) {
+            return -1L;
+        }
+
+        long currentTick = FabricBackupScheduler.resolveCurrentWorldTick(server);
+        if (currentTick < completedTick) {
+            return -1L;
+        }
+        return Math.max(0L, currentTick - completedTick);
     }
 
     public static List<String> getBackupSpaceWarnings(MinecraftServer server) {
@@ -838,7 +858,7 @@ public class BackupProcess {
             switch (exitCode) {
                 case 0:
                     // Success
-                    lastSuccessfulBackupCompletedAtMs = System.currentTimeMillis();
+                    recordSuccessfulBackup();
                     notifySuccess(duration);
                     cleanupSuccessfulArtifacts();
                     break;
@@ -863,6 +883,19 @@ public class BackupProcess {
             }, "broadcast backup success");
 
             McBackupMod.LOGGER.info("Backup succeeded in {} seconds", durationSeconds);
+        }
+
+        private void recordSuccessfulBackup() {
+            long completedAt = System.currentTimeMillis();
+            long worldTick = FabricBackupScheduler.resolveCurrentWorldTick(server);
+
+            lastSuccessfulBackupCompletedAtMs = completedAt;
+            lastSuccessfulBackupWorldTick = worldTick;
+
+            McBackupConfig config = McBackupConfig.load();
+            config.lastSuccessfulBackupCompletedAtMs = completedAt;
+            config.lastSuccessfulBackupWorldTick = worldTick;
+            config.save();
         }
 
         private void notifyValidationFailure() {
@@ -1025,14 +1058,19 @@ public class BackupProcess {
                 return;
             }
 
+            List<Object> onlinePlayers = getOnlinePlayers();
             boolean delivered = false;
-            for (Object player : getOnlinePlayers()) {
+            for (Object player : onlinePlayers) {
                 if (opsOnly && !isOperatorPlayer(player)) {
                     continue;
                 }
                 if (sendPlayerMessage(player, text)) {
                     delivered = true;
                 }
+            }
+
+            if (!delivered && (!opsOnly || onlinePlayers.size() <= 1) && broadcastViaPlayerManager(text)) {
+                delivered = true;
             }
 
             if (!delivered) {
@@ -1058,7 +1096,7 @@ public class BackupProcess {
                             continue;
                         }
                         Object sample = collection.iterator().next();
-                        if (!(sample instanceof ServerPlayerEntity)) {
+                        if (!looksLikeServerPlayer(sample)) {
                             continue;
                         }
                         List<Object> players = new ArrayList<Object>();
@@ -1072,6 +1110,29 @@ public class BackupProcess {
             } catch (Exception ignored) {
             }
             return Collections.emptyList();
+        }
+
+        private boolean looksLikeServerPlayer(Object player) {
+            if (player == null) {
+                return false;
+            }
+            if (player instanceof ServerPlayerEntity) {
+                return true;
+            }
+            if (hasMethod(player.getClass(), "getGameProfile") || hasMethod(player.getClass(), "hasPermissionLevel", int.class)) {
+                return true;
+            }
+            String className = player.getClass().getName();
+            return className.contains("ServerPlayer") || className.contains("class_3222");
+        }
+
+        private boolean hasMethod(Class<?> type, String methodName, Class<?>... parameterTypes) {
+            try {
+                type.getMethod(methodName, parameterTypes);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
         }
 
         private boolean isOperatorPlayer(Object player) {
@@ -1111,6 +1172,10 @@ public class BackupProcess {
         }
 
         private boolean sendPlayerMessage(Object player, Object text) {
+            if (invokeNamedTextMethod(player, text, "sendMessage", "sendSystemMessage", "addMessage", "sendMessageToClient")) {
+                return true;
+            }
+
             Class<?> textClass = text.getClass();
 
             // Newer versions: sendMessage(Text, boolean)
@@ -1139,6 +1204,71 @@ public class BackupProcess {
                     } catch (Exception ignored) {
                     }
                 }
+            }
+
+            return false;
+        }
+
+        private boolean invokeNamedTextMethod(Object target, Object text, String... methodNames) {
+            Class<?> textClass = text.getClass();
+
+            for (String methodName : methodNames) {
+                for (Method method : target.getClass().getMethods()) {
+                    if (!methodName.equals(method.getName()) || method.getReturnType() != void.class) {
+                        continue;
+                    }
+
+                    Class<?>[] params = method.getParameterTypes();
+                    try {
+                        method.setAccessible(true);
+                        if (params.length == 2 && params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
+                            method.invoke(target, text, false);
+                            return true;
+                        }
+                        if (params.length == 1 && params[0].isAssignableFrom(textClass)) {
+                            method.invoke(target, text);
+                            return true;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private boolean broadcastViaPlayerManager(Object text) {
+            try {
+                Object playerManager = server.getPlayerManager();
+                Class<?> textClass = text.getClass();
+
+                for (Method method : playerManager.getClass().getMethods()) {
+                    if (method.getParameterCount() == 2 && method.getReturnType() == void.class) {
+                        Class<?>[] params = method.getParameterTypes();
+                        if (params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
+                            try {
+                                method.setAccessible(true);
+                                method.invoke(playerManager, text, false);
+                                return true;
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+
+                for (Method method : playerManager.getClass().getMethods()) {
+                    if (method.getParameterCount() == 1
+                        && method.getReturnType() == void.class
+                        && method.getParameterTypes()[0].isAssignableFrom(textClass)) {
+                        try {
+                            method.setAccessible(true);
+                            method.invoke(playerManager, text);
+                            return true;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
             }
 
             return false;

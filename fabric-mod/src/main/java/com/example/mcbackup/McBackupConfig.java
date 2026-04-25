@@ -48,6 +48,10 @@ public class McBackupConfig {
     public int schedulerIntervalHours = 6;
     public long schedulerNextRunTick = -1L;
 
+    // Status tracking
+    public long lastSuccessfulBackupCompletedAtMs = -1L;
+    public long lastSuccessfulBackupWorldTick = -1L;
+
     /**
      * Load configuration from config file.
      * Creates default config if file doesn't exist.

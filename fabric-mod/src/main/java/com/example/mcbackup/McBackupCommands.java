@@ -125,11 +125,19 @@ public class McBackupCommands {
                 sendSourceMessage(source, "§ePrerequisites not ready: " + envIssue);
             }
         }
-        long sinceLastBackup = BackupProcess.getTimeSinceLastSuccessfulBackupMillis();
-        if (sinceLastBackup >= 0L) {
-            sendSourceMessage(source, "§aPrevious successful backup: " + formatDuration(sinceLastBackup) + " ago.");
+        long sinceLastBackupTicks = BackupProcess.getTimeSinceLastSuccessfulBackupTicks(server);
+        if (sinceLastBackupTicks >= 0L) {
+            sendSourceMessage(
+                source,
+                "§aPrevious successful backup: " + FabricBackupScheduler.formatGameplayDuration(sinceLastBackupTicks) + " ago in world time."
+            );
         } else {
-            sendSourceMessage(source, "§eNo successful backups completed since startup.");
+            long sinceLastBackup = BackupProcess.getTimeSinceLastSuccessfulBackupMillis();
+            if (sinceLastBackup >= 0L) {
+                sendSourceMessage(source, "§aPrevious successful backup: " + formatDuration(sinceLastBackup) + " ago.");
+            } else {
+                sendSourceMessage(source, "§eNo successful backups have been recorded yet.");
+            }
         }
         sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
         return 1;

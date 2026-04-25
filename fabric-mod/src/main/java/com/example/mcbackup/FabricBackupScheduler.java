@@ -2,9 +2,12 @@ package com.example.mcbackup;
 
 import net.minecraft.server.MinecraftServer;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Proxy;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -38,7 +41,8 @@ public final class FabricBackupScheduler {
     private static boolean registerTickCallback(String ownerClassName, String fieldName) {
         try {
             Class<?> ownerClass = Class.forName(ownerClassName);
-            Object event = ownerClass.getField(fieldName).get(null);
+            Field field = ownerClass.getField(fieldName);
+            Object event = field.get(null);
 
             Method registerMethod = null;
             for (Method method : event.getClass().getMethods()) {
@@ -51,7 +55,16 @@ public final class FabricBackupScheduler {
                 return false;
             }
 
-            Class<?> callbackType = registerMethod.getParameterTypes()[0];
+            Class<?> callbackType = resolveCallbackType(field, ownerClass, registerMethod);
+            if (callbackType == null || !callbackType.isInterface()) {
+                McBackupMod.LOGGER.warn(
+                    "Could not determine a Fabric tick callback interface for {}.{}; scheduled backups disabled for this API path.",
+                    ownerClassName,
+                    fieldName
+                );
+                return false;
+            }
+
             InvocationHandler handler = (proxy, method, args) -> {
                 if (args != null && args.length > 0 && args[0] instanceof MinecraftServer) {
                     onServerTick((MinecraftServer) args[0]);
@@ -73,6 +86,30 @@ public final class FabricBackupScheduler {
             McBackupMod.LOGGER.warn("Failed to register Fabric scheduler tick callback", e);
             return false;
         }
+    }
+
+    private static Class<?> resolveCallbackType(Field field, Class<?> ownerClass, Method registerMethod) {
+        Type genericType = field.getGenericType();
+        if (genericType instanceof ParameterizedType) {
+            Type[] actualTypeArguments = ((ParameterizedType) genericType).getActualTypeArguments();
+            if (actualTypeArguments.length == 1 && actualTypeArguments[0] instanceof Class<?>) {
+                return (Class<?>) actualTypeArguments[0];
+            }
+        }
+
+        Class<?> callbackType = registerMethod.getParameterTypes()[0];
+        if (callbackType != Object.class) {
+            return callbackType;
+        }
+        if (ownerClass.isInterface()) {
+            return ownerClass;
+        }
+        for (Class<?> nestedClass : ownerClass.getDeclaredClasses()) {
+            if (nestedClass.isInterface()) {
+                return nestedClass;
+            }
+        }
+        return null;
     }
 
     public static synchronized Integer setSchedule(MinecraftServer server, int intervalHours) {
@@ -120,7 +157,7 @@ public final class FabricBackupScheduler {
         return String.format(
             "§aScheduled backups every %d gameplay hour(s); next run in %s.",
             Math.max(1, config.schedulerIntervalHours),
-            formatTicksUntil(ticksUntil)
+            formatGameplayDuration(ticksUntil)
         );
     }
 
@@ -171,10 +208,20 @@ public final class FabricBackupScheduler {
         return (long) Math.max(1, hours) * TICKS_PER_SCHEDULE_HOUR;
     }
 
-    private static String formatTicksUntil(long ticksUntil) {
+    static long resolveCurrentWorldTick(MinecraftServer server) {
+        return resolveWorldTick(server);
+    }
+
+    static String formatGameplayDuration(long ticksUntil) {
         long hours = ticksUntil / TICKS_PER_SCHEDULE_HOUR;
         long remainingTicks = ticksUntil % TICKS_PER_SCHEDULE_HOUR;
         long minutes = remainingTicks / 1200L;
+        if (hours <= 0L && minutes <= 0L) {
+            return "under 1 gameplay minute";
+        }
+        if (hours <= 0L) {
+            return minutes + " gameplay minute(s)";
+        }
         if (minutes == 0L) {
             return hours + " gameplay hour(s)";
         }
