@@ -860,7 +860,6 @@ public class BackupProcess {
                     // Success
                     recordSuccessfulBackup();
                     notifySuccess(duration);
-                    cleanupSuccessfulArtifacts();
                     break;
                 case 2:
                     // Validation failed
@@ -1005,50 +1004,6 @@ public class BackupProcess {
                 McBackupMod.LOGGER.warn("Server closed before it could {}: {}", description, e.getMessage());
             } catch (Exception e) {
                 McBackupMod.LOGGER.error("Failed to queue task to {}", description, e);
-            }
-        }
-
-        private void cleanupSuccessfulArtifacts() {
-            deletePathQuietly(tempCopySessionPath != null ? Paths.get(tempCopySessionPath) : null, "temp world copy session");
-            deletePathQuietly(
-                Paths.get(
-                    new File(
-                        new File(McBackupConfig.getTempCopyBase()),
-                        "mcbackup_notify_" + startTime + ".json"
-                    ).getAbsolutePath()
-                ),
-                "notification file"
-            );
-        }
-
-        private void deletePathQuietly(Path path, String description) {
-            if (path == null || !Files.exists(path)) {
-                return;
-            }
-
-            try {
-                if (Files.isDirectory(path)) {
-                    Files.walk(path)
-                        .sorted(Comparator.reverseOrder())
-                        .forEach(current -> {
-                            try {
-                                Files.deleteIfExists(current);
-                            } catch (IOException e) {
-                                throw new RuntimeException(e);
-                            }
-                        });
-                } else {
-                    Files.deleteIfExists(path);
-                }
-            } catch (RuntimeException e) {
-                Throwable cause = e.getCause();
-                if (cause instanceof IOException) {
-                    McBackupMod.LOGGER.warn("Failed to delete {} at {}: {}", description, path, cause.getMessage());
-                } else {
-                    McBackupMod.LOGGER.warn("Failed to delete {} at {}: {}", description, path, e.getMessage());
-                }
-            } catch (IOException e) {
-                McBackupMod.LOGGER.warn("Failed to delete {} at {}: {}", description, path, e.getMessage());
             }
         }
 
