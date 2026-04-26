@@ -967,6 +967,7 @@ def cmd_mod_backup(args):
     snapshot_added_size = _snapshot_total_new_size(manifest)
     store_total_size = _store_total_size(store)
     environment_snapshot_added_size = _snapshot_total_new_size(environment_manifest) if environment_store is not None and environment_version is not None else None
+    environment_store_total_size = _store_total_size(environment_store) if environment_store is not None else None
     
     # Clean up temp copy if backup succeeded
     cleanup_target = temp_copy_root if temp_copy_root is not None else args.restore_path
@@ -999,6 +1000,7 @@ def cmd_mod_backup(args):
                 'store_total_size': store_total_size,
                 'environment_store_path': str(environment_store_path) if environment_store_path is not None else None,
                 'environment_snapshot_added_size': environment_snapshot_added_size,
+                'environment_store_total_size': environment_store_total_size,
             },
             verbose=args.verbose,
         )

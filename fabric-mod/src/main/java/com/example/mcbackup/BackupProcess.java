@@ -877,7 +877,7 @@ public class BackupProcess {
             String message = buildSuccessMessage(notify, durationSeconds);
 
             runServerTaskSafely(() -> {
-                String chatMessage = "§a[McBackup] ✓ " + message;
+                String chatMessage = prefixMultilineMessage("§a[McBackup] ✓ ", message);
                 broadcastMessage(chatMessage, McBackupConfig.shouldNotifyOpsOnly());
             }, "broadcast backup success");
 
@@ -959,18 +959,47 @@ public class BackupProcess {
             }
 
             String version = notify.has("latest_snapshot_version") ? notify.get("latest_snapshot_version").getAsString() : "unknown";
+            String environmentVersion = notify.has("latest_environment_snapshot_version") && !notify.get("latest_environment_snapshot_version").isJsonNull()
+                ? notify.get("latest_environment_snapshot_version").getAsString()
+                : null;
             String sourceSize = formatBytes(jsonLong(notify, "source_size"));
             String addedSize = formatBytes(jsonLong(notify, "snapshot_added_size"));
             String totalStoreSize = formatBytes(jsonLong(notify, "store_total_size"));
+            long environmentAddedSizeBytes = jsonLong(notify, "environment_snapshot_added_size");
+            long environmentStoreTotalBytes = jsonLong(notify, "environment_store_total_size");
 
-            return String.format(
-                "Backup #%s complete (%d seconds). Source: %s. Added: %s. Store total: %s.",
-                version,
-                durationSeconds,
-                sourceSize,
-                addedSize,
-                totalStoreSize
-            );
+            StringBuilder message = new StringBuilder();
+            message.append(String.format("Backup #%s complete (%d seconds).", version, durationSeconds));
+            message.append("\nWorld source: ").append(sourceSize)
+                .append(". Added: ").append(addedSize)
+                .append(". Store total: ").append(totalStoreSize)
+                .append('.');
+
+            if (environmentVersion != null || environmentAddedSizeBytes > 0L || environmentStoreTotalBytes > 0L) {
+                String envVersionLabel = environmentVersion != null ? environmentVersion : "unknown";
+                message.append("\nEnvironment #").append(envVersionLabel)
+                    .append(". Added: ").append(formatBytes(environmentAddedSizeBytes))
+                    .append(". Store total: ").append(formatBytes(environmentStoreTotalBytes))
+                    .append('.');
+            }
+
+            return message.toString();
+        }
+
+        private String prefixMultilineMessage(String prefix, String message) {
+            if (message == null || message.isEmpty()) {
+                return prefix;
+            }
+
+            String[] lines = message.split("\\n", -1);
+            StringBuilder prefixed = new StringBuilder();
+            for (int i = 0; i < lines.length; i++) {
+                if (i > 0) {
+                    prefixed.append('\n');
+                }
+                prefixed.append(prefix).append(lines[i]);
+            }
+            return prefixed.toString();
         }
 
         private long jsonLong(JsonObject object, String key) {

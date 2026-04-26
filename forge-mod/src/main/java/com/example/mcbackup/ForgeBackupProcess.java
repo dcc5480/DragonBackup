@@ -843,11 +843,27 @@ public class ForgeBackupProcess {
             }
 
             String version = notify.has("latest_snapshot_version") ? notify.get("latest_snapshot_version").getAsString() : "unknown";
+            String environmentVersion = notify.has("latest_environment_snapshot_version") && !notify.get("latest_environment_snapshot_version").isJsonNull()
+                ? notify.get("latest_environment_snapshot_version").getAsString()
+                : null;
             String sourceSize = formatBytes(jsonLong(notify, "source_size"));
             String addedSize = formatBytes(jsonLong(notify, "snapshot_added_size"));
             String totalStoreSize = formatBytes(jsonLong(notify, "store_total_size"));
-            return "Backup #" + version + " complete (" + durationSeconds + "s). Source: "
-                + sourceSize + ". Added: " + addedSize + ". Store total: " + totalStoreSize + ".";
+            StringBuilder message = new StringBuilder();
+            message.append("Backup #").append(version).append(" complete (").append(durationSeconds).append("s). Source: ")
+                .append(sourceSize).append(". Added: ").append(addedSize).append(". Store total: ").append(totalStoreSize).append('.');
+
+            long environmentAddedSizeBytes = jsonLong(notify, "environment_snapshot_added_size");
+            long environmentStoreTotalBytes = jsonLong(notify, "environment_store_total_size");
+            if (environmentVersion != null || environmentAddedSizeBytes > 0L || environmentStoreTotalBytes > 0L) {
+                message.append(" Environment #")
+                    .append(environmentVersion != null ? environmentVersion : "unknown")
+                    .append(". Added: ").append(formatBytes(environmentAddedSizeBytes))
+                    .append(". Store total: ").append(formatBytes(environmentStoreTotalBytes))
+                    .append('.');
+            }
+
+            return message.toString();
         }
 
         private long jsonLong(JsonObject object, String key) {

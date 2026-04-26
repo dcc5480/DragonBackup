@@ -17,6 +17,29 @@ public final class FabricBackupScheduler {
     private static final long TICKS_PER_SCHEDULE_HOUR = 72000L;
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
     private static volatile long lastWarningTick = Long.MIN_VALUE;
+    private static final String[] SERVER_OVERWORLD_METHOD_NAMES = new String[] {"getOverworld", "method_30002"};
+    private static final String[] SERVER_WORLDS_METHOD_NAMES = new String[] {"getWorlds", "method_3738", "method_28304"};
+    private static final String[] WORLD_TICK_METHOD_NAMES = new String[] {
+        "getTime",
+        "method_8510",
+        "method_188",
+        "method_11871",
+        "getTimeOfDay",
+        "method_8532",
+        "method_217",
+        "method_11873",
+        "dayTime"
+    };
+    private static final String[] WORLD_TICK_FIELD_NAMES = new String[] {
+        "time",
+        "timeOfDay",
+        "dayTime",
+        "field_12620",
+        "field_198",
+        "field_24439",
+        "comp_3220"
+    };
+    private static final String[] LEVEL_PROPERTIES_METHOD_NAMES = new String[] {"getLevelProperties", "method_8401", "method_9003"};
 
     private FabricBackupScheduler() {
     }
@@ -251,12 +274,12 @@ public final class FabricBackupScheduler {
     private static Iterable<Object> getWorlds(MinecraftServer server) {
         List<Object> worlds = new ArrayList<Object>();
 
-        Object directWorld = invokeNoArg(server, "getOverworld");
+        Object directWorld = unwrapValue(invokeNoArg(server, SERVER_OVERWORLD_METHOD_NAMES));
         if (directWorld != null) {
             worlds.add(directWorld);
         }
 
-        Object worldContainer = invokeNoArg(server, "getWorlds");
+        Object worldContainer = unwrapValue(invokeNoArg(server, SERVER_WORLDS_METHOD_NAMES));
         if (worldContainer instanceof Iterable) {
             for (Object world : (Iterable<?>) worldContainer) {
                 if (world != null && !worlds.contains(world)) {
@@ -292,39 +315,101 @@ public final class FabricBackupScheduler {
             return -1L;
         }
 
-        Object time = invokeNoArg(world, "getTime");
-        if (time instanceof Long) {
-            return ((Long) time).longValue();
+        long time = extractLongMember(world, WORLD_TICK_METHOD_NAMES, WORLD_TICK_FIELD_NAMES);
+        if (time >= 0L) {
+            return time;
         }
 
-        time = invokeNoArg(world, "getTimeOfDay");
-        if (time instanceof Long) {
-            return ((Long) time).longValue();
-        }
-
-        Object properties = invokeNoArg(world, "getLevelProperties");
+        Object properties = unwrapValue(invokeNoArg(world, LEVEL_PROPERTIES_METHOD_NAMES));
         if (properties != null) {
-            time = invokeNoArg(properties, "getTime");
-            if (time instanceof Long) {
-                return ((Long) time).longValue();
-            }
-
-            time = invokeNoArg(properties, "getTimeOfDay");
-            if (time instanceof Long) {
-                return ((Long) time).longValue();
+            time = extractLongMember(properties, WORLD_TICK_METHOD_NAMES, WORLD_TICK_FIELD_NAMES);
+            if (time >= 0L) {
+                return time;
             }
         }
 
         return -1L;
     }
 
-    private static Object invokeNoArg(Object target, String methodName) {
-        try {
-            Method method = target.getClass().getMethod(methodName);
-            method.setAccessible(true);
-            return method.invoke(target);
-        } catch (Exception ignored) {
+    private static long extractLongMember(Object target, String[] methodNames, String[] fieldNames) {
+        if (target == null) {
+            return -1L;
+        }
+
+        for (String methodName : methodNames) {
+            Object value = unwrapValue(invokeNoArg(target, methodName));
+            if (value instanceof Number) {
+                return ((Number) value).longValue();
+            }
+        }
+
+        for (String fieldName : fieldNames) {
+            Object value = unwrapValue(readField(target, fieldName));
+            if (value instanceof Number) {
+                return ((Number) value).longValue();
+            }
+        }
+
+        return -1L;
+    }
+
+    private static Object invokeNoArg(Object target, String... methodNames) {
+        if (target == null) {
             return null;
         }
+
+        for (String methodName : methodNames) {
+            Method method = findNoArgMethod(target.getClass(), methodName);
+            if (method == null) {
+                continue;
+            }
+            try {
+                method.setAccessible(true);
+                return method.invoke(target);
+            } catch (Exception ignored) {
+            }
+        }
+
+        return null;
+    }
+
+    private static Method findNoArgMethod(Class<?> type, String methodName) {
+        Class<?> current = type;
+        while (current != null) {
+            try {
+                return current.getDeclaredMethod(methodName);
+            } catch (NoSuchMethodException ignored) {
+            }
+            current = current.getSuperclass();
+        }
+
+        try {
+            return type.getMethod(methodName);
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
+    }
+
+    private static Object readField(Object target, String fieldName) {
+        Class<?> current = target.getClass();
+        while (current != null) {
+            try {
+                Field field = current.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                return field.get(target);
+            } catch (Exception ignored) {
+            }
+            current = current.getSuperclass();
+        }
+
+        return null;
+    }
+
+    private static Object unwrapValue(Object value) {
+        if (value instanceof java.util.Optional) {
+            java.util.Optional<?> optional = (java.util.Optional<?>) value;
+            return optional.isPresent() ? optional.get() : null;
+        }
+        return value;
     }
 }
