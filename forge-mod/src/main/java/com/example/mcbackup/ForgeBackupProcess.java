@@ -562,8 +562,10 @@ public class ForgeBackupProcess {
             cmd.add("--store-path"); cmd.add(storeDir.getAbsolutePath());
             cmd.add("--restore-path"); cmd.add(tempCopyPath);
             cmd.add("--world-name"); cmd.add(worldName);
+            cmd.add("--policy-file"); cmd.add(cfg.getWorldPolicyFile().getAbsolutePath());
             cmd.add("--environment-path"); cmd.add(gameRoot.getAbsolutePath());
             cmd.add("--environment-name"); cmd.add(environmentName);
+            cmd.add("--environment-policy-file"); cmd.add(cfg.getEnvironmentPolicyFile().getAbsolutePath());
             cmd.add(cfg.validate ? "--validate" : "--no-validate");
             cmd.add("--diff-chain"); cmd.add(cfg.diffChain);
             cmd.add("--notify-failure-path"); cmd.add(notifyPath);
@@ -849,6 +851,7 @@ public class ForgeBackupProcess {
             String sourceSize = formatBytes(jsonLong(notify, "source_size"));
             String addedSize = formatBytes(jsonLong(notify, "snapshot_added_size"));
             String totalStoreSize = formatBytes(jsonLong(notify, "store_total_size"));
+            long environmentSourceSizeBytes = jsonLong(notify, "environment_source_size");
             StringBuilder message = new StringBuilder();
             message.append("Backup #").append(version).append(" complete (").append(durationSeconds).append("s). Source: ")
                 .append(sourceSize).append(". Added: ").append(addedSize).append(". Store total: ").append(totalStoreSize).append('.');
@@ -858,6 +861,7 @@ public class ForgeBackupProcess {
             if (environmentVersion != null || environmentAddedSizeBytes > 0L || environmentStoreTotalBytes > 0L) {
                 message.append(" Environment #")
                     .append(environmentVersion != null ? environmentVersion : "unknown")
+                    .append(". Source: ").append(formatBytes(environmentSourceSizeBytes))
                     .append(". Added: ").append(formatBytes(environmentAddedSizeBytes))
                     .append(". Store total: ").append(formatBytes(environmentStoreTotalBytes))
                     .append('.');

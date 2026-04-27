@@ -163,6 +163,7 @@ def _snapshot_total_new_size(manifest: dict) -> int:
 
 
 def _store_total_size(store: BackupStoreV2) -> int:
+    store.flush_pending_writes()
     stats = store.stats()
     manifest_total = sum(snapshot.get('manifest_size', 0) for snapshot in list_snapshots_v2(store))
     return stats['chunks_size'] + stats.get('files_size', 0) + manifest_total
@@ -707,6 +708,7 @@ def cmd_mod_backup(args):
     world_policy = _build_world_scan_policy(
         world_path=backup_source,
         world_store_path=args.store_path,
+        world_policy_file=args.policy_file,
     )
     
     # Set up logging
@@ -731,6 +733,7 @@ def cmd_mod_backup(args):
             environment_store_path=environment_store_path,
             world_path=args.world_path,
             world_store_path=args.store_path,
+            environment_policy_file=args.environment_policy_file,
         )
         environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
 
@@ -773,6 +776,8 @@ def cmd_mod_backup(args):
                     'linked_world_store': str(args.store_path),
                     'linked_world_root': str(args.world_path),
                     'linked_environment_name': args.environment_name or args.environment_path.name,
+                    'policy_files': [str(path) for path in environment_policy.policy_files],
+                    'policy_patterns': list(environment_policy.patterns),
                 },
             )
             environment_manifest = load_snapshot_v2(environment_store, environment_version)
@@ -966,6 +971,7 @@ def cmd_mod_backup(args):
     source_size = _estimate_directory_size(backup_source)
     snapshot_added_size = _snapshot_total_new_size(manifest)
     store_total_size = _store_total_size(store)
+    environment_source_size = _estimate_directory_size(environment_backup_source) if environment_backup_source is not None else None
     environment_snapshot_added_size = _snapshot_total_new_size(environment_manifest) if environment_store is not None and environment_version is not None else None
     environment_store_total_size = _store_total_size(environment_store) if environment_store is not None else None
     
@@ -999,6 +1005,7 @@ def cmd_mod_backup(args):
                 'store_path': str(args.store_path),
                 'store_total_size': store_total_size,
                 'environment_store_path': str(environment_store_path) if environment_store_path is not None else None,
+                'environment_source_size': environment_source_size,
                 'environment_snapshot_added_size': environment_snapshot_added_size,
                 'environment_store_total_size': environment_store_total_size,
             },
@@ -1725,6 +1732,10 @@ Examples:
                                help='Path to filtered environment copy for backup input')
     p_mod_backup.add_argument('--environment-name', type=str, default=None,
                                help='Environment display/store name')
+    p_mod_backup.add_argument('--policy-file', type=Path, default=None,
+                               help='Additional gitignore-style policy file for world backup')
+    p_mod_backup.add_argument('--environment-policy-file', type=Path, default=None,
+                               help='Additional gitignore-style policy file for environment backup')
     p_mod_backup.add_argument('-v', '--verbose', action='store_true',
                                help='Enable verbose logging')
     p_mod_backup.set_defaults(func=cmd_mod_backup)

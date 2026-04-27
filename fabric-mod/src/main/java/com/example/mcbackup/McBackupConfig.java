@@ -19,6 +19,22 @@ import java.nio.file.Paths;
  */
 public class McBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final String WORLD_POLICY_FILE_NAME = ".mcbackupignore";
+    private static final String ENVIRONMENT_POLICY_FILE_NAME = ".mcbackupignore.environment";
+    private static final String WORLD_POLICY_TEMPLATE = String.join("\n",
+        "# Additional McBackup world exclusions for the mod.",
+        "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        "# Example:",
+        "# logs/",
+        ""
+    );
+    private static final String ENVIRONMENT_POLICY_TEMPLATE = String.join("\n",
+        "# Additional McBackup environment exclusions for the mod.",
+        "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        "# Example:",
+        "# mods/some-large-cache/",
+        ""
+    );
     private static McBackupConfig instance;
     private static Path configFilePath;
 
@@ -69,9 +85,11 @@ public class McBackupConfig {
             try (FileReader reader = new FileReader(configFile.toFile())) {
                 instance = GSON.fromJson(reader, McBackupConfig.class);
                 McBackupMod.LOGGER.info("Loaded McBackup config from: {}", configFile);
+                ensureDefaultPolicyFiles();
             } catch (IOException e) {
                 McBackupMod.LOGGER.error("Failed to load McBackup config from {}: {}", configFile, e.getMessage());
                 instance = new McBackupConfig();
+                ensureDefaultPolicyFiles();
             }
         } else {
             instance = new McBackupConfig();
@@ -91,9 +109,28 @@ public class McBackupConfig {
                 GSON.toJson(instance, writer);
                 McBackupMod.LOGGER.info("Created default McBackup config at: {}", configFile);
             }
+            ensureDefaultPolicyFiles();
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Failed to save default McBackup config: {}", e.getMessage());
         }
+    }
+
+    private static void ensureDefaultPolicyFiles() {
+        try {
+            writePolicyFileIfMissing(getWorldPolicyFile(), WORLD_POLICY_TEMPLATE);
+            writePolicyFileIfMissing(getEnvironmentPolicyFile(), ENVIRONMENT_POLICY_TEMPLATE);
+        } catch (IOException e) {
+            McBackupMod.LOGGER.error("Failed to create default McBackup policy files: {}", e.getMessage());
+        }
+    }
+
+    private static void writePolicyFileIfMissing(Path path, String content) throws IOException {
+        if (Files.exists(path)) {
+            return;
+        }
+        Files.createDirectories(path.getParent());
+        Files.write(path, content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        McBackupMod.LOGGER.info("Created default McBackup policy file at: {}", path);
     }
 
     public synchronized void save() {
@@ -205,5 +242,17 @@ public class McBackupConfig {
 
     public static String getRepositoryUrl() {
         return load().repositoryUrl;
+    }
+
+    public static Path getPolicyDirectory() {
+        return FabricLoader.getInstance().getConfigDir().resolve("mcbackup");
+    }
+
+    public static Path getWorldPolicyFile() {
+        return getPolicyDirectory().resolve(WORLD_POLICY_FILE_NAME);
+    }
+
+    public static Path getEnvironmentPolicyFile() {
+        return getPolicyDirectory().resolve(ENVIRONMENT_POLICY_FILE_NAME);
     }
 }

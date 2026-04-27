@@ -600,10 +600,14 @@ public class BackupProcess {
                 command.add(tempCopyPath);
                 command.add("--world-name");
                 command.add(worldName);
+                command.add("--policy-file");
+                command.add(McBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
                 command.add("--environment-path");
                 command.add(gameRoot.toAbsolutePath().toString());
                 command.add("--environment-name");
                 command.add(environmentName);
+                command.add("--environment-policy-file");
+                command.add(McBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
 
                 if (cfg.validate) {
                     command.add("--validate");
@@ -877,8 +881,7 @@ public class BackupProcess {
             String message = buildSuccessMessage(notify, durationSeconds);
 
             runServerTaskSafely(() -> {
-                String chatMessage = prefixMultilineMessage("§a[McBackup] ✓ ", message);
-                broadcastMessage(chatMessage, McBackupConfig.shouldNotifyOpsOnly());
+                broadcastMultilineMessage("§a[McBackup] ✓ ", message, McBackupConfig.shouldNotifyOpsOnly());
             }, "broadcast backup success");
 
             McBackupMod.LOGGER.info("Backup succeeded in {} seconds", durationSeconds);
@@ -965,6 +968,7 @@ public class BackupProcess {
             String sourceSize = formatBytes(jsonLong(notify, "source_size"));
             String addedSize = formatBytes(jsonLong(notify, "snapshot_added_size"));
             String totalStoreSize = formatBytes(jsonLong(notify, "store_total_size"));
+            long environmentSourceSizeBytes = jsonLong(notify, "environment_source_size");
             long environmentAddedSizeBytes = jsonLong(notify, "environment_snapshot_added_size");
             long environmentStoreTotalBytes = jsonLong(notify, "environment_store_total_size");
 
@@ -978,6 +982,7 @@ public class BackupProcess {
             if (environmentVersion != null || environmentAddedSizeBytes > 0L || environmentStoreTotalBytes > 0L) {
                 String envVersionLabel = environmentVersion != null ? environmentVersion : "unknown";
                 message.append("\nEnvironment #").append(envVersionLabel)
+                    .append(". Source: ").append(formatBytes(environmentSourceSizeBytes))
                     .append(". Added: ").append(formatBytes(environmentAddedSizeBytes))
                     .append(". Store total: ").append(formatBytes(environmentStoreTotalBytes))
                     .append('.');
@@ -986,20 +991,16 @@ public class BackupProcess {
             return message.toString();
         }
 
-        private String prefixMultilineMessage(String prefix, String message) {
+        private void broadcastMultilineMessage(String prefix, String message, boolean opsOnly) {
             if (message == null || message.isEmpty()) {
-                return prefix;
+                broadcastMessage(prefix, opsOnly);
+                return;
             }
 
             String[] lines = message.split("\\n", -1);
-            StringBuilder prefixed = new StringBuilder();
-            for (int i = 0; i < lines.length; i++) {
-                if (i > 0) {
-                    prefixed.append('\n');
-                }
-                prefixed.append(prefix).append(lines[i]);
+            for (String line : lines) {
+                broadcastMessage(prefix + line, opsOnly);
             }
-            return prefixed.toString();
         }
 
         private long jsonLong(JsonObject object, String key) {

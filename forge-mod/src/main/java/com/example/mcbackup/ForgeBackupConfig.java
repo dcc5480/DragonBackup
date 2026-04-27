@@ -19,6 +19,16 @@ import java.nio.file.Paths;
 public class ForgeBackupConfig {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final String WORLD_POLICY_FILE_NAME = ".mcbackupignore";
+    private static final String ENVIRONMENT_POLICY_FILE_NAME = ".mcbackupignore.environment";
+    private static final String WORLD_POLICY_TEMPLATE = "# Additional McBackup world exclusions for the mod.\n"
+        + "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.\n"
+        + "# Example:\n"
+        + "# logs/\n";
+    private static final String ENVIRONMENT_POLICY_TEMPLATE = "# Additional McBackup environment exclusions for the mod.\n"
+        + "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.\n"
+        + "# Example:\n"
+        + "# mods/some-large-cache/\n";
     private static ForgeBackupConfig instance;
     private static File configFileRef;
 
@@ -63,9 +73,11 @@ public class ForgeBackupConfig {
             try (FileReader reader = new FileReader(configFile)) {
                 instance = GSON.fromJson(reader, ForgeBackupConfig.class);
                 McBackupMod.LOGGER.info("Loaded McBackup config from {}", configFile);
+                ensureDefaultPolicyFiles();
             } catch (IOException e) {
                 McBackupMod.LOGGER.error("Failed to load config, using defaults: {}", e.getMessage());
                 instance = new ForgeBackupConfig();
+                ensureDefaultPolicyFiles();
             }
         } else {
             instance = new ForgeBackupConfig();
@@ -80,9 +92,45 @@ public class ForgeBackupConfig {
         try (FileWriter writer = new FileWriter(configFile)) {
             GSON.toJson(instance, writer);
             McBackupMod.LOGGER.info("Created default McBackup config at {}", configFile);
+            ensureDefaultPolicyFiles();
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Could not write default config: {}", e.getMessage());
         }
+    }
+
+    private static void ensureDefaultPolicyFiles() {
+        try {
+            writePolicyFileIfMissing(getWorldPolicyFileStatic(), WORLD_POLICY_TEMPLATE);
+            writePolicyFileIfMissing(getEnvironmentPolicyFileStatic(), ENVIRONMENT_POLICY_TEMPLATE);
+        } catch (IOException e) {
+            McBackupMod.LOGGER.error("Could not create default policy files: {}", e.getMessage());
+        }
+    }
+
+    private static void writePolicyFileIfMissing(File file, String content) throws IOException {
+        if (file.exists()) {
+            return;
+        }
+        File parent = file.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+        try (FileWriter writer = new FileWriter(file)) {
+            writer.write(content);
+        }
+        McBackupMod.LOGGER.info("Created default McBackup policy file at {}", file);
+    }
+
+    private static File getPolicyDirectoryStatic() {
+        return new File(new File("config"), "mcbackup");
+    }
+
+    private static File getWorldPolicyFileStatic() {
+        return new File(getPolicyDirectoryStatic(), WORLD_POLICY_FILE_NAME);
+    }
+
+    private static File getEnvironmentPolicyFileStatic() {
+        return new File(getPolicyDirectoryStatic(), ENVIRONMENT_POLICY_FILE_NAME);
     }
 
     public synchronized void save() {
@@ -128,5 +176,13 @@ public class ForgeBackupConfig {
             return path.isAbsolute() ? path.toFile() : new File(System.getProperty("user.dir"), projectRoot);
         }
         return new File(System.getProperty("user.dir"), "Minecraft-Compression");
+    }
+
+    public File getWorldPolicyFile() {
+        return getWorldPolicyFileStatic();
+    }
+
+    public File getEnvironmentPolicyFile() {
+        return getEnvironmentPolicyFileStatic();
     }
 }
