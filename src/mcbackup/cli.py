@@ -28,7 +28,7 @@ from .backup_policy import (
     copy_filtered_tree,
 )
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2
+from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, scan_snapshot_files
 from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
@@ -111,6 +111,17 @@ def _estimate_directory_size(root: Path) -> int:
     return total
 
 
+def _estimate_snapshot_source_size(root: Path, policy: BackupScanPolicy | None = None) -> int:
+    scanned = scan_snapshot_files(root, classify_regions=False, policy=policy)
+    total = 0
+    for path in scanned['other_files']:
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
 def _existing_path_for_usage(path: Path) -> Path:
     candidate = path.resolve()
     while not candidate.exists() and candidate.parent != candidate:
@@ -137,9 +148,10 @@ def _build_backup_space_warnings(
     *,
     include_temp_copy: bool,
     first_backup: bool,
+    estimated_source_size: int | None = None,
 ) -> list[str]:
     warnings = []
-    world_size = _estimate_directory_size(world_path)
+    world_size = estimated_source_size if estimated_source_size is not None else _estimate_directory_size(world_path)
     if world_size <= 0:
         return warnings
 
@@ -282,6 +294,30 @@ def _build_scan_policy(
         patterns=tuple(patterns),
         policy_files=tuple(policy_files),
         exclude_paths=tuple(compiled_exclude_paths),
+    )
+
+
+def _build_estimate_scan_policy(
+    *,
+    root_path: Path,
+    snapshot_kind: str,
+    store_path: Path | None = None,
+    policy_file: Path | None = None,
+    exclude_paths: list[Path] | None = None,
+) -> BackupScanPolicy:
+    if snapshot_kind == 'world':
+        base_patterns = tuple(DEFAULT_WORLD_PATTERNS)
+    elif snapshot_kind == 'environment':
+        base_patterns = tuple(DEFAULT_ENVIRONMENT_PATTERNS)
+    else:
+        raise ValueError(f'Unsupported snapshot kind: {snapshot_kind}')
+
+    return _build_scan_policy(
+        root_path=root_path,
+        base_patterns=base_patterns,
+        store_path=store_path,
+        policy_file=policy_file,
+        exclude_paths=exclude_paths,
     )
 
 
@@ -811,6 +847,7 @@ def cmd_mod_backup(args):
             environment_store_path,
             include_temp_copy=False,
             first_backup=len(environment_store.list_snapshot_versions()) == 0,
+            estimated_source_size=_estimate_snapshot_source_size(environment_backup_source, environment_policy),
         )
         _emit_backup_space_warnings(environment_warnings, quiet=not args.verbose)
 
@@ -877,6 +914,7 @@ def cmd_mod_backup(args):
         args.store_path,
         include_temp_copy=False,
         first_backup=len(store.list_snapshot_versions()) == 0,
+        estimated_source_size=_estimate_snapshot_source_size(backup_source, world_policy),
     )
     _emit_backup_space_warnings(warning_messages, quiet=not args.verbose)
     
@@ -1030,10 +1068,10 @@ def cmd_mod_backup(args):
         if args.verbose:
             print(f"[mod-backup] Validation PASSED", file=sys.stderr)
 
-    source_size = _estimate_directory_size(backup_source)
+    source_size = _estimate_snapshot_source_size(backup_source, world_policy)
     snapshot_added_size = _snapshot_total_new_size(manifest)
     store_total_size = _store_total_size(store)
-    environment_source_size = _estimate_directory_size(environment_backup_source) if environment_backup_source is not None else None
+    environment_source_size = _estimate_snapshot_source_size(environment_backup_source, environment_policy) if environment_backup_source is not None else None
     environment_snapshot_added_size = _snapshot_total_new_size(environment_manifest) if environment_store is not None and environment_version is not None else None
     environment_store_total_size = _store_total_size(environment_store) if environment_store is not None else None
     
@@ -1342,6 +1380,23 @@ def cmd_stats(args):
         print(f"  Manifests: {format_size(total_manifest_size)}")
         print(f"  Total store size: {format_size(total_size)}")
     
+    return 0
+
+
+def cmd_estimate_size(args):
+    source_path = args.source_path.resolve()
+    store_path = args.store_path.resolve() if args.store_path is not None else None
+    policy_file = args.policy_file.resolve() if args.policy_file is not None else None
+    exclude_paths = [path.resolve() for path in args.exclude_path]
+
+    policy = _build_estimate_scan_policy(
+        root_path=source_path,
+        snapshot_kind=args.snapshot_kind,
+        store_path=store_path,
+        policy_file=policy_file,
+        exclude_paths=exclude_paths,
+    )
+    print(_estimate_snapshot_source_size(source_path, policy))
     return 0
 
 
@@ -1809,6 +1864,19 @@ Examples:
     p_mod_backup.add_argument('-v', '--verbose', action='store_true',
                                help='Enable verbose logging')
     p_mod_backup.set_defaults(func=cmd_mod_backup)
+
+    p_estimate_size = subparsers.add_parser('estimate-size', help='Estimate included source size after backup policy filtering')
+    p_estimate_size.add_argument('--source-path', type=Path, required=True,
+                                 help='Source directory to scan')
+    p_estimate_size.add_argument('--snapshot-kind', choices=['world', 'environment'], required=True,
+                                 help='Backup source type')
+    p_estimate_size.add_argument('--store-path', type=Path, default=None,
+                                 help='Store path to exclude from the scan when it resides under the source root')
+    p_estimate_size.add_argument('--policy-file', type=Path, default=None,
+                                 help='Additional gitignore-style policy file for the scan')
+    p_estimate_size.add_argument('--exclude-path', type=Path, action='append', default=[],
+                                 help='Additional path to exclude from the scan (can be repeated)')
+    p_estimate_size.set_defaults(func=cmd_estimate_size)
     
     # restore command
     p_restore = subparsers.add_parser('restore', help='Restore a world from a snapshot')

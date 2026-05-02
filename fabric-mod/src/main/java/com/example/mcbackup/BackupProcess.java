@@ -90,10 +90,7 @@ public class BackupProcess {
     }
 
     public static long getTimeSinceLastSuccessfulBackupTicks(MinecraftServer server) {
-        long completedTick = lastSuccessfulBackupWorldTick;
-        if (completedTick < 0L) {
-            completedTick = McBackupConfig.load().lastSuccessfulBackupWorldTick;
-        }
+        long completedTick = McBackupWorldSettings.resolve(server).lastSuccessfulBackupWorldTick;
         if (completedTick < 0L) {
             return -1L;
         }
@@ -103,6 +100,23 @@ public class BackupProcess {
             return -1L;
         }
         return Math.max(0L, currentTick - completedTick);
+    }
+
+    public static String getCurrentWorldKey(MinecraftServer server) {
+        if (server == null) {
+            return null;
+        }
+
+        try {
+            AbstractBackupTask probe = new AbstractBackupTask(server);
+            Path worldRoot = probe.resolveWorldRoot();
+            if (!probe.isWorldRoot(worldRoot)) {
+                return null;
+            }
+            return probe.resolveWorldName(worldRoot);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static List<String> getBackupSpaceWarnings(MinecraftServer server) {
@@ -124,13 +138,25 @@ public class BackupProcess {
             Path environmentStoreDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(gameRoot));
             Path tempBase = new File(McBackupConfig.getTempCopyBase()).toPath();
             boolean firstBackup = !Files.exists(storeDir.resolve("store.db"));
-            long worldSize = estimateDirectorySize(worldRoot);
+            McBackupConfig cfg = McBackupConfig.load();
+            long worldSize = estimateIncludedSize(
+                cfg,
+                worldRoot,
+                "world",
+                storeDir,
+                McBackupConfig.getWorldPolicyFile(),
+                Collections.emptyList()
+            );
             if (worldSize <= 0L) {
                 return warnings;
             }
 
-            long environmentSize = estimateDirectorySize(
+            long environmentSize = estimateIncludedSize(
+                cfg,
                 gameRoot,
+                "environment",
+                environmentStoreDir,
+                McBackupConfig.getEnvironmentPolicyFile(),
                 Arrays.asList(worldRoot, tempBase, McBackupConfig.load().getBackupStoreDir().toPath())
             );
             boolean firstEnvironmentBackup = !Files.exists(environmentStoreDir.resolve("store.db"));
@@ -237,6 +263,68 @@ public class BackupProcess {
             });
         }
         return total[0];
+    }
+
+    private static long estimateIncludedSize(
+        McBackupConfig cfg,
+        Path sourceRoot,
+        String snapshotKind,
+        Path storePath,
+        Path policyFile,
+        List<Path> excludePaths
+    ) throws IOException, InterruptedException {
+        AbstractBackupTask task = new AbstractBackupTask(null);
+        String pythonExecutable = task.resolvePythonExecutable(cfg);
+        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+            throw new IOException("No usable Python executable found for size estimation");
+        }
+
+        List<String> command = new ArrayList<String>();
+        command.add(pythonExecutable);
+        command.add("-m");
+        command.add("mcbackup");
+        command.add("estimate-size");
+        command.add("--source-path");
+        command.add(sourceRoot.toAbsolutePath().toString());
+        command.add("--snapshot-kind");
+        command.add(snapshotKind);
+        command.add("--store-path");
+        command.add(storePath.toAbsolutePath().toString());
+        command.add("--policy-file");
+        command.add(policyFile.toAbsolutePath().toString());
+        for (Path excludePath : excludePaths) {
+            command.add("--exclude-path");
+            command.add(excludePath.toAbsolutePath().toString());
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.redirectErrorStream(true);
+        String pythonPath = task.resolvePythonPath(cfg);
+        if (pythonPath != null && !pythonPath.isEmpty()) {
+            pb.environment().put("PYTHONPATH", pythonPath);
+        }
+
+        Process process = pb.start();
+        StringBuilder output = new StringBuilder();
+        try (Scanner scanner = new Scanner(process.getInputStream())) {
+            while (scanner.hasNextLine()) {
+                String line = scanner.nextLine().trim();
+                if (line.isEmpty()) {
+                    continue;
+                }
+                output.append(line);
+            }
+        }
+
+        boolean finished = process.waitFor(2, TimeUnit.MINUTES);
+        if (!finished) {
+            process.destroyForcibly();
+            throw new IOException("Timed out estimating filtered source size");
+        }
+        if (process.exitValue() != 0) {
+            throw new IOException("Filtered size estimate failed with exit code " + process.exitValue());
+        }
+        return Long.parseLong(output.toString().trim());
     }
 
     private static Path existingPathForUsage(Path path) {
@@ -889,7 +977,7 @@ public class BackupProcess {
             String message = buildSuccessMessage(notify, durationSeconds);
 
             runServerTaskSafely(() -> {
-                broadcastMultilineMessage("§a[McBackup] ✓ ", message, McBackupConfig.shouldNotifyOpsOnly());
+                broadcastMultilineMessage("§a[McBackup] ✓ ", message, McBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup success");
 
             McBackupMod.LOGGER.info("Backup succeeded in {} seconds", durationSeconds);
@@ -901,11 +989,10 @@ public class BackupProcess {
 
             lastSuccessfulBackupCompletedAtMs = completedAt;
             lastSuccessfulBackupWorldTick = worldTick;
-
-            McBackupConfig config = McBackupConfig.load();
-            config.lastSuccessfulBackupCompletedAtMs = completedAt;
-            config.lastSuccessfulBackupWorldTick = worldTick;
-            config.save();
+            McBackupWorldSettings.update(server, worldSettings -> {
+                worldSettings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(completedAt);
+                worldSettings.lastSuccessfulBackupWorldTick = Long.valueOf(worldTick);
+            });
         }
 
         private void notifyValidationFailure() {
@@ -1025,7 +1112,7 @@ public class BackupProcess {
         private void notifyOps(String message) {
             runServerTaskSafely(() -> {
                 String chatMessage = "§c[McBackup] ⚠ " + message;
-                broadcastMessage(chatMessage, true);
+                broadcastMessage(chatMessage, McBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup warning");
         }
 

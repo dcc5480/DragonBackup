@@ -78,6 +78,11 @@ public class McBackupCommands {
         }
         McBackupMod.LOGGER.info("[McBackup] Server resolved: {}", server.getClass().getName());
 
+        if (!McBackupWorldSettings.areBackupsAllowed(server)) {
+            sendSourceMessage(source, "§cBackups are disabled for this hardcore world by config.");
+            return 0;
+        }
+
         if (!McBackupConfig.isEnabled()) {
             sendSourceMessage(source, "§cMcBackup is disabled in config");
             return 0;
@@ -110,6 +115,9 @@ public class McBackupCommands {
 
     private static int showStatus(ServerCommandSource source) {
         MinecraftServer server = resolveServer(source);
+        if (server != null && !McBackupWorldSettings.areBackupsAllowed(server)) {
+            sendSourceMessage(source, "§eBackups are disabled for this hardcore world by config.");
+        }
         if (BackupProcess.isBackupRunning()) {
             sendSourceMessage(source, "§aBackup in progress...");
             long runningFor = BackupProcess.getRunningBackupDurationMillis();
@@ -180,7 +188,7 @@ public class McBackupCommands {
     }
 
     private static int clearSchedule(ServerCommandSource source) {
-        if (FabricBackupScheduler.clearSchedule()) {
+        if (FabricBackupScheduler.clearSchedule(resolveServer(source))) {
             sendSourceMessage(source, "§aScheduled backups disabled.");
         } else {
             sendSourceMessage(source, "§eScheduled backups were already disabled.");
@@ -273,6 +281,11 @@ public class McBackupCommands {
     }
 
     private static boolean hasOpPermission(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
+        if (server != null && McBackupWorldSettings.isSingleplayerServer(server)) {
+            return McBackupWorldSettings.areBackupsAllowed(server);
+        }
+
         // 1.20.x: hasPermissionLevel(int)
         // 1.21.x: hasPermissionLevel(int) renamed/removed in some mappings; fall back to hasPermissionLevel(?) lookup.
         try {
@@ -296,7 +309,6 @@ public class McBackupCommands {
 
         // Fallback: query player manager operator state directly.
         try {
-            MinecraftServer server = resolveServer(source);
             if (server != null) {
                 Method getPlayer = source.getClass().getMethod("getPlayer");
                 Object player = getPlayer.invoke(source);

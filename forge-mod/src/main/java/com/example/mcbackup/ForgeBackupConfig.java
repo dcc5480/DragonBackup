@@ -44,6 +44,7 @@ public class ForgeBackupConfig {
     public String  diffChain       = "jump";
     public boolean verbose         = false;
     public boolean notifyOpsOnly   = true;
+    public boolean allowBackupsInHardcore = false;
 
     // ── Python process settings ────────────────────────────────────
     /** Python executable or full path (e.g. "python3", "/usr/bin/python3"). */

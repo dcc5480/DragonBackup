@@ -1,0 +1,183 @@
+package com.example.mcbackup;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.WorldServer;
+
+import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Consumer;
+
+final class ForgeWorldSettings {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final String FILE_NAME = "mcbackup-worlds.json";
+    private static ForgeWorldSettings instance;
+    private static File fileRef;
+
+    private Map<String, StoredWorldSettings> worlds = new LinkedHashMap<String, StoredWorldSettings>();
+
+    static synchronized ResolvedWorldSettings resolve(MinecraftServer server) {
+        ForgeBackupConfig defaults = ForgeBackupConfig.load();
+        String worldKey = ForgeBackupProcess.getCurrentWorldKey(server);
+        if (worldKey == null) {
+            return ResolvedWorldSettings.fromDefaults(null, defaults);
+        }
+        return loadStore().resolveForWorld(worldKey, defaults);
+    }
+
+    static synchronized void update(MinecraftServer server, Consumer<StoredWorldSettings> updater) {
+        ForgeBackupConfig defaults = ForgeBackupConfig.load();
+        String worldKey = ForgeBackupProcess.getCurrentWorldKey(server);
+        if (worldKey == null) {
+            return;
+        }
+        ForgeWorldSettings store = loadStore();
+        StoredWorldSettings settings = store.ensureWorldSettings(worldKey, defaults);
+        updater.accept(settings);
+        store.save();
+    }
+
+    static boolean isSingleplayerServer(MinecraftServer server) {
+        return server != null && server.isSinglePlayer();
+    }
+
+    static boolean isHardcoreWorld(MinecraftServer server) {
+        if (server == null || server.worldServers == null || server.worldServers.length == 0) {
+            return false;
+        }
+        WorldServer overworld = server.worldServers[0];
+        return overworld != null && overworld.getWorldInfo() != null && overworld.getWorldInfo().isHardcoreModeEnabled();
+    }
+
+    static boolean areBackupsAllowed(MinecraftServer server) {
+        return !isHardcoreWorld(server) || ForgeBackupConfig.load().allowBackupsInHardcore;
+    }
+
+    static boolean shouldNotifyOpsOnly(MinecraftServer server) {
+        return ForgeBackupConfig.load().notifyOpsOnly && !isSingleplayerServer(server);
+    }
+
+    private static synchronized ForgeWorldSettings loadStore() {
+        if (instance != null) {
+            return instance;
+        }
+
+        fileRef = new File(new File("config"), FILE_NAME);
+        if (fileRef.exists()) {
+            try (FileReader reader = new FileReader(fileRef)) {
+                instance = GSON.fromJson(reader, ForgeWorldSettings.class);
+            } catch (IOException e) {
+                McBackupMod.LOGGER.error("Failed to load world settings from {}: {}", fileRef, e.getMessage());
+                instance = new ForgeWorldSettings();
+            }
+        } else {
+            instance = new ForgeWorldSettings();
+        }
+
+        if (instance.worlds == null) {
+            instance.worlds = new LinkedHashMap<String, StoredWorldSettings>();
+        }
+        return instance;
+    }
+
+    private synchronized ResolvedWorldSettings resolveForWorld(String worldKey, ForgeBackupConfig defaults) {
+        return ensureWorldSettings(worldKey, defaults).resolve(worldKey, defaults);
+    }
+
+    private synchronized StoredWorldSettings ensureWorldSettings(String worldKey, ForgeBackupConfig defaults) {
+        StoredWorldSettings settings = worlds.get(worldKey);
+        if (settings == null) {
+            settings = StoredWorldSettings.fromDefaults(defaults);
+            worlds.put(worldKey, settings);
+            save();
+        }
+        return settings;
+    }
+
+    private synchronized void save() {
+        try {
+            if (fileRef == null) {
+                fileRef = new File(new File("config"), FILE_NAME);
+            }
+            File parent = fileRef.getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+            try (FileWriter writer = new FileWriter(fileRef)) {
+                GSON.toJson(this, writer);
+            }
+        } catch (IOException e) {
+            McBackupMod.LOGGER.error("Failed to save world settings to {}: {}", fileRef, e.getMessage());
+        }
+    }
+
+    static final class ResolvedWorldSettings {
+        final String worldKey;
+        final boolean schedulerEnabled;
+        final int schedulerIntervalHours;
+        final long schedulerNextRunTick;
+        final long lastSuccessfulBackupCompletedAtMs;
+        final long lastSuccessfulBackupWorldTick;
+
+        private ResolvedWorldSettings(
+            String worldKey,
+            boolean schedulerEnabled,
+            int schedulerIntervalHours,
+            long schedulerNextRunTick,
+            long lastSuccessfulBackupCompletedAtMs,
+            long lastSuccessfulBackupWorldTick
+        ) {
+            this.worldKey = worldKey;
+            this.schedulerEnabled = schedulerEnabled;
+            this.schedulerIntervalHours = schedulerIntervalHours;
+            this.schedulerNextRunTick = schedulerNextRunTick;
+            this.lastSuccessfulBackupCompletedAtMs = lastSuccessfulBackupCompletedAtMs;
+            this.lastSuccessfulBackupWorldTick = lastSuccessfulBackupWorldTick;
+        }
+
+        static ResolvedWorldSettings fromDefaults(String worldKey, ForgeBackupConfig defaults) {
+            return new ResolvedWorldSettings(
+                worldKey,
+                defaults.schedulerEnabled,
+                defaults.schedulerIntervalHours,
+                defaults.schedulerNextRunTick,
+                defaults.lastSuccessfulBackupCompletedAtMs,
+                defaults.lastSuccessfulBackupWorldTick
+            );
+        }
+    }
+
+    static final class StoredWorldSettings {
+        Boolean schedulerEnabled;
+        Integer schedulerIntervalHours;
+        Long schedulerNextRunTick;
+        Long lastSuccessfulBackupCompletedAtMs;
+        Long lastSuccessfulBackupWorldTick;
+
+        static StoredWorldSettings fromDefaults(ForgeBackupConfig defaults) {
+            StoredWorldSettings settings = new StoredWorldSettings();
+            settings.schedulerEnabled = Boolean.valueOf(defaults.schedulerEnabled);
+            settings.schedulerIntervalHours = Integer.valueOf(defaults.schedulerIntervalHours);
+            settings.schedulerNextRunTick = Long.valueOf(defaults.schedulerNextRunTick);
+            settings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(defaults.lastSuccessfulBackupCompletedAtMs);
+            settings.lastSuccessfulBackupWorldTick = Long.valueOf(defaults.lastSuccessfulBackupWorldTick);
+            return settings;
+        }
+
+        ResolvedWorldSettings resolve(String worldKey, ForgeBackupConfig defaults) {
+            return new ResolvedWorldSettings(
+                worldKey,
+                schedulerEnabled != null ? schedulerEnabled.booleanValue() : defaults.schedulerEnabled,
+                schedulerIntervalHours != null ? schedulerIntervalHours.intValue() : defaults.schedulerIntervalHours,
+                schedulerNextRunTick != null ? schedulerNextRunTick.longValue() : defaults.schedulerNextRunTick,
+                lastSuccessfulBackupCompletedAtMs != null ? lastSuccessfulBackupCompletedAtMs.longValue() : defaults.lastSuccessfulBackupCompletedAtMs,
+                lastSuccessfulBackupWorldTick != null ? lastSuccessfulBackupWorldTick.longValue() : defaults.lastSuccessfulBackupWorldTick
+            );
+        }
+    }
+}

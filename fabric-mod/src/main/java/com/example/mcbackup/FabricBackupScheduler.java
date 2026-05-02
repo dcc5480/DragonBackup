@@ -17,6 +17,7 @@ public final class FabricBackupScheduler {
     private static final long TICKS_PER_SCHEDULE_HOUR = 72000L;
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
     private static volatile long lastWarningTick = Long.MIN_VALUE;
+    private static volatile String lastWarningWorldKey = null;
     private static final String[] SERVER_OVERWORLD_METHOD_NAMES = new String[] {"getOverworld", "method_30002"};
     private static final String[] SERVER_WORLDS_METHOD_NAMES = new String[] {"getWorlds", "method_3738", "method_28304"};
     private static final String[] WORLD_TICK_METHOD_NAMES = new String[] {
@@ -136,25 +137,33 @@ public final class FabricBackupScheduler {
     }
 
     public static synchronized Integer setSchedule(MinecraftServer server, int intervalHours) {
-        McBackupConfig config = McBackupConfig.load();
-        Integer previous = config.schedulerEnabled ? Integer.valueOf(config.schedulerIntervalHours) : null;
+        McBackupWorldSettings.ResolvedWorldSettings settings = McBackupWorldSettings.resolve(server);
+        Integer previous = settings.schedulerEnabled ? Integer.valueOf(settings.schedulerIntervalHours) : null;
         int normalizedHours = Math.max(1, intervalHours);
-        config.schedulerEnabled = true;
-        config.schedulerIntervalHours = normalizedHours;
         long currentTick = resolveWorldTick(server);
-        config.schedulerNextRunTick = currentTick >= 0L ? currentTick + hoursToTicks(normalizedHours) : -1L;
-        config.save();
+        McBackupWorldSettings.update(server, worldSettings -> {
+            worldSettings.schedulerEnabled = Boolean.TRUE;
+            worldSettings.schedulerIntervalHours = Integer.valueOf(normalizedHours);
+            worldSettings.schedulerNextRunTick = Long.valueOf(currentTick >= 0L ? currentTick + hoursToTicks(normalizedHours) : -1L);
+        });
         lastWarningTick = Long.MIN_VALUE;
+        lastWarningWorldKey = settings.worldKey;
         return previous;
     }
 
     public static synchronized boolean clearSchedule() {
-        McBackupConfig config = McBackupConfig.load();
-        boolean wasEnabled = config.schedulerEnabled;
-        config.schedulerEnabled = false;
-        config.schedulerNextRunTick = -1L;
-        config.save();
+        return clearSchedule(null);
+    }
+
+    public static synchronized boolean clearSchedule(MinecraftServer server) {
+        McBackupWorldSettings.ResolvedWorldSettings settings = McBackupWorldSettings.resolve(server);
+        boolean wasEnabled = settings.schedulerEnabled;
+        McBackupWorldSettings.update(server, worldSettings -> {
+            worldSettings.schedulerEnabled = Boolean.FALSE;
+            worldSettings.schedulerNextRunTick = Long.valueOf(-1L);
+        });
         lastWarningTick = Long.MIN_VALUE;
+        lastWarningWorldKey = settings.worldKey;
         return wasEnabled;
     }
 
@@ -163,30 +172,38 @@ public final class FabricBackupScheduler {
             return "§eScheduled backups are unavailable on this Fabric API version.";
         }
 
-        McBackupConfig config = McBackupConfig.load();
-        if (!config.schedulerEnabled) {
+        if (!McBackupWorldSettings.areBackupsAllowed(server)) {
+            return "§eBackups are disabled for this hardcore world by config.";
+        }
+
+        McBackupWorldSettings.ResolvedWorldSettings settings = McBackupWorldSettings.resolve(server);
+        if (!settings.schedulerEnabled) {
             return "§eNo scheduled backups.";
         }
 
         long currentTick = resolveWorldTick(server);
-        if (currentTick < 0L || config.schedulerNextRunTick < 0L) {
+        if (currentTick < 0L || settings.schedulerNextRunTick < 0L) {
             return String.format(
                 "§aScheduled backups every %dh in-game; next run will be initialized when world time is available.",
-                Math.max(1, config.schedulerIntervalHours)
+                Math.max(1, settings.schedulerIntervalHours)
             );
         }
 
-        long ticksUntil = Math.max(0L, config.schedulerNextRunTick - currentTick);
+        long ticksUntil = Math.max(0L, settings.schedulerNextRunTick - currentTick);
         return String.format(
             "§aScheduled backups every %dh in-game; next run in %s.",
-            Math.max(1, config.schedulerIntervalHours),
+            Math.max(1, settings.schedulerIntervalHours),
             formatGameplayDuration(ticksUntil)
         );
     }
 
     private static void onServerTick(MinecraftServer server) {
-        McBackupConfig config = McBackupConfig.load();
-        if (!config.schedulerEnabled) {
+        if (!McBackupWorldSettings.areBackupsAllowed(server)) {
+            return;
+        }
+
+        McBackupWorldSettings.ResolvedWorldSettings settings = McBackupWorldSettings.resolve(server);
+        if (!settings.schedulerEnabled) {
             return;
         }
 
@@ -195,15 +212,14 @@ public final class FabricBackupScheduler {
             return;
         }
 
-        int intervalHours = Math.max(1, config.schedulerIntervalHours);
+        int intervalHours = Math.max(1, settings.schedulerIntervalHours);
         long intervalTicks = hoursToTicks(intervalHours);
-        if (config.schedulerNextRunTick < 0L) {
-            config.schedulerNextRunTick = currentTick + intervalTicks;
-            config.save();
+        if (settings.schedulerNextRunTick < 0L) {
+            McBackupWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
             return;
         }
 
-        if (currentTick < config.schedulerNextRunTick) {
+        if (currentTick < settings.schedulerNextRunTick) {
             return;
         }
 
@@ -213,16 +229,17 @@ public final class FabricBackupScheduler {
 
         String envIssue = BackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
-            if (lastWarningTick != config.schedulerNextRunTick) {
+            if (lastWarningTick != settings.schedulerNextRunTick || (settings.worldKey != null && !settings.worldKey.equals(lastWarningWorldKey))) {
                 McBackupMod.LOGGER.warn("Scheduled backup is due but prerequisites are not ready: {}", envIssue);
-                lastWarningTick = config.schedulerNextRunTick;
+                lastWarningTick = settings.schedulerNextRunTick;
+                lastWarningWorldKey = settings.worldKey;
             }
             return;
         }
 
-        config.schedulerNextRunTick = currentTick + intervalTicks;
-        config.save();
+        McBackupWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
         lastWarningTick = Long.MIN_VALUE;
+        lastWarningWorldKey = settings.worldKey;
         McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
         BackupProcess.startBackup(server);
     }

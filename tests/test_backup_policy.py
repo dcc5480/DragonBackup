@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from mcbackup.backup_policy import BackupScanPolicy
-from mcbackup.cli import _build_world_scan_policy
+from mcbackup.cli import _build_world_scan_policy, _estimate_snapshot_source_size
 from mcbackup.snapshot_v2 import scan_snapshot_files
 
 
@@ -93,6 +93,24 @@ class BackupPolicyTests(unittest.TestCase):
             other_files = {path.relative_to(world_root).as_posix() for path in scanned["other_files"]}
 
             self.assertIn("cache/chunk-cache.bin", other_files)
+
+    def test_estimated_size_respects_world_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            world_root = Path(tmp_dir) / "world"
+            world_root.mkdir()
+            store_root = Path(tmp_dir) / "store"
+            store_root.mkdir()
+
+            (world_root / "level.dat").write_bytes(b"abc")
+            (world_root / "cache").mkdir()
+            (world_root / "cache" / "chunk-cache.bin").write_bytes(b"ignored-data")
+
+            policy = _build_world_scan_policy(
+                world_path=world_root,
+                world_store_path=store_root,
+            )
+
+            self.assertEqual(_estimate_snapshot_source_size(world_root, policy), 3)
 
 
 

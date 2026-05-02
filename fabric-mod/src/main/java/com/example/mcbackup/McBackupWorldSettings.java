@@ -1,0 +1,340 @@
+package com.example.mcbackup;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.server.MinecraftServer;
+
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Consumer;
+
+final class McBackupWorldSettings {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final String FILE_NAME = "mcbackup-worlds.json";
+    private static final String[] SERVER_WORLD_METHOD_NAMES = new String[] {"getWorlds", "method_3738", "method_28304"};
+    private static final String[] SERVER_OVERWORLD_METHOD_NAMES = new String[] {"getOverworld", "method_30002"};
+    private static final String[] WORLD_PROPERTIES_METHOD_NAMES = new String[] {"getLevelProperties", "method_8401", "method_9003", "getSaveProperties"};
+    private static McBackupWorldSettings instance;
+    private static Path filePath;
+
+    private Map<String, StoredWorldSettings> worlds = new LinkedHashMap<String, StoredWorldSettings>();
+
+    static synchronized ResolvedWorldSettings resolve(MinecraftServer server) {
+        McBackupConfig defaults = McBackupConfig.load();
+        String worldKey = BackupProcess.getCurrentWorldKey(server);
+        if (worldKey == null) {
+            return ResolvedWorldSettings.fromDefaults(null, defaults);
+        }
+        return loadStore().resolveForWorld(worldKey, defaults);
+    }
+
+    static synchronized void update(MinecraftServer server, Consumer<StoredWorldSettings> updater) {
+        McBackupConfig defaults = McBackupConfig.load();
+        String worldKey = BackupProcess.getCurrentWorldKey(server);
+        if (worldKey == null) {
+            return;
+        }
+        McBackupWorldSettings store = loadStore();
+        StoredWorldSettings settings = store.ensureWorldSettings(worldKey, defaults);
+        updater.accept(settings);
+        store.save();
+    }
+
+    static boolean isSingleplayerServer(MinecraftServer server) {
+        if (server == null) {
+            return false;
+        }
+
+        Boolean dedicated = invokeBooleanMethod(server, "isDedicated", "isDedicatedServer", "method_3816");
+        if (dedicated != null) {
+            return !dedicated.booleanValue();
+        }
+
+        Boolean singleplayer = invokeBooleanMethod(server, "isSingleplayer", "isIntegratedServerRunning", "isHost");
+        if (singleplayer != null) {
+            return singleplayer.booleanValue();
+        }
+
+        String className = server.getClass().getName().toLowerCase();
+        if (className.contains("integrated")) {
+            return true;
+        }
+        if (className.contains("dedicated")) {
+            return false;
+        }
+        return false;
+    }
+
+    static boolean isHardcoreWorld(MinecraftServer server) {
+        Object properties = resolveWorldProperties(server);
+        if (properties == null) {
+            return false;
+        }
+
+        Boolean hardcore = invokeBooleanMethod(properties, "isHardcore", "isHardcoreMode", "isHardcoreEnabled");
+        if (hardcore != null) {
+            return hardcore.booleanValue();
+        }
+
+        for (Method method : properties.getClass().getMethods()) {
+            if (method.getParameterCount() != 0 || method.getReturnType() != boolean.class) {
+                continue;
+            }
+            if (!method.getName().toLowerCase().contains("hardcore")) {
+                continue;
+            }
+            try {
+                method.setAccessible(true);
+                return ((Boolean) method.invoke(properties)).booleanValue();
+            } catch (Exception ignored) {
+            }
+        }
+
+        for (Field field : properties.getClass().getDeclaredFields()) {
+            if (field.getType() != boolean.class || !field.getName().toLowerCase().contains("hardcore")) {
+                continue;
+            }
+            try {
+                field.setAccessible(true);
+                return field.getBoolean(properties);
+            } catch (Exception ignored) {
+            }
+        }
+
+        return false;
+    }
+
+    static boolean areBackupsAllowed(MinecraftServer server) {
+        return !isHardcoreWorld(server) || McBackupConfig.load().allowBackupsInHardcore;
+    }
+
+    static boolean shouldNotifyOpsOnly(MinecraftServer server) {
+        return McBackupConfig.load().notifyOpsOnly && !isSingleplayerServer(server);
+    }
+
+    private static synchronized McBackupWorldSettings loadStore() {
+        if (instance != null) {
+            return instance;
+        }
+
+        filePath = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+        if (Files.exists(filePath)) {
+            try (FileReader reader = new FileReader(filePath.toFile())) {
+                instance = GSON.fromJson(reader, McBackupWorldSettings.class);
+            } catch (IOException e) {
+                McBackupMod.LOGGER.error("Failed to load world settings from {}: {}", filePath, e.getMessage());
+                instance = new McBackupWorldSettings();
+            }
+        } else {
+            instance = new McBackupWorldSettings();
+        }
+
+        if (instance.worlds == null) {
+            instance.worlds = new LinkedHashMap<String, StoredWorldSettings>();
+        }
+        return instance;
+    }
+
+    private synchronized ResolvedWorldSettings resolveForWorld(String worldKey, McBackupConfig defaults) {
+        return ensureWorldSettings(worldKey, defaults).resolve(worldKey, defaults);
+    }
+
+    private synchronized StoredWorldSettings ensureWorldSettings(String worldKey, McBackupConfig defaults) {
+        StoredWorldSettings settings = worlds.get(worldKey);
+        if (settings == null) {
+            settings = StoredWorldSettings.fromDefaults(defaults);
+            worlds.put(worldKey, settings);
+            save();
+        }
+        return settings;
+    }
+
+    private synchronized void save() {
+        try {
+            if (filePath == null) {
+                filePath = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+            }
+            Files.createDirectories(filePath.getParent());
+            try (FileWriter writer = new FileWriter(filePath.toFile())) {
+                GSON.toJson(this, writer);
+            }
+        } catch (IOException e) {
+            McBackupMod.LOGGER.error("Failed to save world settings to {}: {}", filePath, e.getMessage());
+        }
+    }
+
+    private static Object resolveWorldProperties(MinecraftServer server) {
+        if (server == null) {
+            return null;
+        }
+
+        for (String methodName : WORLD_PROPERTIES_METHOD_NAMES) {
+            try {
+                Method method = server.getClass().getMethod(methodName);
+                method.setAccessible(true);
+                Object result = method.invoke(server);
+                if (result != null) {
+                    return result;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        Object world = resolvePrimaryWorld(server);
+        if (world == null) {
+            return null;
+        }
+
+        for (String methodName : WORLD_PROPERTIES_METHOD_NAMES) {
+            try {
+                Method method = world.getClass().getMethod(methodName);
+                method.setAccessible(true);
+                Object result = method.invoke(world);
+                if (result != null) {
+                    return result;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        return null;
+    }
+
+    private static Object resolvePrimaryWorld(MinecraftServer server) {
+        for (String methodName : SERVER_OVERWORLD_METHOD_NAMES) {
+            try {
+                Method method = server.getClass().getMethod(methodName);
+                method.setAccessible(true);
+                Object result = method.invoke(server);
+                if (result != null) {
+                    return result;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        for (String methodName : SERVER_WORLD_METHOD_NAMES) {
+            try {
+                Method method = server.getClass().getMethod(methodName);
+                method.setAccessible(true);
+                Object result = method.invoke(server);
+                if (result instanceof Collection<?>) {
+                    Collection<?> worlds = (Collection<?>) result;
+                    if (!worlds.isEmpty()) {
+                        return worlds.iterator().next();
+                    }
+                }
+                if (result instanceof Iterable<?>) {
+                    for (Object world : (Iterable<?>) result) {
+                        return world;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        for (Field field : server.getClass().getDeclaredFields()) {
+            try {
+                field.setAccessible(true);
+                Object result = field.get(server);
+                if (result instanceof Iterable<?>) {
+                    for (Object world : (Iterable<?>) result) {
+                        return world;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        return null;
+    }
+
+    private static Boolean invokeBooleanMethod(Object target, String... methodNames) {
+        for (String methodName : methodNames) {
+            try {
+                Method method = target.getClass().getMethod(methodName);
+                if (method.getParameterCount() != 0 || method.getReturnType() != boolean.class) {
+                    continue;
+                }
+                method.setAccessible(true);
+                return (Boolean) method.invoke(target);
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    static final class ResolvedWorldSettings {
+        final String worldKey;
+        final boolean schedulerEnabled;
+        final int schedulerIntervalHours;
+        final long schedulerNextRunTick;
+        final long lastSuccessfulBackupCompletedAtMs;
+        final long lastSuccessfulBackupWorldTick;
+
+        private ResolvedWorldSettings(
+            String worldKey,
+            boolean schedulerEnabled,
+            int schedulerIntervalHours,
+            long schedulerNextRunTick,
+            long lastSuccessfulBackupCompletedAtMs,
+            long lastSuccessfulBackupWorldTick
+        ) {
+            this.worldKey = worldKey;
+            this.schedulerEnabled = schedulerEnabled;
+            this.schedulerIntervalHours = schedulerIntervalHours;
+            this.schedulerNextRunTick = schedulerNextRunTick;
+            this.lastSuccessfulBackupCompletedAtMs = lastSuccessfulBackupCompletedAtMs;
+            this.lastSuccessfulBackupWorldTick = lastSuccessfulBackupWorldTick;
+        }
+
+        static ResolvedWorldSettings fromDefaults(String worldKey, McBackupConfig defaults) {
+            return new ResolvedWorldSettings(
+                worldKey,
+                defaults.schedulerEnabled,
+                defaults.schedulerIntervalHours,
+                defaults.schedulerNextRunTick,
+                defaults.lastSuccessfulBackupCompletedAtMs,
+                defaults.lastSuccessfulBackupWorldTick
+            );
+        }
+    }
+
+    static final class StoredWorldSettings {
+        Boolean schedulerEnabled;
+        Integer schedulerIntervalHours;
+        Long schedulerNextRunTick;
+        Long lastSuccessfulBackupCompletedAtMs;
+        Long lastSuccessfulBackupWorldTick;
+
+        static StoredWorldSettings fromDefaults(McBackupConfig defaults) {
+            StoredWorldSettings settings = new StoredWorldSettings();
+            settings.schedulerEnabled = Boolean.valueOf(defaults.schedulerEnabled);
+            settings.schedulerIntervalHours = Integer.valueOf(defaults.schedulerIntervalHours);
+            settings.schedulerNextRunTick = Long.valueOf(defaults.schedulerNextRunTick);
+            settings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(defaults.lastSuccessfulBackupCompletedAtMs);
+            settings.lastSuccessfulBackupWorldTick = Long.valueOf(defaults.lastSuccessfulBackupWorldTick);
+            return settings;
+        }
+
+        ResolvedWorldSettings resolve(String worldKey, McBackupConfig defaults) {
+            return new ResolvedWorldSettings(
+                worldKey,
+                schedulerEnabled != null ? schedulerEnabled.booleanValue() : defaults.schedulerEnabled,
+                schedulerIntervalHours != null ? schedulerIntervalHours.intValue() : defaults.schedulerIntervalHours,
+                schedulerNextRunTick != null ? schedulerNextRunTick.longValue() : defaults.schedulerNextRunTick,
+                lastSuccessfulBackupCompletedAtMs != null ? lastSuccessfulBackupCompletedAtMs.longValue() : defaults.lastSuccessfulBackupCompletedAtMs,
+                lastSuccessfulBackupWorldTick != null ? lastSuccessfulBackupWorldTick.longValue() : defaults.lastSuccessfulBackupWorldTick
+            );
+        }
+    }
+}

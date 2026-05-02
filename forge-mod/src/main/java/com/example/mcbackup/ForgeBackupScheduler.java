@@ -8,44 +8,57 @@ import net.minecraft.world.WorldServer;
 public class ForgeBackupScheduler {
     private static final long TICKS_PER_SCHEDULE_HOUR = 72000L;
     private static volatile long lastWarningTick = Long.MIN_VALUE;
+    private static volatile String lastWarningWorldKey = null;
 
     public static synchronized Integer setSchedule(MinecraftServer server, int intervalHours) {
-        ForgeBackupConfig config = ForgeBackupConfig.load();
-        Integer previous = config.schedulerEnabled ? Integer.valueOf(config.schedulerIntervalHours) : null;
+        ForgeWorldSettings.ResolvedWorldSettings settings = ForgeWorldSettings.resolve(server);
+        Integer previous = settings.schedulerEnabled ? Integer.valueOf(settings.schedulerIntervalHours) : null;
         int normalizedHours = Math.max(1, intervalHours);
-        config.schedulerEnabled = true;
-        config.schedulerIntervalHours = normalizedHours;
         long currentTick = resolveWorldTick(server);
-        config.schedulerNextRunTick = currentTick >= 0L ? currentTick + hoursToTicks(normalizedHours) : -1L;
-        config.save();
+        ForgeWorldSettings.update(server, worldSettings -> {
+            worldSettings.schedulerEnabled = Boolean.TRUE;
+            worldSettings.schedulerIntervalHours = Integer.valueOf(normalizedHours);
+            worldSettings.schedulerNextRunTick = Long.valueOf(currentTick >= 0L ? currentTick + hoursToTicks(normalizedHours) : -1L);
+        });
         lastWarningTick = Long.MIN_VALUE;
+        lastWarningWorldKey = settings.worldKey;
         return previous;
     }
 
     public static synchronized boolean clearSchedule() {
-        ForgeBackupConfig config = ForgeBackupConfig.load();
-        boolean wasEnabled = config.schedulerEnabled;
-        config.schedulerEnabled = false;
-        config.schedulerNextRunTick = -1L;
-        config.save();
+        return clearSchedule(null);
+    }
+
+    public static synchronized boolean clearSchedule(MinecraftServer server) {
+        ForgeWorldSettings.ResolvedWorldSettings settings = ForgeWorldSettings.resolve(server);
+        boolean wasEnabled = settings.schedulerEnabled;
+        ForgeWorldSettings.update(server, worldSettings -> {
+            worldSettings.schedulerEnabled = Boolean.FALSE;
+            worldSettings.schedulerNextRunTick = Long.valueOf(-1L);
+        });
         lastWarningTick = Long.MIN_VALUE;
+        lastWarningWorldKey = settings.worldKey;
         return wasEnabled;
     }
 
     public static String describeSchedule(MinecraftServer server) {
-        ForgeBackupConfig config = ForgeBackupConfig.load();
-        if (!config.schedulerEnabled) {
+        if (!ForgeWorldSettings.areBackupsAllowed(server)) {
+            return "\u00a7e[McBackup] Backups are disabled for this hardcore world by config.";
+        }
+
+        ForgeWorldSettings.ResolvedWorldSettings settings = ForgeWorldSettings.resolve(server);
+        if (!settings.schedulerEnabled) {
             return "\u00a7e[McBackup] No scheduled backups.";
         }
 
         long currentTick = resolveWorldTick(server);
-        if (currentTick < 0L || config.schedulerNextRunTick < 0L) {
-            return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, config.schedulerIntervalHours)
+        if (currentTick < 0L || settings.schedulerNextRunTick < 0L) {
+            return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, settings.schedulerIntervalHours)
                 + "h in-game; next run will be initialized when world time is available.";
         }
 
-        long ticksUntil = Math.max(0L, config.schedulerNextRunTick - currentTick);
-        return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, config.schedulerIntervalHours)
+        long ticksUntil = Math.max(0L, settings.schedulerNextRunTick - currentTick);
+        return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, settings.schedulerIntervalHours)
             + "h in-game; next run in " + formatGameplayDuration(ticksUntil) + ".";
     }
 
@@ -60,8 +73,12 @@ public class ForgeBackupScheduler {
             return;
         }
 
-        ForgeBackupConfig config = ForgeBackupConfig.load();
-        if (!config.schedulerEnabled) {
+        if (!ForgeWorldSettings.areBackupsAllowed(server)) {
+            return;
+        }
+
+        ForgeWorldSettings.ResolvedWorldSettings settings = ForgeWorldSettings.resolve(server);
+        if (!settings.schedulerEnabled) {
             return;
         }
 
@@ -70,15 +87,14 @@ public class ForgeBackupScheduler {
             return;
         }
 
-        int intervalHours = Math.max(1, config.schedulerIntervalHours);
+        int intervalHours = Math.max(1, settings.schedulerIntervalHours);
         long intervalTicks = hoursToTicks(intervalHours);
-        if (config.schedulerNextRunTick < 0L) {
-            config.schedulerNextRunTick = currentTick + intervalTicks;
-            config.save();
+        if (settings.schedulerNextRunTick < 0L) {
+            ForgeWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
             return;
         }
 
-        if (currentTick < config.schedulerNextRunTick) {
+        if (currentTick < settings.schedulerNextRunTick) {
             return;
         }
 
@@ -88,16 +104,17 @@ public class ForgeBackupScheduler {
 
         String envIssue = ForgeBackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
-            if (lastWarningTick != config.schedulerNextRunTick) {
+            if (lastWarningTick != settings.schedulerNextRunTick || (settings.worldKey != null && !settings.worldKey.equals(lastWarningWorldKey))) {
                 McBackupMod.LOGGER.warn("Scheduled backup is due but prerequisites are not ready: {}", envIssue);
-                lastWarningTick = config.schedulerNextRunTick;
+                lastWarningTick = settings.schedulerNextRunTick;
+                lastWarningWorldKey = settings.worldKey;
             }
             return;
         }
 
-        config.schedulerNextRunTick = currentTick + intervalTicks;
-        config.save();
+        ForgeWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
         lastWarningTick = Long.MIN_VALUE;
+        lastWarningWorldKey = settings.worldKey;
         McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
         ForgeBackupProcess.startBackup(server);
     }

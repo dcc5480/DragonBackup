@@ -18,6 +18,15 @@ import java.util.List;
  * Requires op level 2 (operator).
  */
 public class BackupCommand extends CommandBase {
+        @Override
+        public boolean canCommandSenderUseCommand(ICommandSender sender) {
+            MinecraftServer server = MinecraftServer.getServer();
+            if (server != null && ForgeWorldSettings.isSingleplayerServer(server)) {
+                return ForgeWorldSettings.areBackupsAllowed(server);
+            }
+            return super.canCommandSenderUseCommand(sender);
+        }
+
     private static volatile long setupConfirmUntilMs = 0L;
     private static volatile boolean setupRunning = false;
 
@@ -43,6 +52,10 @@ public class BackupCommand extends CommandBase {
 
         switch (sub) {
             case "start":
+                if (!ForgeWorldSettings.areBackupsAllowed(MinecraftServer.getServer())) {
+                    sendChat(sender, "\u00a7c[McBackup] Backups are disabled for this hardcore world by config.");
+                    return;
+                }
                 if (ForgeBackupProcess.isRunning()) {
                     sendChat(sender, "\u00a7e[McBackup] A backup is already in progress.");
                 } else {
@@ -61,6 +74,9 @@ public class BackupCommand extends CommandBase {
                 break;
 
             case "status":
+                if (!ForgeWorldSettings.areBackupsAllowed(MinecraftServer.getServer())) {
+                    sendChat(sender, "\u00a7e[McBackup] Backups are disabled for this hardcore world by config.");
+                }
                 if (ForgeBackupProcess.isRunning()) {
                     sendChat(sender, "\u00a7e[McBackup] Backup is currently running.");
                     long runningFor = ForgeBackupProcess.getRunningBackupDurationMillis();
@@ -158,7 +174,7 @@ public class BackupCommand extends CommandBase {
         }
 
         if ("off".equalsIgnoreCase(args[1])) {
-            if (ForgeBackupScheduler.clearSchedule()) {
+            if (ForgeBackupScheduler.clearSchedule(server)) {
                 sendChat(sender, "\u00a7a[McBackup] Scheduled backups disabled.");
             } else {
                 sendChat(sender, "\u00a7e[McBackup] Scheduled backups were already disabled.");

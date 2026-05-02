@@ -81,10 +81,7 @@ public class ForgeBackupProcess {
     }
 
     public static long getTimeSinceLastSuccessfulBackupTicks(MinecraftServer server) {
-        long completedTick = lastSuccessfulBackupWorldTick;
-        if (completedTick < 0L) {
-            completedTick = ForgeBackupConfig.load().lastSuccessfulBackupWorldTick;
-        }
+        long completedTick = ForgeWorldSettings.resolve(server).lastSuccessfulBackupWorldTick;
         if (completedTick < 0L) {
             return -1L;
         }
@@ -94,6 +91,23 @@ public class ForgeBackupProcess {
             return -1L;
         }
         return currentTick - completedTick;
+    }
+
+    public static String getCurrentWorldKey(MinecraftServer server) {
+        if (server == null) {
+            return null;
+        }
+
+        try {
+            BackupTask probe = new BackupTask(server);
+            File worldDir = probe.getWorldDirectory();
+            if (worldDir == null || !worldDir.isDirectory()) {
+                return null;
+            }
+            return probe.resolveWorldName(worldDir);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static long resolveCurrentWorldTick(MinecraftServer server) {
@@ -151,13 +165,24 @@ public class ForgeBackupProcess {
             Path environmentStoreDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(gameRoot));
             Path tempBase = cfg.getTempCopyBaseDir().toPath();
             boolean firstBackup = !Files.exists(storeDir.resolve("store.db"));
-            long worldSize = estimateDirectorySize(worldDir.toPath());
+            long worldSize = estimateIncludedSize(
+                cfg,
+                worldDir.toPath(),
+                "world",
+                storeDir,
+                cfg.getWorldPolicyFile().toPath(),
+                Arrays.<Path>asList()
+            );
             if (worldSize <= 0L) {
                 return warnings;
             }
 
-            long environmentSize = estimateDirectorySize(
+            long environmentSize = estimateIncludedSize(
+                cfg,
                 gameRoot.toPath(),
+                "environment",
+                environmentStoreDir,
+                cfg.getEnvironmentPolicyFile().toPath(),
                 Arrays.asList(worldDir.toPath(), tempBase, cfg.getBackupStoreDir().toPath())
             );
             boolean firstEnvironmentBackup = !Files.exists(environmentStoreDir.resolve("store.db"));
@@ -237,6 +262,68 @@ public class ForgeBackupProcess {
             });
         }
         return total[0];
+    }
+
+    private static long estimateIncludedSize(
+        ForgeBackupConfig cfg,
+        Path sourceRoot,
+        String snapshotKind,
+        Path storePath,
+        Path policyFile,
+        List<Path> excludePaths
+    ) throws IOException, InterruptedException {
+        BackupTask task = new BackupTask(null);
+        String pythonExecutable = task.resolvePythonExecutable(cfg);
+        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+            throw new IOException("No usable Python executable found for size estimation");
+        }
+
+        List<String> command = new ArrayList<String>();
+        command.add(pythonExecutable);
+        command.add("-m");
+        command.add("mcbackup");
+        command.add("estimate-size");
+        command.add("--source-path");
+        command.add(sourceRoot.toAbsolutePath().toString());
+        command.add("--snapshot-kind");
+        command.add(snapshotKind);
+        command.add("--store-path");
+        command.add(storePath.toAbsolutePath().toString());
+        command.add("--policy-file");
+        command.add(policyFile.toAbsolutePath().toString());
+        for (Path excludePath : excludePaths) {
+            command.add("--exclude-path");
+            command.add(excludePath.toAbsolutePath().toString());
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.redirectErrorStream(true);
+        String pythonPath = task.resolvePythonPath(cfg);
+        if (pythonPath != null && !pythonPath.isEmpty()) {
+            pb.environment().put("PYTHONPATH", pythonPath);
+        }
+
+        Process process = pb.start();
+        StringBuilder output = new StringBuilder();
+        try (Scanner scanner = new Scanner(process.getInputStream())) {
+            while (scanner.hasNextLine()) {
+                String line = scanner.nextLine().trim();
+                if (line.isEmpty()) {
+                    continue;
+                }
+                output.append(line);
+            }
+        }
+
+        boolean finished = process.waitFor(2, TimeUnit.MINUTES);
+        if (!finished) {
+            process.destroyForcibly();
+            throw new IOException("Timed out estimating filtered source size");
+        }
+        if (process.exitValue() != 0) {
+            throw new IOException("Filtered size estimate failed with exit code " + process.exitValue());
+        }
+        return Long.parseLong(output.toString().trim());
     }
 
     private static Path existingPathForUsage(Path path) {
@@ -816,10 +903,10 @@ public class ForgeBackupProcess {
                     long worldTick = resolveCurrentWorldTick(server);
                     lastSuccessfulBackupCompletedAtMs = completedAt;
                     lastSuccessfulBackupWorldTick = worldTick;
-                    ForgeBackupConfig persisted = ForgeBackupConfig.load();
-                    persisted.lastSuccessfulBackupCompletedAtMs = completedAt;
-                    persisted.lastSuccessfulBackupWorldTick = worldTick;
-                    persisted.save();
+                    ForgeWorldSettings.update(server, worldSettings -> {
+                        worldSettings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(completedAt);
+                        worldSettings.lastSuccessfulBackupWorldTick = Long.valueOf(worldTick);
+                    });
                     JsonObject successNotify = readNotificationFile(cfg);
                     notifyOps("\u00a7a" + buildSuccessMessage(successNotify, secs));
                     break;
@@ -851,10 +938,12 @@ public class ForgeBackupProcess {
             String chatMsg = "\u00a7e[McBackup] " + message;
             McBackupMod.LOGGER.info(message);
 
+            boolean opsOnly = ForgeWorldSettings.shouldNotifyOpsOnly(server);
+
             for (Object obj : server.getConfigurationManager().playerEntityList) {
                 if (obj instanceof EntityPlayerMP) {
                     EntityPlayerMP player = (EntityPlayerMP) obj;
-                    if (player.canCommandSenderUseCommand(2, "mcbackup")) {
+                    if (!opsOnly || player.canCommandSenderUseCommand(2, "mcbackup")) {
                         player.addChatMessage(McBackupMod.formatChatMessage(chatMsg));
                     }
                 }

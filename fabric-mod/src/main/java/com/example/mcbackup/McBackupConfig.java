@@ -50,6 +50,7 @@ public class McBackupConfig {
     public float diffThreshold = 0.5f;
     public boolean verbose = false;
     public boolean notifyOpsOnly = true;
+    public boolean allowBackupsInHardcore = false;
 
     // Python process configuration
     public String pythonExecutable = "python3";  // python executable (or full path)
