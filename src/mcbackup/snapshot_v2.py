@@ -916,14 +916,14 @@ def create_snapshot_v2(
             if prev_info is not None:
                 prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload = prev_info
                 prev_data = store.files.get(rel_path, prev_ver)
-                if prev_data:
+                if prev_data is not None:
                     # If previous was a diff, we need to resolve it first
                     if prev_was_diff:
                         prev_data = _resolve_file_diff(store, rel_path, prev_ver)
-                    if prev_data:
+                    if prev_data is not None:
                         prev_file_hash = hash_bytes(prev_data)
             
-            if prev_file_hash and prev_file_hash == file_hash:
+            if prev_file_hash is not None and prev_file_hash == file_hash:
                 # Unchanged - reference previous version
                 from .chunk_diff import is_nbt_file, is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
@@ -950,7 +950,7 @@ def create_snapshot_v2(
                 from .chunk_diff import is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 
-                if is_nbt and prev_data:
+                if is_nbt and prev_data is not None:
                     diff_base_version = _select_file_diff_base_version(
                         store, rel_path, prev_ver, diff_chain_mode
                     )

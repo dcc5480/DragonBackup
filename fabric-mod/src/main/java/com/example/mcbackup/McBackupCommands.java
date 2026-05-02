@@ -129,15 +129,10 @@ public class McBackupCommands {
         if (sinceLastBackupTicks >= 0L) {
             sendSourceMessage(
                 source,
-                "§aPrevious successful backup: " + FabricBackupScheduler.formatGameplayDuration(sinceLastBackupTicks) + " ago in world time."
+                "§aPrevious successful backup: " + FabricBackupScheduler.formatGameplayDuration(sinceLastBackupTicks) + " ago (in-game time)."
             );
         } else {
-            long sinceLastBackup = BackupProcess.getTimeSinceLastSuccessfulBackupMillis();
-            if (sinceLastBackup >= 0L) {
-                sendSourceMessage(source, "§aPrevious successful backup: " + formatDuration(sinceLastBackup) + " ago.");
-            } else {
-                sendSourceMessage(source, "§eNo successful backups have been recorded yet.");
-            }
+            sendSourceMessage(source, "§eNo successful backups have been recorded in this world yet.");
         }
         sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
         return 1;
@@ -178,7 +173,7 @@ public class McBackupCommands {
 
         Integer previous = FabricBackupScheduler.setSchedule(server, hours);
         if (previous != null) {
-            sendSourceMessage(source, "§eOverwriting existing schedule of every " + previous + " gameplay hour(s).");
+            sendSourceMessage(source, "§eOverwriting existing schedule of every " + previous + "h in-game.");
         }
         sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
         return 1;
@@ -681,6 +676,21 @@ public class McBackupCommands {
     }
 
     private static Object createTextObject(String message) {
+        Object legacyText = tryCreateLegacyTextObject(message, "net.minecraft.class_2561", "net.minecraft.class_2561$Serializer");
+        if (legacyText != null) {
+            return legacyText;
+        }
+
+        legacyText = tryCreateLegacyTextObject(message, "net.minecraft.text.Text", "net.minecraft.text.Text$Serializer");
+        if (legacyText != null) {
+            return legacyText;
+        }
+
+        legacyText = tryCreateLegacyTextObject(message, "net.minecraft.text.Text", "net.minecraft.text.Text$Serialization");
+        if (legacyText != null) {
+            return legacyText;
+        }
+
         Object text = tryCreateTextObject(message, "net.minecraft.class_2561", "net.minecraft.class_2585");
         if (text != null) {
             return text;
@@ -692,6 +702,205 @@ public class McBackupCommands {
         }
 
         return tryCreateTextObject(message, "net.minecraft.network.chat.Component", "net.minecraft.network.chat.TextComponent");
+    }
+
+    private static Object tryCreateLegacyTextObject(String message, String textClassName, String serializerClassName) {
+        if (message == null || message.indexOf('§') < 0) {
+            return null;
+        }
+
+        try {
+            Class<?> textClass = Class.forName(textClassName);
+            Class<?> serializerClass = Class.forName(serializerClassName);
+            String json = buildLegacyTextJson(message);
+            for (Method method : serializerClass.getMethods()) {
+                if (!java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                    continue;
+                }
+                if (method.getParameterCount() != 1 || method.getParameterTypes()[0] != String.class) {
+                    continue;
+                }
+                if (!textClass.isAssignableFrom(method.getReturnType())) {
+                    continue;
+                }
+                try {
+                    method.setAccessible(true);
+                    return method.invoke(null, json);
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        return null;
+    }
+
+    private static String buildLegacyTextJson(String message) {
+        StringBuilder json = new StringBuilder();
+        json.append("{\"text\":\"\",\"extra\":[");
+
+        StringBuilder segment = new StringBuilder();
+        String color = null;
+        boolean bold = false;
+        boolean italic = false;
+        boolean underlined = false;
+        boolean strikethrough = false;
+        boolean obfuscated = false;
+        boolean appended = false;
+
+        for (int i = 0; i < message.length(); i++) {
+            char ch = message.charAt(i);
+            if (ch == '§' && i + 1 < message.length()) {
+                char code = Character.toLowerCase(message.charAt(i + 1));
+                if (isLegacyFormatCode(code)) {
+                    appended = appendLegacySegmentJson(
+                        json,
+                        segment,
+                        color,
+                        bold,
+                        italic,
+                        underlined,
+                        strikethrough,
+                        obfuscated,
+                        appended
+                    );
+                    segment.setLength(0);
+
+                    String nextColor = legacyCodeToColor(code);
+                    if (nextColor != null) {
+                        color = nextColor;
+                        bold = false;
+                        italic = false;
+                        underlined = false;
+                        strikethrough = false;
+                        obfuscated = false;
+                    } else if (code == 'l') {
+                        bold = true;
+                    } else if (code == 'o') {
+                        italic = true;
+                    } else if (code == 'n') {
+                        underlined = true;
+                    } else if (code == 'm') {
+                        strikethrough = true;
+                    } else if (code == 'k') {
+                        obfuscated = true;
+                    } else if (code == 'r') {
+                        color = null;
+                        bold = false;
+                        italic = false;
+                        underlined = false;
+                        strikethrough = false;
+                        obfuscated = false;
+                    }
+
+                    i += 1;
+                    continue;
+                }
+            }
+
+            segment.append(ch);
+        }
+
+        appendLegacySegmentJson(json, segment, color, bold, italic, underlined, strikethrough, obfuscated, appended);
+        json.append("]}");
+        return json.toString();
+    }
+
+    private static boolean appendLegacySegmentJson(
+        StringBuilder json,
+        StringBuilder segment,
+        String color,
+        boolean bold,
+        boolean italic,
+        boolean underlined,
+        boolean strikethrough,
+        boolean obfuscated,
+        boolean appended
+    ) {
+        if (segment.length() == 0) {
+            return appended;
+        }
+
+        if (appended) {
+            json.append(',');
+        }
+
+        json.append("{\"text\":\"").append(escapeJson(segment.toString())).append('"');
+        if (color != null) {
+            json.append(",\"color\":\"").append(color).append('"');
+        }
+        if (bold) {
+            json.append(",\"bold\":true");
+        }
+        if (italic) {
+            json.append(",\"italic\":true");
+        }
+        if (underlined) {
+            json.append(",\"underlined\":true");
+        }
+        if (strikethrough) {
+            json.append(",\"strikethrough\":true");
+        }
+        if (obfuscated) {
+            json.append(",\"obfuscated\":true");
+        }
+        json.append('}');
+        return true;
+    }
+
+    private static boolean isLegacyFormatCode(char code) {
+        return legacyCodeToColor(code) != null || code == 'k' || code == 'l' || code == 'm'
+            || code == 'n' || code == 'o' || code == 'r';
+    }
+
+    private static String legacyCodeToColor(char code) {
+        switch (code) {
+            case '0': return "black";
+            case '1': return "dark_blue";
+            case '2': return "dark_green";
+            case '3': return "dark_aqua";
+            case '4': return "dark_red";
+            case '5': return "dark_purple";
+            case '6': return "gold";
+            case '7': return "gray";
+            case '8': return "dark_gray";
+            case '9': return "blue";
+            case 'a': return "green";
+            case 'b': return "aqua";
+            case 'c': return "red";
+            case 'd': return "light_purple";
+            case 'e': return "yellow";
+            case 'f': return "white";
+            default: return null;
+        }
+    }
+
+    private static String escapeJson(String value) {
+        StringBuilder escaped = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            switch (ch) {
+                case '\\':
+                    escaped.append("\\\\");
+                    break;
+                case '"':
+                    escaped.append("\\\"");
+                    break;
+                case '\n':
+                    escaped.append("\\n");
+                    break;
+                case '\r':
+                    escaped.append("\\r");
+                    break;
+                case '\t':
+                    escaped.append("\\t");
+                    break;
+                default:
+                    escaped.append(ch);
+                    break;
+            }
+        }
+        return escaped.toString();
     }
 
     private static Object tryCreateTextObject(String message, String textClassName, String literalClassName) {

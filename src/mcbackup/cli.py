@@ -15,6 +15,7 @@ Commands:
 import argparse
 import json
 import os
+import subprocess
 import sys
 import shutil
 from pathlib import Path
@@ -35,6 +36,58 @@ from .logging_config import setup_logging, log_info, log_error, log_warning, log
 
 _SPACE_WARNING_FRACTION = 0.25
 _SPACE_WARNING_HEADROOM = 5 * 1024 * 1024 * 1024
+
+
+def _resolve_git_commit_hash(project_root: Path) -> str | None:
+    git_dir = project_root / '.git'
+    if not git_dir.exists():
+        return None
+
+    try:
+        result = subprocess.run(
+            ['git', '-C', str(project_root), 'rev-parse', 'HEAD'],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if result.returncode != 0:
+        return None
+
+    commit_hash = result.stdout.strip()
+    return commit_hash or None
+
+
+def _build_mod_runtime_metadata(args) -> dict:
+    metadata = {}
+
+    project_root = getattr(args, 'project_root', None)
+    if project_root is not None:
+        metadata['mcbackup_project_root'] = str(project_root)
+        commit_hash = _resolve_git_commit_hash(project_root)
+        if commit_hash is not None:
+            metadata['mcbackup_project_commit'] = commit_hash
+
+    mod_loader = getattr(args, 'mod_loader', None)
+    mod_version = getattr(args, 'mod_version', None)
+    mod_minecraft_version = getattr(args, 'mod_minecraft_version', None)
+
+    if mod_loader:
+        metadata['mcbackup_mod_loader'] = mod_loader
+    if mod_version:
+        metadata['mcbackup_mod_version'] = mod_version
+    if mod_minecraft_version:
+        metadata['mcbackup_mod_minecraft_version'] = mod_minecraft_version
+
+    if mod_loader and mod_version and mod_minecraft_version:
+        metadata['mcbackup_mod_runtime'] = (
+            f"mcbackup-{mod_version}-mc.{mod_minecraft_version}-{mod_loader}"
+        )
+
+    return metadata
 
 
 def _format_bytes(size_bytes: int) -> str:
@@ -687,6 +740,8 @@ def cmd_mod_backup(args):
         args.environment_store_path = args.environment_store_path.resolve()
     if args.environment_restore_path is not None:
         args.environment_restore_path = args.environment_restore_path.resolve()
+    if args.project_root is not None:
+        args.project_root = args.project_root.resolve()
     
     # Use restore-path if provided (temp world copy), otherwise original world
     backup_source = args.restore_path if args.restore_path else args.world_path
@@ -703,6 +758,7 @@ def cmd_mod_backup(args):
             temp_copy_root = temp_parent
         else:
             temp_copy_root = args.restore_path
+    runtime_metadata = _build_mod_runtime_metadata(args)
     
     store = BackupStoreV2(args.store_path, store_uncompressed=False)
     world_policy = _build_world_scan_policy(
@@ -759,6 +815,17 @@ def cmd_mod_backup(args):
         _emit_backup_space_warnings(environment_warnings, quiet=not args.verbose)
 
         try:
+            environment_metadata = {
+                'environment_root': str(args.environment_path),
+                'environment_store': str(environment_store_path),
+                'linked_world_store': str(args.store_path),
+                'linked_world_root': str(args.world_path),
+                'linked_environment_name': args.environment_name or args.environment_path.name,
+                'policy_files': [str(path) for path in environment_policy.policy_files],
+                'policy_patterns': list(environment_policy.patterns),
+            }
+            environment_metadata.update(runtime_metadata)
+
             environment_version = create_snapshot_v2(
                 environment_backup_source,
                 environment_store,
@@ -770,15 +837,7 @@ def cmd_mod_backup(args):
                 verbose=False,
                 snapshot_kind='environment',
                 scan_policy=environment_policy,
-                metadata={
-                    'environment_root': str(args.environment_path),
-                    'environment_store': str(environment_store_path),
-                    'linked_world_store': str(args.store_path),
-                    'linked_world_root': str(args.world_path),
-                    'linked_environment_name': args.environment_name or args.environment_path.name,
-                    'policy_files': [str(path) for path in environment_policy.policy_files],
-                    'policy_patterns': list(environment_policy.patterns),
-                },
+                metadata=environment_metadata,
             )
             environment_manifest = load_snapshot_v2(environment_store, environment_version)
             _log_snapshot_summary(environment_manifest, prefix='Environment ')
@@ -823,18 +882,21 @@ def cmd_mod_backup(args):
     
     try:
         # Create backup from the provided source (original or temp copy)
+        world_metadata = {
+            'linked_environment_snapshot_version': environment_version,
+            'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
+            'linked_environment_root': str(args.environment_path) if args.environment_path is not None else None,
+            'linked_environment_name': args.environment_name or (args.environment_path.name if args.environment_path is not None else None),
+            'policy_files': [str(path) for path in world_policy.policy_files],
+            'policy_patterns': list(world_policy.patterns),
+        }
+        world_metadata.update(runtime_metadata)
+
         version = create_snapshot_v2(
             backup_source,
             store,
             world_name=args.world_name,
-            metadata={
-                'linked_environment_snapshot_version': environment_version,
-                'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
-                'linked_environment_root': str(args.environment_path) if args.environment_path is not None else None,
-                'linked_environment_name': args.environment_name or (args.environment_path.name if args.environment_path is not None else None),
-                    'policy_files': [str(path) for path in world_policy.policy_files],
-                    'policy_patterns': list(world_policy.patterns),
-            },
+            metadata=world_metadata,
             enable_diffs=True,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
@@ -1736,6 +1798,14 @@ Examples:
                                help='Additional gitignore-style policy file for world backup')
     p_mod_backup.add_argument('--environment-policy-file', type=Path, default=None,
                                help='Additional gitignore-style policy file for environment backup')
+    p_mod_backup.add_argument('--project-root', type=Path, default=None,
+                               help='Path to the Minecraft-Compression repository used by the mod')
+    p_mod_backup.add_argument('--mod-loader', type=str, default=None,
+                               help='Loader name for the invoking mod runtime')
+    p_mod_backup.add_argument('--mod-version', type=str, default=None,
+                               help='Mod version for the invoking mod runtime')
+    p_mod_backup.add_argument('--mod-minecraft-version', type=str, default=None,
+                               help='Minecraft version for the invoking mod runtime')
     p_mod_backup.add_argument('-v', '--verbose', action='store_true',
                                help='Enable verbose logging')
     p_mod_backup.set_defaults(func=cmd_mod_backup)

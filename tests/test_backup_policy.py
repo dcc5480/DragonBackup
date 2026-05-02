@@ -73,6 +73,29 @@ class BackupPolicyTests(unittest.TestCase):
             self.assertIn("backups/other-mod.zip", excluded)
             self.assertIn("keep.tmp", excluded)
 
+    def test_world_policy_can_override_defaults_with_gitignore_negation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            world_root = Path(tmp_dir) / "world"
+            world_root.mkdir()
+            store_root = Path(tmp_dir) / "store"
+            store_root.mkdir()
+
+            (world_root / ".mcbackupignore").write_text("!cache/\n", encoding="utf-8")
+            (world_root / "cache").mkdir()
+            (world_root / "cache" / "chunk-cache.bin").write_bytes(b"keep me")
+
+            policy = _build_world_scan_policy(
+                world_path=world_root,
+                world_store_path=store_root,
+            )
+            scanned = scan_snapshot_files(world_root, classify_regions=False, policy=policy)
+
+            other_files = {path.relative_to(world_root).as_posix() for path in scanned["other_files"]}
+
+            self.assertIn("cache/chunk-cache.bin", other_files)
+
+
+
 
 if __name__ == "__main__":
     unittest.main()

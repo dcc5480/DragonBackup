@@ -41,12 +41,12 @@ public class ForgeBackupScheduler {
         long currentTick = resolveWorldTick(server);
         if (currentTick < 0L || config.schedulerNextRunTick < 0L) {
             return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, config.schedulerIntervalHours)
-                + " gameplay hour(s); next run will be initialized when the world ticks.";
+                + "h in-game; next run will be initialized when world time is available.";
         }
 
         long ticksUntil = Math.max(0L, config.schedulerNextRunTick - currentTick);
         return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, config.schedulerIntervalHours)
-            + " gameplay hour(s); next run in " + formatTicksUntil(ticksUntil) + ".";
+            + "h in-game; next run in " + formatGameplayDuration(ticksUntil) + ".";
     }
 
     @SubscribeEvent
@@ -115,13 +115,19 @@ public class ForgeBackupScheduler {
         return (long) Math.max(1, hours) * TICKS_PER_SCHEDULE_HOUR;
     }
 
-    private static String formatTicksUntil(long ticksUntil) {
+    static String formatGameplayDuration(long ticksUntil) {
         long hours = ticksUntil / TICKS_PER_SCHEDULE_HOUR;
         long remainingTicks = ticksUntil % TICKS_PER_SCHEDULE_HOUR;
         long minutes = remainingTicks / 1200L;
-        if (minutes == 0L) {
-            return hours + " gameplay hour(s)";
+        if (hours <= 0L && minutes <= 0L) {
+            return "0m";
         }
-        return hours + " gameplay hour(s) + " + minutes + " minute(s)";
+        if (hours <= 0L) {
+            return minutes + "m";
+        }
+        if (minutes == 0L) {
+            return hours + "h";
+        }
+        return hours + "h " + minutes + "m";
     }
 }

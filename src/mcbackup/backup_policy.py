@@ -15,8 +15,10 @@ DEFAULT_SHARED_BACKUP_PATTERNS = (
     "_environments/",
     "__pycache__/",
     ".pytest_cache/",
-    "cache/",
-    "backups/",
+    "[Cc]ache/",
+    "[Bb]ackup/",
+    "[Bb]ackups/",
+    "latest.log",
 )
 DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS
 DEFAULT_ENVIRONMENT_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS + (

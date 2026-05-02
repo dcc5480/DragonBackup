@@ -24,6 +24,7 @@ public class McBackupConfig {
     private static final String WORLD_POLICY_TEMPLATE = String.join("\n",
         "# Additional McBackup world exclusions for the mod.",
         "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        "# Later negated patterns can override earlier defaults, for example: !cache/",
         "# Example:",
         "# logs/",
         ""
@@ -31,6 +32,7 @@ public class McBackupConfig {
     private static final String ENVIRONMENT_POLICY_TEMPLATE = String.join("\n",
         "# Additional McBackup environment exclusions for the mod.",
         "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        "# Later negated patterns can override earlier defaults, for example: !cache/",
         "# Example:",
         "# mods/some-large-cache/",
         ""

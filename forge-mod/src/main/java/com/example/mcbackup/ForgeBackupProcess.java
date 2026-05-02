@@ -40,6 +40,7 @@ public class ForgeBackupProcess {
 
     private static volatile BackupTask currentTask = null;
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
+    private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
 
@@ -71,9 +72,37 @@ public class ForgeBackupProcess {
     public static long getTimeSinceLastSuccessfulBackupMillis() {
         long completedAt = lastSuccessfulBackupCompletedAtMs;
         if (completedAt <= 0L) {
+            completedAt = ForgeBackupConfig.load().lastSuccessfulBackupCompletedAtMs;
+        }
+        if (completedAt <= 0L) {
             return -1L;
         }
         return Math.max(0L, System.currentTimeMillis() - completedAt);
+    }
+
+    public static long getTimeSinceLastSuccessfulBackupTicks(MinecraftServer server) {
+        long completedTick = lastSuccessfulBackupWorldTick;
+        if (completedTick < 0L) {
+            completedTick = ForgeBackupConfig.load().lastSuccessfulBackupWorldTick;
+        }
+        if (completedTick < 0L) {
+            return -1L;
+        }
+
+        long currentTick = resolveCurrentWorldTick(server);
+        if (currentTick < 0L || currentTick < completedTick) {
+            return -1L;
+        }
+        return currentTick - completedTick;
+    }
+
+    private static long resolveCurrentWorldTick(MinecraftServer server) {
+        if (server == null || server.worldServers == null || server.worldServers.length == 0) {
+            return -1L;
+        }
+
+        WorldServer overworld = server.worldServers[0];
+        return overworld != null ? overworld.getTotalWorldTime() : -1L;
     }
 
     public static String getEnvironmentIssue() {
@@ -563,6 +592,10 @@ public class ForgeBackupProcess {
             cmd.add("--restore-path"); cmd.add(tempCopyPath);
             cmd.add("--world-name"); cmd.add(worldName);
             cmd.add("--policy-file"); cmd.add(cfg.getWorldPolicyFile().getAbsolutePath());
+            cmd.add("--project-root"); cmd.add(cfg.getProjectRootDir().getAbsolutePath());
+            cmd.add("--mod-loader"); cmd.add("forge");
+            cmd.add("--mod-version"); cmd.add(McBackupMod.getModVersion());
+            cmd.add("--mod-minecraft-version"); cmd.add(McBackupMod.getMinecraftVersion());
             cmd.add("--environment-path"); cmd.add(gameRoot.getAbsolutePath());
             cmd.add("--environment-name"); cmd.add(environmentName);
             cmd.add("--environment-policy-file"); cmd.add(cfg.getEnvironmentPolicyFile().getAbsolutePath());
@@ -779,7 +812,14 @@ public class ForgeBackupProcess {
 
             switch (exit) {
                 case 0:
-                    lastSuccessfulBackupCompletedAtMs = System.currentTimeMillis();
+                    long completedAt = System.currentTimeMillis();
+                    long worldTick = resolveCurrentWorldTick(server);
+                    lastSuccessfulBackupCompletedAtMs = completedAt;
+                    lastSuccessfulBackupWorldTick = worldTick;
+                    ForgeBackupConfig persisted = ForgeBackupConfig.load();
+                    persisted.lastSuccessfulBackupCompletedAtMs = completedAt;
+                    persisted.lastSuccessfulBackupWorldTick = worldTick;
+                    persisted.save();
                     JsonObject successNotify = readNotificationFile(cfg);
                     notifyOps("\u00a7a" + buildSuccessMessage(successNotify, secs));
                     break;
@@ -815,7 +855,7 @@ public class ForgeBackupProcess {
                 if (obj instanceof EntityPlayerMP) {
                     EntityPlayerMP player = (EntityPlayerMP) obj;
                     if (player.canCommandSenderUseCommand(2, "mcbackup")) {
-                        player.addChatMessage(new ChatComponentText(chatMsg));
+                        player.addChatMessage(McBackupMod.formatChatMessage(chatMsg));
                     }
                 }
             }

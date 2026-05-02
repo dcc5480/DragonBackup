@@ -23,10 +23,12 @@ public class ForgeBackupConfig {
     private static final String ENVIRONMENT_POLICY_FILE_NAME = ".mcbackupignore.environment";
     private static final String WORLD_POLICY_TEMPLATE = "# Additional McBackup world exclusions for the mod.\n"
         + "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.\n"
+        + "# Later negated patterns can override earlier defaults, for example: !cache/\n"
         + "# Example:\n"
         + "# logs/\n";
     private static final String ENVIRONMENT_POLICY_TEMPLATE = "# Additional McBackup environment exclusions for the mod.\n"
         + "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.\n"
+        + "# Later negated patterns can override earlier defaults, for example: !cache/\n"
         + "# Example:\n"
         + "# mods/some-large-cache/\n";
     private static ForgeBackupConfig instance;
@@ -59,6 +61,10 @@ public class ForgeBackupConfig {
     public boolean schedulerEnabled = false;
     public int     schedulerIntervalHours = 6;
     public long    schedulerNextRunTick = -1L;
+
+    // ── Status tracking ─────────────────────────────────────────
+    public long    lastSuccessfulBackupCompletedAtMs = -1L;
+    public long    lastSuccessfulBackupWorldTick = -1L;
 
     // ──────────────────────────────────────────────────────────────
 

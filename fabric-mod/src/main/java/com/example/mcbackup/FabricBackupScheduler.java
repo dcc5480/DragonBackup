@@ -171,14 +171,14 @@ public final class FabricBackupScheduler {
         long currentTick = resolveWorldTick(server);
         if (currentTick < 0L || config.schedulerNextRunTick < 0L) {
             return String.format(
-                "§aScheduled backups every %d gameplay hour(s); next run will be initialized when the world ticks.",
+                "§aScheduled backups every %dh in-game; next run will be initialized when world time is available.",
                 Math.max(1, config.schedulerIntervalHours)
             );
         }
 
         long ticksUntil = Math.max(0L, config.schedulerNextRunTick - currentTick);
         return String.format(
-            "§aScheduled backups every %d gameplay hour(s); next run in %s.",
+            "§aScheduled backups every %dh in-game; next run in %s.",
             Math.max(1, config.schedulerIntervalHours),
             formatGameplayDuration(ticksUntil)
         );
@@ -240,15 +240,15 @@ public final class FabricBackupScheduler {
         long remainingTicks = ticksUntil % TICKS_PER_SCHEDULE_HOUR;
         long minutes = remainingTicks / 1200L;
         if (hours <= 0L && minutes <= 0L) {
-            return "under 1 gameplay minute";
+            return "0m";
         }
         if (hours <= 0L) {
-            return minutes + " gameplay minute(s)";
+            return minutes + "m";
         }
         if (minutes == 0L) {
-            return hours + " gameplay hour(s)";
+            return hours + "h";
         }
-        return String.format("%d gameplay hour(s) + %d minute(s)", hours, minutes);
+        return String.format("%dh %dm", hours, minutes);
     }
 
     private static long resolveWorldTick(MinecraftServer server) {

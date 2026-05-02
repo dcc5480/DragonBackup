@@ -44,56 +44,45 @@ public class BackupCommand extends CommandBase {
         switch (sub) {
             case "start":
                 if (ForgeBackupProcess.isRunning()) {
-                    sender.addChatMessage(new ChatComponentText(
-                        "\u00a7e[McBackup] A backup is already in progress."));
+                    sendChat(sender, "\u00a7e[McBackup] A backup is already in progress.");
                 } else {
                     String envIssue = ForgeBackupProcess.getEnvironmentIssue();
                     if (envIssue != null) {
-                        sender.addChatMessage(new ChatComponentText(
-                            "\u00a7e[McBackup] Prerequisites not ready: " + envIssue));
-                        sender.addChatMessage(new ChatComponentText(
-                            "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites."));
+                        sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
+                        sendChat(sender, "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites.");
                         return;
                     }
                     for (String warning : ForgeBackupProcess.getBackupSpaceWarnings(MinecraftServer.getServer())) {
-                        sender.addChatMessage(new ChatComponentText("\u00a7e[McBackup] " + warning));
+                        sendChat(sender, "\u00a7e[McBackup] " + warning);
                     }
-                    sender.addChatMessage(new ChatComponentText(
-                        "\u00a7a[McBackup] Starting backup\u2026"));
+                    sendChat(sender, "\u00a7a[McBackup] Starting backup...");
                     ForgeBackupProcess.startBackup(MinecraftServer.getServer());
                 }
                 break;
 
             case "status":
                 if (ForgeBackupProcess.isRunning()) {
-                    sender.addChatMessage(new ChatComponentText(
-                        "\u00a7e[McBackup] Backup is currently running."));
+                    sendChat(sender, "\u00a7e[McBackup] Backup is currently running.");
                     long runningFor = ForgeBackupProcess.getRunningBackupDurationMillis();
                     if (runningFor >= 0L) {
-                        sender.addChatMessage(new ChatComponentText(
-                            "\u00a7a[McBackup] Running for: " + formatDuration(runningFor)));
+                        sendChat(sender, "\u00a7a[McBackup] Running for: " + formatDuration(runningFor));
                     }
                 } else if (setupRunning) {
-                    sender.addChatMessage(new ChatComponentText(
-                        "\u00a7e[McBackup] Setup is currently running."));
+                    sendChat(sender, "\u00a7e[McBackup] Setup is currently running.");
                 } else {
-                    sender.addChatMessage(new ChatComponentText(
-                        "\u00a7a[McBackup] No backup in progress."));
+                    sendChat(sender, "\u00a7a[McBackup] No backup in progress.");
                     String envIssue = ForgeBackupProcess.getEnvironmentIssue();
                     if (envIssue != null) {
-                        sender.addChatMessage(new ChatComponentText(
-                            "\u00a7e[McBackup] Prerequisites not ready: " + envIssue));
+                        sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
                     }
                 }
-                long sinceLastBackup = ForgeBackupProcess.getTimeSinceLastSuccessfulBackupMillis();
-                if (sinceLastBackup >= 0L) {
-                    sender.addChatMessage(new ChatComponentText(
-                        "\u00a7a[McBackup] Previous successful backup: " + formatDuration(sinceLastBackup) + " ago."));
+                long sinceLastBackupTicks = ForgeBackupProcess.getTimeSinceLastSuccessfulBackupTicks(MinecraftServer.getServer());
+                if (sinceLastBackupTicks >= 0L) {
+                    sendChat(sender, "\u00a7a[McBackup] Previous successful backup: " + ForgeBackupScheduler.formatGameplayDuration(sinceLastBackupTicks) + " ago (in-game time).");
                 } else {
-                    sender.addChatMessage(new ChatComponentText(
-                        "\u00a7e[McBackup] No successful backups completed since startup."));
+                    sendChat(sender, "\u00a7e[McBackup] No successful backups have been recorded in this world yet.");
                 }
-                sender.addChatMessage(new ChatComponentText(ForgeBackupScheduler.describeSchedule(MinecraftServer.getServer())));
+                sendChat(sender, ForgeBackupScheduler.describeSchedule(MinecraftServer.getServer()));
                 break;
 
             case "setup":
@@ -105,8 +94,7 @@ public class BackupCommand extends CommandBase {
                 break;
 
             default:
-                sender.addChatMessage(new ChatComponentText(
-                    "\u00a7cUsage: " + getCommandUsage(sender)));
+                sendChat(sender, "\u00a7cUsage: " + getCommandUsage(sender));
         }
     }
 
@@ -122,43 +110,40 @@ public class BackupCommand extends CommandBase {
     private void handleSetup(ICommandSender sender) {
         ForgeBackupConfig cfg = ForgeBackupConfig.load();
         if (!cfg.autoSetupVenv && !cfg.autoCloneRepo) {
-            sender.addChatMessage(new ChatComponentText(
-                "\u00a7e[McBackup] Automatic setup is disabled in config. Enable autoSetupVenv or autoCloneRepo first."));
+            sendChat(sender, "\u00a7e[McBackup] Automatic setup is disabled in config. Enable autoSetupVenv or autoCloneRepo first.");
             return;
         }
 
         if (setupRunning) {
-            sender.addChatMessage(new ChatComponentText("\u00a7e[McBackup] Setup is already running."));
+            sendChat(sender, "\u00a7e[McBackup] Setup is already running.");
             return;
         }
 
         String issue = ForgeBackupProcess.getEnvironmentIssue();
         if (issue == null) {
-            sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Setup already complete. Environment is ready."));
+            sendChat(sender, "\u00a7a[McBackup] Setup already complete. Environment is ready.");
             return;
         }
 
         long now = System.currentTimeMillis();
         if (now > setupConfirmUntilMs) {
             setupConfirmUntilMs = now + 60000;
-            sender.addChatMessage(new ChatComponentText(
-                "\u00a76[McBackup] Setup will run external commands (git clone, python -m venv, pip install)."));
-            sender.addChatMessage(new ChatComponentText(
-                "\u00a76[McBackup] Run /mcbackup setup again within 60s to proceed."));
+            sendChat(sender, "\u00a76[McBackup] Setup will run external commands (git clone, python -m venv, pip install).");
+            sendChat(sender, "\u00a76[McBackup] Run /mcbackup setup again within 60s to proceed.");
             return;
         }
 
         setupConfirmUntilMs = 0L;
         setupRunning = true;
-        sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Starting setup in background..."));
+        sendChat(sender, "\u00a7a[McBackup] Starting setup in background...");
 
         new Thread(() -> {
             try {
                 ForgeBackupProcess.setupEnvironment();
-                sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Setup complete. Prerequisites are ready."));
+                sendChat(sender, "\u00a7a[McBackup] Setup complete. Prerequisites are ready.");
             } catch (Exception e) {
                 McBackupMod.LOGGER.error("McBackup setup failed", e);
-                sender.addChatMessage(new ChatComponentText("\u00a7c[McBackup] Setup failed: " + e.getMessage()));
+                sendChat(sender, "\u00a7c[McBackup] Setup failed: " + e.getMessage());
             } finally {
                 setupRunning = false;
             }
@@ -168,15 +153,15 @@ public class BackupCommand extends CommandBase {
     private void handleSchedule(ICommandSender sender, String[] args) {
         MinecraftServer server = MinecraftServer.getServer();
         if (args.length < 2) {
-            sender.addChatMessage(new ChatComponentText(ForgeBackupScheduler.describeSchedule(server)));
+            sendChat(sender, ForgeBackupScheduler.describeSchedule(server));
             return;
         }
 
         if ("off".equalsIgnoreCase(args[1])) {
             if (ForgeBackupScheduler.clearSchedule()) {
-                sender.addChatMessage(new ChatComponentText("\u00a7a[McBackup] Scheduled backups disabled."));
+                sendChat(sender, "\u00a7a[McBackup] Scheduled backups disabled.");
             } else {
-                sender.addChatMessage(new ChatComponentText("\u00a7e[McBackup] Scheduled backups were already disabled."));
+                sendChat(sender, "\u00a7e[McBackup] Scheduled backups were already disabled.");
             }
             return;
         }
@@ -185,21 +170,24 @@ public class BackupCommand extends CommandBase {
         try {
             hours = Integer.parseInt(args[1]);
         } catch (NumberFormatException e) {
-            sender.addChatMessage(new ChatComponentText("\u00a7c[McBackup] Schedule interval must be a positive integer number of gameplay hours."));
+            sendChat(sender, "\u00a7c[McBackup] Schedule interval must be a positive integer number of in-game hours.");
             return;
         }
 
         if (hours < 1) {
-            sender.addChatMessage(new ChatComponentText("\u00a7c[McBackup] Schedule interval must be at least 1 gameplay hour."));
+            sendChat(sender, "\u00a7c[McBackup] Schedule interval must be at least 1 in-game hour.");
             return;
         }
 
         Integer previous = ForgeBackupScheduler.setSchedule(server, hours);
         if (previous != null) {
-            sender.addChatMessage(new ChatComponentText(
-                "\u00a7e[McBackup] Overwriting existing schedule of every " + previous + " gameplay hour(s)."));
+            sendChat(sender, "\u00a7e[McBackup] Overwriting existing schedule of every " + previous + "h in-game.");
         }
-        sender.addChatMessage(new ChatComponentText(ForgeBackupScheduler.describeSchedule(server)));
+        sendChat(sender, ForgeBackupScheduler.describeSchedule(server));
+    }
+
+    private void sendChat(ICommandSender sender, String message) {
+        sender.addChatMessage(McBackupMod.formatChatMessage(message));
     }
 
     private String formatDuration(long durationMs) {
