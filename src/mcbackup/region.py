@@ -213,30 +213,17 @@ class RegionFile:
             return None
         
         byte_offset = sector_offset * self.SECTOR_SIZE
-        
+
         with open(self.path, 'rb') as f:
-            f.seek(byte_offset)
-            
-            # Read chunk header
-            header = f.read(5)
-            if len(header) < 5:
+            blob, compression = self._read_chunk_blob_at(f, byte_offset, x, z)
+            if blob is None or compression is None:
                 return None
-            
-            length = struct.unpack('>I', header[:4])[0]
-            compression = CompressionType(header[4])
-            
-            # Read chunk data
-            data_length = length - 1  # Length includes compression byte
-            compressed_data = f.read(data_length)
-            
-            if len(compressed_data) < data_length:
-                raise ValueError(f"Truncated chunk data at ({x}, {z})")
         
         return ChunkData(
             x=x,
             z=z,
             compression=compression,
-            compressed_data=compressed_data,
+            compressed_data=blob[5:],
             timestamp=self.timestamps[idx]
         )
     
@@ -254,23 +241,9 @@ class RegionFile:
             return None
         
         byte_offset = sector_offset * self.SECTOR_SIZE
-        
+
         with open(self.path, 'rb') as f:
-            f.seek(byte_offset)
-            
-            # Read header to get length
-            header = f.read(5)
-            if len(header) < 5:
-                return None
-            
-            length = struct.unpack('>I', header[:4])[0]
-            compression = CompressionType(header[4])
-            
-            # Read full blob (length + compression + data)
-            f.seek(byte_offset)
-            blob = f.read(4 + length)
-        
-        return blob, compression
+            return self._read_chunk_blob_at(f, byte_offset, x, z)
     
     def iter_chunks(self) -> Iterator[Tuple[int, int, ChunkData]]:
         """
@@ -279,11 +252,30 @@ class RegionFile:
         Yields:
             Tuples of (x, z, ChunkData) for each existing chunk
         """
-        for z in range(32):
-            for x in range(32):
-                chunk = self.get_chunk(x, z)
-                if chunk is not None:
-                    yield x, z, chunk
+        with open(self.path, 'rb') as f:
+            for z in range(32):
+                for x in range(32):
+                    idx = self.chunk_index(x, z)
+                    sector_offset, sector_count = self.locations[idx]
+                    if sector_offset == 0 or sector_count == 0:
+                        continue
+
+                    blob, compression = self._read_chunk_blob_at(
+                        f,
+                        sector_offset * self.SECTOR_SIZE,
+                        x,
+                        z,
+                    )
+                    if blob is None or compression is None:
+                        continue
+
+                    yield x, z, ChunkData(
+                        x=x,
+                        z=z,
+                        compression=compression,
+                        compressed_data=blob[5:],
+                        timestamp=self.timestamps[idx],
+                    )
     
     def chunk_count(self) -> int:
         """Count the number of chunks in this region."""
@@ -292,6 +284,28 @@ class RegionFile:
             if offset != 0 and sector_count != 0:
                 count += 1
         return count
+
+    def _read_chunk_blob_at(
+        self,
+        handle: BinaryIO,
+        byte_offset: int,
+        x: int,
+        z: int,
+    ) -> Tuple[Optional[bytes], Optional[CompressionType]]:
+        """Read a full chunk blob from an already-open region file handle."""
+        handle.seek(byte_offset)
+
+        header = handle.read(5)
+        if len(header) < 5:
+            return None, None
+
+        length = struct.unpack('>I', header[:4])[0]
+        compression = CompressionType(header[4])
+        handle.seek(byte_offset)
+        blob = handle.read(4 + length)
+        if len(blob) < 4 + length:
+            raise ValueError(f"Truncated chunk data at ({x}, {z})")
+        return blob, compression
 
 
 class RegionFileWriter:

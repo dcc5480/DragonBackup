@@ -17,7 +17,7 @@ from .backup_policy import BackupScanPolicy
 from .region import RegionFile
 from .nbt import parse_nbt
 from .store_v2 import BackupStoreV2
-from .hashing import hash_bytes, hash_chunk_canonical
+from .hashing import hash_bytes, hash_chunk_canonical, hash_file
 
 
 # Files to exclude from backup (system/temp files that shouldn't be backed up)
@@ -31,6 +31,8 @@ EXCLUDED_FILES = {
 
 # Region file extensions
 REGION_EXTENSIONS = {'.mca'}
+REGION_FILE_HASH_KEY = '_file_hash'
+REGION_FILE_SIZE_KEY = '_file_size'
 
 
 def get_minecraft_version(world_path: Path) -> Tuple[Optional[str], Optional[int]]:
@@ -164,6 +166,27 @@ def format_file_diff_ref(version: int, base_version: Optional[int], diff_chain_m
     if diff_chain_mode == 'jump' and base_version is not None:
         return f"D:{version}:{base_version}"
     return f"D:{version}"
+
+
+def _get_region_manifest_metadata(region_entry: Any) -> Tuple[Optional[str], Optional[int]]:
+    """Extract persisted whole-region metadata from a manifest entry."""
+    if not isinstance(region_entry, dict):
+        return None, None
+
+    region_hash = region_entry.get(REGION_FILE_HASH_KEY)
+    region_size = region_entry.get(REGION_FILE_SIZE_KEY)
+    if not isinstance(region_hash, str):
+        region_hash = None
+    if not isinstance(region_size, int):
+        region_size = None
+    return region_hash, region_size
+
+
+def _count_region_manifest_chunks(region_entry: Any) -> int:
+    """Count non-metadata chunk references in a region manifest entry."""
+    if not isinstance(region_entry, dict):
+        return 0
+    return sum(1 for coord in region_entry if not coord.startswith('_'))
 
 
 def _select_chunk_diff_base_version(
@@ -636,7 +659,10 @@ def create_snapshot_v2(
                         prev_versions[(region_key, coord)] = parsed
     
     # Process region files
+    prev_regions = prev_manifest.get("regions", {}) if prev_manifest else {}
+
     for region_path in sorted(files['region_files']):
+        region_start = perf_counter()
         rel_path = region_path.relative_to(world_path)
         region_key = str(rel_path)
         
@@ -644,6 +670,31 @@ def create_snapshot_v2(
             print(f"  Processing {region_key}...", file=sys.stderr, end="", flush=True)
         
         try:
+            region_file_size = region_path.stat().st_size
+            region_file_hash = None
+            prev_region_entry = prev_regions.get(region_key)
+            prev_region_hash, prev_region_size = _get_region_manifest_metadata(prev_region_entry)
+
+            if (
+                prev_region_hash is not None
+                and prev_region_size == region_file_size
+                and isinstance(prev_region_entry, dict)
+                and "_error" not in prev_region_entry
+            ):
+                region_file_hash = hash_file(region_path)
+                if region_file_hash == prev_region_hash:
+                    reused_region = dict(prev_region_entry)
+                    manifest["regions"][region_key] = reused_region
+                    region_chunk_count = _count_region_manifest_chunks(reused_region)
+                    region_elapsed = perf_counter() - region_start
+                    chunks_processed += region_chunk_count
+                    chunks_unchanged += region_chunk_count
+                    chunks_total_time += region_elapsed
+                    chunks_unchanged_time += region_elapsed
+                    if verbose:
+                        print(f" {region_chunk_count} chunks ({region_chunk_count} unchanged, region fast path)", file=sys.stderr)
+                    continue
+
             region = RegionFile(region_path)
             
             # Skip empty region files
@@ -781,6 +832,10 @@ def create_snapshot_v2(
                 elif chunk_result == "unchanged":
                     chunks_unchanged_time += chunk_elapsed
             
+            if region_file_hash is None:
+                region_file_hash = hash_file(region_path)
+            chunk_versions[REGION_FILE_HASH_KEY] = region_file_hash
+            chunk_versions[REGION_FILE_SIZE_KEY] = region_file_size
             manifest["regions"][region_key] = chunk_versions
             
             if verbose:
