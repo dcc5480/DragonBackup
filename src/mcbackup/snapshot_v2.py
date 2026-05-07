@@ -6,6 +6,7 @@ Each chunk/file references the snapshot version when it was last changed.
 """
 
 import json
+import os
 import sys
 import gzip
 from datetime import datetime, timezone
@@ -292,12 +293,14 @@ def _write_snapshot_payload(
 ) -> Tuple[str, int]:
     """Write large manifest sections to a gzipped JSON sidecar file."""
     payload_path = store.get_snapshot_payload_path(manifest_path)
+    temp_payload_path = payload_path.with_name(payload_path.name + ".tmp")
     payload = {
         "regions": regions,
         "other_files": other_files,
     }
-    with gzip.open(payload_path, 'wt', encoding='utf-8') as handle:
+    with gzip.open(temp_payload_path, 'wt', encoding='utf-8') as handle:
         json.dump(payload, handle, indent=2)
+    os.replace(temp_payload_path, payload_path)
     relative_path = payload_path.relative_to(store.snapshots_path).as_posix()
     return relative_path, payload_path.stat().st_size
 
@@ -1223,12 +1226,14 @@ def create_snapshot_v2(
     manifest["other_files_count"] = len(other_files_data)
     manifest_write_start = perf_counter()
     previous_size = -1
+    temp_manifest_path = manifest_path.with_name(manifest_path.name + ".tmp")
     for _ in range(6):
         manifest["stats"]["manifest_payload_size"] = payload_size
         manifest["stats"]["manifest_write_time_sec"] = perf_counter() - manifest_write_start
         manifest["stats"]["snapshot_total_time_sec"] = perf_counter() - snapshot_start
-        with open(manifest_path, 'w') as f:
+        with open(temp_manifest_path, 'w') as f:
             json.dump(manifest, f, indent=2)
+        os.replace(temp_manifest_path, manifest_path)
         manifest_main_size = manifest_path.stat().st_size
         manifest["stats"]["manifest_main_size"] = manifest_main_size
         manifest["stats"]["manifest_size"] = manifest_main_size + payload_size

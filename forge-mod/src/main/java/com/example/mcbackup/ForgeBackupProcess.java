@@ -44,6 +44,15 @@ public class ForgeBackupProcess {
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
 
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            BackupTask task = currentTask;
+            if (task != null) {
+                task.abortForShutdown();
+            }
+        }, "McBackup-Forge-Shutdown"));
+    }
+
     public static synchronized void startBackup(MinecraftServer server) {
         if (currentTask != null && currentTask.isAlive()) return;
         currentTask = new BackupTask(server);
@@ -457,6 +466,8 @@ public class ForgeBackupProcess {
 
         private final MinecraftServer server;
         private final long startTime;
+        private volatile boolean savePaused = false;
+        private volatile Process activeBackupProcess;
         private String tempCopyPath;
         private String backupWorldName = "default";
         private File liveWorldDir;
@@ -489,6 +500,7 @@ public class ForgeBackupProcess {
                     notifyOps("\u00a7cBackup failed: could not launch Python process.");
                     return;
                 }
+                activeBackupProcess = proc;
 
                 // ── Step 5: Wait up to 30 minutes, handle exit code
                 int exit = wait(proc, cfg);
@@ -498,6 +510,30 @@ public class ForgeBackupProcess {
                 McBackupMod.LOGGER.error("Backup thread crashed", e);
                 enableSaving();
                 notifyOps("\u00a7cBackup error: " + e.getMessage());
+            } finally {
+                activeBackupProcess = null;
+            }
+        }
+
+        void abortForShutdown() {
+            Process proc = activeBackupProcess;
+            if (proc != null) {
+                try {
+                    proc.destroy();
+                    if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                        proc.destroyForcibly();
+                    }
+                } catch (Exception e) {
+                    proc.destroyForcibly();
+                }
+            }
+
+            if (savePaused) {
+                try {
+                    enableSaving();
+                } catch (Exception e) {
+                    McBackupMod.LOGGER.warn("Failed to resume world saving during shutdown: {}", e.getMessage());
+                }
             }
         }
 
@@ -520,6 +556,7 @@ public class ForgeBackupProcess {
                     setWorldSavingDisabled(world, true);
                 }
             }
+            savePaused = true;
             McBackupMod.LOGGER.info("World saving paused (save-off).");
         }
 
@@ -529,6 +566,7 @@ public class ForgeBackupProcess {
                     setWorldSavingDisabled(world, false);
                 }
             }
+            savePaused = false;
             McBackupMod.LOGGER.info("World saving resumed (save-on).");
         }
 

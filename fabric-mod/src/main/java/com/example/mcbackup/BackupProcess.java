@@ -43,6 +43,15 @@ public class BackupProcess {
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
 
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            AbstractBackupTask task = currentBackupTask;
+            if (task != null) {
+                task.abortForShutdown();
+            }
+        }, "McBackup-Shutdown"));
+    }
+
     /**
      * Start a backup operation.
      * Runs asynchronously to avoid blocking the server.
@@ -485,6 +494,8 @@ public class BackupProcess {
         private final MinecraftServer server;
         private volatile boolean running = false;
         private volatile boolean completed = false;
+        private volatile boolean savePaused = false;
+        private volatile Process activeBackupProcess = null;
         private String tempCopyPath = null;
         private String tempCopySessionPath = null;
         private String backupWorldName = "default";
@@ -509,6 +520,7 @@ public class BackupProcess {
                 server.execute(() -> {
                     try {
                         pauseWorldSaving();
+                        savePaused = true;
                         McBackupMod.LOGGER.info("World saving paused (save-off)");
                     } catch (Exception e) {
                         McBackupMod.LOGGER.error("Error during save-off", e);
@@ -536,6 +548,7 @@ public class BackupProcess {
                     notifyFailure("Failed to spawn backup process");
                     return;
                 }
+                activeBackupProcess = backupProcess;
 
                 // Step 5: Wait for completion
                 int exitCode = waitForBackupProcess(backupProcess);
@@ -549,8 +562,31 @@ public class BackupProcess {
                 enableWorldSaving();
                 notifyFailure("Backup error: " + e.getMessage());
             } finally {
+                activeBackupProcess = null;
                 running = false;
                 completed = true;
+            }
+        }
+
+        public void abortForShutdown() {
+            Process process = activeBackupProcess;
+            if (process != null) {
+                try {
+                    process.destroy();
+                    if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                        process.destroyForcibly();
+                    }
+                } catch (Exception e) {
+                    process.destroyForcibly();
+                }
+            }
+
+            if (savePaused) {
+                try {
+                    enableWorldSaving();
+                } catch (Exception e) {
+                    McBackupMod.LOGGER.warn("Failed to resume world saving during shutdown: {}", e.getMessage());
+                }
             }
         }
 
@@ -561,6 +597,7 @@ public class BackupProcess {
                     for (Object world : getWorlds()) {
                         setBooleanFieldIfPresent(world, "savingDisabled", false);
                     }
+                    savePaused = false;
                     McBackupMod.LOGGER.info("World saving resumed (save-on)");
                 } catch (Exception e) {
                     McBackupMod.LOGGER.error("Error during save-on", e);
