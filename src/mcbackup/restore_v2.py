@@ -5,6 +5,7 @@ Rebuilds complete, playable Minecraft worlds from V2 backup snapshots.
 """
 
 import sys
+import fnmatch
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -60,6 +61,63 @@ class RegionFileWriter:
             for ts in self.timestamps:
                 f.write(ts.to_bytes(4, 'big'))
             f.write(self.chunk_data)
+
+
+def _restore_file_entry(
+    store: BackupStoreV2,
+    file_key: str,
+    ver_info,
+    dest_path: Path,
+    *,
+    verbose: bool,
+) -> bool:
+    if isinstance(ver_info, int):
+        file_version = ver_info
+        is_diff = False
+    elif isinstance(ver_info, str):
+        if ver_info.startswith("D:"):
+            file_version, _ = parse_diff_ref(ver_info[2:])
+            if file_version is None:
+                if verbose:
+                    print(f"  Invalid file version info: {file_key}", file=sys.stderr)
+                return False
+            is_diff = True
+        elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
+            return True
+        else:
+            if verbose:
+                print(f"  Invalid file version info: {file_key}", file=sys.stderr)
+            return False
+    else:
+        if verbose:
+            print(f"  Invalid file version info: {file_key}", file=sys.stderr)
+        return False
+
+    try:
+        if is_diff:
+            file_data = _resolve_file_diff(store, file_key, file_version)
+            if file_data is None:
+                if verbose:
+                    print(f"  Failed to resolve diff: {file_key}", file=sys.stderr)
+                return False
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest_path, 'wb') as handle:
+                handle.write(file_data)
+            return True
+        return store.files.copy_to(file_key, file_version, dest_path)
+    except Exception as e:
+        if verbose:
+            print(f"  Failed to restore {file_key}: {e}", file=sys.stderr)
+        return False
+
+
+def _file_key_matches_pattern(file_key: str, pattern: str) -> bool:
+    normalized_pattern = pattern.rstrip('/')
+    if file_key == normalized_pattern:
+        return True
+    if file_key.startswith(normalized_pattern + '/'):
+        return True
+    return fnmatch.fnmatch(file_key, pattern)
 
 
 def restore_snapshot_v2(
@@ -163,58 +221,10 @@ def restore_snapshot_v2(
     for file_key, ver_info in sorted(other_files.items()):
         if isinstance(ver_info, dict) and "_error" in ver_info:
             continue
-        
-        # Parse version info - can be int, "D:version" for diffs, or "R:version"/"RD:version" for removed
-        if isinstance(ver_info, int):
-            file_version = ver_info
-            is_diff = False
-        elif isinstance(ver_info, str):
-            if ver_info.startswith("D:"):
-                file_version, _ = parse_diff_ref(ver_info[2:])
-                if file_version is None:
-                    if verbose:
-                        print(f"  Invalid file version info: {file_key}", file=sys.stderr)
-                    files_failed += 1
-                    continue
-                is_diff = True
-            elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
-                # File was removed in this snapshot - skip it
-                continue
-            else:
-                if verbose:
-                    print(f"  Invalid file version info: {file_key}", file=sys.stderr)
-                files_failed += 1
-                continue
-        else:
-            if verbose:
-                print(f"  Invalid file version info: {file_key}", file=sys.stderr)
-            files_failed += 1
-            continue
-        
         dest_path = output_path / file_key
-        
-        try:
-            if is_diff:
-                # Resolve file from diff chain
-                file_data = _resolve_file_diff(store, file_key, file_version)
-                if file_data:
-                    dest_path.parent.mkdir(parents=True, exist_ok=True)
-                    with open(dest_path, 'wb') as f:
-                        f.write(file_data)
-                    files_restored += 1
-                else:
-                    if verbose:
-                        print(f"  Failed to resolve diff: {file_key}", file=sys.stderr)
-                    files_failed += 1
-            elif store.files.copy_to(file_key, file_version, dest_path):
-                files_restored += 1
-            else:
-                if verbose:
-                    print(f"  Missing file: {file_key}", file=sys.stderr)
-                files_failed += 1
-        except Exception as e:
-            if verbose:
-                print(f"  Failed to restore {file_key}: {e}", file=sys.stderr)
+        if _restore_file_entry(store, file_key, ver_info, dest_path, verbose=verbose):
+            files_restored += 1
+        else:
             files_failed += 1
     
     if verbose:
@@ -224,6 +234,50 @@ def restore_snapshot_v2(
         print(f"  Files: {files_restored} restored, {files_failed} failed", file=sys.stderr)
     
     return chunks_failed == 0 and files_failed == 0
+
+
+def restore_selected_files_v2(
+    store: BackupStoreV2,
+    version: int,
+    output_path: Path,
+    patterns: List[str],
+    verbose: bool = False,
+) -> bool:
+    output_path = Path(output_path)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    manifest = load_snapshot_v2(store, version)
+    other_files = manifest.get("other_files", {})
+
+    matched_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for pattern in patterns:
+        for file_key, ver_info in sorted(other_files.items()):
+            if isinstance(ver_info, dict) and "_error" in ver_info:
+                continue
+            if file_key in seen_keys:
+                continue
+            if _file_key_matches_pattern(file_key, pattern):
+                seen_keys.add(file_key)
+                matched_keys.append(file_key)
+
+    if not matched_keys:
+        if verbose:
+            print("No files matched the requested restore patterns.", file=sys.stderr)
+        return False
+
+    restored = 0
+    failed = 0
+    for file_key in matched_keys:
+        if _restore_file_entry(store, file_key, other_files[file_key], output_path / file_key, verbose=verbose):
+            restored += 1
+        else:
+            failed += 1
+
+    if verbose:
+        print(f"Restored selected files: {restored} restored, {failed} failed", file=sys.stderr)
+
+    return failed == 0
 
 
 def verify_snapshot_v2(

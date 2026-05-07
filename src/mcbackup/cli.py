@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .backup_policy import (
@@ -29,13 +30,16 @@ from .backup_policy import (
 )
 from .store_v2 import BackupStoreV2
 from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, scan_snapshot_files
-from .restore_v2 import restore_snapshot_v2, verify_snapshot_v2
+from .restore_v2 import restore_selected_files_v2, restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
 
 
 _SPACE_WARNING_FRACTION = 0.25
 _SPACE_WARNING_HEADROOM = 5 * 1024 * 1024 * 1024
+_ORPHAN_MANIFEST_FILENAME = 'orphaned-data.json'
+_ORPHAN_CATEGORY_TEMPCOPY = 'tempcopy'
+_ORPHAN_CATEGORY_SNAPSHOT_TEMP = 'snapshot-temp-file'
 
 
 def _resolve_git_commit_hash(project_root: Path) -> str | None:
@@ -249,6 +253,219 @@ def _snapshot_manifest_path(store: BackupStoreV2, version: int) -> Path:
     return store.get_snapshot_path(version)
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(path.name + '.tmp')
+    with open(temp_path, 'w', encoding='utf-8') as handle:
+        json.dump(payload, handle, indent=2)
+    os.replace(temp_path, path)
+
+
+def _load_orphan_manifest(path: Path) -> dict[str, object]:
+    if not path.exists():
+        return {
+            'version': 1,
+            'updated_at': _utc_now_iso(),
+            'entries': [],
+        }
+
+    with open(path, 'r', encoding='utf-8') as handle:
+        data = json.load(handle)
+
+    entries = data.get('entries')
+    if not isinstance(entries, list):
+        entries = []
+
+    return {
+        'version': 1,
+        'updated_at': data.get('updated_at', _utc_now_iso()),
+        'entries': [entry for entry in entries if isinstance(entry, dict)],
+    }
+
+
+def _save_orphan_manifest(path: Path, manifest: dict[str, object]) -> None:
+    manifest['updated_at'] = _utc_now_iso()
+    _write_json_atomic(path, manifest)
+
+
+def _resolve_orphan_manifest_path(temp_copy_root: Path | None) -> Path | None:
+    if temp_copy_root is None:
+        return None
+    return temp_copy_root.parent / _ORPHAN_MANIFEST_FILENAME
+
+
+def _upsert_orphan_entry(path: Path, entry: dict[str, object]) -> None:
+    manifest = _load_orphan_manifest(path)
+    entries = manifest['entries']
+    assert isinstance(entries, list)
+
+    entry = dict(entry)
+    entry['last_seen_at'] = _utc_now_iso()
+    existing_index = None
+    for index, existing in enumerate(entries):
+        if existing.get('category') == entry.get('category') and existing.get('path') == entry.get('path'):
+            existing_index = index
+            break
+
+    if existing_index is not None:
+        existing = dict(entries[existing_index])
+        if 'first_seen_at' not in entry and existing.get('first_seen_at') is not None:
+            entry['first_seen_at'] = existing['first_seen_at']
+        existing.update(entry)
+        entries[existing_index] = existing
+    else:
+        entry.setdefault('first_seen_at', entry['last_seen_at'])
+        entries.append(entry)
+
+    _save_orphan_manifest(path, manifest)
+
+
+def _remove_orphan_entry(path: Path | None, *, category: str, artifact_path: Path) -> None:
+    if path is None or not path.exists():
+        return
+
+    manifest = _load_orphan_manifest(path)
+    entries = manifest['entries']
+    assert isinstance(entries, list)
+    artifact_str = str(artifact_path)
+    manifest['entries'] = [
+        entry for entry in entries
+        if not (entry.get('category') == category and entry.get('path') == artifact_str)
+    ]
+    _save_orphan_manifest(path, manifest)
+
+
+def _update_temp_copy_orphan_entry(
+    manifest_path: Path | None,
+    temp_copy_root: Path | None,
+    *,
+    status: str,
+    reason: str | None = None,
+    world_name: str | None = None,
+    store_path: Path | None = None,
+    environment_store_path: Path | None = None,
+    snapshot_version: int | None = None,
+    environment_snapshot_version: int | None = None,
+    temp_environment_copy_path: Path | None = None,
+) -> None:
+    if manifest_path is None or temp_copy_root is None:
+        return
+
+    entry: dict[str, object] = {
+        'category': _ORPHAN_CATEGORY_TEMPCOPY,
+        'path': str(temp_copy_root),
+        'status': status,
+    }
+    if reason is not None:
+        entry['reason'] = reason
+    if world_name is not None:
+        entry['world_name'] = world_name
+    if store_path is not None:
+        entry['store_path'] = str(store_path)
+    if environment_store_path is not None:
+        entry['environment_store_path'] = str(environment_store_path)
+    if snapshot_version is not None:
+        entry['snapshot_version'] = snapshot_version
+    if environment_snapshot_version is not None:
+        entry['environment_snapshot_version'] = environment_snapshot_version
+    if temp_environment_copy_path is not None:
+        entry['temp_environment_copy_path'] = str(temp_environment_copy_path)
+
+    _upsert_orphan_entry(manifest_path, entry)
+
+
+def _sweep_orphaned_artifacts(
+    manifest_path: Path | None,
+    *,
+    temp_base_dir: Path | None,
+    store_paths: list[Path],
+    active_temp_roots: set[Path] | None = None,
+) -> None:
+    if manifest_path is None:
+        return
+
+    active_temp_roots = {path.resolve() for path in (active_temp_roots or set())}
+    if temp_base_dir is not None and temp_base_dir.exists():
+        for child in temp_base_dir.iterdir():
+            if not child.is_dir() or not child.name.startswith('mcbackup_'):
+                continue
+            if child.resolve() in active_temp_roots:
+                continue
+            _upsert_orphan_entry(
+                manifest_path,
+                {
+                    'category': _ORPHAN_CATEGORY_TEMPCOPY,
+                    'path': str(child),
+                    'status': 'orphaned',
+                    'reason': 'Detected at backup start',
+                },
+            )
+
+    for store_path in store_paths:
+        snapshots_root = store_path / 'snapshots'
+        if not snapshots_root.exists():
+            continue
+        for temp_file in snapshots_root.rglob('*.tmp'):
+            _upsert_orphan_entry(
+                manifest_path,
+                {
+                    'category': _ORPHAN_CATEGORY_SNAPSHOT_TEMP,
+                    'path': str(temp_file),
+                    'status': 'orphaned',
+                    'reason': 'Detected at backup start',
+                    'store_path': str(store_path),
+                },
+            )
+
+    manifest = _load_orphan_manifest(manifest_path)
+    entries = manifest['entries']
+    assert isinstance(entries, list)
+    manifest['entries'] = [entry for entry in entries if Path(str(entry.get('path', ''))).exists()]
+    _save_orphan_manifest(manifest_path, manifest)
+
+
+def _prune_orphaned_artifacts(
+    manifest_path: Path,
+    *,
+    categories: set[str],
+) -> tuple[int, int]:
+    manifest = _load_orphan_manifest(manifest_path)
+    entries = manifest['entries']
+    assert isinstance(entries, list)
+
+    kept_entries: list[dict[str, object]] = []
+    removed = 0
+    failed = 0
+    for entry in entries:
+        category = entry.get('category')
+        artifact_path = Path(str(entry.get('path', '')))
+        if category not in categories:
+            kept_entries.append(entry)
+            continue
+
+        if not artifact_path.exists():
+            removed += 1
+            continue
+
+        try:
+            if artifact_path.is_dir():
+                shutil.rmtree(artifact_path)
+            else:
+                artifact_path.unlink()
+            removed += 1
+        except Exception:
+            failed += 1
+            kept_entries.append(entry)
+
+    manifest['entries'] = kept_entries
+    _save_orphan_manifest(manifest_path, manifest)
+    return removed, failed
+
+
 def _update_snapshot_metadata(store: BackupStoreV2, version: int, metadata_updates: dict[str, object]) -> None:
     manifest_path = _snapshot_manifest_path(store, version)
     with open(manifest_path, 'r', encoding='utf-8') as handle:
@@ -258,8 +475,7 @@ def _update_snapshot_metadata(store: BackupStoreV2, version: int, metadata_updat
         metadata = {}
     metadata.update(metadata_updates)
     manifest['metadata'] = metadata
-    with open(manifest_path, 'w', encoding='utf-8') as handle:
-        json.dump(manifest, handle, indent=2)
+    _write_json_atomic(manifest_path, manifest)
 
 
 def _build_scan_policy(
@@ -764,8 +980,6 @@ def cmd_mod_backup(args):
     If validation fails and --notify-failure-path is provided, writes JSON
     failure details to that file for the mod to display to players.
     """
-    from datetime import datetime, timezone
-
     args.world_path = args.world_path.resolve()
     args.store_path = args.store_path.resolve()
     if args.restore_path is not None:
@@ -794,6 +1008,7 @@ def cmd_mod_backup(args):
             temp_copy_root = temp_parent
         else:
             temp_copy_root = args.restore_path
+    orphan_manifest_path = _resolve_orphan_manifest_path(temp_copy_root)
     runtime_metadata = _build_mod_runtime_metadata(args)
     
     store = BackupStoreV2(args.store_path, store_uncompressed=False)
@@ -809,6 +1024,22 @@ def cmd_mod_backup(args):
                       world_path=str(args.world_path),
                       backup_source=str(backup_source),
                       store=str(args.store_path))
+
+    if orphan_manifest_path is not None and temp_copy_root is not None:
+        _sweep_orphaned_artifacts(
+            orphan_manifest_path,
+            temp_base_dir=temp_copy_root.parent,
+            store_paths=[args.store_path],
+            active_temp_roots={temp_copy_root},
+        )
+        _update_temp_copy_orphan_entry(
+            orphan_manifest_path,
+            temp_copy_root,
+            status='in-progress',
+            reason='Backup started',
+            world_name=args.world_name or args.world_path.name,
+            store_path=args.store_path,
+        )
 
     if args.environment_path is not None:
         environment_store_path = (
@@ -829,6 +1060,14 @@ def cmd_mod_backup(args):
         )
         environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
 
+        if orphan_manifest_path is not None:
+            _sweep_orphaned_artifacts(
+                orphan_manifest_path,
+                temp_base_dir=temp_copy_root.parent if temp_copy_root is not None else None,
+                store_paths=[args.store_path, environment_store_path],
+                active_temp_roots={temp_copy_root} if temp_copy_root is not None else set(),
+            )
+
         if args.environment_restore_path is None and temp_copy_root is not None:
             environment_backup_source, environment_cleanup_root = _prepare_environment_copy(
                 environment_path=args.environment_path,
@@ -839,6 +1078,15 @@ def cmd_mod_backup(args):
                 temp_parent=temp_copy_root,
                 environment_name=args.environment_name or args.environment_path.name,
                 verbose=args.verbose,
+            )
+            _update_temp_copy_orphan_entry(
+                orphan_manifest_path,
+                temp_copy_root,
+                status='in-progress',
+                world_name=args.world_name or args.world_path.name,
+                store_path=args.store_path,
+                environment_store_path=environment_store_path,
+                temp_environment_copy_path=environment_cleanup_root,
             )
 
         environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
@@ -886,6 +1134,16 @@ def cmd_mod_backup(args):
                     print(f"[mod-backup]{line}", file=sys.stderr)
         except Exception as e:
             log_exception(f"Environment backup failed: {e}")
+            _update_temp_copy_orphan_entry(
+                orphan_manifest_path,
+                temp_copy_root,
+                status='orphaned',
+                reason=f'environment backup failed: {e}',
+                world_name=args.world_name or args.world_path.name,
+                store_path=args.store_path,
+                environment_store_path=environment_store_path,
+                temp_environment_copy_path=environment_cleanup_root,
+            )
             try:
                 _write_mod_notification(
                     args.notify_failure_path,
@@ -942,6 +1200,17 @@ def cmd_mod_backup(args):
                 scan_policy=world_policy,
         )
         manifest = load_snapshot_v2(store, version)
+        _update_temp_copy_orphan_entry(
+            orphan_manifest_path,
+            temp_copy_root,
+            status='in-progress',
+            world_name=args.world_name or args.world_path.name,
+            store_path=args.store_path,
+            environment_store_path=environment_store_path,
+            snapshot_version=version,
+            environment_snapshot_version=environment_version,
+            temp_environment_copy_path=environment_cleanup_root,
+        )
         for line in build_snapshot_stats_lines(manifest):
             log_info(line.strip())
         log_info(f"Snapshot version {version} created successfully")
@@ -961,6 +1230,17 @@ def cmd_mod_backup(args):
         
     except Exception as e:
         log_exception(f"Backup failed: {e}")
+        _update_temp_copy_orphan_entry(
+            orphan_manifest_path,
+            temp_copy_root,
+            status='orphaned',
+            reason=str(e),
+            world_name=args.world_name or args.world_path.name,
+            store_path=args.store_path,
+            environment_store_path=environment_store_path,
+            environment_snapshot_version=environment_version,
+            temp_environment_copy_path=environment_cleanup_root,
+        )
         try:
             _write_mod_notification(
                 args.notify_failure_path,
@@ -1029,6 +1309,18 @@ def cmd_mod_backup(args):
         if validation_errors:
             # Validation failed - write notify file and return exit code 2
             log_error(f"Validation failed for snapshot {version}")
+            _update_temp_copy_orphan_entry(
+                orphan_manifest_path,
+                temp_copy_root,
+                status='orphaned',
+                reason='; '.join(validation_errors),
+                world_name=args.world_name or args.world_path.name,
+                store_path=args.store_path,
+                environment_store_path=environment_store_path,
+                snapshot_version=version,
+                environment_snapshot_version=environment_version,
+                temp_environment_copy_path=environment_cleanup_root,
+            )
             
             if args.notify_failure_path:
                 notify_data = {
@@ -1083,8 +1375,21 @@ def cmd_mod_backup(args):
                 print(f"[mod-backup] Cleaning up temp world copy: {cleanup_target}", file=sys.stderr)
             shutil.rmtree(cleanup_target)
             log_info(f"Cleaned up temp world copy: {cleanup_target}")
+            _remove_orphan_entry(orphan_manifest_path, category=_ORPHAN_CATEGORY_TEMPCOPY, artifact_path=cleanup_target)
         except Exception as e:
             log_warning(f"Failed to clean up temp copy {cleanup_target}: {e}")
+            _update_temp_copy_orphan_entry(
+                orphan_manifest_path,
+                cleanup_target,
+                status='orphaned',
+                reason=f'cleanup failed: {e}',
+                world_name=args.world_name or args.world_path.name,
+                store_path=args.store_path,
+                environment_store_path=environment_store_path,
+                snapshot_version=version,
+                environment_snapshot_version=environment_version,
+                temp_environment_copy_path=environment_cleanup_root,
+            )
             if args.verbose:
                 print(f"[mod-backup] WARNING: Failed to clean up temp copy: {e}", file=sys.stderr)
     
@@ -1193,6 +1498,66 @@ def cmd_restore(args):
                 return 1
     store.close()
     return 0 if success else 1
+
+
+def cmd_restore_files(args):
+    store = BackupStoreV2(args.store)
+
+    setup_logging(args.store, 'restore-files')
+    log_command_start('restore-files', snapshot=args.snapshot, output=str(args.output), paths=args.path, store=str(args.store))
+
+    try:
+        version = int(args.snapshot)
+    except ValueError:
+        log_error(f"Invalid version number: {args.snapshot}")
+        print(f"Error: Requires integer version number, got: {args.snapshot}", file=sys.stderr)
+        store.close()
+        return 1
+
+    try:
+        success = restore_selected_files_v2(
+            store,
+            version,
+            args.output,
+            args.path,
+            verbose=not args.quiet,
+        )
+        log_command_end('restore-files', success, version=version, output=str(args.output))
+    except Exception as e:
+        log_exception(f"Restore files failed: {e}")
+        if not args.quiet:
+            print(f"Error: {e}", file=sys.stderr)
+            print(f"See log file: {get_log_file()}", file=sys.stderr)
+        store.close()
+        return 1
+
+    store.close()
+    return 0 if success else 1
+
+
+def cmd_prune(args):
+    if args.scope != 'orphaned':
+        print(f"Error: Unsupported prune scope: {args.scope}", file=sys.stderr)
+        return 1
+
+    temp_base = args.temp_base.resolve()
+    manifest_path = temp_base / _ORPHAN_MANIFEST_FILENAME
+    _sweep_orphaned_artifacts(
+        manifest_path,
+        temp_base_dir=temp_base,
+        store_paths=[args.store.resolve()],
+        active_temp_roots=set(),
+    )
+
+    categories = {_ORPHAN_CATEGORY_TEMPCOPY}
+    if args.target == 'all':
+        categories.add(_ORPHAN_CATEGORY_SNAPSHOT_TEMP)
+
+    removed, failed = _prune_orphaned_artifacts(manifest_path, categories=categories)
+    if not args.quiet:
+        print(f"Pruned orphaned artifacts: removed {removed}, failed {failed}")
+        print(f"Orphan manifest: {manifest_path}")
+    return 0 if failed == 0 else 1
 
 
 def format_size(size_bytes: int) -> str:
@@ -1891,6 +2256,13 @@ Examples:
     p_restore.add_argument('--environment-source', type=Path, default=None,
                            help='Override source environment root when following linked environment metadata')
     p_restore.set_defaults(func=cmd_restore)
+
+    p_restore_files = subparsers.add_parser('restore-files', help='Restore selected non-region files from a snapshot')
+    p_restore_files.add_argument('snapshot', help='Snapshot version to restore from')
+    p_restore_files.add_argument('output', type=Path, help='Output directory')
+    p_restore_files.add_argument('--path', action='append', required=True,
+                                 help='Relative file path, directory prefix, or glob pattern to restore (repeatable)')
+    p_restore_files.set_defaults(func=cmd_restore_files)
     
     # list command
     p_list = subparsers.add_parser('list', help='List all snapshots')
@@ -1951,6 +2323,13 @@ Examples:
     p_dump.add_argument('--show-types', action='store_true',
                         help='Append data type indicators to values (e.g., #compound, #int)')
     p_dump.set_defaults(func=cmd_dump_chunk)
+
+    p_prune = subparsers.add_parser('prune', help='Prune tracked backup artifacts')
+    p_prune.add_argument('scope', choices=['orphaned'], help='Artifact scope to prune')
+    p_prune.add_argument('target', choices=['tempcopies', 'all'], help='Which orphaned artifacts to prune')
+    p_prune.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
+                         help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
+    p_prune.set_defaults(func=cmd_prune)
     
     # migrate command
     p_migrate = subparsers.add_parser('migrate', help='Migrate store between file-based and SQLite formats')
