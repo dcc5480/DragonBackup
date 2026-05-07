@@ -29,7 +29,7 @@ from .backup_policy import (
     copy_filtered_tree,
 )
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, scan_snapshot_files
+from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, parse_chunk_manifest_ref, parse_diff_ref, scan_snapshot_files
 from .restore_v2 import restore_selected_files_v2, restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
@@ -40,6 +40,7 @@ _SPACE_WARNING_HEADROOM = 5 * 1024 * 1024 * 1024
 _ORPHAN_MANIFEST_FILENAME = 'orphaned-data.json'
 _ORPHAN_CATEGORY_TEMPCOPY = 'tempcopy'
 _ORPHAN_CATEGORY_SNAPSHOT_TEMP = 'snapshot-temp-file'
+_ORPHAN_CATEGORY_SQLITE_ROW_REPORT = 'sqlite-row-report'
 
 
 def _resolve_git_commit_hash(project_root: Path) -> str | None:
@@ -298,12 +299,36 @@ def _resolve_orphan_manifest_path(temp_copy_root: Path | None) -> Path | None:
     return temp_copy_root.parent / _ORPHAN_MANIFEST_FILENAME
 
 
+def _calculate_artifact_size(path: Path) -> int:
+    try:
+        if path.is_file():
+            return path.stat().st_size
+        if path.is_dir():
+            total = 0
+            for child in path.rglob('*'):
+                if child.is_file():
+                    total += child.stat().st_size
+            return total
+    except OSError:
+        return 0
+    return 0
+
+
+def _resolve_orphan_report_path(temp_base: Path, store_path: Path, report_name: str) -> Path:
+    safe_store_name = _sanitize_store_name(str(store_path.resolve()))
+    return temp_base / 'reports' / f'{report_name}-{safe_store_name}.json'
+
+
 def _upsert_orphan_entry(path: Path, entry: dict[str, object]) -> None:
     manifest = _load_orphan_manifest(path)
     entries = manifest['entries']
     assert isinstance(entries, list)
 
     entry = dict(entry)
+    entry_path = entry.get('path')
+    if 'size_bytes' not in entry and isinstance(entry_path, str):
+        artifact_size = _calculate_artifact_size(Path(entry_path))
+        entry['size_bytes'] = artifact_size
     entry['last_seen_at'] = _utc_now_iso()
     existing_index = None
     for index, existing in enumerate(entries):
@@ -432,7 +457,7 @@ def _prune_orphaned_artifacts(
     manifest_path: Path,
     *,
     categories: set[str],
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     manifest = _load_orphan_manifest(manifest_path)
     entries = manifest['entries']
     assert isinstance(entries, list)
@@ -440,6 +465,7 @@ def _prune_orphaned_artifacts(
     kept_entries: list[dict[str, object]] = []
     removed = 0
     failed = 0
+    reclaimed_bytes = 0
     for entry in entries:
         category = entry.get('category')
         artifact_path = Path(str(entry.get('path', '')))
@@ -447,8 +473,13 @@ def _prune_orphaned_artifacts(
             kept_entries.append(entry)
             continue
 
+        entry_size = entry.get('size_bytes')
+        if not isinstance(entry_size, int):
+            entry_size = _calculate_artifact_size(artifact_path)
+
         if not artifact_path.exists():
             removed += 1
+            reclaimed_bytes += entry_size
             continue
 
         try:
@@ -457,13 +488,233 @@ def _prune_orphaned_artifacts(
             else:
                 artifact_path.unlink()
             removed += 1
+            reclaimed_bytes += entry_size
         except Exception:
             failed += 1
             kept_entries.append(entry)
 
     manifest['entries'] = kept_entries
     _save_orphan_manifest(manifest_path, manifest)
-    return removed, failed
+    return removed, failed, reclaimed_bytes
+
+
+def _resolve_chunk_diff_base_version(store: BackupStoreV2, region_key: str, cx: int, cz: int, version: int) -> int | None:
+    chunk_data = store.chunks.get(region_key, cx, cz, version)
+    if chunk_data is None or not store.chunks.is_diff(region_key, cx, cz, version):
+        return None
+
+    from .chunk_diff import deserialize_diff
+
+    try:
+        diff = deserialize_diff(chunk_data)
+    except Exception:
+        return store.chunks.get_previous_version(region_key, cx, cz, version)
+
+    if isinstance(diff.base_hash, str) and ':' in diff.base_hash:
+        try:
+            return int(diff.base_hash.rsplit(':', 1)[1])
+        except ValueError:
+            return store.chunks.get_previous_version(region_key, cx, cz, version)
+
+    return store.chunks.get_previous_version(region_key, cx, cz, version)
+
+
+def _resolve_file_diff_base_version(store: BackupStoreV2, path: str, version: int) -> int | None:
+    file_data = store.files.get(path, version)
+    if file_data is None or not store.files.is_diff(path, version):
+        return None
+
+    from .chunk_diff import deserialize_diff
+
+    try:
+        diff = deserialize_diff(file_data)
+    except Exception:
+        return None
+
+    if isinstance(diff.base_hash, str) and ':' in diff.base_hash:
+        try:
+            return int(diff.base_hash.rsplit(':', 1)[1])
+        except ValueError:
+            return None
+    return None
+
+
+def _mark_reachable_chunk_chain(
+    store: BackupStoreV2,
+    region_key: str,
+    cx: int,
+    cz: int,
+    version: int,
+    reachable_chunks: set[tuple[str, int, int, int]],
+) -> None:
+    current_version = version
+    visited_versions: set[int] = set()
+
+    while current_version is not None and current_version not in visited_versions:
+        visited_versions.add(current_version)
+        ref = (region_key, cx, cz, current_version)
+        if ref in reachable_chunks:
+            return
+        reachable_chunks.add(ref)
+
+        if not store.chunks.is_diff(region_key, cx, cz, current_version):
+            return
+        current_version = _resolve_chunk_diff_base_version(store, region_key, cx, cz, current_version)
+
+
+def _mark_reachable_file_chain(
+    store: BackupStoreV2,
+    path: str,
+    version: int,
+    reachable_files: set[tuple[str, int]],
+) -> None:
+    current_version = version
+    visited_versions: set[int] = set()
+
+    while current_version is not None and current_version not in visited_versions:
+        visited_versions.add(current_version)
+        ref = (path, current_version)
+        if ref in reachable_files:
+            return
+        reachable_files.add(ref)
+
+        if not store.files.is_diff(path, current_version):
+            return
+        current_version = _resolve_file_diff_base_version(store, path, current_version)
+
+
+def _collect_reachable_store_refs(store: BackupStoreV2) -> tuple[set[tuple[str, int, int, int]], set[tuple[str, int]]]:
+    reachable_chunks: set[tuple[str, int, int, int]] = set()
+    reachable_files: set[tuple[str, int]] = set()
+
+    for version in store.list_snapshot_versions():
+        manifest = load_snapshot_v2(store, version)
+
+        for region_key, chunk_versions in manifest.get('regions', {}).items():
+            if not isinstance(chunk_versions, dict) or '_error' in chunk_versions:
+                continue
+            for coord, ver_info in chunk_versions.items():
+                if coord.startswith('_'):
+                    continue
+                chunk_version, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
+                if chunk_version is None or is_removed:
+                    continue
+                cx, cz = map(int, coord.split(','))
+                _mark_reachable_chunk_chain(store, region_key, cx, cz, chunk_version, reachable_chunks)
+
+        for file_key, ver_info in manifest.get('other_files', {}).items():
+            if isinstance(ver_info, dict) and '_error' in ver_info:
+                continue
+            if isinstance(ver_info, int):
+                _mark_reachable_file_chain(store, file_key, ver_info, reachable_files)
+                continue
+            if not isinstance(ver_info, str):
+                continue
+            if ver_info.startswith('D:'):
+                file_version, _ = parse_diff_ref(ver_info[2:])
+                if file_version is not None:
+                    _mark_reachable_file_chain(store, file_key, file_version, reachable_files)
+
+    return reachable_chunks, reachable_files
+
+
+def _scan_orphaned_sqlite_rows(store: BackupStoreV2) -> dict[str, object]:
+    reachable_chunks, reachable_files = _collect_reachable_store_refs(store)
+
+    orphaned_chunks: list[dict[str, object]] = []
+    orphaned_files: list[dict[str, object]] = []
+    chunk_bytes = 0
+    file_bytes = 0
+
+    cursor = store.conn.execute(
+        """SELECT r.path, c.cx, c.cz, c.version, LENGTH(c.data)
+           FROM chunks c
+           JOIN regions r ON r.region_id = c.region_id
+           ORDER BY r.path, c.cx, c.cz, c.version"""
+    )
+    for region_path, cx, cz, version, size_bytes in cursor.fetchall():
+        ref = (region_path, cx, cz, version)
+        if ref in reachable_chunks:
+            continue
+        row_size = int(size_bytes or 0)
+        chunk_bytes += row_size
+        orphaned_chunks.append(
+            {
+                'region_path': region_path,
+                'cx': cx,
+                'cz': cz,
+                'version': version,
+                'size_bytes': row_size,
+            }
+        )
+
+    cursor = store.conn.execute(
+        "SELECT path, version, LENGTH(data) FROM files ORDER BY path, version"
+    )
+    for path, version, size_bytes in cursor.fetchall():
+        ref = (path, version)
+        if ref in reachable_files:
+            continue
+        row_size = int(size_bytes or 0)
+        file_bytes += row_size
+        orphaned_files.append(
+            {
+                'path': path,
+                'version': version,
+                'size_bytes': row_size,
+            }
+        )
+
+    return {
+        'version': 1,
+        'generated_at': _utc_now_iso(),
+        'store_path': str(store.store_path),
+        'summary': {
+            'chunk_rows': len(orphaned_chunks),
+            'file_rows': len(orphaned_files),
+            'row_count': len(orphaned_chunks) + len(orphaned_files),
+            'chunk_size_bytes': chunk_bytes,
+            'file_size_bytes': file_bytes,
+            'reclaimable_size_bytes': chunk_bytes + file_bytes,
+        },
+        'orphaned_chunks': orphaned_chunks,
+        'orphaned_files': orphaned_files,
+    }
+
+
+def _record_sqlite_orphan_report(
+    manifest_path: Path,
+    *,
+    store_path: Path,
+    report_path: Path,
+    report: dict[str, object],
+) -> None:
+    summary = report.get('summary', {})
+    if not isinstance(summary, dict):
+        summary = {}
+
+    row_count = int(summary.get('row_count', 0) or 0)
+    if row_count == 0:
+        if report_path.exists():
+            report_path.unlink()
+        _remove_orphan_entry(manifest_path, category=_ORPHAN_CATEGORY_SQLITE_ROW_REPORT, artifact_path=report_path)
+        return
+
+    _write_json_atomic(report_path, report)
+    _upsert_orphan_entry(
+        manifest_path,
+        {
+            'category': _ORPHAN_CATEGORY_SQLITE_ROW_REPORT,
+            'path': str(report_path),
+            'status': 'tracked',
+            'store_path': str(store_path),
+            'row_count': row_count,
+            'chunk_rows': int(summary.get('chunk_rows', 0) or 0),
+            'file_rows': int(summary.get('file_rows', 0) or 0),
+            'size_bytes': int(summary.get('reclaimable_size_bytes', 0) or 0),
+            'report_file_size_bytes': _calculate_artifact_size(report_path),
+        },
+    )
 
 
 def _update_snapshot_metadata(store: BackupStoreV2, version: int, metadata_updates: dict[str, object]) -> None:
@@ -1553,11 +1804,52 @@ def cmd_prune(args):
     if args.target == 'all':
         categories.add(_ORPHAN_CATEGORY_SNAPSHOT_TEMP)
 
-    removed, failed = _prune_orphaned_artifacts(manifest_path, categories=categories)
+    removed, failed, reclaimed_bytes = _prune_orphaned_artifacts(manifest_path, categories=categories)
     if not args.quiet:
-        print(f"Pruned orphaned artifacts: removed {removed}, failed {failed}")
+        print(
+            f"Pruned orphaned artifacts: removed {removed}, failed {failed}, reclaimed about {_format_bytes(reclaimed_bytes)}"
+        )
         print(f"Orphan manifest: {manifest_path}")
     return 0 if failed == 0 else 1
+
+
+def cmd_scan_orphaned_rows(args):
+    store = BackupStoreV2(args.store.resolve())
+    manifest_path = args.temp_base.resolve() / _ORPHAN_MANIFEST_FILENAME
+    report_path = _resolve_orphan_report_path(args.temp_base.resolve(), args.store.resolve(), 'sqlite-orphan-rows')
+
+    setup_logging(args.store, 'scan-orphaned-rows')
+    log_command_start('scan-orphaned-rows', store=str(args.store), temp_base=str(args.temp_base))
+
+    try:
+        report = _scan_orphaned_sqlite_rows(store)
+        _record_sqlite_orphan_report(
+            manifest_path,
+            store_path=args.store.resolve(),
+            report_path=report_path,
+            report=report,
+        )
+        summary = report['summary']
+        assert isinstance(summary, dict)
+        if not args.quiet:
+            print(
+                "Scanned SQLite rows: "
+                f"{summary['chunk_rows']} orphaned chunk rows, {summary['file_rows']} orphaned file rows, "
+                f"about {_format_bytes(int(summary['reclaimable_size_bytes']))} reclaimable"
+            )
+            print(f"Orphan manifest: {manifest_path}")
+            if int(summary['row_count']) > 0:
+                print(f"Detailed report: {report_path}")
+        log_command_end(
+            'scan-orphaned-rows',
+            True,
+            row_count=int(summary['row_count']),
+            reclaimable_size_bytes=int(summary['reclaimable_size_bytes']),
+        )
+    finally:
+        store.close()
+
+    return 0
 
 
 def format_size(size_bytes: int) -> str:
@@ -2330,6 +2622,11 @@ Examples:
     p_prune.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
                          help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
     p_prune.set_defaults(func=cmd_prune)
+
+    p_scan_orphaned_rows = subparsers.add_parser('scan-orphaned-rows', help='Scan the SQLite store for unreferenced rows and record a report')
+    p_scan_orphaned_rows.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
+                                      help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
+    p_scan_orphaned_rows.set_defaults(func=cmd_scan_orphaned_rows)
     
     # migrate command
     p_migrate = subparsers.add_parser('migrate', help='Migrate store between file-based and SQLite formats')

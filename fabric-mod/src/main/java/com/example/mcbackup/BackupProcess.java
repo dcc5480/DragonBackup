@@ -238,6 +238,82 @@ public class BackupProcess {
         task.resolvePythonExecutable(cfg);
     }
 
+    public static List<String> pruneOrphanedArtifacts(MinecraftServer server, boolean includeAll) throws IOException, InterruptedException {
+        if (server == null) {
+            throw new IOException("Failed to resolve server instance");
+        }
+        if (isBackupRunning()) {
+            throw new IOException("Cannot prune orphaned artifacts while a backup is in progress");
+        }
+
+        McBackupConfig cfg = McBackupConfig.load();
+        AbstractBackupTask task = new AbstractBackupTask(server);
+        Path worldRoot = task.resolveWorldRoot();
+        if (!task.isWorldRoot(worldRoot)) {
+            throw new IOException("Failed to resolve live world root");
+        }
+
+        String worldName = task.resolveWorldName(worldRoot);
+        File storeDir = new File(McBackupConfig.getBackupStore(), worldName);
+        storeDir.mkdirs();
+
+        String pythonExecutable = task.resolvePythonExecutable(cfg);
+        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+            throw new IOException("No usable Python executable found");
+        }
+
+        List<String> command = new ArrayList<String>();
+        command.add(pythonExecutable);
+        command.add("-m");
+        command.add("mcbackup");
+        command.add("--store");
+        command.add(storeDir.getAbsolutePath());
+        command.add("prune");
+        command.add("orphaned");
+        command.add(includeAll ? "all" : "tempcopies");
+        command.add("--temp-base");
+        command.add(new File(McBackupConfig.getTempCopyBase()).getAbsolutePath());
+
+        return runMaintenanceCommand(command, task.resolvePythonPath(cfg), 5L, "prune orphaned artifacts");
+    }
+
+    private static List<String> runMaintenanceCommand(
+        List<String> command,
+        String pythonPath,
+        long timeoutMinutes,
+        String action
+    ) throws IOException, InterruptedException {
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.redirectErrorStream(true);
+        if (pythonPath != null && !pythonPath.isEmpty()) {
+            pb.environment().put("PYTHONPATH", pythonPath);
+        }
+
+        Process process = pb.start();
+        List<String> outputLines = new ArrayList<String>();
+        try (Scanner scanner = new Scanner(process.getInputStream())) {
+            while (scanner.hasNextLine()) {
+                String line = scanner.nextLine().trim();
+                if (!line.isEmpty()) {
+                    outputLines.add(line);
+                }
+            }
+        }
+
+        boolean finished = process.waitFor(timeoutMinutes, TimeUnit.MINUTES);
+        if (!finished) {
+            process.destroyForcibly();
+            throw new IOException("Timed out while attempting to " + action);
+        }
+
+        if (process.exitValue() != 0) {
+            String detail = outputLines.isEmpty() ? "exit code " + process.exitValue() : outputLines.get(outputLines.size() - 1);
+            throw new IOException("Failed to " + action + ": " + detail);
+        }
+
+        return outputLines;
+    }
+
     private static long estimateDirectorySize(Path root) throws IOException {
         final long[] total = new long[] {0L};
         try (java.util.stream.Stream<Path> stream = Files.walk(root)) {

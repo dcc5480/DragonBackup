@@ -13,6 +13,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collection;
+import java.util.List;
 
 public class McBackupCommands {
     private static volatile long setupConfirmUntilMs = 0L;
@@ -48,6 +49,15 @@ public class McBackupCommands {
                         context.getSource(),
                         IntegerArgumentType.getInteger(context, "hours")
                     )))
+        );
+
+        rootCommand.then(
+            CommandManager.literal("prune")
+                .then(CommandManager.literal("orphaned")
+                    .then(CommandManager.literal("tempcopies")
+                        .executes(context -> pruneOrphaned(context.getSource(), false)))
+                    .then(CommandManager.literal("all")
+                        .executes(context -> pruneOrphaned(context.getSource(), true))))
         );
 
         if (isDevelopmentEnvironment()) {
@@ -193,6 +203,53 @@ public class McBackupCommands {
         } else {
             sendSourceMessage(source, "§eScheduled backups were already disabled.");
         }
+        return 1;
+    }
+
+    private static int pruneOrphaned(ServerCommandSource source, boolean includeAll) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
+            return 0;
+        }
+
+        if (BackupProcess.isBackupRunning()) {
+            sendSourceMessage(source, "§eCannot prune orphaned artifacts while a backup is in progress.");
+            return 0;
+        }
+
+        String envIssue = BackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendSourceMessage(source, "§ePrerequisites not ready: " + envIssue);
+            sendSourceMessage(source, "§eRun /mcbackup setup twice to initialize prerequisites.");
+            return 0;
+        }
+
+        sendSourceMessage(
+            source,
+            includeAll
+                ? "§aPruning orphaned artifacts in background..."
+                : "§aPruning orphaned temp copies in background..."
+        );
+
+        new Thread(() -> {
+            try {
+                List<String> lines = BackupProcess.pruneOrphanedArtifacts(server, includeAll);
+                server.execute(() -> {
+                    if (lines.isEmpty()) {
+                        sendSourceMessage(source, "§aPrune completed.");
+                        return;
+                    }
+                    for (String line : lines) {
+                        sendSourceMessage(source, "§a" + line);
+                    }
+                });
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("McBackup prune failed", e);
+                server.execute(() -> sendSourceMessage(source, "§cPrune failed: " + e.getMessage()));
+            }
+        }, includeAll ? "McBackup-PruneAllTask" : "McBackup-PruneTempcopiesTask").start();
+
         return 1;
     }
 

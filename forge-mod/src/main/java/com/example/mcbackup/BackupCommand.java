@@ -38,7 +38,7 @@ public class BackupCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/mcbackup <start|status|setup|schedule>";
+        return "/mcbackup <start|status|setup|schedule|prune>";
     }
 
     @Override
@@ -107,6 +107,10 @@ public class BackupCommand extends CommandBase {
 
             case "schedule":
                 handleSchedule(sender, args);
+                break;
+
+            case "prune":
+                handlePrune(sender, args);
                 break;
 
             default:
@@ -200,6 +204,59 @@ public class BackupCommand extends CommandBase {
             sendChat(sender, "\u00a7e[McBackup] Overwriting existing schedule of every " + previous + "h in-game.");
         }
         sendChat(sender, ForgeBackupScheduler.describeSchedule(server));
+    }
+
+    private void handlePrune(ICommandSender sender, String[] args) {
+        if (args.length < 3 || !"orphaned".equalsIgnoreCase(args[1])) {
+            sendChat(sender, "\u00a7c[McBackup] Usage: /mcbackup prune orphaned <tempcopies|all>");
+            return;
+        }
+
+        if (ForgeBackupProcess.isRunning()) {
+            sendChat(sender, "\u00a7e[McBackup] Cannot prune orphaned artifacts while a backup is in progress.");
+            return;
+        }
+
+        String target = args[2].toLowerCase();
+        final boolean includeAll;
+        if ("tempcopies".equals(target)) {
+            includeAll = false;
+        } else if ("all".equals(target)) {
+            includeAll = true;
+        } else {
+            sendChat(sender, "\u00a7c[McBackup] Usage: /mcbackup prune orphaned <tempcopies|all>");
+            return;
+        }
+
+        String envIssue = ForgeBackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
+            sendChat(sender, "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites.");
+            return;
+        }
+
+        sendChat(
+            sender,
+            includeAll
+                ? "\u00a7a[McBackup] Pruning orphaned artifacts in background..."
+                : "\u00a7a[McBackup] Pruning orphaned temp copies in background..."
+        );
+
+        new Thread(() -> {
+            try {
+                List<String> lines = ForgeBackupProcess.pruneOrphanedArtifacts(MinecraftServer.getServer(), includeAll);
+                if (lines.isEmpty()) {
+                    sendChat(sender, "\u00a7a[McBackup] Prune completed.");
+                    return;
+                }
+                for (String line : lines) {
+                    sendChat(sender, "\u00a7a[McBackup] " + line);
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("McBackup prune failed", e);
+                sendChat(sender, "\u00a7c[McBackup] Prune failed: " + e.getMessage());
+            }
+        }, includeAll ? "McBackup-PruneAllTask" : "McBackup-PruneTempcopiesTask").start();
     }
 
     private void sendChat(ICommandSender sender, String message) {

@@ -5,9 +5,13 @@ from pathlib import Path
 
 from mcbackup.cli import (
     _ORPHAN_CATEGORY_TEMPCOPY,
+    _ORPHAN_CATEGORY_SQLITE_ROW_REPORT,
     _load_orphan_manifest,
     _prune_orphaned_artifacts,
+    _record_sqlite_orphan_report,
     _resolve_orphan_manifest_path,
+    _resolve_orphan_report_path,
+    _scan_orphaned_sqlite_rows,
     _sweep_orphaned_artifacts,
     _update_temp_copy_orphan_entry,
 )
@@ -57,6 +61,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             temp_base.mkdir()
             orphan_root = temp_base / 'mcbackup_1234'
             (orphan_root / 'world').mkdir(parents=True)
+            (orphan_root / 'world' / 'level.dat').write_bytes(b'level-data')
 
             manifest_path = _resolve_orphan_manifest_path(orphan_root)
             self.assertIsNotNone(manifest_path)
@@ -82,16 +87,62 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertEqual(entries[0]['category'], _ORPHAN_CATEGORY_TEMPCOPY)
             self.assertEqual(entries[0]['status'], 'orphaned')
             self.assertEqual(entries[0]['path'], str(orphan_root))
+            self.assertGreater(entries[0]['size_bytes'], 0)
 
-            removed, failed = _prune_orphaned_artifacts(
+            removed, failed, reclaimed_bytes = _prune_orphaned_artifacts(
                 manifest_path,
                 categories={_ORPHAN_CATEGORY_TEMPCOPY},
             )
             self.assertEqual((removed, failed), (1, 0))
+            self.assertGreater(reclaimed_bytes, 0)
             self.assertFalse(orphan_root.exists())
 
             manifest_after = json.loads(manifest_path.read_text(encoding='utf-8'))
             self.assertEqual(manifest_after['entries'], [])
+
+    def test_scan_orphaned_sqlite_rows_records_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            source_root = root / 'source'
+            store_root = root / 'store'
+            temp_base = root / '.temp-copies'
+            source_root.mkdir()
+            store_root.mkdir()
+            temp_base.mkdir()
+
+            (source_root / 'level.dat').write_bytes(b'level')
+
+            store = BackupStoreV2(store_root)
+            try:
+                create_snapshot_v2(source_root, store, snapshot_kind='environment')
+                store.files.put('orphan.txt', 99, b'orphan-data')
+                store.chunks.put('region/r.0.0.mca', 0, 0, 42, b'chunk-data')
+                store.flush_pending_writes()
+
+                report = _scan_orphaned_sqlite_rows(store)
+            finally:
+                store.close()
+
+            self.assertEqual(report['summary']['chunk_rows'], 1)
+            self.assertEqual(report['summary']['file_rows'], 1)
+            self.assertEqual(report['summary']['row_count'], 2)
+            self.assertGreater(report['summary']['reclaimable_size_bytes'], 0)
+
+            manifest_path = temp_base / 'orphaned-data.json'
+            report_path = _resolve_orphan_report_path(temp_base, store_root, 'sqlite-orphan-rows')
+            _record_sqlite_orphan_report(
+                manifest_path,
+                store_path=store_root,
+                report_path=report_path,
+                report=report,
+            )
+
+            manifest = _load_orphan_manifest(manifest_path)
+            sqlite_entries = [entry for entry in manifest['entries'] if entry['category'] == _ORPHAN_CATEGORY_SQLITE_ROW_REPORT]
+            self.assertEqual(len(sqlite_entries), 1)
+            self.assertEqual(sqlite_entries[0]['row_count'], 2)
+            self.assertEqual(sqlite_entries[0]['size_bytes'], report['summary']['reclaimable_size_bytes'])
+            self.assertTrue(report_path.exists())
 
 
 if __name__ == '__main__':
