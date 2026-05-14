@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .backup_policy import BackupScanPolicy
 from .region import RegionFile
 from .nbt import parse_nbt
-from .store_v2 import BackupStoreV2
+from .store_v2 import BackupStoreV2, normalize_store_key
 from .hashing import hash_bytes, hash_chunk_canonical, hash_file
 
 
@@ -652,7 +652,8 @@ def create_snapshot_v2(
     # prev_versions[(region_key, coord)] = (version, is_diff, is_removed, diff_base, diff_payload)
     prev_versions: Dict[Tuple[str, str], Tuple[int, bool, bool, Optional[int], Optional[str]]] = {}
     if prev_manifest:
-        for region_key, chunks in prev_manifest.get("regions", {}).items():
+        for raw_region_key, chunks in prev_manifest.get("regions", {}).items():
+            region_key = normalize_store_key(raw_region_key)
             if isinstance(chunks, dict):
                 for coord, ver_info in chunks.items():
                     if coord.startswith('_'):
@@ -662,12 +663,15 @@ def create_snapshot_v2(
                         prev_versions[(region_key, coord)] = parsed
     
     # Process region files
-    prev_regions = prev_manifest.get("regions", {}) if prev_manifest else {}
+    prev_regions = (
+        {normalize_store_key(region_key): entry for region_key, entry in prev_manifest.get("regions", {}).items()}
+        if prev_manifest else {}
+    )
 
     for region_path in sorted(files['region_files']):
         region_start = perf_counter()
         rel_path = region_path.relative_to(world_path)
-        region_key = str(rel_path)
+        region_key = normalize_store_key(str(rel_path))
         
         if verbose:
             print(f"  Processing {region_key}...", file=sys.stderr, end="", flush=True)
@@ -934,7 +938,8 @@ def create_snapshot_v2(
     # Build file version lookup from previous manifest
     prev_file_versions: Dict[str, Tuple[int, bool, bool, Optional[int], Optional[str]]] = {}
     if prev_manifest:
-        for path, ver_info in prev_manifest.get("other_files", {}).items():
+        for raw_path, ver_info in prev_manifest.get("other_files", {}).items():
+            path = normalize_store_key(raw_path)
             if isinstance(ver_info, int):
                 prev_file_versions[path] = (ver_info, False, False, None, None)
             elif isinstance(ver_info, str):
@@ -953,7 +958,7 @@ def create_snapshot_v2(
     
     for file_path in sorted(files['other_files']):
         file_start = perf_counter()
-        rel_path = str(file_path.relative_to(world_path))
+        rel_path = normalize_store_key(str(file_path.relative_to(world_path)))
         file_result = ""
         is_nbt = False
         
@@ -1137,7 +1142,8 @@ def create_snapshot_v2(
     
     # Track removed files - files that were in previous manifest but not in current world
     if prev_manifest:
-        for file_path, ver_info in prev_manifest.get("other_files", {}).items():
+        for raw_file_path, ver_info in prev_manifest.get("other_files", {}).items():
+            file_path = normalize_store_key(raw_file_path)
             if isinstance(ver_info, dict):
                 continue
             

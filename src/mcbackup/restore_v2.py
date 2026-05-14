@@ -9,7 +9,7 @@ import fnmatch
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .store_v2 import BackupStoreV2
+from .store_v2 import BackupStoreV2, normalize_store_key, store_key_to_path
 from .snapshot_v2 import (
     load_snapshot_v2,
     _get_chunk_blob_v2,
@@ -112,6 +112,8 @@ def _restore_file_entry(
 
 
 def _file_key_matches_pattern(file_key: str, pattern: str) -> bool:
+    file_key = normalize_store_key(file_key)
+    pattern = normalize_store_key(pattern)
     normalized_pattern = pattern.rstrip('/')
     if file_key == normalized_pattern:
         return True
@@ -154,7 +156,8 @@ def restore_snapshot_v2(
     
     regions_to_restore = manifest.get("regions", {})
     if regions:
-        regions_to_restore = {k: v for k, v in regions_to_restore.items() if k in regions}
+        normalized_regions = {normalize_store_key(region) for region in regions}
+        regions_to_restore = {k: v for k, v in regions_to_restore.items() if normalize_store_key(k) in normalized_regions}
     
     chunks_restored = 0
     chunks_failed = 0
@@ -165,7 +168,7 @@ def restore_snapshot_v2(
                 print(f"  Skipping {region_key} (error in snapshot)", file=sys.stderr)
             continue
         
-        region_path = output_path / region_key
+        region_path = output_path / store_key_to_path(region_key)
         
         if verbose:
             print(f"  Restoring {region_key}...", file=sys.stderr, end="", flush=True)
@@ -221,7 +224,7 @@ def restore_snapshot_v2(
     for file_key, ver_info in sorted(other_files.items()):
         if isinstance(ver_info, dict) and "_error" in ver_info:
             continue
-        dest_path = output_path / file_key
+        dest_path = output_path / store_key_to_path(file_key)
         if _restore_file_entry(store, file_key, ver_info, dest_path, verbose=verbose):
             files_restored += 1
         else:
@@ -269,7 +272,7 @@ def restore_selected_files_v2(
     restored = 0
     failed = 0
     for file_key in matched_keys:
-        if _restore_file_entry(store, file_key, other_files[file_key], output_path / file_key, verbose=verbose):
+        if _restore_file_entry(store, file_key, other_files[file_key], output_path / store_key_to_path(file_key), verbose=verbose):
             restored += 1
         else:
             failed += 1

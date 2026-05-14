@@ -18,6 +18,29 @@ from pathlib import Path
 from typing import Optional, Set, Tuple, Dict, List
 
 
+def normalize_store_key(path: str) -> str:
+    """Normalize manifest/store relative paths to POSIX separators."""
+    return path.replace('\\', '/')
+
+
+def store_key_to_path(path: str) -> Path:
+    """Convert a normalized or legacy store key into a local filesystem path."""
+    normalized = normalize_store_key(path).strip('/')
+    if not normalized:
+        return Path()
+    return Path(*normalized.split('/'))
+
+
+def store_key_variants(path: str) -> List[str]:
+    """Return normalized and legacy separator variants for backwards-compatible lookup."""
+    normalized = normalize_store_key(path)
+    variants = [normalized]
+    legacy = normalized.replace('/', '\\')
+    if legacy != normalized:
+        variants.append(legacy)
+    return variants
+
+
 class CommitBatcher:
     """Batch SQLite commits to avoid one commit per stored chunk or file."""
 
@@ -149,8 +172,11 @@ class RegionStore:
     
     def get_or_create(self, path: str) -> int:
         """Get region_id for a path, creating if necessary."""
-        if path in self._cache:
-            return self._cache[path]
+        for variant in store_key_variants(path):
+            if variant in self._cache:
+                return self._cache[variant]
+
+        path = normalize_store_key(path)
         
         cursor = self.conn.execute(
             "INSERT INTO regions (path) VALUES (?)",
@@ -165,7 +191,11 @@ class RegionStore:
     
     def get_id(self, path: str) -> Optional[int]:
         """Get region_id for a path, or None if not exists."""
-        return self._cache.get(path)
+        for variant in store_key_variants(path):
+            region_id = self._cache.get(variant)
+            if region_id is not None:
+                return region_id
+        return None
     
     def get_path(self, region_id: int) -> Optional[str]:
         """Get path for a region_id, or None if not exists."""
@@ -414,72 +444,100 @@ class FileStoreV2:
     
     def has(self, path: str, version: int) -> bool:
         """Check if a specific file version exists."""
-        cursor = self.conn.execute(
-            "SELECT 1 FROM files WHERE path = ? AND version = ?",
-            (path, version)
-        )
-        return cursor.fetchone() is not None
+        for variant in store_key_variants(path):
+            cursor = self.conn.execute(
+                "SELECT 1 FROM files WHERE path = ? AND version = ?",
+                (variant, version)
+            )
+            if cursor.fetchone() is not None:
+                return True
+        return False
     
     def put(self, path: str, version: int, data: bytes, is_diff: bool = False) -> None:
         """Store a file version."""
+        target_path = None
+        for variant in store_key_variants(path):
+            cursor = self.conn.execute(
+                "SELECT 1 FROM files WHERE path = ? LIMIT 1",
+                (variant,)
+            )
+            if cursor.fetchone() is not None:
+                target_path = variant
+                break
+        if target_path is None:
+            target_path = normalize_store_key(path)
+
         self.conn.execute(
             "INSERT OR REPLACE INTO files (path, version, is_diff, data) VALUES (?, ?, ?, ?)",
-            (path, version, 1 if is_diff else 0, data)
+            (target_path, version, 1 if is_diff else 0, data)
         )
         self.commit_batcher.after_write(self.conn)
     
     def get(self, path: str, version: int) -> Optional[bytes]:
         """Retrieve a specific file version."""
-        cursor = self.conn.execute(
-            "SELECT data FROM files WHERE path = ? AND version = ?",
-            (path, version)
-        )
-        row = cursor.fetchone()
-        return row[0] if row else None
+        for variant in store_key_variants(path):
+            cursor = self.conn.execute(
+                "SELECT data FROM files WHERE path = ? AND version = ?",
+                (variant, version)
+            )
+            row = cursor.fetchone()
+            if row:
+                return row[0]
+        return None
     
     def is_diff(self, path: str, version: int) -> bool:
         """Check if a file version is stored as a diff."""
-        cursor = self.conn.execute(
-            "SELECT is_diff FROM files WHERE path = ? AND version = ?",
-            (path, version)
-        )
-        row = cursor.fetchone()
-        return bool(row[0]) if row else False
+        for variant in store_key_variants(path):
+            cursor = self.conn.execute(
+                "SELECT is_diff FROM files WHERE path = ? AND version = ?",
+                (variant, version)
+            )
+            row = cursor.fetchone()
+            if row:
+                return bool(row[0])
+        return False
     
     def get_latest_version(self, path: str, max_version: Optional[int] = None) -> Optional[int]:
         """Get the latest version number for a file."""
-        if max_version is not None:
-            cursor = self.conn.execute(
-                "SELECT MAX(version) FROM files WHERE path = ? AND version <= ?",
-                (path, max_version)
-            )
-        else:
-            cursor = self.conn.execute(
-                "SELECT MAX(version) FROM files WHERE path = ?",
-                (path,)
-            )
-        
-        row = cursor.fetchone()
-        return row[0] if row and row[0] is not None else None
+        latest_version = None
+        for variant in store_key_variants(path):
+            if max_version is not None:
+                cursor = self.conn.execute(
+                    "SELECT MAX(version) FROM files WHERE path = ? AND version <= ?",
+                    (variant, max_version)
+                )
+            else:
+                cursor = self.conn.execute(
+                    "SELECT MAX(version) FROM files WHERE path = ?",
+                    (variant,)
+                )
+            row = cursor.fetchone()
+            if row and row[0] is not None:
+                latest_version = row[0] if latest_version is None else max(latest_version, row[0])
+        return latest_version
 
     def get_version_chain(self, path: str, max_version: Optional[int] = None) -> List[Tuple[int, bool]]:
         """Get all stored versions for a file in ascending order."""
-        if max_version is None:
-            cursor = self.conn.execute(
-                """SELECT version, is_diff FROM files
-                   WHERE path = ?
-                   ORDER BY version ASC""",
-                (path,)
-            )
-        else:
-            cursor = self.conn.execute(
-                """SELECT version, is_diff FROM files
-                   WHERE path = ? AND version <= ?
-                   ORDER BY version ASC""",
-                (path, max_version)
-            )
+        versions: Dict[int, bool] = {}
+        for variant in store_key_variants(path):
+            if max_version is None:
+                cursor = self.conn.execute(
+                    """SELECT version, is_diff FROM files
+                       WHERE path = ?
+                       ORDER BY version ASC""",
+                    (variant,)
+                )
+            else:
+                cursor = self.conn.execute(
+                    """SELECT version, is_diff FROM files
+                       WHERE path = ? AND version <= ?
+                       ORDER BY version ASC""",
+                    (variant, max_version)
+                )
+            for ver, is_diff in cursor.fetchall():
+                versions[ver] = bool(is_diff)
 
-        return [(ver, bool(is_diff)) for ver, is_diff in cursor.fetchall()]
+        return sorted(versions.items())
     
     def list_files_at_version(self, version: int) -> Dict[str, int]:
         """

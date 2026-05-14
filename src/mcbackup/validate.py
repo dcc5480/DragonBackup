@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 
-from .store_v2 import BackupStoreV2
+from .store_v2 import BackupStoreV2, store_key_to_path
 from .snapshot_v2 import (
     load_snapshot_v2,
     _get_chunk_blob_v2,
@@ -467,7 +467,7 @@ def validate_snapshot_v2(
             continue
         
         # Find the original region file
-        region_path = original_world / region_key
+        region_path = original_world / store_key_to_path(region_key)
         if not region_path.exists():
             if verbose:
                 print(f"  Warning: Region file not found: {region_path}")
@@ -550,7 +550,7 @@ def validate_snapshot_v2(
         if isinstance(ver_info, dict):
             continue
         
-        orig_file = original_world / file_key
+        orig_file = original_world / store_key_to_path(file_key)
         if not orig_file.exists():
             # File in manifest but not in original world - track these
             if "files_missing_in_original" not in result:
