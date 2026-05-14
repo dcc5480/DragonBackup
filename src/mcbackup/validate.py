@@ -17,12 +17,14 @@ from .snapshot_v2 import (
     load_snapshot_v2,
     _get_chunk_blob_v2,
     _resolve_file_diff,
+    _get_region_manifest_metadata,
+    _count_region_manifest_chunks,
     parse_chunk_manifest_ref,
     parse_diff_ref,
 )
 from .region import RegionFile
 from .nbt import parse_nbt, serialize_nbt_canonical
-from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes
+from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes, hash_file
 from .chunk_diff import canonicalize_chunk_level2, decode_block_states, decode_block_states_hashed
 
 
@@ -150,6 +152,10 @@ def _validate_nbt_file(
 ) -> Tuple[bool, List[str]]:
     """Validate NBT files with semantic comparison."""
     issues = []
+
+    # Raw-identical file bytes are definitely equivalent and avoid parse/canonical work.
+    if hash_bytes(orig_data) == hash_bytes(stored_data):
+        return True, []
     
     # Try to parse original NBT (may be gzip compressed)
     try:
@@ -472,6 +478,33 @@ def validate_snapshot_v2(
             if verbose:
                 print(f"  Warning: Region file not found: {region_path}")
             continue
+
+        region_hash, region_size = _get_region_manifest_metadata(chunk_versions)
+        if tag_tracker is None and region_hash is not None:
+            try:
+                current_size = region_path.stat().st_size
+            except OSError:
+                current_size = None
+
+            if current_size == region_size and hash_file(region_path) == region_hash:
+                region_manifest_total = _count_region_manifest_chunks(chunk_versions)
+                region_removed = 0
+                for coord, ver_info in chunk_versions.items():
+                    if coord.startswith('_'):
+                        continue
+                    _, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
+                    if is_removed:
+                        region_removed += 1
+
+                region_valid = region_manifest_total - region_removed
+                result["chunks_manifest_total"] += region_manifest_total
+                result["chunks_removed"] += region_removed
+                result["chunks_total"] += region_valid
+                result["chunks_valid"] += region_valid
+
+                if verbose:
+                    print(f"  Region fast path validated {region_key}: {region_valid} chunks, {region_removed} removed")
+                continue
         
         orig_rf = RegionFile(region_path)
         
