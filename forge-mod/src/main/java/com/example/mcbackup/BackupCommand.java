@@ -68,8 +68,12 @@ public class BackupCommand extends CommandBase {
                     for (String warning : ForgeBackupProcess.getBackupSpaceWarnings(MinecraftServer.getServer())) {
                         sendChat(sender, "\u00a7e[McBackup] " + warning);
                     }
-                    sendChat(sender, "\u00a7a[McBackup] Starting backup...");
                     ForgeBackupProcess.startBackup(MinecraftServer.getServer());
+                    if (ForgeWorldSettings.isSingleplayerServer(MinecraftServer.getServer())) {
+                        ForgeBackupProcess.announceBackupStart(MinecraftServer.getServer());
+                    } else {
+                        sendChat(sender, "\u00a7a[McBackup] Starting backup...");
+                    }
                 }
                 break;
 

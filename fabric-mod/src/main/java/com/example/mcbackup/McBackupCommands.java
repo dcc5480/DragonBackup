@@ -114,11 +114,15 @@ public class McBackupCommands {
             sendSourceMessage(source, "§e" + warning);
         }
 
-        sendSourceMessage(source, "§aStarting backup...");
         McBackupMod.LOGGER.info("Backup triggered by: {}", source.getName());
 
         // Start backup asynchronously
         BackupProcess.startBackup(server);
+        if (McBackupWorldSettings.isSingleplayerServer(server)) {
+            BackupProcess.announceBackupStart(server);
+        } else {
+            sendSourceMessage(source, "§aStarting backup...");
+        }
 
         return 1;
     }

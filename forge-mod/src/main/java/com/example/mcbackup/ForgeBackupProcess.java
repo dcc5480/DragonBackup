@@ -60,6 +60,14 @@ public class ForgeBackupProcess {
         currentTask.start();
     }
 
+    public static void announceBackupStart(MinecraftServer server) {
+        BackupTask task = currentTask;
+        if (task == null || !task.isAlive()) {
+            return;
+        }
+        task.announceStart();
+    }
+
     public static boolean isRunning() {
         return currentTask != null && currentTask.isAlive();
     }
@@ -1051,6 +1059,22 @@ public class ForgeBackupProcess {
         private void notifyOps(String message) {
             String chatMsg = "\u00a7e[McBackup] " + message;
             McBackupMod.LOGGER.info(message);
+
+            boolean opsOnly = ForgeWorldSettings.shouldNotifyOpsOnly(server);
+
+            for (Object obj : server.getConfigurationManager().playerEntityList) {
+                if (obj instanceof EntityPlayerMP) {
+                    EntityPlayerMP player = (EntityPlayerMP) obj;
+                    if (!opsOnly || player.canCommandSenderUseCommand(2, "mcbackup")) {
+                        player.addChatMessage(McBackupMod.formatChatMessage(chatMsg));
+                    }
+                }
+            }
+        }
+
+        private void announceStart() {
+            String chatMsg = "\u00a7a[McBackup] Starting backup...";
+            McBackupMod.LOGGER.info("Starting backup...");
 
             boolean opsOnly = ForgeWorldSettings.shouldNotifyOpsOnly(server);
 

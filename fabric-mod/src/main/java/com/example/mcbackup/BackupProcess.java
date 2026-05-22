@@ -66,6 +66,14 @@ public class BackupProcess {
         currentBackupTask.start();
     }
 
+    public static void announceBackupStart(MinecraftServer server) {
+        AbstractBackupTask task = currentBackupTask;
+        if (task == null || !task.isRunning()) {
+            return;
+        }
+        task.announceStart();
+    }
+
     /**
      * Check if a backup is currently running.
      */
@@ -1227,6 +1235,12 @@ public class BackupProcess {
                 String chatMessage = "§c[McBackup] ⚠ " + message;
                 broadcastMessage(chatMessage, McBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup warning");
+        }
+
+        private void announceStart() {
+            runServerTaskSafely(() -> {
+                broadcastMessage("§a[McBackup] Starting backup...", McBackupWorldSettings.shouldNotifyOpsOnly(server));
+            }, "broadcast backup start");
         }
 
         private void runServerTaskSafely(Runnable action, String description) {
