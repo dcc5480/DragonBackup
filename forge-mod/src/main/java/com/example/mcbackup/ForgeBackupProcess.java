@@ -1,5 +1,7 @@
 package com.example.mcbackup;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -13,9 +15,12 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 public class ForgeBackupProcess {
 
     private static volatile BackupTask currentTask = null;
+    private static volatile RestoreTask currentRestoreTask = null;
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
     private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
@@ -54,10 +60,18 @@ public class ForgeBackupProcess {
     }
 
     public static synchronized void startBackup(MinecraftServer server) {
+        if (currentRestoreTask != null && currentRestoreTask.isRunning()) return;
         if (currentTask != null && currentTask.isAlive()) return;
         currentTask = new BackupTask(server);
         currentTask.disableSaving();
         currentTask.start();
+    }
+
+    public static synchronized boolean startRestore(MinecraftServer server, int snapshotVersion, Integer environmentSnapshotVersion) {
+        if (isOperationRunning()) return false;
+        currentRestoreTask = new RestoreTask(server, snapshotVersion, environmentSnapshotVersion);
+        currentRestoreTask.start();
+        return true;
     }
 
     public static void announceBackupStart(MinecraftServer server) {
@@ -70,6 +84,32 @@ public class ForgeBackupProcess {
 
     public static boolean isRunning() {
         return currentTask != null && currentTask.isAlive();
+    }
+
+    public static boolean isRestoreRunning() {
+        return currentRestoreTask != null && currentRestoreTask.isRunning();
+    }
+
+    public static boolean isOperationRunning() {
+        return isRunning() || isRestoreRunning();
+    }
+
+    public static String getRunningOperationLabel() {
+        if (isRestoreRunning()) {
+            return "restore";
+        }
+        if (isRunning()) {
+            return "backup";
+        }
+        return null;
+    }
+
+    public static long getRunningOperationDurationMillis() {
+        RestoreTask restoreTask = currentRestoreTask;
+        if (restoreTask != null && restoreTask.isRunning()) {
+            return Math.max(0L, System.currentTimeMillis() - restoreTask.getStartTimeMillis());
+        }
+        return getRunningBackupDurationMillis();
     }
 
     public static long getRunningBackupDurationMillis() {
@@ -162,12 +202,48 @@ public class ForgeBackupProcess {
         task.resolvePythonExecutable(cfg);
     }
 
+    public static List<SnapshotListEntry> listSnapshots(MinecraftServer server, boolean environment) throws IOException, InterruptedException {
+        if (server == null) {
+            throw new IOException("Failed to resolve server instance");
+        }
+
+        ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        BackupTask probe = new BackupTask(server);
+        File worldDir = probe.getWorldDirectory();
+        if (worldDir == null || !worldDir.isDirectory()) {
+            throw new IOException("Failed to resolve live world root");
+        }
+
+        String worldName = probe.resolveWorldName(worldDir);
+        Path storeDir = new File(cfg.getBackupStoreDir(), worldName).toPath();
+        if (environment) {
+            storeDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(probe.getGameRootDirectory()));
+        }
+
+        String pythonExecutable = probe.resolvePythonExecutable(cfg);
+        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+            throw new IOException("No usable Python executable found");
+        }
+
+        List<String> command = new ArrayList<String>();
+        command.add(pythonExecutable);
+        command.add("-m");
+        command.add("mcbackup");
+        command.add("--store");
+        command.add(storeDir.toAbsolutePath().toString());
+        command.add("list");
+        command.add("--json");
+
+        String output = runStructuredMaintenanceCommand(command, probe.resolvePythonPath(cfg), 5L, "list snapshots");
+        return parseSnapshotList(output, environment ? "environment" : "world");
+    }
+
     public static List<String> pruneOrphanedArtifacts(MinecraftServer server, boolean includeAll) throws IOException, InterruptedException {
         if (server == null) {
             throw new IOException("Failed to resolve server instance");
         }
-        if (isRunning()) {
-            throw new IOException("Cannot prune orphaned artifacts while a backup is in progress");
+        if (isOperationRunning()) {
+            throw new IOException("Cannot prune orphaned artifacts while a backup or restore operation is in progress");
         }
 
         ForgeBackupConfig cfg = ForgeBackupConfig.load();
@@ -199,6 +275,97 @@ public class ForgeBackupProcess {
         command.add(cfg.getTempCopyBaseDir().getAbsolutePath());
 
         return runMaintenanceCommand(command, task.resolvePythonPath(cfg), 5L, "prune orphaned artifacts");
+    }
+
+    private static String runStructuredMaintenanceCommand(
+        List<String> command,
+        String pythonPath,
+        long timeoutMinutes,
+        String action
+    ) throws IOException, InterruptedException {
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.redirectErrorStream(true);
+        if (pythonPath != null && !pythonPath.isEmpty()) {
+            pb.environment().put("PYTHONPATH", pythonPath);
+        }
+
+        Process process = pb.start();
+        StringBuilder output = new StringBuilder();
+        try (Scanner scanner = new Scanner(process.getInputStream())) {
+            while (scanner.hasNextLine()) {
+                output.append(scanner.nextLine()).append('\n');
+            }
+        }
+
+        boolean finished = process.waitFor(timeoutMinutes, TimeUnit.MINUTES);
+        if (!finished) {
+            process.destroyForcibly();
+            throw new IOException("Timed out while attempting to " + action);
+        }
+
+        if (process.exitValue() != 0) {
+            String detail = output.length() == 0 ? "exit code " + process.exitValue() : output.toString().trim();
+            throw new IOException("Failed to " + action + ": " + detail);
+        }
+
+        return output.toString();
+    }
+
+    private static List<SnapshotListEntry> parseSnapshotList(String json, String requiredKind) {
+        if (json == null || json.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<SnapshotListEntry> entries = new ArrayList<SnapshotListEntry>();
+        try {
+            JsonElement root = new JsonParser().parse(json);
+            if (!root.isJsonArray()) {
+                return Collections.emptyList();
+            }
+
+            JsonArray array = root.getAsJsonArray();
+            for (JsonElement element : array) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject object = element.getAsJsonObject();
+                String snapshotKind = object.has("snapshot_kind") && !object.get("snapshot_kind").isJsonNull()
+                    ? object.get("snapshot_kind").getAsString()
+                    : "world";
+                if (requiredKind != null && !requiredKind.equals(snapshotKind)) {
+                    continue;
+                }
+                if (!object.has("version") || object.get("version").isJsonNull()) {
+                    continue;
+                }
+                int version = object.get("version").getAsInt();
+                String createdAt = object.has("created_at") && !object.get("created_at").isJsonNull()
+                    ? object.get("created_at").getAsString()
+                    : null;
+                entries.add(new SnapshotListEntry(version, createdAt));
+            }
+        } catch (Exception e) {
+            McBackupMod.LOGGER.warn("Failed to parse snapshot list JSON", e);
+            return Collections.emptyList();
+        }
+
+        Collections.sort(entries, new Comparator<SnapshotListEntry>() {
+            @Override
+            public int compare(SnapshotListEntry left, SnapshotListEntry right) {
+                return Integer.compare(right.version, left.version);
+            }
+        });
+        return entries;
+    }
+
+    public static final class SnapshotListEntry {
+        public final int version;
+        public final String createdAt;
+
+        private SnapshotListEntry(int version, String createdAt) {
+            this.version = version;
+            this.createdAt = createdAt;
+        }
     }
 
     private static List<String> runMaintenanceCommand(
@@ -546,6 +713,249 @@ public class ForgeBackupProcess {
 
     // ─── Background task ──────────────────────────────────────────
 
+    static class RestoreTask extends Thread {
+        private final MinecraftServer server;
+        private final int snapshotVersion;
+        private final Integer environmentSnapshotVersion;
+        private final BackupTask helper;
+        private volatile boolean running = false;
+        private final long startTime;
+        private Path restoreSessionRoot;
+        private Path restoredWorldRoot;
+
+        RestoreTask(MinecraftServer server, int snapshotVersion, Integer environmentSnapshotVersion) {
+            super("McBackup-Forge-RestoreTask");
+            this.server = server;
+            this.snapshotVersion = snapshotVersion;
+            this.environmentSnapshotVersion = environmentSnapshotVersion;
+            this.helper = new BackupTask(server);
+            this.startTime = System.currentTimeMillis();
+            this.setDaemon(false);
+        }
+
+        @Override
+        public void run() {
+            running = true;
+
+            try {
+                helper.disableSaving();
+
+                if (!helper.createTempCopy(ForgeBackupConfig.load())) {
+                    helper.enableSaving();
+                    helper.notifyOps("\u00a7cRestore aborted: failed to create pre-restore world copy.");
+                    return;
+                }
+
+                ForgeBackupConfig cfg = ForgeBackupConfig.load();
+                Process preRestoreBackup = helper.spawnPython(cfg, buildPreRestoreBackupName());
+                if (preRestoreBackup == null) {
+                    helper.enableSaving();
+                    helper.notifyOps("\u00a7cRestore aborted: failed to start pre-restore backup.");
+                    return;
+                }
+
+                helper.activeBackupProcess = preRestoreBackup;
+                int backupExit = helper.wait(preRestoreBackup, cfg);
+                helper.activeBackupProcess = null;
+                if (backupExit != 0) {
+                    helper.enableSaving();
+                    notifyPreRestoreBackupFailure(cfg, backupExit);
+                    return;
+                }
+
+                long completedAt = System.currentTimeMillis();
+                long worldTick = resolveCurrentWorldTick(server);
+                lastSuccessfulBackupCompletedAtMs = completedAt;
+                lastSuccessfulBackupWorldTick = worldTick;
+                ForgeWorldSettings.update(server, worldSettings -> {
+                    worldSettings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(completedAt);
+                    worldSettings.lastSuccessfulBackupWorldTick = Long.valueOf(worldTick);
+                });
+                helper.notifyOps("\u00a7aPre-restore backup complete. Restoring snapshot #" + snapshotVersion + " now...");
+
+                File liveWorldDir = helper.liveWorldDir != null ? helper.liveWorldDir : helper.getWorldDirectory();
+                if (liveWorldDir == null || !liveWorldDir.isDirectory()) {
+                    helper.enableSaving();
+                    helper.notifyOps("\u00a7cRestore aborted: could not resolve live world root.");
+                    return;
+                }
+
+                restoreSessionRoot = liveWorldDir.toPath().getParent().resolve("mcbackup_restore_" + startTime);
+                restoredWorldRoot = restoreSessionRoot.resolve(liveWorldDir.getName());
+                Files.createDirectories(restoreSessionRoot);
+
+                if (!runRestoreProcess(cfg, liveWorldDir.toPath(), restoredWorldRoot)) {
+                    helper.enableSaving();
+                    cleanupRestoreArtifacts();
+                    return;
+                }
+
+                if (!swapRestoredWorldIntoPlace(liveWorldDir.toPath(), restoredWorldRoot)) {
+                    helper.enableSaving();
+                    cleanupRestoreArtifacts();
+                    return;
+                }
+
+                notifyRestoreComplete();
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Restore task failed", e);
+                helper.enableSaving();
+                helper.notifyOps("\u00a7cRestore failed: " + e.getMessage());
+                cleanupRestoreArtifacts();
+            } finally {
+                helper.activeBackupProcess = null;
+                currentRestoreTask = null;
+                running = false;
+            }
+        }
+
+        boolean isRunning() {
+            return running;
+        }
+
+        long getStartTimeMillis() {
+            return startTime;
+        }
+
+        private String buildPreRestoreBackupName() {
+            return "Pre-restore backup before snapshot #" + snapshotVersion;
+        }
+
+        private void notifyPreRestoreBackupFailure(ForgeBackupConfig cfg, int exitCode) {
+            String reason = null;
+            try {
+                JsonObject obj = helper.readNotificationFile(cfg);
+                if (obj != null && obj.has("reason") && !obj.get("reason").isJsonNull()) {
+                    reason = obj.get("reason").getAsString();
+                }
+            } catch (Exception ignored) {
+            }
+
+            if (exitCode == 2) {
+                helper.notifyOps("\u00a7cRestore aborted because the pre-restore backup validation failed" + (reason != null ? ": " + reason : "."));
+                return;
+            }
+            helper.notifyOps("\u00a7cRestore aborted because the pre-restore backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+        }
+
+        private boolean runRestoreProcess(ForgeBackupConfig cfg, Path liveWorldRoot, Path outputPath) {
+            try {
+                String pythonExecutable = helper.resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    helper.notifyOps("\u00a7cRestore failed: no usable Python executable found.");
+                    return false;
+                }
+
+                String worldName = helper.resolveWorldName(liveWorldRoot.toFile());
+                Path storeDir = new File(cfg.getBackupStoreDir(), worldName).toPath();
+
+                List<String> command = new ArrayList<String>();
+                command.add(pythonExecutable);
+                command.add("-m");
+                command.add("mcbackup");
+                command.add("--store");
+                command.add(storeDir.toAbsolutePath().toString());
+                command.add("restore");
+                command.add(String.valueOf(snapshotVersion));
+                command.add(outputPath.toAbsolutePath().toString());
+                if (cfg.verbose) {
+                    command.add("--verbose");
+                }
+
+                ProcessBuilder pb = new ProcessBuilder(command);
+                pb.redirectErrorStream(true);
+                String pythonPath = helper.resolvePythonPath(cfg);
+                if (pythonPath != null && !pythonPath.isEmpty()) {
+                    pb.environment().put("PYTHONPATH", pythonPath);
+                }
+
+                McBackupMod.LOGGER.info("Spawning restore process: {}", String.join(" ", command));
+                Process process = pb.start();
+                int exitCode = helper.wait(process, cfg);
+                if (exitCode != 0) {
+                    helper.notifyOps("\u00a7cRestore failed while rebuilding snapshot #" + snapshotVersion + " (exit code " + exitCode + ").");
+                    return false;
+                }
+                return true;
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to run restore process", e);
+                helper.notifyOps("\u00a7cRestore failed: " + e.getMessage());
+                return false;
+            }
+        }
+
+        private boolean swapRestoredWorldIntoPlace(Path liveWorldRoot, Path restoredRoot) {
+            Path originalBackupRoot = liveWorldRoot.getParent().resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
+            try {
+                if (Files.exists(originalBackupRoot)) {
+                    deleteRecursively(originalBackupRoot);
+                }
+
+                Files.move(liveWorldRoot, originalBackupRoot, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(restoredRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
+                deleteRecursively(originalBackupRoot);
+                if (restoreSessionRoot != null && Files.isDirectory(restoreSessionRoot)) {
+                    deleteRecursively(restoreSessionRoot);
+                }
+                return true;
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to swap restored world into place", e);
+                try {
+                    if (!Files.exists(liveWorldRoot) && Files.exists(originalBackupRoot)) {
+                        Files.move(originalBackupRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } catch (Exception rollbackError) {
+                    McBackupMod.LOGGER.error("Failed to roll back world directory after restore swap failure", rollbackError);
+                }
+                helper.notifyOps("\u00a7cRestore failed while swapping the restored world into place: " + e.getMessage());
+                return false;
+            }
+        }
+
+        private void cleanupRestoreArtifacts() {
+            if (restoreSessionRoot == null) {
+                return;
+            }
+            try {
+                if (Files.exists(restoreSessionRoot)) {
+                    deleteRecursively(restoreSessionRoot);
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Failed to clean up restore temp directory {}: {}", restoreSessionRoot, e.getMessage());
+            }
+        }
+
+        private void notifyRestoreComplete() {
+            helper.notifyOps("\u00a7aRestore of world snapshot #" + snapshotVersion + " completed.");
+            if (environmentSnapshotVersion != null) {
+                helper.notifyOps("\u00a7eEnvironment snapshot #" + environmentSnapshotVersion + " is not restored yet.");
+            }
+            helper.notifyOps("\u00a7eThe world files on disk now match the restored snapshot, but save-off is still active.");
+            helper.notifyOps("\u00a7eKeep the game open until this message appears, then exit the world before continuing to play.");
+            helper.notifyOps("\u00a7eAny actions taken after /mcbackup restore confirm will be discarded when you leave the world.");
+        }
+    }
+
+    private static void deleteRecursively(Path root) throws IOException {
+        if (root == null || !Files.exists(root)) {
+            return;
+        }
+
+        try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
+            List<Path> paths = new ArrayList<Path>();
+            stream.forEach(paths::add);
+            Collections.sort(paths, new Comparator<Path>() {
+                @Override
+                public int compare(Path left, Path right) {
+                    return right.compareTo(left);
+                }
+            });
+            for (Path path : paths) {
+                Files.deleteIfExists(path);
+            }
+        }
+    }
+
     static class BackupTask extends Thread {
 
         private final MinecraftServer server;
@@ -579,7 +989,7 @@ public class ForgeBackupProcess {
                 enableSaving();
 
                 // ── Step 4: Spawn Python backup process against the temp copy
-                Process proc = spawnPython(cfg);
+                Process proc = spawnPython(cfg, null);
                 if (proc == null) {
                     notifyOps("\u00a7cBackup failed: could not launch Python process.");
                     return;
@@ -773,7 +1183,7 @@ public class ForgeBackupProcess {
 
         // ── Step 4: spawn Python ──────────────────────────────────
 
-        private Process spawnPython(ForgeBackupConfig cfg) {
+        private Process spawnPython(ForgeBackupConfig cfg, String snapshotName) {
             String notifyPath = new File(
                 cfg.getTempCopyBaseDir(),
                 "mcbackup_notify_" + startTime + ".json"
@@ -800,6 +1210,9 @@ public class ForgeBackupProcess {
             cmd.add("--store-path"); cmd.add(storeDir.getAbsolutePath());
             cmd.add("--restore-path"); cmd.add(tempCopyPath);
             cmd.add("--world-name"); cmd.add(worldName);
+            if (snapshotName != null && !snapshotName.isEmpty()) {
+                cmd.add("--name"); cmd.add(snapshotName);
+            }
             cmd.add("--policy-file"); cmd.add(cfg.getWorldPolicyFile().getAbsolutePath());
             cmd.add("--project-root"); cmd.add(cfg.getProjectRootDir().getAbsolutePath());
             cmd.add("--mod-loader"); cmd.add("forge");

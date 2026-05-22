@@ -1442,6 +1442,7 @@ def cmd_mod_backup(args):
         version = create_snapshot_v2(
             backup_source,
             store,
+            name=args.name,
             world_name=args.world_name,
             metadata=world_metadata,
             enable_diffs=True,
@@ -2492,6 +2493,8 @@ Examples:
                                help='Skip validation')
     p_mod_backup.add_argument('--world-name', type=str, default=None,
                                help='Human-readable world name')
+    p_mod_backup.add_argument('--name', type=str, default=None,
+                               help='Human-readable name for the created snapshot')
     p_mod_backup.add_argument('--notify-failure-path', type=Path, default=None,
                                help='Path to write failure notification JSON on validation failure')
     p_mod_backup.add_argument('--diff-chain', choices=['jump', 'linear'], default='jump',
@@ -2560,6 +2563,8 @@ Examples:
     p_list = subparsers.add_parser('list', help='List all snapshots')
     p_list.add_argument('-v', '--verbose', action='store_true',
                         help='Include full manifest data')
+    p_list.add_argument('--json', action='store_true',
+                        help='Emit snapshot list as JSON')
     p_list.set_defaults(func=cmd_list)
     
     # verify command

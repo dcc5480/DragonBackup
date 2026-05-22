@@ -16,8 +16,10 @@ import java.util.Collection;
 import java.util.List;
 
 public class McBackupCommands {
+    private static final int LIST_PAGE_SIZE = 8;
     private static volatile long setupConfirmUntilMs = 0L;
     private static volatile boolean setupRunning = false;
+    private static volatile PendingRestoreRequest pendingRestoreRequest = null;
 
     /**
      * Register the /mcbackup command and subcommands.
@@ -37,6 +39,43 @@ public class McBackupCommands {
         rootCommand.then(
             CommandManager.literal("status")
                 .executes(context -> showStatus(context.getSource()))
+        );
+
+        rootCommand.then(
+            CommandManager.literal("list")
+                .executes(context -> listSnapshots(context.getSource(), false, 1))
+                .then(CommandManager.argument("page", IntegerArgumentType.integer(1))
+                    .executes(context -> listSnapshots(
+                        context.getSource(),
+                        false,
+                        IntegerArgumentType.getInteger(context, "page")
+                    )))
+                .then(CommandManager.literal("environment")
+                    .executes(context -> listSnapshots(context.getSource(), true, 1))
+                    .then(CommandManager.argument("page", IntegerArgumentType.integer(1))
+                        .executes(context -> listSnapshots(
+                            context.getSource(),
+                            true,
+                            IntegerArgumentType.getInteger(context, "page")
+                        ))))
+        );
+
+        rootCommand.then(
+            CommandManager.literal("restore")
+                .then(CommandManager.literal("confirm")
+                    .executes(context -> confirmRestore(context.getSource())))
+                .then(CommandManager.argument("snapshot", IntegerArgumentType.integer(1))
+                    .executes(context -> prepareRestore(
+                        context.getSource(),
+                        IntegerArgumentType.getInteger(context, "snapshot"),
+                        null
+                    ))
+                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(1))
+                        .executes(context -> prepareRestore(
+                            context.getSource(),
+                            IntegerArgumentType.getInteger(context, "snapshot"),
+                            Integer.valueOf(IntegerArgumentType.getInteger(context, "environmentSnapshot"))
+                        ))))
         );
 
         rootCommand.then(
@@ -134,7 +173,13 @@ public class McBackupCommands {
         }
         if (BackupProcess.isBackupRunning()) {
             sendSourceMessage(source, "§aBackup in progress...");
-            long runningFor = BackupProcess.getRunningBackupDurationMillis();
+            long runningFor = BackupProcess.getRunningOperationDurationMillis();
+            if (runningFor >= 0L) {
+                sendSourceMessage(source, "§aRunning for: " + formatDuration(runningFor));
+            }
+        } else if (BackupProcess.isRestoreRunning()) {
+            sendSourceMessage(source, "§aRestore in progress...");
+            long runningFor = BackupProcess.getRunningOperationDurationMillis();
             if (runningFor >= 0L) {
                 sendSourceMessage(source, "§aRunning for: " + formatDuration(runningFor));
             }
@@ -158,6 +203,150 @@ public class McBackupCommands {
         }
         sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
         return 1;
+    }
+
+    private static int listSnapshots(ServerCommandSource source, boolean environment, int requestedPage) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
+            return 0;
+        }
+
+        try {
+            List<BackupProcess.SnapshotListEntry> snapshots = BackupProcess.listSnapshots(server, environment);
+            if (snapshots.isEmpty()) {
+                sendSourceMessage(source, environment ? "§eNo environment backups found." : "§eNo world backups found.");
+                return 1;
+            }
+
+            int totalPages = Math.max(1, (snapshots.size() + LIST_PAGE_SIZE - 1) / LIST_PAGE_SIZE);
+            int page = Math.max(1, Math.min(requestedPage, totalPages));
+            int startIndex = (page - 1) * LIST_PAGE_SIZE;
+            int endIndex = Math.min(snapshots.size(), startIndex + LIST_PAGE_SIZE);
+
+            sendSourceMessage(source, String.format("§6[McBackup] Page %d of %d", page, totalPages));
+            sendSourceMessage(source, String.format("§e%-12s %-10s %7s", "Date", "Time", "Version"));
+            for (int index = startIndex; index < endIndex; index++) {
+                BackupProcess.SnapshotListEntry entry = snapshots.get(index);
+                String[] timestampParts = splitTimestamp(entry.createdAt);
+                sendSourceMessage(
+                    source,
+                    String.format("§a%-12s %-10s %7d", timestampParts[0], timestampParts[1], entry.version)
+                );
+            }
+            return 1;
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to list snapshots", e);
+            sendSourceMessage(source, "§cFailed to list backups: " + e.getMessage());
+            return 0;
+        }
+    }
+
+    private static int prepareRestore(ServerCommandSource source, int snapshotVersion, Integer environmentSnapshotVersion) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
+            return 0;
+        }
+
+        if (!McBackupWorldSettings.areBackupsAllowed(server)) {
+            sendSourceMessage(source, "§cBackups are disabled for this hardcore world by config.");
+            return 0;
+        }
+
+        if (BackupProcess.isOperationRunning()) {
+            String label = BackupProcess.getRunningOperationLabel();
+            sendSourceMessage(source, "§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            return 0;
+        }
+
+        String envIssue = BackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendSourceMessage(source, "§ePrerequisites not ready: " + envIssue);
+            sendSourceMessage(source, "§eRun /mcbackup setup twice to initialize prerequisites.");
+            return 0;
+        }
+
+        pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.getName(), System.currentTimeMillis() + 60000L);
+        sendSourceMessage(source, "§6[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
+        if (environmentSnapshotVersion != null) {
+            sendSourceMessage(source, "§6[McBackup] Environment snapshot #" + environmentSnapshotVersion + " is recorded but not restored yet.");
+        }
+        sendSourceMessage(source, "§6[McBackup] A backup will be run first to save the current world before the restore begins.");
+        sendSourceMessage(source, "§6[McBackup] Anything you do after the restore starts will not be saved once you leave the world.");
+        sendSourceMessage(source, "§6[McBackup] Keep the game open until the in-game restore completion message appears, then exit the world before continuing to play.");
+        sendSourceMessage(source, "§6[McBackup] Run /mcbackup restore confirm within 60s to begin.");
+        return 1;
+    }
+
+    private static int confirmRestore(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
+            return 0;
+        }
+
+        PendingRestoreRequest request = pendingRestoreRequest;
+        if (request == null || System.currentTimeMillis() > request.expiresAtMs) {
+            pendingRestoreRequest = null;
+            sendSourceMessage(source, "§eNo pending restore confirmation is active. Run /mcbackup restore <snapshot> first.");
+            return 0;
+        }
+
+        if (BackupProcess.isOperationRunning()) {
+            String label = BackupProcess.getRunningOperationLabel();
+            sendSourceMessage(source, "§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            return 0;
+        }
+
+        pendingRestoreRequest = null;
+        if (!BackupProcess.startRestore(server, request.snapshotVersion, request.environmentSnapshotVersion)) {
+            sendSourceMessage(source, "§eCould not start the restore because another operation is already in progress.");
+            return 0;
+        }
+
+        sendSourceMessage(source, "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "...");
+        return 1;
+    }
+
+    private static String[] splitTimestamp(String createdAt) {
+        if (createdAt == null || createdAt.isEmpty()) {
+            return new String[] {"unknown", "unknown"};
+        }
+
+        int tIndex = createdAt.indexOf('T');
+        if (tIndex < 0) {
+            return new String[] {createdAt, "unknown"};
+        }
+
+        String date = createdAt.substring(0, Math.min(tIndex, createdAt.length()));
+        String time = createdAt.substring(tIndex + 1);
+        int dotIndex = time.indexOf('.');
+        if (dotIndex >= 0) {
+            time = time.substring(0, dotIndex);
+        }
+        if (time.endsWith("Z")) {
+            time = time.substring(0, time.length() - 1);
+        }
+        int plusIndex = time.indexOf('+');
+        if (plusIndex >= 0) {
+            time = time.substring(0, plusIndex);
+        }
+        return new String[] {date, time};
+    }
+
+    private static final class PendingRestoreRequest {
+        private final int snapshotVersion;
+        private final Integer environmentSnapshotVersion;
+        private final String requesterName;
+        private final long expiresAtMs;
+
+        private PendingRestoreRequest(int snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
+            this.snapshotVersion = snapshotVersion;
+            this.environmentSnapshotVersion = environmentSnapshotVersion;
+            this.requesterName = requesterName;
+            this.expiresAtMs = expiresAtMs;
+        }
     }
 
     private static String formatDuration(long durationMs) {

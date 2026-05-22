@@ -18,6 +18,7 @@ import java.util.List;
  * Requires op level 2 (operator).
  */
 public class BackupCommand extends CommandBase {
+    private static final int LIST_PAGE_SIZE = 8;
         @Override
         public boolean canCommandSenderUseCommand(ICommandSender sender) {
             MinecraftServer server = MinecraftServer.getServer();
@@ -29,6 +30,7 @@ public class BackupCommand extends CommandBase {
 
     private static volatile long setupConfirmUntilMs = 0L;
     private static volatile boolean setupRunning = false;
+    private static volatile PendingRestoreRequest pendingRestoreRequest = null;
 
 
     @Override
@@ -38,7 +40,7 @@ public class BackupCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/mcbackup <start|status|setup|schedule|prune>";
+        return "/mcbackup <start|status|list|restore|setup|schedule|prune>";
     }
 
     @Override
@@ -83,7 +85,13 @@ public class BackupCommand extends CommandBase {
                 }
                 if (ForgeBackupProcess.isRunning()) {
                     sendChat(sender, "\u00a7e[McBackup] Backup is currently running.");
-                    long runningFor = ForgeBackupProcess.getRunningBackupDurationMillis();
+                    long runningFor = ForgeBackupProcess.getRunningOperationDurationMillis();
+                    if (runningFor >= 0L) {
+                        sendChat(sender, "\u00a7a[McBackup] Running for: " + formatDuration(runningFor));
+                    }
+                } else if (ForgeBackupProcess.isRestoreRunning()) {
+                    sendChat(sender, "\u00a7e[McBackup] Restore is currently running.");
+                    long runningFor = ForgeBackupProcess.getRunningOperationDurationMillis();
                     if (runningFor >= 0L) {
                         sendChat(sender, "\u00a7a[McBackup] Running for: " + formatDuration(runningFor));
                     }
@@ -103,6 +111,14 @@ public class BackupCommand extends CommandBase {
                     sendChat(sender, "\u00a7e[McBackup] No successful backups have been recorded in this world yet.");
                 }
                 sendChat(sender, ForgeBackupScheduler.describeSchedule(MinecraftServer.getServer()));
+                break;
+
+            case "list":
+                handleList(sender, args);
+                break;
+
+            case "restore":
+                handleRestore(sender, args);
                 break;
 
             case "setup":
@@ -261,6 +277,184 @@ public class BackupCommand extends CommandBase {
                 sendChat(sender, "\u00a7c[McBackup] Prune failed: " + e.getMessage());
             }
         }, includeAll ? "McBackup-PruneAllTask" : "McBackup-PruneTempcopiesTask").start();
+    }
+
+    private void handleList(ICommandSender sender, String[] args) {
+        boolean environment = false;
+        int page = 1;
+
+        if (args.length >= 2) {
+            if ("environment".equalsIgnoreCase(args[1])) {
+                environment = true;
+                if (args.length >= 3) {
+                    page = parsePositivePage(sender, args[2]);
+                    if (page < 1) {
+                        return;
+                    }
+                }
+            } else {
+                page = parsePositivePage(sender, args[1]);
+                if (page < 1) {
+                    return;
+                }
+            }
+        }
+
+        try {
+            List<ForgeBackupProcess.SnapshotListEntry> snapshots = ForgeBackupProcess.listSnapshots(MinecraftServer.getServer(), environment);
+            if (snapshots.isEmpty()) {
+                sendChat(sender, environment ? "\u00a7e[McBackup] No environment backups found." : "\u00a7e[McBackup] No world backups found.");
+                return;
+            }
+
+            int totalPages = Math.max(1, (snapshots.size() + LIST_PAGE_SIZE - 1) / LIST_PAGE_SIZE);
+            page = Math.max(1, Math.min(page, totalPages));
+            int startIndex = (page - 1) * LIST_PAGE_SIZE;
+            int endIndex = Math.min(snapshots.size(), startIndex + LIST_PAGE_SIZE);
+
+            sendChat(sender, String.format("\u00a76[McBackup] Page %d of %d", page, totalPages));
+            sendChat(sender, String.format("\u00a7e%-12s %-10s %7s", "Date", "Time", "Version"));
+            for (int index = startIndex; index < endIndex; index++) {
+                ForgeBackupProcess.SnapshotListEntry entry = snapshots.get(index);
+                String[] timestampParts = splitTimestamp(entry.createdAt);
+                sendChat(sender, String.format("\u00a7a%-12s %-10s %7d", timestampParts[0], timestampParts[1], entry.version));
+            }
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to list snapshots", e);
+            sendChat(sender, "\u00a7c[McBackup] Failed to list backups: " + e.getMessage());
+        }
+    }
+
+    private void handleRestore(ICommandSender sender, String[] args) {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (args.length >= 2 && "confirm".equalsIgnoreCase(args[1])) {
+            confirmRestore(sender, server);
+            return;
+        }
+
+        if (args.length < 2) {
+            sendChat(sender, "\u00a7c[McBackup] Usage: /mcbackup restore <world snapshot version> [environment snapshot version]");
+            return;
+        }
+
+        if (!ForgeWorldSettings.areBackupsAllowed(server)) {
+            sendChat(sender, "\u00a7c[McBackup] Backups are disabled for this hardcore world by config.");
+            return;
+        }
+
+        if (ForgeBackupProcess.isOperationRunning()) {
+            String label = ForgeBackupProcess.getRunningOperationLabel();
+            sendChat(sender, "\u00a7e[McBackup] A " + (label != null ? label : "backup") + " operation is already in progress.");
+            return;
+        }
+
+        int snapshotVersion = parsePositivePage(sender, args[1]);
+        if (snapshotVersion < 1) {
+            return;
+        }
+
+        Integer environmentSnapshotVersion = null;
+        if (args.length >= 3) {
+            int parsedEnvVersion = parsePositivePage(sender, args[2]);
+            if (parsedEnvVersion < 1) {
+                return;
+            }
+            environmentSnapshotVersion = Integer.valueOf(parsedEnvVersion);
+        }
+
+        String envIssue = ForgeBackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
+            sendChat(sender, "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites.");
+            return;
+        }
+
+        pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, sender.getCommandSenderName(), System.currentTimeMillis() + 60000L);
+        sendChat(sender, "\u00a76[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
+        if (environmentSnapshotVersion != null) {
+            sendChat(sender, "\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " is recorded but not restored yet.");
+        }
+        sendChat(sender, "\u00a76[McBackup] A backup will be run first to save the current world before the restore begins.");
+        sendChat(sender, "\u00a76[McBackup] Anything you do after the restore starts will not be saved once you leave the world.");
+        sendChat(sender, "\u00a76[McBackup] Keep the game open until the in-game restore completion message appears, then exit the world before continuing to play.");
+        sendChat(sender, "\u00a76[McBackup] Run /mcbackup restore confirm within 60s to begin.");
+    }
+
+    private void confirmRestore(ICommandSender sender, MinecraftServer server) {
+        PendingRestoreRequest request = pendingRestoreRequest;
+        if (request == null || System.currentTimeMillis() > request.expiresAtMs) {
+            pendingRestoreRequest = null;
+            sendChat(sender, "\u00a7e[McBackup] No pending restore confirmation is active. Run /mcbackup restore <snapshot> first.");
+            return;
+        }
+
+        if (ForgeBackupProcess.isOperationRunning()) {
+            String label = ForgeBackupProcess.getRunningOperationLabel();
+            sendChat(sender, "\u00a7e[McBackup] A " + (label != null ? label : "backup") + " operation is already in progress.");
+            return;
+        }
+
+        pendingRestoreRequest = null;
+        if (!ForgeBackupProcess.startRestore(server, request.snapshotVersion, request.environmentSnapshotVersion)) {
+            sendChat(sender, "\u00a7e[McBackup] Could not start the restore because another operation is already in progress.");
+            return;
+        }
+
+        sendChat(sender, "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "...");
+    }
+
+    private int parsePositivePage(ICommandSender sender, String rawValue) {
+        try {
+            int value = Integer.parseInt(rawValue);
+            if (value < 1) {
+                sendChat(sender, "\u00a7c[McBackup] Value must be a positive integer.");
+                return -1;
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            sendChat(sender, "\u00a7c[McBackup] Value must be a positive integer.");
+            return -1;
+        }
+    }
+
+    private String[] splitTimestamp(String createdAt) {
+        if (createdAt == null || createdAt.isEmpty()) {
+            return new String[] {"unknown", "unknown"};
+        }
+
+        int tIndex = createdAt.indexOf('T');
+        if (tIndex < 0) {
+            return new String[] {createdAt, "unknown"};
+        }
+
+        String date = createdAt.substring(0, Math.min(tIndex, createdAt.length()));
+        String time = createdAt.substring(tIndex + 1);
+        int dotIndex = time.indexOf('.');
+        if (dotIndex >= 0) {
+            time = time.substring(0, dotIndex);
+        }
+        if (time.endsWith("Z")) {
+            time = time.substring(0, time.length() - 1);
+        }
+        int plusIndex = time.indexOf('+');
+        if (plusIndex >= 0) {
+            time = time.substring(0, plusIndex);
+        }
+        return new String[] {date, time};
+    }
+
+    private static final class PendingRestoreRequest {
+        private final int snapshotVersion;
+        private final Integer environmentSnapshotVersion;
+        private final String requesterName;
+        private final long expiresAtMs;
+
+        private PendingRestoreRequest(int snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
+            this.snapshotVersion = snapshotVersion;
+            this.environmentSnapshotVersion = environmentSnapshotVersion;
+            this.requesterName = requesterName;
+            this.expiresAtMs = expiresAtMs;
+        }
     }
 
     private void sendChat(ICommandSender sender, String message) {
