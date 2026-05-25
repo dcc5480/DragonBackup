@@ -1,6 +1,7 @@
 package com.example.mcbackup;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -39,5 +40,7 @@ public class McBackupMod implements ModInitializer {
         McBackupConfig.load();
         FabricBackupScheduler.register();
         McBackupServerMod.registerCommandsCompat();
+        ServerLifecycleEvents.SERVER_STARTED.register(BackupProcess::onServerStarted);
+        ServerLifecycleEvents.SERVER_STOPPED.register(BackupProcess::onServerStopped);
     }
 }

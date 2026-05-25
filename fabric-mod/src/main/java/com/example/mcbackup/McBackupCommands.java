@@ -273,8 +273,8 @@ public class McBackupCommands {
             sendSourceMessage(source, "§6[McBackup] Environment snapshot #" + environmentSnapshotVersion + " is recorded but not restored yet.");
         }
         sendSourceMessage(source, "§6[McBackup] A backup will be run first to save the current world before the restore begins.");
-        sendSourceMessage(source, "§6[McBackup] Anything you do after the restore starts will not be saved once you leave the world.");
-        sendSourceMessage(source, "§6[McBackup] Keep the game open until the in-game restore completion message appears, then exit the world before continuing to play.");
+        sendSourceMessage(source, "§6[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
+        sendSourceMessage(source, "§6[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
         sendSourceMessage(source, "§6[McBackup] Run /mcbackup restore confirm within 60s to begin.");
         return 1;
     }

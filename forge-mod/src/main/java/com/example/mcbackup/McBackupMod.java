@@ -4,7 +4,9 @@ import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.Mod.EventHandler;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
+import cpw.mods.fml.common.event.FMLServerStartedEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
+import cpw.mods.fml.common.event.FMLServerStoppedEvent;
 import cpw.mods.fml.common.FMLCommonHandler;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -149,5 +151,15 @@ public class McBackupMod {
     public void serverStarting(FMLServerStartingEvent event) {
         event.registerServerCommand(new BackupCommand());
         LOGGER.info("McBackup mod initialized — use /mcbackup start to trigger a backup.");
+    }
+
+    @EventHandler
+    public void serverStarted(FMLServerStartedEvent event) {
+        ForgeBackupProcess.onServerStarted(net.minecraft.server.MinecraftServer.getServer());
+    }
+
+    @EventHandler
+    public void serverStopped(FMLServerStoppedEvent event) {
+        ForgeBackupProcess.onServerStopped(net.minecraft.server.MinecraftServer.getServer());
     }
 }

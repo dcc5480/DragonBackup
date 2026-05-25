@@ -375,8 +375,8 @@ public class BackupCommand extends CommandBase {
             sendChat(sender, "\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " is recorded but not restored yet.");
         }
         sendChat(sender, "\u00a76[McBackup] A backup will be run first to save the current world before the restore begins.");
-        sendChat(sender, "\u00a76[McBackup] Anything you do after the restore starts will not be saved once you leave the world.");
-        sendChat(sender, "\u00a76[McBackup] Keep the game open until the in-game restore completion message appears, then exit the world before continuing to play.");
+        sendChat(sender, "\u00a76[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
+        sendChat(sender, "\u00a76[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
         sendChat(sender, "\u00a76[McBackup] Run /mcbackup restore confirm within 60s to begin.");
     }
 

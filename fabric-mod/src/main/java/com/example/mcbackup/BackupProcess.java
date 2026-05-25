@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 public class BackupProcess {
     private static volatile AbstractBackupTask currentBackupTask = null;
     private static volatile RestoreTask currentRestoreTask = null;
+    private static final String RESTORE_STATE_FILE = "mcbackup_restore_state.json";
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
     private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
@@ -104,6 +105,22 @@ public class BackupProcess {
 
     public static boolean isOperationRunning() {
         return isBackupRunning() || isRestoreRunning();
+    }
+
+    public static void onServerStarted(MinecraftServer server) {
+        try {
+            finalizeDeferredRestoreCleanup(server);
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to finalize deferred restore cleanup", e);
+        }
+    }
+
+    public static void onServerStopped(MinecraftServer server) {
+        try {
+            applyDeferredRestoreSwap(server);
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to apply deferred restore swap", e);
+        }
     }
 
     public static String getRunningOperationLabel() {
@@ -453,6 +470,122 @@ public class BackupProcess {
         private SnapshotListEntry(int version, String createdAt) {
             this.version = version;
             this.createdAt = createdAt;
+        }
+    }
+
+    private static void finalizeDeferredRestoreCleanup(MinecraftServer server) throws IOException {
+        JsonObject state = readRestoreState(server);
+        if (state == null) {
+            return;
+        }
+
+        String status = jsonString(state, "status");
+        if (!"swapped".equals(status)) {
+            return;
+        }
+
+        Path liveWorldRoot = pathFromJson(state, "live_world_path");
+        Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
+        Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
+
+        if (liveWorldRoot == null || !Files.exists(liveWorldRoot)) {
+            McBackupMod.LOGGER.warn("Deferred restore cleanup skipped because live world path is missing: {}", liveWorldRoot);
+            return;
+        }
+
+        if (rollbackWorldRoot != null && Files.exists(rollbackWorldRoot)) {
+            deleteRecursively(rollbackWorldRoot);
+        }
+        if (restoreSessionRoot != null && Files.exists(restoreSessionRoot)) {
+            deleteRecursively(restoreSessionRoot);
+        }
+
+        deleteRestoreState(server);
+        McBackupMod.LOGGER.info("Deferred restore cleanup completed for {}", liveWorldRoot);
+    }
+
+    private static void applyDeferredRestoreSwap(MinecraftServer server) throws IOException {
+        JsonObject state = readRestoreState(server);
+        if (state == null) {
+            return;
+        }
+
+        String status = jsonString(state, "status");
+        if (!"prepared".equals(status)) {
+            return;
+        }
+
+        Path liveWorldRoot = pathFromJson(state, "live_world_path");
+        Path restoredWorldRoot = pathFromJson(state, "restored_world_path");
+        Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
+        if (liveWorldRoot == null || restoredWorldRoot == null || rollbackWorldRoot == null) {
+            throw new IOException("Deferred restore state is missing required paths");
+        }
+
+        if (!Files.exists(restoredWorldRoot)) {
+            throw new IOException("Prepared restored world is missing: " + restoredWorldRoot);
+        }
+        if (!Files.exists(liveWorldRoot)) {
+            throw new IOException("Live world path is missing before deferred swap: " + liveWorldRoot);
+        }
+
+        if (Files.exists(rollbackWorldRoot)) {
+            deleteRecursively(rollbackWorldRoot);
+        }
+
+        Files.move(liveWorldRoot, rollbackWorldRoot, StandardCopyOption.REPLACE_EXISTING);
+        Files.move(restoredWorldRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
+        state.addProperty("status", "swapped");
+        state.addProperty("swapped_at", Instant.now().toString());
+        writeRestoreState(server, state);
+        McBackupMod.LOGGER.info("Deferred restore swap completed: {} -> {}", rollbackWorldRoot, liveWorldRoot);
+    }
+
+    private static JsonObject readRestoreState(MinecraftServer server) throws IOException {
+        Path path = getRestoreStatePath(server);
+        if (!Files.exists(path)) {
+            return null;
+        }
+
+        try (java.io.Reader reader = Files.newBufferedReader(path)) {
+            JsonElement element = new JsonParser().parse(reader);
+            if (element != null && element.isJsonObject()) {
+                return element.getAsJsonObject();
+            }
+        }
+        return null;
+    }
+
+    private static void writeRestoreState(MinecraftServer server, JsonObject state) throws IOException {
+        Path path = getRestoreStatePath(server);
+        Files.createDirectories(path.getParent());
+        try (java.io.Writer writer = Files.newBufferedWriter(path)) {
+            writer.write(state.toString());
+        }
+    }
+
+    private static void deleteRestoreState(MinecraftServer server) throws IOException {
+        Files.deleteIfExists(getRestoreStatePath(server));
+    }
+
+    private static Path getRestoreStatePath(MinecraftServer server) {
+        AbstractBackupTask helper = new AbstractBackupTask(server);
+        return helper.resolveGameRoot().resolve(RESTORE_STATE_FILE);
+    }
+
+    private static Path pathFromJson(JsonObject state, String key) {
+        String value = jsonString(state, key);
+        return value == null || value.isEmpty() ? null : Paths.get(value).normalize();
+    }
+
+    private static String jsonString(JsonObject state, String key) {
+        if (state == null || !state.has(key) || state.get(key).isJsonNull()) {
+            return null;
+        }
+        try {
+            return state.get(key).getAsString();
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -827,13 +960,10 @@ public class BackupProcess {
                     return;
                 }
 
-                if (!swapRestoredWorldIntoPlace(liveWorldRoot, restoredWorldRoot)) {
-                    helper.enableWorldSaving();
-                    cleanupRestoreArtifacts();
-                    return;
-                }
-
-                notifyRestoreComplete();
+                Path rollbackWorldRoot = liveWorldRoot.getParent().resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
+                recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
+                notifyRestorePrepared();
+                requestServerShutdown();
             } catch (Exception e) {
                 McBackupMod.LOGGER.error("Restore task failed with exception", e);
                 helper.enableWorldSaving();
@@ -936,34 +1066,6 @@ public class BackupProcess {
             }
         }
 
-        private boolean swapRestoredWorldIntoPlace(Path liveWorldRoot, Path restoredRoot) {
-            Path originalBackupRoot = liveWorldRoot.getParent().resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
-            try {
-                if (Files.exists(originalBackupRoot)) {
-                    deleteRecursively(originalBackupRoot);
-                }
-
-                Files.move(liveWorldRoot, originalBackupRoot, StandardCopyOption.REPLACE_EXISTING);
-                Files.move(restoredRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
-                deleteRecursively(originalBackupRoot);
-                if (restoreSessionRoot != null && Files.isDirectory(restoreSessionRoot)) {
-                    deleteRecursively(restoreSessionRoot);
-                }
-                return true;
-            } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to swap restored world into place", e);
-                try {
-                    if (!Files.exists(liveWorldRoot) && Files.exists(originalBackupRoot)) {
-                        Files.move(originalBackupRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
-                    }
-                } catch (Exception rollbackError) {
-                    McBackupMod.LOGGER.error("Failed to roll back world directory after restore swap failure", rollbackError);
-                }
-                helper.notifyOps("Restore failed while swapping the restored world into place: " + e.getMessage());
-                return false;
-            }
-        }
-
         private void cleanupRestoreArtifacts() {
             if (restoreSessionRoot == null) {
                 return;
@@ -977,19 +1079,72 @@ public class BackupProcess {
             }
         }
 
-        private void notifyRestoreComplete() {
+        private void notifyRestorePrepared() {
             final StringBuilder message = new StringBuilder();
-            message.append("Restore of world snapshot #").append(snapshotVersion).append(" completed.");
+            message.append("Restore of world snapshot #").append(snapshotVersion).append(" is ready.");
             if (environmentSnapshotVersion != null) {
-                message.append(" Environment snapshot #").append(environmentSnapshotVersion).append(" is not restored yet.");
+                message.append(" Environment snapshot #").append(environmentSnapshotVersion).append(" is recorded but not restored yet.");
             }
-            message.append("\nThe world files on disk now match the restored snapshot, but save-off is still active.");
-            message.append("\nKeep the game open until this message appears, then exit the world before continuing to play.");
-            message.append("\nAny actions taken after /mcbackup restore confirm will be discarded when you leave the world.");
+            message.append("\nA pre-restore backup has completed and the restored world has been prepared.");
+            message.append("\nThe server will now close automatically so McBackup can swap the restored world into place safely.");
+            message.append("\nAfter the world/server starts again, McBackup will remove the old on-disk world copy if startup succeeds.");
 
             helper.runServerTaskSafely(() -> {
                 helper.broadcastMultilineMessage("§a[McBackup] ✓ ", message.toString(), McBackupWorldSettings.shouldNotifyOpsOnly(server));
-            }, "broadcast restore completion");
+            }, "broadcast restore preparation completion");
+        }
+
+        private void recordPreparedRestoreState(Path liveWorldRoot, Path restoredRoot, Path rollbackWorldRoot) throws IOException {
+            JsonObject state = new JsonObject();
+            state.addProperty("status", "prepared");
+            state.addProperty("snapshot_version", snapshotVersion);
+            if (environmentSnapshotVersion != null) {
+                state.addProperty("environment_snapshot_version", environmentSnapshotVersion);
+            }
+            state.addProperty("prepared_at", Instant.now().toString());
+            state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
+            state.addProperty("restored_world_path", restoredRoot.toAbsolutePath().toString());
+            state.addProperty("rollback_world_path", rollbackWorldRoot.toAbsolutePath().toString());
+            if (restoreSessionRoot != null) {
+                state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
+            }
+            writeRestoreState(server, state);
+        }
+
+        private void requestServerShutdown() {
+            helper.runServerTaskSafely(() -> {
+                if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {
+                    McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
+                    return;
+                }
+                McBackupMod.LOGGER.error("Could not find a compatible server shutdown method for deferred restore");
+                helper.notifyOps("Restore failed: could not request automatic shutdown.");
+                helper.enableWorldSaving();
+            }, "request restore shutdown");
+        }
+
+        private boolean invokeShutdownMethod(Object target, String... methodNames) {
+            for (String methodName : methodNames) {
+                for (Method method : target.getClass().getMethods()) {
+                    if (!methodName.equals(method.getName())) {
+                        continue;
+                    }
+                    try {
+                        method.setAccessible(true);
+                        Class<?>[] params = method.getParameterTypes();
+                        if (params.length == 0) {
+                            method.invoke(target);
+                            return true;
+                        }
+                        if (params.length == 1 && params[0] == boolean.class) {
+                            method.invoke(target, Boolean.FALSE);
+                            return true;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            return false;
         }
     }
 
