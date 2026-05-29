@@ -18,15 +18,22 @@ import os
 import subprocess
 import sys
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .backup_policy import (
     BackupScanPolicy,
     DEFAULT_BACKUP_POLICY_FILE,
+    DEFAULT_ENVIRONMENT_POLICY_FILE,
+    DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE,
+    DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
     DEFAULT_ENVIRONMENT_PATTERNS,
+    DEFAULT_RESTORE_POLICY_FILE,
+    DEFAULT_WORLD_RESTORE_PATTERNS,
     DEFAULT_WORLD_PATTERNS,
     copy_filtered_tree,
+    move_restore_preserved_paths,
 )
 from .store_v2 import BackupStoreV2
 from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, parse_chunk_manifest_ref, parse_diff_ref, scan_snapshot_files
@@ -824,6 +831,33 @@ def _build_environment_scan_policy(
         include=environment_include,
         policy_file=environment_policy_file,
         exclude_paths=[world_path, world_store_path],
+    )
+
+
+def _build_restore_preserve_policy(
+    *,
+    root_path: Path,
+    snapshot_kind: str,
+    policy_file: Path | None = None,
+) -> BackupScanPolicy:
+    if snapshot_kind == 'world':
+        base_patterns = tuple(DEFAULT_WORLD_RESTORE_PATTERNS)
+        default_policy_file = root_path / DEFAULT_RESTORE_POLICY_FILE
+    elif snapshot_kind == 'environment':
+        base_patterns = tuple(DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        default_policy_file = root_path / DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE
+    else:
+        raise ValueError(f'Unsupported snapshot kind: {snapshot_kind}')
+
+    policy_files: list[Path] = []
+    if default_policy_file.exists():
+        policy_files.append(default_policy_file)
+    if policy_file is not None:
+        policy_files.append(policy_file)
+
+    return BackupScanPolicy(
+        base_patterns=base_patterns,
+        policy_files=tuple(policy_files),
     )
 
 
@@ -1695,6 +1729,204 @@ def cmd_restore(args):
         log_error(f"Invalid version number: {args.snapshot}")
         print(f"Error: Requires integer version number, got: {args.snapshot}", file=sys.stderr)
         return 1
+
+
+def cmd_restore_preserve_ignored(args):
+    try:
+        source_path = args.source_path.resolve()
+        dest_path = args.dest_path.resolve()
+
+        backup_policy = _build_scan_policy(
+            root_path=source_path,
+            base_patterns=tuple(DEFAULT_WORLD_PATTERNS if args.snapshot_kind == 'world' else DEFAULT_ENVIRONMENT_PATTERNS),
+            policy_file=args.backup_policy_file,
+            exclude_paths=args.exclude_path,
+        )
+        restore_policy = _build_restore_preserve_policy(
+            root_path=source_path,
+            snapshot_kind=args.snapshot_kind,
+            policy_file=args.restore_policy_file,
+        )
+        result = move_restore_preserved_paths(
+            source_path,
+            dest_path,
+            backup_policy=backup_policy,
+            restore_policy=restore_policy,
+        )
+
+        if args.json:
+            print(json.dumps(result, indent=2))
+        elif not args.quiet:
+            print(
+                "Moved {paths_moved} ignored paths into restored tree "
+                "({files_moved} files, {directories_moved} directories, {bytes_moved} bytes; "
+                "{conflicts_skipped} conflicts skipped).".format(**result)
+            )
+        return 0
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
+def _wait_for_process_exit(pid: int) -> None:
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+        time.sleep(0.5)
+
+
+def _load_restore_state_for_helper(state_file: Path) -> dict:
+    with state_file.open('r', encoding='utf-8') as handle:
+        state = json.load(handle)
+    if not isinstance(state, dict):
+        raise ValueError(f'Restore state file must contain an object: {state_file}')
+    return state
+
+
+def _write_restore_state_for_helper(state_file: Path, state: dict) -> None:
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = state_file.with_suffix(state_file.suffix + '.tmp')
+    with tmp_path.open('w', encoding='utf-8') as handle:
+        json.dump(state, handle, indent=2, sort_keys=True)
+        handle.write('\n')
+    tmp_path.replace(state_file)
+
+
+def _require_state_path(state: dict, key: str) -> Path:
+    value = state.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f'Restore state is missing required path: {key}')
+    return Path(value).resolve()
+
+
+def _preserve_from_state(
+    *,
+    source_root: Path,
+    dest_root: Path,
+    snapshot_kind: str,
+    backup_policy_file: Path | None,
+    restore_policy_file: Path | None,
+    exclude_paths: list[Path] | None = None,
+) -> dict[str, int]:
+    backup_policy = _build_scan_policy(
+        root_path=source_root,
+        base_patterns=tuple(DEFAULT_WORLD_PATTERNS if snapshot_kind == 'world' else DEFAULT_ENVIRONMENT_PATTERNS),
+        policy_file=backup_policy_file,
+        exclude_paths=exclude_paths,
+    )
+    restore_policy = _build_restore_preserve_policy(
+        root_path=source_root,
+        snapshot_kind=snapshot_kind,
+        policy_file=restore_policy_file,
+    )
+    return move_restore_preserved_paths(
+        source_root,
+        dest_root,
+        backup_policy=backup_policy,
+        restore_policy=restore_policy,
+    )
+
+
+def _state_relative_path(root: Path, relative_value: str | None) -> Path | None:
+    if not isinstance(relative_value, str) or not relative_value:
+        return None
+    return (root / Path(relative_value)).resolve()
+
+
+def _environment_policy_path(root: Path, file_name: str) -> Path:
+    return root / 'config' / 'mcbackup' / file_name
+
+
+def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
+    live_environment_root = _require_state_path(state, 'live_environment_path')
+    restored_environment_root = _require_state_path(state, 'restored_environment_path')
+    rollback_environment_root = _require_state_path(state, 'rollback_environment_path')
+    live_world_root = _require_state_path(state, 'live_world_path')
+    rollback_world_root = _require_state_path(state, 'rollback_world_path')
+
+    if not restored_environment_root.exists():
+        raise FileNotFoundError(f'Prepared restored environment is missing: {restored_environment_root}')
+    if not live_environment_root.exists():
+        raise FileNotFoundError(f'Live environment path is missing before deferred swap: {live_environment_root}')
+
+    if rollback_environment_root.exists():
+        shutil.rmtree(rollback_environment_root)
+
+    rollback_environment_root.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(live_environment_root), str(rollback_environment_root))
+    shutil.move(str(restored_environment_root), str(live_environment_root))
+
+    world_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_BACKUP_POLICY_FILE)
+    world_restore_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_RESTORE_POLICY_FILE)
+    world_preserve = _preserve_from_state(
+        source_root=rollback_world_root,
+        dest_root=live_world_root,
+        snapshot_kind='world',
+        backup_policy_file=world_policy_file if world_policy_file.exists() else None,
+        restore_policy_file=world_restore_policy_file if world_restore_policy_file.exists() else None,
+    )
+
+    environment_exclude_paths = []
+    for raw_relative in state.get('environment_preserve_exclude_relpaths', []) or []:
+        exclude_path = _state_relative_path(rollback_environment_root, raw_relative)
+        if exclude_path is not None:
+            environment_exclude_paths.append(exclude_path)
+
+    env_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_ENVIRONMENT_POLICY_FILE)
+    env_restore_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE)
+    environment_preserve = _preserve_from_state(
+        source_root=rollback_environment_root,
+        dest_root=live_environment_root,
+        snapshot_kind='environment',
+        backup_policy_file=env_policy_file if env_policy_file.exists() else None,
+        restore_policy_file=env_restore_policy_file if env_restore_policy_file.exists() else None,
+        exclude_paths=environment_exclude_paths,
+    )
+
+    return {
+        'world_preserve': world_preserve,
+        'environment_preserve': environment_preserve,
+    }
+
+
+def cmd_complete_restore_swap(args):
+    state_file = args.state_file.resolve()
+    try:
+        if args.wait_pid is not None:
+            _wait_for_process_exit(args.wait_pid)
+
+        state = _load_restore_state_for_helper(state_file)
+        status = state.get('status')
+        if status not in {'prepared_external_swap', 'prepared_environment_swap'}:
+            raise ValueError(f'Restore state is not ready for external completion: {status}')
+
+        preserve_stats = _apply_environment_restore_swap(state)
+        state['status'] = 'swapped'
+        state['swapped_at'] = _utc_now_iso()
+        state['preserve_stats'] = preserve_stats
+        _write_restore_state_for_helper(state_file, state)
+
+        if args.json:
+            print(json.dumps({'status': 'swapped', 'preserve_stats': preserve_stats}, indent=2))
+        elif not args.quiet:
+            print('Completed deferred environment restore swap.')
+        return 0
+    except Exception as e:
+        try:
+            state = _load_restore_state_for_helper(state_file)
+        except Exception:
+            state = None
+        if isinstance(state, dict):
+            state['status'] = 'swapped_preserve_failed'
+            state['swapped_at'] = _utc_now_iso()
+            state['ignored_preserve_error'] = str(e)
+            _write_restore_state_for_helper(state_file, state)
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     
     try:
         success = restore_snapshot_v2(
@@ -2558,6 +2790,34 @@ Examples:
     p_restore_files.add_argument('--path', action='append', required=True,
                                  help='Relative file path, directory prefix, or glob pattern to restore (repeatable)')
     p_restore_files.set_defaults(func=cmd_restore_files)
+
+    p_restore_preserve = subparsers.add_parser(
+        'restore-preserve-ignored',
+        help='Move backup-ignored paths from an old world into a restored world',
+    )
+    p_restore_preserve.add_argument('--source-path', type=Path, required=True,
+                                    help='Path to the old world directory being preserved')
+    p_restore_preserve.add_argument('--dest-path', type=Path, required=True,
+                                    help='Path to the restored world directory')
+    p_restore_preserve.add_argument('--snapshot-kind', choices=['world', 'environment'], default='world',
+                                    help='Policy kind to use (default: world)')
+    p_restore_preserve.add_argument('--backup-policy-file', type=Path, default=None,
+                                    help='Additional gitignore-style policy file used during backup exclusion')
+    p_restore_preserve.add_argument('--restore-policy-file', type=Path, default=None,
+                                    help='Additional gitignore-style policy file used to exclude paths from restore preservation')
+    p_restore_preserve.add_argument('--exclude-path', type=Path, action='append', default=[],
+                                    help='Additional path to exclude from restore preservation scanning (can be repeated)')
+    p_restore_preserve.set_defaults(func=cmd_restore_preserve_ignored)
+
+    p_complete_restore = subparsers.add_parser(
+        'complete-restore-swap',
+        help='Complete a deferred environment restore after the game process exits',
+    )
+    p_complete_restore.add_argument('--state-file', type=Path, required=True,
+                                    help='Restore state JSON file written by the mod')
+    p_complete_restore.add_argument('--wait-pid', type=int, default=None,
+                                    help='Wait for the specified process ID to exit before swapping')
+    p_complete_restore.set_defaults(func=cmd_complete_restore_swap)
     
     # list command
     p_list = subparsers.add_parser('list', help='List all snapshots')

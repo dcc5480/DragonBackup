@@ -12,6 +12,7 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,7 +43,7 @@ import java.util.concurrent.TimeUnit;
 public class BackupProcess {
     private static volatile AbstractBackupTask currentBackupTask = null;
     private static volatile RestoreTask currentRestoreTask = null;
-    private static final String RESTORE_STATE_FILE = "mcbackup_restore_state.json";
+    private static final String RESTORE_STATE_FILE_PREFIX = "mcbackup_restore_state_";
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
     private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
@@ -480,12 +481,20 @@ public class BackupProcess {
         }
 
         String status = jsonString(state, "status");
+        if ("swapped_preserve_failed".equals(status)) {
+            McBackupMod.LOGGER.warn(
+                "Deferred restore cleanup is paused because ignored-path preservation failed: {}",
+                jsonString(state, "ignored_preserve_error")
+            );
+            return;
+        }
         if (!"swapped".equals(status)) {
             return;
         }
 
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
         Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
+        Path rollbackEnvironmentRoot = pathFromJson(state, "rollback_environment_path");
         Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
 
         if (liveWorldRoot == null || !Files.exists(liveWorldRoot)) {
@@ -493,7 +502,11 @@ public class BackupProcess {
             return;
         }
 
-        if (rollbackWorldRoot != null && Files.exists(rollbackWorldRoot)) {
+        if (rollbackEnvironmentRoot != null && Files.exists(rollbackEnvironmentRoot)) {
+            deleteRecursively(rollbackEnvironmentRoot);
+        }
+        if (rollbackWorldRoot != null && Files.exists(rollbackWorldRoot)
+            && (rollbackEnvironmentRoot == null || !rollbackWorldRoot.startsWith(rollbackEnvironmentRoot))) {
             deleteRecursively(rollbackWorldRoot);
         }
         if (restoreSessionRoot != null && Files.exists(restoreSessionRoot)) {
@@ -511,6 +524,9 @@ public class BackupProcess {
         }
 
         String status = jsonString(state, "status");
+        if ("prepared_external_swap".equals(status) || "prepared_environment_swap".equals(status)) {
+            return;
+        }
         if (!"prepared".equals(status)) {
             return;
         }
@@ -535,10 +551,54 @@ public class BackupProcess {
 
         Files.move(liveWorldRoot, rollbackWorldRoot, StandardCopyOption.REPLACE_EXISTING);
         Files.move(restoredWorldRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
+        try {
+            preserveIgnoredWorldPaths(server, rollbackWorldRoot, liveWorldRoot);
+        } catch (Exception e) {
+            state.addProperty("status", "swapped_preserve_failed");
+            state.addProperty("swapped_at", Instant.now().toString());
+            state.addProperty("ignored_preserve_error", e.getMessage());
+            writeRestoreState(server, state);
+            throw new IOException("Deferred restore swap completed, but ignored-path preservation failed: " + e.getMessage(), e);
+        }
         state.addProperty("status", "swapped");
         state.addProperty("swapped_at", Instant.now().toString());
         writeRestoreState(server, state);
         McBackupMod.LOGGER.info("Deferred restore swap completed: {} -> {}", rollbackWorldRoot, liveWorldRoot);
+    }
+
+    private static void preserveIgnoredWorldPaths(MinecraftServer server, Path sourceRoot, Path destRoot) throws IOException, InterruptedException {
+        McBackupConfig cfg = McBackupConfig.load();
+        AbstractBackupTask helper = new AbstractBackupTask(server);
+        String pythonExecutable = helper.resolvePythonExecutable(cfg);
+        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+            throw new IOException("No usable Python executable found for ignored-path preservation");
+        }
+
+        List<String> command = new ArrayList<String>();
+        command.add(pythonExecutable);
+        command.add("-m");
+        command.add("mcbackup");
+        command.add("restore-preserve-ignored");
+        command.add("--source-path");
+        command.add(sourceRoot.toAbsolutePath().toString());
+        command.add("--dest-path");
+        command.add(destRoot.toAbsolutePath().toString());
+        command.add("--snapshot-kind");
+        command.add("world");
+        command.add("--backup-policy-file");
+        command.add(McBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
+        command.add("--restore-policy-file");
+        command.add(McBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
+
+        List<String> outputLines = runMaintenanceCommand(
+            command,
+            helper.resolvePythonPath(cfg),
+            2,
+            "preserve ignored world paths during restore"
+        );
+        for (String line : outputLines) {
+            McBackupMod.LOGGER.info("Restore ignored-path preservation: {}", line);
+        }
     }
 
     private static JsonObject readRestoreState(MinecraftServer server) throws IOException {
@@ -570,7 +630,12 @@ public class BackupProcess {
 
     private static Path getRestoreStatePath(MinecraftServer server) {
         AbstractBackupTask helper = new AbstractBackupTask(server);
-        return helper.resolveGameRoot().resolve(RESTORE_STATE_FILE);
+        Path gameRoot = helper.resolveGameRoot();
+        Path parent = gameRoot.getParent();
+        if (parent == null) {
+            parent = gameRoot;
+        }
+        return parent.resolve(RESTORE_STATE_FILE_PREFIX + helper.resolveEnvironmentName(gameRoot) + ".json");
     }
 
     private static Path pathFromJson(JsonObject state, String key) {
@@ -887,6 +952,7 @@ public class BackupProcess {
         private long startTime;
         private Path restoreSessionRoot;
         private Path restoredWorldRoot;
+        private Path restoredEnvironmentRoot;
 
         RestoreTask(MinecraftServer server, int snapshotVersion, Integer environmentSnapshotVersion) {
             super("McBackup-RestoreTask");
@@ -950,8 +1016,28 @@ public class BackupProcess {
                     return;
                 }
 
-                restoreSessionRoot = liveWorldRoot.getParent().resolve("mcbackup_restore_" + startTime);
-                restoredWorldRoot = restoreSessionRoot.resolve(liveWorldRoot.getFileName().toString());
+                boolean restoreEnvironment = environmentSnapshotVersion != null;
+                Path liveEnvironmentRoot = helper.resolveGameRoot();
+                Path worldRelativePath = null;
+                if (restoreEnvironment) {
+                    try {
+                        worldRelativePath = liveEnvironmentRoot.relativize(liveWorldRoot);
+                    } catch (Exception e) {
+                        helper.enableWorldSaving();
+                        helper.notifyOps("Restore aborted: world root is not inside the current environment root.");
+                        return;
+                    }
+                    Path sessionParent = liveEnvironmentRoot.getParent();
+                    if (sessionParent == null) {
+                        sessionParent = liveEnvironmentRoot;
+                    }
+                    restoreSessionRoot = sessionParent.resolve("mcbackup_env_restore_" + startTime);
+                    restoredEnvironmentRoot = restoreSessionRoot.resolve(liveEnvironmentRoot.getFileName().toString());
+                    restoredWorldRoot = restoredEnvironmentRoot.resolve(worldRelativePath);
+                } else {
+                    restoreSessionRoot = liveWorldRoot.getParent().resolve("mcbackup_restore_" + startTime);
+                    restoredWorldRoot = restoreSessionRoot.resolve(liveWorldRoot.getFileName().toString());
+                }
                 Files.createDirectories(restoreSessionRoot);
 
                 if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
@@ -960,8 +1046,35 @@ public class BackupProcess {
                     return;
                 }
 
-                Path rollbackWorldRoot = liveWorldRoot.getParent().resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
-                recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
+                if (restoreEnvironment) {
+                    if (!runEnvironmentRestoreProcess(liveWorldRoot, liveEnvironmentRoot, restoredEnvironmentRoot)) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
+
+                    Path rollbackEnvironmentRoot = liveEnvironmentRoot.getParent() != null
+                        ? liveEnvironmentRoot.getParent().resolve(liveEnvironmentRoot.getFileName().toString() + "__mcbackup_old_" + startTime)
+                        : liveEnvironmentRoot.resolveSibling(liveEnvironmentRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
+                    Path rollbackWorldRoot = rollbackEnvironmentRoot.resolve(worldRelativePath);
+                    recordPreparedEnvironmentRestoreState(
+                        liveWorldRoot,
+                        restoredWorldRoot,
+                        rollbackWorldRoot,
+                        liveEnvironmentRoot,
+                        restoredEnvironmentRoot,
+                        rollbackEnvironmentRoot,
+                        worldRelativePath
+                    );
+                    if (!startExternalEnvironmentRestoreHelper()) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
+                } else {
+                    Path rollbackWorldRoot = liveWorldRoot.getParent().resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
+                    recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
+                }
                 notifyRestorePrepared();
                 requestServerShutdown();
             } catch (Exception e) {
@@ -1066,6 +1179,55 @@ public class BackupProcess {
             }
         }
 
+        private boolean runEnvironmentRestoreProcess(Path liveWorldRoot, Path liveEnvironmentRoot, Path outputPath) {
+            try {
+                McBackupConfig cfg = McBackupConfig.load();
+                String pythonExecutable = helper.resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    helper.notifyOps("Restore failed: no usable Python executable found.");
+                    return false;
+                }
+
+                String worldName = helper.resolveWorldName(liveWorldRoot);
+                Path worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName).toPath();
+                Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot));
+
+                List<String> command = new ArrayList<String>();
+                command.add(pythonExecutable);
+                command.add("-m");
+                command.add("mcbackup");
+                command.add("--store");
+                command.add(environmentStoreDir.toAbsolutePath().toString());
+                command.add("restore");
+                command.add(String.valueOf(environmentSnapshotVersion));
+                command.add(outputPath.toAbsolutePath().toString());
+                if (McBackupConfig.isVerbose()) {
+                    command.add("--verbose");
+                }
+
+                ProcessBuilder pb = new ProcessBuilder(command);
+                pb.redirectErrorStream(true);
+                String pythonPath = helper.resolvePythonPath(cfg);
+                if (pythonPath != null && !pythonPath.isEmpty()) {
+                    pb.environment().put("PYTHONPATH", pythonPath);
+                }
+
+                McBackupMod.LOGGER.info("Spawning environment restore process: {}", String.join(" ", command));
+                Process restoreProcess = pb.start();
+                int exitCode = helper.waitForBackupProcess(restoreProcess);
+                if (exitCode != 0) {
+                    helper.notifyOps("Environment restore failed while rebuilding snapshot #" + environmentSnapshotVersion + " (exit code " + exitCode + ").");
+                    return false;
+                }
+
+                return true;
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to run environment restore process", e);
+                helper.notifyOps("Environment restore failed: " + e.getMessage());
+                return false;
+            }
+        }
+
         private void cleanupRestoreArtifacts() {
             if (restoreSessionRoot == null) {
                 return;
@@ -1083,11 +1245,16 @@ public class BackupProcess {
             final StringBuilder message = new StringBuilder();
             message.append("Restore of world snapshot #").append(snapshotVersion).append(" is ready.");
             if (environmentSnapshotVersion != null) {
-                message.append(" Environment snapshot #").append(environmentSnapshotVersion).append(" is recorded but not restored yet.");
+                message.append(" Environment snapshot #").append(environmentSnapshotVersion).append(" is also prepared.");
             }
-            message.append("\nA pre-restore backup has completed and the restored world has been prepared.");
-            message.append("\nThe server will now close automatically so McBackup can swap the restored world into place safely.");
-            message.append("\nAfter the world/server starts again, McBackup will remove the old on-disk world copy if startup succeeds.");
+            message.append("\nA pre-restore backup has completed and the restored files have been prepared.");
+            if (environmentSnapshotVersion != null) {
+                message.append("\nMcBackup must wait for the current game process to exit before swapping the restored environment into place safely.");
+                message.append("\nIf this is singleplayer, Minecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
+            } else {
+                message.append("\nThe server will now close automatically so McBackup can swap the restored world into place safely.");
+            }
+            message.append("\nAfter the world/server starts again, McBackup will remove the preserved old on-disk copy if startup succeeds.");
 
             helper.runServerTaskSafely(() -> {
                 helper.broadcastMultilineMessage("§a[McBackup] ✓ ", message.toString(), McBackupWorldSettings.shouldNotifyOpsOnly(server));
@@ -1111,8 +1278,121 @@ public class BackupProcess {
             writeRestoreState(server, state);
         }
 
+        private void recordPreparedEnvironmentRestoreState(
+            Path liveWorldRoot,
+            Path restoredRoot,
+            Path rollbackWorldRoot,
+            Path liveEnvironmentRoot,
+            Path restoredEnvironmentRootPath,
+            Path rollbackEnvironmentRoot,
+            Path worldRelativePath
+        ) throws IOException {
+            JsonObject state = new JsonObject();
+            state.addProperty("status", "prepared_external_swap");
+            state.addProperty("snapshot_version", snapshotVersion);
+            state.addProperty("environment_snapshot_version", environmentSnapshotVersion);
+            state.addProperty("prepared_at", Instant.now().toString());
+            state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
+            state.addProperty("restored_world_path", restoredRoot.toAbsolutePath().toString());
+            state.addProperty("rollback_world_path", rollbackWorldRoot.toAbsolutePath().toString());
+            state.addProperty("live_environment_path", liveEnvironmentRoot.toAbsolutePath().toString());
+            state.addProperty("restored_environment_path", restoredEnvironmentRootPath.toAbsolutePath().toString());
+            state.addProperty("rollback_environment_path", rollbackEnvironmentRoot.toAbsolutePath().toString());
+            state.addProperty("world_relative_path", worldRelativePath.toString().replace(File.separatorChar, '/'));
+            if (restoreSessionRoot != null) {
+                state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
+            }
+
+            JsonArray excludePaths = new JsonArray();
+            excludePaths.add(worldRelativePath.toString().replace(File.separatorChar, '/'));
+
+            String worldName = helper.resolveWorldName(liveWorldRoot);
+            Path worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName).toPath().toAbsolutePath().normalize();
+            Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot)).toAbsolutePath().normalize();
+            Path tempBaseDir = new File(McBackupConfig.getTempCopyBase()).toPath().toAbsolutePath().normalize();
+            addRelativeExcludePath(excludePaths, liveEnvironmentRoot, worldStoreDir);
+            addRelativeExcludePath(excludePaths, liveEnvironmentRoot, environmentStoreDir);
+            addRelativeExcludePath(excludePaths, liveEnvironmentRoot, tempBaseDir);
+            state.add("environment_preserve_exclude_relpaths", excludePaths);
+            writeRestoreState(server, state);
+        }
+
+        private void addRelativeExcludePath(JsonArray values, Path root, Path candidate) {
+            try {
+                Path relative = root.toAbsolutePath().normalize().relativize(candidate.toAbsolutePath().normalize());
+                if (!relative.toString().startsWith("..")) {
+                    String value = relative.toString().replace(File.separatorChar, '/');
+                    if (!value.isEmpty()) {
+                        values.add(value);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        private boolean startExternalEnvironmentRestoreHelper() {
+            try {
+                McBackupConfig cfg = McBackupConfig.load();
+                String pythonExecutable = helper.resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    helper.notifyOps("Restore failed: no usable Python executable found for deferred environment swap.");
+                    return false;
+                }
+
+                long pid = currentProcessId();
+                if (pid <= 0L) {
+                    helper.notifyOps("Restore failed: could not determine the current process ID for deferred environment swap.");
+                    return false;
+                }
+
+                List<String> command = new ArrayList<String>();
+                command.add(pythonExecutable);
+                command.add("-m");
+                command.add("mcbackup");
+                command.add("complete-restore-swap");
+                command.add("--state-file");
+                command.add(getRestoreStatePath(server).toAbsolutePath().toString());
+                command.add("--wait-pid");
+                command.add(String.valueOf(pid));
+
+                ProcessBuilder pb = new ProcessBuilder(command);
+                pb.redirectErrorStream(true);
+                String pythonPath = helper.resolvePythonPath(cfg);
+                if (pythonPath != null && !pythonPath.isEmpty()) {
+                    pb.environment().put("PYTHONPATH", pythonPath);
+                }
+
+                File helperLog = restoreSessionRoot.resolve("environment-restore-helper.log").toFile();
+                pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
+                pb.start();
+                McBackupMod.LOGGER.info("Spawned deferred environment restore helper: {}", String.join(" ", command));
+                return true;
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to start deferred environment restore helper", e);
+                helper.notifyOps("Restore failed: could not start the deferred environment restore helper.");
+                return false;
+            }
+        }
+
         private void requestServerShutdown() {
             helper.runServerTaskSafely(() -> {
+                if (environmentSnapshotVersion != null) {
+                    if (McBackupWorldSettings.isSingleplayerServer(server) && invokeClientShutdown()) {
+                        McBackupMod.LOGGER.info("Requested full client shutdown for deferred environment restore");
+                        return;
+                    }
+                    if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {
+                        McBackupMod.LOGGER.info("Requested process shutdown for deferred environment restore");
+                        if (McBackupWorldSettings.isSingleplayerServer(server)) {
+                            helper.notifyOps("Environment restore is waiting for the Minecraft process to exit. If the client stays open, close it manually.");
+                        }
+                        return;
+                    }
+                    McBackupMod.LOGGER.error("Could not find a compatible shutdown method for deferred environment restore");
+                    helper.notifyOps("Restore failed: could not request shutdown for the environment restore.");
+                    helper.enableWorldSaving();
+                    return;
+                }
                 if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {
                     McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
                     return;
@@ -1121,6 +1401,45 @@ public class BackupProcess {
                 helper.notifyOps("Restore failed: could not request automatic shutdown.");
                 helper.enableWorldSaving();
             }, "request restore shutdown");
+        }
+
+        private boolean invokeClientShutdown() {
+            try {
+                Class<?> clientClass = Class.forName("net.minecraft.client.MinecraftClient");
+                Method getInstance = clientClass.getMethod("getInstance");
+                Object client = getInstance.invoke(null);
+                if (client == null) {
+                    return false;
+                }
+                for (String methodName : new String[] {"scheduleStop", "stop", "close"}) {
+                    try {
+                        Method method = client.getClass().getMethod(methodName);
+                        method.setAccessible(true);
+                        method.invoke(client);
+                        return true;
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            try {
+                System.exit(0);
+                return true;
+            } catch (SecurityException ignored) {
+            }
+            return false;
+        }
+
+        private long currentProcessId() {
+            try {
+                String runtimeName = ManagementFactory.getRuntimeMXBean().getName();
+                int atIndex = runtimeName.indexOf('@');
+                String pidText = atIndex >= 0 ? runtimeName.substring(0, atIndex) : runtimeName;
+                return Long.parseLong(pidText);
+            } catch (Exception ignored) {
+                return -1L;
+            }
         }
 
         private boolean invokeShutdownMethod(Object target, String... methodNames) {

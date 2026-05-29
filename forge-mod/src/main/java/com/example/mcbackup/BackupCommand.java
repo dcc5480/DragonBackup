@@ -372,11 +372,16 @@ public class BackupCommand extends CommandBase {
         pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, sender.getCommandSenderName(), System.currentTimeMillis() + 60000L);
         sendChat(sender, "\u00a76[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
         if (environmentSnapshotVersion != null) {
-            sendChat(sender, "\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " is recorded but not restored yet.");
+            sendChat(sender, "\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
         }
         sendChat(sender, "\u00a76[McBackup] A backup will be run first to save the current world before the restore begins.");
         sendChat(sender, "\u00a76[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
-        sendChat(sender, "\u00a76[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
+        if (environmentSnapshotVersion != null) {
+            sendChat(sender, "\u00a76[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");
+            sendChat(sender, "\u00a76[McBackup] In singleplayer, Minecraft may need to close completely for the restore to finish.");
+        } else {
+            sendChat(sender, "\u00a76[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
+        }
         sendChat(sender, "\u00a76[McBackup] Run /mcbackup restore confirm within 60s to begin.");
     }
 
@@ -400,7 +405,12 @@ public class BackupCommand extends CommandBase {
             return;
         }
 
-        sendChat(sender, "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "...");
+        sendChat(
+            sender,
+            request.environmentSnapshotVersion != null
+                ? "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and environment snapshot #" + request.environmentSnapshotVersion + "..."
+                : "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "..."
+        );
     }
 
     private int parsePositivePage(ICommandSender sender, String rawValue) {

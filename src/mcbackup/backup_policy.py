@@ -9,6 +9,8 @@ import pathspec
 
 DEFAULT_BACKUP_POLICY_FILE = ".mcbackupignore"
 DEFAULT_ENVIRONMENT_POLICY_FILE = DEFAULT_BACKUP_POLICY_FILE
+DEFAULT_RESTORE_POLICY_FILE = ".mcbackupignore.restore"
+DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE = ".mcbackupignore.environment.restore"
 DEFAULT_SHARED_BACKUP_PATTERNS = (
     "mc_backups/",
     ".temp-copies/",
@@ -22,6 +24,22 @@ DEFAULT_SHARED_BACKUP_PATTERNS = (
 )
 DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS
 DEFAULT_ENVIRONMENT_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS + (
+    "saves/",
+    "world/",
+    "world_nether/",
+    "world_the_end/",
+)
+DEFAULT_SHARED_RESTORE_PATTERNS = (
+    "mc_backups/",
+    ".temp-copies/",
+    "_environments/",
+    "__pycache__/",
+    ".pytest_cache/",
+    "[Cc]ache/",
+    "latest.log",
+)
+DEFAULT_WORLD_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS
+DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS + (
     "saves/",
     "world/",
     "world_nether/",
@@ -143,3 +161,96 @@ def copy_filtered_tree(source_root: Path, dest_root: Path, policy: BackupScanPol
         'files_copied': files_copied,
         'bytes_copied': bytes_copied,
     }
+
+
+def move_restore_preserved_paths(
+    source_root: Path,
+    dest_root: Path,
+    *,
+    backup_policy: BackupScanPolicy,
+    restore_policy: BackupScanPolicy,
+) -> dict[str, int]:
+    compiled_backup_policy = backup_policy.compile(source_root)
+    compiled_restore_policy = restore_policy.compile(source_root)
+
+    candidates: list[Path] = []
+    selected_relatives: set[Path] = set()
+
+    for path in sorted(source_root.rglob('*')):
+        if not path.exists():
+            continue
+        if not compiled_backup_policy.should_exclude(path):
+            continue
+        if compiled_restore_policy.should_exclude(path):
+            continue
+
+        relative = path.relative_to(source_root)
+        if any(parent in selected_relatives for parent in relative.parents if parent != Path('.')):
+            continue
+
+        candidates.append(path)
+        selected_relatives.add(relative)
+
+    stats = {
+        'paths_selected': len(candidates),
+        'paths_moved': 0,
+        'files_moved': 0,
+        'directories_moved': 0,
+        'bytes_moved': 0,
+        'conflicts_skipped': 0,
+    }
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    for source_path in candidates:
+        _merge_move_path(source_root, source_path, dest_root, stats)
+
+    return stats
+
+
+def _merge_move_path(source_root: Path, source_path: Path, dest_root: Path, stats: dict[str, int]) -> None:
+    if not source_path.exists():
+        return
+
+    relative = source_path.relative_to(source_root)
+    dest_path = dest_root / relative
+
+    if not dest_path.exists():
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        size_bytes = _path_size_bytes(source_path)
+        shutil.move(str(source_path), str(dest_path))
+        stats['paths_moved'] += 1
+        if dest_path.is_dir():
+            stats['directories_moved'] += 1
+        else:
+            stats['files_moved'] += 1
+        stats['bytes_moved'] += size_bytes
+        return
+
+    if source_path.is_dir() and dest_path.is_dir():
+        for child in sorted(source_path.iterdir()):
+            _merge_move_path(source_root, child, dest_root, stats)
+        try:
+            source_path.rmdir()
+        except OSError:
+            pass
+        return
+
+    stats['conflicts_skipped'] += 1
+
+
+def _path_size_bytes(path: Path) -> int:
+    try:
+        if path.is_file():
+            return path.stat().st_size
+    except OSError:
+        return 0
+
+    total = 0
+    if path.is_dir():
+        for child in path.rglob('*'):
+            try:
+                if child.is_file():
+                    total += child.stat().st_size
+            except OSError:
+                continue
+    return total

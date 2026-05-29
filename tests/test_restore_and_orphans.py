@@ -6,6 +6,7 @@ from pathlib import Path
 from mcbackup.cli import (
     _ORPHAN_CATEGORY_TEMPCOPY,
     _ORPHAN_CATEGORY_SQLITE_ROW_REPORT,
+    _apply_environment_restore_swap,
     _load_orphan_manifest,
     _prune_orphaned_artifacts,
     _record_sqlite_orphan_report,
@@ -143,6 +144,51 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertEqual(sqlite_entries[0]['row_count'], 2)
             self.assertEqual(sqlite_entries[0]['size_bytes'], report['summary']['reclaimable_size_bytes'])
             self.assertTrue(report_path.exists())
+
+    def test_apply_environment_restore_swap_preserves_world_and_environment_ignored_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            live_env = root / 'game'
+            restored_env = root / 'restore-session' / 'game'
+            rollback_env = root / 'game__old'
+            live_world = live_env / 'saves' / 'World1'
+            restored_world = restored_env / 'saves' / 'World1'
+            rollback_world = rollback_env / 'saves' / 'World1'
+            config_dir = live_env / 'config' / 'mcbackup'
+            restored_config_dir = restored_env / 'config' / 'mcbackup'
+
+            (live_world / 'backups').mkdir(parents=True)
+            (live_world / 'backups' / 'world-backup.zip').write_bytes(b'world-old')
+            (live_env / 'backups').mkdir(parents=True)
+            (live_env / 'backups' / 'env-backup.zip').write_bytes(b'env-old')
+            (live_env / 'cache').mkdir(parents=True)
+            (live_env / 'cache' / 'session.bin').write_bytes(b'cache-old')
+            config_dir.mkdir(parents=True)
+            (config_dir / '.mcbackupignore.environment.restore').write_text('[Cc]ache/\n', encoding='utf-8')
+
+            restored_world.mkdir(parents=True)
+            (restored_world / 'level.dat').write_bytes(b'world-new')
+            restored_config_dir.mkdir(parents=True)
+            (restored_env / 'options.txt').write_text('restored\n', encoding='utf-8')
+
+            state = {
+                'live_environment_path': str(live_env),
+                'restored_environment_path': str(restored_env),
+                'rollback_environment_path': str(rollback_env),
+                'live_world_path': str(live_world),
+                'rollback_world_path': str(rollback_world),
+                'environment_preserve_exclude_relpaths': ['saves/World1'],
+            }
+
+            result = _apply_environment_restore_swap(state)
+
+            self.assertEqual((live_world / 'level.dat').read_bytes(), b'world-new')
+            self.assertEqual((live_world / 'backups' / 'world-backup.zip').read_bytes(), b'world-old')
+            self.assertEqual((live_env / 'backups' / 'env-backup.zip').read_bytes(), b'env-old')
+            self.assertFalse((live_env / 'cache').exists())
+            self.assertTrue(rollback_env.exists())
+            self.assertGreaterEqual(result['world_preserve']['paths_moved'], 1)
+            self.assertGreaterEqual(result['environment_preserve']['paths_moved'], 1)
 
 
 if __name__ == '__main__':

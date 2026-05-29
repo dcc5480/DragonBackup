@@ -8,34 +8,94 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 
 /**
  * Configuration for the McBackup mod.
- * 
- * Loads from config/mcbackup.json in the server directory.
+ *
+ * Loads from config/mcbackup/mcbackup.json in the server directory.
  */
 public class McBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String WORLD_POLICY_FILE_NAME = ".mcbackupignore";
     private static final String ENVIRONMENT_POLICY_FILE_NAME = ".mcbackupignore.environment";
-    private static final String WORLD_POLICY_TEMPLATE = String.join("\n",
+    private static final String WORLD_RESTORE_POLICY_FILE_NAME = ".mcbackupignore.restore";
+    private static final String ENVIRONMENT_RESTORE_POLICY_FILE_NAME = ".mcbackupignore.environment.restore";
+    private static final String[] DEFAULT_WORLD_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "[Bb]ackup/",
+        "[Bb]ackups/",
+        "latest.log"
+    };
+    private static final String[] DEFAULT_ENVIRONMENT_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "[Bb]ackup/",
+        "[Bb]ackups/",
+        "latest.log",
+        "saves/",
+        "world/",
+        "world_nether/",
+        "world_the_end/"
+    };
+    private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "latest.log"
+    };
+    private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "latest.log",
+        "saves/",
+        "world/",
+        "world_nether/",
+        "world_the_end/"
+    };
+    private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# Additional McBackup world exclusions for the mod.",
         "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
-        "# Later negated patterns can override earlier defaults, for example: !cache/",
-        "# Example:",
-        "# logs/",
-        ""
+        DEFAULT_WORLD_PATTERNS,
+        "# logs/"
     );
-    private static final String ENVIRONMENT_POLICY_TEMPLATE = String.join("\n",
+    private static final String ENVIRONMENT_POLICY_TEMPLATE = buildPolicyTemplate(
         "# Additional McBackup environment exclusions for the mod.",
         "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
-        "# Later negated patterns can override earlier defaults, for example: !cache/",
-        "# Example:",
-        "# mods/some-large-cache/",
-        ""
+        DEFAULT_ENVIRONMENT_PATTERNS,
+        "# mods/some-large-cache/"
+    );
+    private static final String WORLD_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
+        "# Additional McBackup world restore-preserve exclusions.",
+        "# Paths matched here stay excluded during restore preservation, even if they were ignored for backups.",
+        DEFAULT_WORLD_RESTORE_PATTERNS,
+        "# session.lock"
+    );
+    private static final String ENVIRONMENT_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
+        "# Additional McBackup environment restore-preserve exclusions.",
+        "# Environment restore preservation is reserved for a future round; this file is created now for convenience.",
+        DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
+        "# logs/"
     );
     private static McBackupConfig instance;
     private static Path configFilePath;
@@ -81,7 +141,12 @@ public class McBackupConfig {
         }
 
         Path configDir = FabricLoader.getInstance().getConfigDir();
-        Path configFile = configDir.resolve("mcbackup.json");
+        Path legacyConfigFile = configDir.resolve("mcbackup.json");
+        Path configFile = getConfigFilePath(configDir);
+        migrateLegacyConfigIfNeeded(legacyConfigFile, configFile);
+        if (!Files.exists(configFile) && Files.exists(legacyConfigFile)) {
+            configFile = legacyConfigFile;
+        }
         configFilePath = configFile;
 
         if (Files.exists(configFile)) {
@@ -122,8 +187,42 @@ public class McBackupConfig {
         try {
             writePolicyFileIfMissing(getWorldPolicyFile(), WORLD_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getEnvironmentPolicyFile(), ENVIRONMENT_POLICY_TEMPLATE);
+            writePolicyFileIfMissing(getWorldRestorePolicyFile(), WORLD_RESTORE_POLICY_TEMPLATE);
+            writePolicyFileIfMissing(getEnvironmentRestorePolicyFile(), ENVIRONMENT_RESTORE_POLICY_TEMPLATE);
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Failed to create default McBackup policy files: {}", e.getMessage());
+        }
+    }
+
+    private static String buildPolicyTemplate(String title, String description, String[] defaultPatterns, String exampleLine) {
+        StringBuilder builder = new StringBuilder();
+        builder.append(title).append("\n");
+        builder.append(description).append("\n");
+        builder.append("# Later negated patterns can override earlier defaults, for example: !cache/\n");
+        builder.append("# Built-in defaults (commented out for reference):\n");
+        for (String pattern : defaultPatterns) {
+            builder.append("# ").append(pattern).append("\n");
+        }
+        builder.append("# Example:\n");
+        builder.append(exampleLine).append("\n");
+        return builder.toString();
+    }
+
+    private static Path getConfigFilePath(Path configDir) {
+        return configDir.resolve("mcbackup").resolve("mcbackup.json");
+    }
+
+    private static void migrateLegacyConfigIfNeeded(Path legacyConfigFile, Path newConfigFile) {
+        if (!Files.exists(legacyConfigFile) || Files.exists(newConfigFile)) {
+            return;
+        }
+
+        try {
+            Files.createDirectories(newConfigFile.getParent());
+            Files.move(legacyConfigFile, newConfigFile, StandardCopyOption.REPLACE_EXISTING);
+            McBackupMod.LOGGER.info("Moved legacy McBackup config from {} to {}", legacyConfigFile, newConfigFile);
+        } catch (IOException e) {
+            McBackupMod.LOGGER.warn("Failed to move legacy McBackup config from {} to {}: {}", legacyConfigFile, newConfigFile, e.getMessage());
         }
     }
 
@@ -132,7 +231,7 @@ public class McBackupConfig {
             return;
         }
         Files.createDirectories(path.getParent());
-        Files.write(path, content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
         McBackupMod.LOGGER.info("Created default McBackup policy file at: {}", path);
     }
 
@@ -140,7 +239,7 @@ public class McBackupConfig {
         Path configFile = configFilePath;
         if (configFile == null) {
             Path configDir = FabricLoader.getInstance().getConfigDir();
-            configFile = configDir.resolve("mcbackup.json");
+            configFile = getConfigFilePath(configDir);
             configFilePath = configFile;
         }
 
@@ -257,5 +356,13 @@ public class McBackupConfig {
 
     public static Path getEnvironmentPolicyFile() {
         return getPolicyDirectory().resolve(ENVIRONMENT_POLICY_FILE_NAME);
+    }
+
+    public static Path getWorldRestorePolicyFile() {
+        return getPolicyDirectory().resolve(WORLD_RESTORE_POLICY_FILE_NAME);
+    }
+
+    public static Path getEnvironmentRestorePolicyFile() {
+        return getPolicyDirectory().resolve(ENVIRONMENT_RESTORE_POLICY_FILE_NAME);
     }
 }

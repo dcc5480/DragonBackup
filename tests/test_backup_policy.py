@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mcbackup.backup_policy import BackupScanPolicy
+from mcbackup.backup_policy import BackupScanPolicy, move_restore_preserved_paths
 from mcbackup.cli import _build_world_scan_policy, _estimate_snapshot_source_size
 from mcbackup.snapshot_v2 import scan_snapshot_files
 
@@ -111,6 +111,61 @@ class BackupPolicyTests(unittest.TestCase):
             )
 
             self.assertEqual(_estimate_snapshot_source_size(world_root, policy), 3)
+
+    def test_restore_preserve_moves_backup_ignored_paths_but_respects_restore_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            source_root = Path(tmp_dir) / "old-world"
+            dest_root = Path(tmp_dir) / "restored-world"
+            source_root.mkdir()
+            dest_root.mkdir()
+
+            (source_root / "cache").mkdir()
+            (source_root / "cache" / "session.bin").write_bytes(b"cache")
+            (source_root / "backups").mkdir()
+            (source_root / "backups" / "other-mod.zip").write_bytes(b"zip")
+            (source_root / "notes.txt").write_text("keep out of restore helper\n", encoding="utf-8")
+
+            backup_policy = BackupScanPolicy(base_patterns=("cache/", "backups/"))
+            restore_policy = BackupScanPolicy(base_patterns=("cache/",))
+
+            result = move_restore_preserved_paths(
+                source_root,
+                dest_root,
+                backup_policy=backup_policy,
+                restore_policy=restore_policy,
+            )
+
+            self.assertEqual(result["paths_selected"], 1)
+            self.assertTrue((dest_root / "backups" / "other-mod.zip").exists())
+            self.assertFalse((source_root / "backups").exists())
+            self.assertTrue((source_root / "cache" / "session.bin").exists())
+            self.assertFalse((dest_root / "cache").exists())
+            self.assertFalse((dest_root / "notes.txt").exists())
+
+    def test_restore_preserve_merges_directories_without_overwriting_restore_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            source_root = Path(tmp_dir) / "old-world"
+            dest_root = Path(tmp_dir) / "restored-world"
+            source_root.mkdir()
+            (source_root / "backups").mkdir()
+            (source_root / "backups" / "existing.zip").write_bytes(b"old")
+            (source_root / "backups" / "keep.zip").write_bytes(b"keep")
+
+            dest_root.mkdir()
+            (dest_root / "backups").mkdir()
+            (dest_root / "backups" / "existing.zip").write_bytes(b"restored")
+
+            result = move_restore_preserved_paths(
+                source_root,
+                dest_root,
+                backup_policy=BackupScanPolicy(base_patterns=("backups/",)),
+                restore_policy=BackupScanPolicy(),
+            )
+
+            self.assertEqual((dest_root / "backups" / "existing.zip").read_bytes(), b"restored")
+            self.assertEqual((dest_root / "backups" / "keep.zip").read_bytes(), b"keep")
+            self.assertEqual(result["conflicts_skipped"], 1)
+            self.assertFalse((source_root / "backups" / "keep.zip").exists())
 
 
 

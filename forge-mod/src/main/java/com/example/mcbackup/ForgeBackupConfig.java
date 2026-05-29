@@ -7,13 +7,15 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 
 /**
  * JSON configuration for the Forge 1.7.10 McBackup mod.
  *
- * Config is stored at config/mcbackup.json relative to the server root.
+ * Config is stored at config/mcbackup/mcbackup.json relative to the server root.
  * Parallels McBackupConfig.java in the Fabric mod.
  */
 public class ForgeBackupConfig {
@@ -21,16 +23,80 @@ public class ForgeBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String WORLD_POLICY_FILE_NAME = ".mcbackupignore";
     private static final String ENVIRONMENT_POLICY_FILE_NAME = ".mcbackupignore.environment";
-    private static final String WORLD_POLICY_TEMPLATE = "# Additional McBackup world exclusions for the mod.\n"
-        + "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.\n"
-        + "# Later negated patterns can override earlier defaults, for example: !cache/\n"
-        + "# Example:\n"
-        + "# logs/\n";
-    private static final String ENVIRONMENT_POLICY_TEMPLATE = "# Additional McBackup environment exclusions for the mod.\n"
-        + "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.\n"
-        + "# Later negated patterns can override earlier defaults, for example: !cache/\n"
-        + "# Example:\n"
-        + "# mods/some-large-cache/\n";
+    private static final String WORLD_RESTORE_POLICY_FILE_NAME = ".mcbackupignore.restore";
+    private static final String ENVIRONMENT_RESTORE_POLICY_FILE_NAME = ".mcbackupignore.environment.restore";
+    private static final String[] DEFAULT_WORLD_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "[Bb]ackup/",
+        "[Bb]ackups/",
+        "latest.log"
+    };
+    private static final String[] DEFAULT_ENVIRONMENT_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "[Bb]ackup/",
+        "[Bb]ackups/",
+        "latest.log",
+        "saves/",
+        "world/",
+        "world_nether/",
+        "world_the_end/"
+    };
+    private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "latest.log"
+    };
+    private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
+        "mc_backups/",
+        ".temp-copies/",
+        "_environments/",
+        "__pycache__/",
+        ".pytest_cache/",
+        "[Cc]ache/",
+        "latest.log",
+        "saves/",
+        "world/",
+        "world_nether/",
+        "world_the_end/"
+    };
+    private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
+        "# Additional McBackup world exclusions for the mod.",
+        "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        DEFAULT_WORLD_PATTERNS,
+        "# logs/"
+    );
+    private static final String ENVIRONMENT_POLICY_TEMPLATE = buildPolicyTemplate(
+        "# Additional McBackup environment exclusions for the mod.",
+        "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        DEFAULT_ENVIRONMENT_PATTERNS,
+        "# mods/some-large-cache/"
+    );
+    private static final String WORLD_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
+        "# Additional McBackup world restore-preserve exclusions.",
+        "# Paths matched here stay excluded during restore preservation, even if they were ignored for backups.",
+        DEFAULT_WORLD_RESTORE_PATTERNS,
+        "# session.lock"
+    );
+    private static final String ENVIRONMENT_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
+        "# Additional McBackup environment restore-preserve exclusions.",
+        "# Environment restore preservation is reserved for a future round; this file is created now for convenience.",
+        DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
+        "# logs/"
+    );
     private static ForgeBackupConfig instance;
     private static File configFileRef;
 
@@ -73,7 +139,12 @@ public class ForgeBackupConfig {
         if (instance != null) return instance;
 
         File configDir  = new File("config");
-        File configFile = new File(configDir, "mcbackup.json");
+        File legacyConfigFile = new File(configDir, "mcbackup.json");
+        File configFile = getConfigFile(configDir);
+        migrateLegacyConfigIfNeeded(legacyConfigFile, configFile);
+        if (!configFile.exists() && legacyConfigFile.exists()) {
+            configFile = legacyConfigFile;
+        }
         configFileRef = configFile;
 
         if (configFile.exists()) {
@@ -109,8 +180,49 @@ public class ForgeBackupConfig {
         try {
             writePolicyFileIfMissing(getWorldPolicyFileStatic(), WORLD_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getEnvironmentPolicyFileStatic(), ENVIRONMENT_POLICY_TEMPLATE);
+            writePolicyFileIfMissing(getWorldRestorePolicyFileStatic(), WORLD_RESTORE_POLICY_TEMPLATE);
+            writePolicyFileIfMissing(getEnvironmentRestorePolicyFileStatic(), ENVIRONMENT_RESTORE_POLICY_TEMPLATE);
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Could not create default policy files: {}", e.getMessage());
+        }
+    }
+
+    private static String buildPolicyTemplate(String title, String description, String[] defaultPatterns, String exampleLine) {
+        StringBuilder builder = new StringBuilder();
+        builder.append(title).append("\n");
+        builder.append(description).append("\n");
+        builder.append("# Later negated patterns can override earlier defaults, for example: !cache/\n");
+        builder.append("# Built-in defaults (commented out for reference):\n");
+        for (String pattern : defaultPatterns) {
+            builder.append("# ").append(pattern).append("\n");
+        }
+        builder.append("# Example:\n");
+        builder.append(exampleLine).append("\n");
+        return builder.toString();
+    }
+
+    private static File getConfigDirectory(File rootConfigDir) {
+        return new File(rootConfigDir, "mcbackup");
+    }
+
+    private static File getConfigFile(File rootConfigDir) {
+        return new File(getConfigDirectory(rootConfigDir), "mcbackup.json");
+    }
+
+    private static void migrateLegacyConfigIfNeeded(File legacyConfigFile, File newConfigFile) {
+        if (!legacyConfigFile.exists() || newConfigFile.exists()) {
+            return;
+        }
+
+        try {
+            File parent = newConfigFile.getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+            Files.move(legacyConfigFile.toPath(), newConfigFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            McBackupMod.LOGGER.info("Moved legacy McBackup config from {} to {}", legacyConfigFile, newConfigFile);
+        } catch (IOException e) {
+            McBackupMod.LOGGER.warn("Failed to move legacy McBackup config from {} to {}: {}", legacyConfigFile, newConfigFile, e.getMessage());
         }
     }
 
@@ -140,8 +252,16 @@ public class ForgeBackupConfig {
         return new File(getPolicyDirectoryStatic(), ENVIRONMENT_POLICY_FILE_NAME);
     }
 
+    private static File getWorldRestorePolicyFileStatic() {
+        return new File(getPolicyDirectoryStatic(), WORLD_RESTORE_POLICY_FILE_NAME);
+    }
+
+    private static File getEnvironmentRestorePolicyFileStatic() {
+        return new File(getPolicyDirectoryStatic(), ENVIRONMENT_RESTORE_POLICY_FILE_NAME);
+    }
+
     public synchronized void save() {
-        File configFile = configFileRef != null ? configFileRef : new File(new File("config"), "mcbackup.json");
+        File configFile = configFileRef != null ? configFileRef : getConfigFile(new File("config"));
         File parent = configFile.getParentFile();
         if (parent != null) {
             parent.mkdirs();
@@ -191,5 +311,13 @@ public class ForgeBackupConfig {
 
     public File getEnvironmentPolicyFile() {
         return getEnvironmentPolicyFileStatic();
+    }
+
+    public File getWorldRestorePolicyFile() {
+        return getWorldRestorePolicyFileStatic();
+    }
+
+    public File getEnvironmentRestorePolicyFile() {
+        return getEnvironmentRestorePolicyFileStatic();
     }
 }

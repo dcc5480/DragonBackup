@@ -270,11 +270,16 @@ public class McBackupCommands {
         pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.getName(), System.currentTimeMillis() + 60000L);
         sendSourceMessage(source, "§6[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
         if (environmentSnapshotVersion != null) {
-            sendSourceMessage(source, "§6[McBackup] Environment snapshot #" + environmentSnapshotVersion + " is recorded but not restored yet.");
+            sendSourceMessage(source, "§6[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
         }
         sendSourceMessage(source, "§6[McBackup] A backup will be run first to save the current world before the restore begins.");
         sendSourceMessage(source, "§6[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
-        sendSourceMessage(source, "§6[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
+        if (environmentSnapshotVersion != null) {
+            sendSourceMessage(source, "§6[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");
+            sendSourceMessage(source, "§6[McBackup] In singleplayer, Minecraft may need to close completely for the restore to finish.");
+        } else {
+            sendSourceMessage(source, "§6[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
+        }
         sendSourceMessage(source, "§6[McBackup] Run /mcbackup restore confirm within 60s to begin.");
         return 1;
     }
@@ -305,7 +310,12 @@ public class McBackupCommands {
             return 0;
         }
 
-        sendSourceMessage(source, "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "...");
+        sendSourceMessage(
+            source,
+            request.environmentSnapshotVersion != null
+                ? "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and environment snapshot #" + request.environmentSnapshotVersion + "..."
+                : "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "..."
+        );
         return 1;
     }
 
