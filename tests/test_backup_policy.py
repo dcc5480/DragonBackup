@@ -2,7 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mcbackup.backup_policy import BackupScanPolicy, move_restore_preserved_paths
+from mcbackup.backup_policy import (
+    BackupScanPolicy,
+    DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
+    DEFAULT_WORLD_RESTORE_PATTERNS,
+    move_restore_preserved_paths,
+)
 from mcbackup.cli import _build_world_scan_policy, _estimate_snapshot_source_size
 from mcbackup.snapshot_v2 import scan_snapshot_files
 
@@ -166,6 +171,16 @@ class BackupPolicyTests(unittest.TestCase):
             self.assertEqual((dest_root / "backups" / "keep.zip").read_bytes(), b"keep")
             self.assertEqual(result["conflicts_skipped"], 1)
             self.assertFalse((source_root / "backups" / "keep.zip").exists())
+
+    def test_default_restore_patterns_do_not_exclude_backup_stores_or_worlds(self) -> None:
+        self.assertNotIn("mc_backups/", DEFAULT_WORLD_RESTORE_PATTERNS)
+        self.assertNotIn("_environments/", DEFAULT_WORLD_RESTORE_PATTERNS)
+        self.assertNotIn("mc_backups/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        self.assertNotIn("_environments/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        self.assertNotIn("saves/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        self.assertNotIn("world/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        self.assertNotIn("world_nether/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        self.assertNotIn("world_the_end/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
 
 
 

@@ -30,21 +30,14 @@ DEFAULT_ENVIRONMENT_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS + (
     "world_the_end/",
 )
 DEFAULT_SHARED_RESTORE_PATTERNS = (
-    "mc_backups/",
     ".temp-copies/",
-    "_environments/",
     "__pycache__/",
     ".pytest_cache/",
     "[Cc]ache/",
     "latest.log",
 )
 DEFAULT_WORLD_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS
-DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS + (
-    "saves/",
-    "world/",
-    "world_nether/",
-    "world_the_end/",
-)
+DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS
 
 
 def _normalize_policy_path(path: str) -> str:

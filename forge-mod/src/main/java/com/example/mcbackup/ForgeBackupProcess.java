@@ -1003,14 +1003,14 @@ public class ForgeBackupProcess {
                 }
                 Files.createDirectories(restoreSessionRoot);
 
-                if (!runRestoreProcess(cfg, liveWorldRoot, restoredWorldRoot)) {
-                    helper.enableSaving();
-                    cleanupRestoreArtifacts();
-                    return;
-                }
-
                 if (restoreEnvironment) {
                     if (!runEnvironmentRestoreProcess(cfg, liveWorldRoot, liveEnvironmentRoot, restoredEnvironmentRoot)) {
+                        helper.enableSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
+
+                    if (!runRestoreProcess(cfg, liveWorldRoot, restoredWorldRoot)) {
                         helper.enableSaving();
                         cleanupRestoreArtifacts();
                         return;
@@ -1035,6 +1035,12 @@ public class ForgeBackupProcess {
                         return;
                     }
                 } else {
+                    if (!runRestoreProcess(cfg, liveWorldRoot, restoredWorldRoot)) {
+                        helper.enableSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
+
                     Path rollbackWorldRoot = liveWorldDir.toPath().getParent().resolve(liveWorldDir.getName() + "__mcbackup_old_" + startTime);
                     recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
                 }

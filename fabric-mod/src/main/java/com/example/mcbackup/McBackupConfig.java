@@ -52,26 +52,18 @@ public class McBackupConfig {
         "world_the_end/"
     };
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
-        "mc_backups/",
         ".temp-copies/",
-        "_environments/",
         "__pycache__/",
         ".pytest_cache/",
         "[Cc]ache/",
         "latest.log"
     };
     private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
-        "mc_backups/",
         ".temp-copies/",
-        "_environments/",
         "__pycache__/",
         ".pytest_cache/",
         "[Cc]ache/",
-        "latest.log",
-        "saves/",
-        "world/",
-        "world_nether/",
-        "world_the_end/"
+        "latest.log"
     };
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# Additional McBackup world exclusions for the mod.",

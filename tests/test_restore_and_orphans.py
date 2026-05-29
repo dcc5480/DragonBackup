@@ -152,6 +152,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             restored_env = root / 'restore-session' / 'game'
             rollback_env = root / 'game__old'
             live_world = live_env / 'saves' / 'World1'
+            live_other_world = live_env / 'saves' / 'World2'
             restored_world = restored_env / 'saves' / 'World1'
             rollback_world = rollback_env / 'saves' / 'World1'
             config_dir = live_env / 'config' / 'mcbackup'
@@ -159,6 +160,8 @@ class RestoreAndOrphanTests(unittest.TestCase):
 
             (live_world / 'backups').mkdir(parents=True)
             (live_world / 'backups' / 'world-backup.zip').write_bytes(b'world-old')
+            live_other_world.mkdir(parents=True)
+            (live_other_world / 'level.dat').write_bytes(b'other-world-old')
             (live_env / 'backups').mkdir(parents=True)
             (live_env / 'backups' / 'env-backup.zip').write_bytes(b'env-old')
             (live_env / 'cache').mkdir(parents=True)
@@ -184,6 +187,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
 
             self.assertEqual((live_world / 'level.dat').read_bytes(), b'world-new')
             self.assertEqual((live_world / 'backups' / 'world-backup.zip').read_bytes(), b'world-old')
+            self.assertEqual((live_other_world / 'level.dat').read_bytes(), b'other-world-old')
             self.assertEqual((live_env / 'backups' / 'env-backup.zip').read_bytes(), b'env-old')
             self.assertFalse((live_env / 'cache').exists())
             self.assertTrue(rollback_env.exists())

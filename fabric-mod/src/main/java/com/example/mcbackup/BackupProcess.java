@@ -1040,14 +1040,14 @@ public class BackupProcess {
                 }
                 Files.createDirectories(restoreSessionRoot);
 
-                if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
-                    helper.enableWorldSaving();
-                    cleanupRestoreArtifacts();
-                    return;
-                }
-
                 if (restoreEnvironment) {
                     if (!runEnvironmentRestoreProcess(liveWorldRoot, liveEnvironmentRoot, restoredEnvironmentRoot)) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
+
+                    if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
@@ -1072,6 +1072,12 @@ public class BackupProcess {
                         return;
                     }
                 } else {
+                    if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
+
                     Path rollbackWorldRoot = liveWorldRoot.getParent().resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
                     recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
                 }
