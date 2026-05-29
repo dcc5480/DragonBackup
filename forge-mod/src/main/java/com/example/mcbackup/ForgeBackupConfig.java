@@ -102,6 +102,7 @@ public class ForgeBackupConfig {
     public String  diffChain       = "jump";
     public boolean verbose         = false;
     public boolean notifyOpsOnly   = true;
+    public boolean autoPruneTempCopies = true;
     public boolean allowBackupsInHardcore = false;
 
     // ── Python process settings ────────────────────────────────────

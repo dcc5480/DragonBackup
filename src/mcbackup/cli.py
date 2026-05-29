@@ -48,6 +48,9 @@ _ORPHAN_MANIFEST_FILENAME = 'orphaned-data.json'
 _ORPHAN_CATEGORY_TEMPCOPY = 'tempcopy'
 _ORPHAN_CATEGORY_SNAPSHOT_TEMP = 'snapshot-temp-file'
 _ORPHAN_CATEGORY_SQLITE_ROW_REPORT = 'sqlite-row-report'
+_ORPHAN_STATUS_IN_PROGRESS = 'in-progress'
+_ORPHAN_STATUS_ORPHANED = 'orphaned'
+_ORPHAN_STATUS_QUEUED = 'queued'
 
 
 def _resolve_git_commit_hash(project_root: Path) -> str | None:
@@ -334,12 +337,23 @@ def _upsert_orphan_entry(path: Path, entry: dict[str, object]) -> None:
     entry = dict(entry)
     entry_path = entry.get('path')
     if 'size_bytes' not in entry and isinstance(entry_path, str):
-        artifact_size = _calculate_artifact_size(Path(entry_path))
+        normalized_path = Path(entry_path).resolve()
+        entry['path'] = str(normalized_path)
+        artifact_size = _calculate_artifact_size(normalized_path)
         entry['size_bytes'] = artifact_size
+        entry_path = entry['path']
     entry['last_seen_at'] = _utc_now_iso()
     existing_index = None
     for index, existing in enumerate(entries):
-        if existing.get('category') == entry.get('category') and existing.get('path') == entry.get('path'):
+        if existing.get('category') != entry.get('category'):
+            continue
+        existing_path = existing.get('path')
+        if not isinstance(existing_path, str) or not isinstance(entry_path, str):
+            if existing_path == entry_path:
+                existing_index = index
+                break
+            continue
+        if Path(existing_path).resolve() == Path(entry_path).resolve():
             existing_index = index
             break
 
@@ -363,10 +377,14 @@ def _remove_orphan_entry(path: Path | None, *, category: str, artifact_path: Pat
     manifest = _load_orphan_manifest(path)
     entries = manifest['entries']
     assert isinstance(entries, list)
-    artifact_str = str(artifact_path)
+    artifact_resolved = artifact_path.resolve()
     manifest['entries'] = [
         entry for entry in entries
-        if not (entry.get('category') == category and entry.get('path') == artifact_str)
+        if not (
+            entry.get('category') == category
+            and isinstance(entry.get('path'), str)
+            and Path(str(entry.get('path'))).resolve() == artifact_resolved
+        )
     ]
     _save_orphan_manifest(path, manifest)
 
@@ -389,7 +407,7 @@ def _update_temp_copy_orphan_entry(
 
     entry: dict[str, object] = {
         'category': _ORPHAN_CATEGORY_TEMPCOPY,
-        'path': str(temp_copy_root),
+        'path': str(temp_copy_root.resolve()),
         'status': status,
     }
     if reason is not None:
@@ -397,15 +415,15 @@ def _update_temp_copy_orphan_entry(
     if world_name is not None:
         entry['world_name'] = world_name
     if store_path is not None:
-        entry['store_path'] = str(store_path)
+        entry['store_path'] = str(store_path.resolve())
     if environment_store_path is not None:
-        entry['environment_store_path'] = str(environment_store_path)
+        entry['environment_store_path'] = str(environment_store_path.resolve())
     if snapshot_version is not None:
         entry['snapshot_version'] = snapshot_version
     if environment_snapshot_version is not None:
         entry['environment_snapshot_version'] = environment_snapshot_version
     if temp_environment_copy_path is not None:
-        entry['temp_environment_copy_path'] = str(temp_environment_copy_path)
+        entry['temp_environment_copy_path'] = str(temp_environment_copy_path.resolve())
 
     _upsert_orphan_entry(manifest_path, entry)
 
@@ -421,18 +439,36 @@ def _sweep_orphaned_artifacts(
         return
 
     active_temp_roots = {path.resolve() for path in (active_temp_roots or set())}
+    manifest = _load_orphan_manifest(manifest_path)
+    entries = manifest['entries']
+    assert isinstance(entries, list)
+    tracked_tempcopy_paths = {
+        Path(str(entry.get('path'))).resolve()
+        for entry in entries
+        if entry.get('category') == _ORPHAN_CATEGORY_TEMPCOPY
+        and entry.get('status') == _ORPHAN_STATUS_QUEUED
+        and isinstance(entry.get('path'), str)
+    }
+    tracked_snapshot_temp_paths = {
+        Path(str(entry.get('path'))).resolve()
+        for entry in entries
+        if entry.get('category') == _ORPHAN_CATEGORY_SNAPSHOT_TEMP and isinstance(entry.get('path'), str)
+    }
+
     if temp_base_dir is not None and temp_base_dir.exists():
         for child in temp_base_dir.iterdir():
             if not child.is_dir() or not child.name.startswith('mcbackup_'):
                 continue
             if child.resolve() in active_temp_roots:
                 continue
+            if child.resolve() in tracked_tempcopy_paths:
+                continue
             _upsert_orphan_entry(
                 manifest_path,
                 {
                     'category': _ORPHAN_CATEGORY_TEMPCOPY,
                     'path': str(child),
-                    'status': 'orphaned',
+                    'status': _ORPHAN_STATUS_ORPHANED,
                     'reason': 'Detected at backup start',
                 },
             )
@@ -442,12 +478,14 @@ def _sweep_orphaned_artifacts(
         if not snapshots_root.exists():
             continue
         for temp_file in snapshots_root.rglob('*.tmp'):
+            if temp_file.resolve() in tracked_snapshot_temp_paths:
+                continue
             _upsert_orphan_entry(
                 manifest_path,
                 {
                     'category': _ORPHAN_CATEGORY_SNAPSHOT_TEMP,
                     'path': str(temp_file),
-                    'status': 'orphaned',
+                    'status': _ORPHAN_STATUS_ORPHANED,
                     'reason': 'Detected at backup start',
                     'store_path': str(store_path),
                 },
@@ -458,6 +496,74 @@ def _sweep_orphaned_artifacts(
     assert isinstance(entries, list)
     manifest['entries'] = [entry for entry in entries if Path(str(entry.get('path', ''))).exists()]
     _save_orphan_manifest(manifest_path, manifest)
+
+
+def _tempcopy_has_environment(entry: dict[str, object], temp_copy_root: Path | None = None) -> bool:
+    env_copy_path = entry.get('temp_environment_copy_path')
+    if isinstance(env_copy_path, str) and env_copy_path:
+        return True
+
+    candidate_root = temp_copy_root
+    if candidate_root is None:
+        path_value = entry.get('path')
+        if isinstance(path_value, str) and path_value:
+            candidate_root = Path(path_value)
+
+    if candidate_root is None:
+        return False
+    return (candidate_root / '__environment__').exists()
+
+
+def _increment_tempcopy_summary(summary: dict[str, int], prefix: str, entry: dict[str, object], temp_copy_root: Path | None = None) -> None:
+    summary[f'{prefix}_world'] += 1
+    if _tempcopy_has_environment(entry, temp_copy_root):
+        summary[f'{prefix}_environment'] += 1
+
+
+def _advance_tempcopy_queue(temp_base_dir: Path) -> dict[str, int]:
+    temp_base_dir = temp_base_dir.resolve()
+    manifest_path = temp_base_dir / _ORPHAN_MANIFEST_FILENAME
+    _sweep_orphaned_artifacts(
+        manifest_path,
+        temp_base_dir=temp_base_dir,
+        store_paths=[],
+        active_temp_roots=set(),
+    )
+
+    manifest = _load_orphan_manifest(manifest_path)
+    entries = manifest['entries']
+    assert isinstance(entries, list)
+
+    summary = {
+        'deleted_world': 0,
+        'deleted_environment': 0,
+        'queued_world': 0,
+        'queued_environment': 0,
+    }
+
+    retained_entries: list[dict[str, object]] = []
+    for entry in entries:
+        if entry.get('category') != _ORPHAN_CATEGORY_TEMPCOPY:
+            retained_entries.append(entry)
+            continue
+
+        temp_copy_root = Path(str(entry.get('path', '')))
+        if entry.get('status') == _ORPHAN_STATUS_QUEUED:
+            if temp_copy_root.exists():
+                shutil.rmtree(temp_copy_root)
+                _increment_tempcopy_summary(summary, 'deleted', entry, temp_copy_root)
+            continue
+
+        if temp_copy_root.exists():
+            updated_entry = dict(entry)
+            updated_entry['status'] = _ORPHAN_STATUS_QUEUED
+            updated_entry['reason'] = 'Queued for deletion at next backup start'
+            retained_entries.append(updated_entry)
+            _increment_tempcopy_summary(summary, 'queued', updated_entry, temp_copy_root)
+
+    manifest['entries'] = retained_entries
+    _save_orphan_manifest(manifest_path, manifest)
+    return summary
 
 
 def _prune_orphaned_artifacts(
@@ -2085,6 +2191,22 @@ def cmd_scan_orphaned_rows(args):
     return 0
 
 
+def cmd_advance_tempcopy_queue(args):
+    try:
+        summary = _advance_tempcopy_queue(args.temp_base.resolve())
+        if args.json:
+            print(json.dumps(summary, indent=2))
+        elif not args.quiet:
+            print(
+                "Advanced temp copy queue: deleted {deleted_world} world / {deleted_environment} environment; "
+                "queued {queued_world} world / {queued_environment} environment.".format(**summary)
+            )
+        return 0
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
 def format_size(size_bytes: int) -> str:
     """Format size in human-readable units."""
     if size_bytes < 1024:
@@ -2887,6 +3009,16 @@ Examples:
     p_prune.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
                          help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
     p_prune.set_defaults(func=cmd_prune)
+
+    p_advance_tempcopy_queue = subparsers.add_parser(
+        'advance-tempcopy-queue',
+        help='Delete queued temp copies and queue any remaining stale temp copies for the next backup start',
+    )
+    p_advance_tempcopy_queue.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
+                                          help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
+    p_advance_tempcopy_queue.add_argument('--json', action='store_true',
+                                          help='Emit queue summary as JSON')
+    p_advance_tempcopy_queue.set_defaults(func=cmd_advance_tempcopy_queue)
 
     p_scan_orphaned_rows = subparsers.add_parser('scan-orphaned-rows', help='Scan the SQLite store for unreferenced rows and record a report')
     p_scan_orphaned_rows.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),

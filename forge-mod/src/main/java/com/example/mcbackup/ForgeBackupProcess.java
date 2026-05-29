@@ -297,6 +297,29 @@ public class ForgeBackupProcess {
         return runMaintenanceCommand(command, task.resolvePythonPath(cfg), 5L, "prune orphaned artifacts");
     }
 
+    private static TempCopyQueueSummary advanceTempCopyQueue(BackupTask task, ForgeBackupConfig cfg) throws IOException, InterruptedException {
+        if (!cfg.autoPruneTempCopies) {
+            return TempCopyQueueSummary.empty();
+        }
+
+        String pythonExecutable = task.resolvePythonExecutable(cfg);
+        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+            throw new IOException("No usable Python executable found");
+        }
+
+        List<String> command = new ArrayList<String>();
+        command.add(pythonExecutable);
+        command.add("-m");
+        command.add("mcbackup");
+        command.add("advance-tempcopy-queue");
+        command.add("--temp-base");
+        command.add(cfg.getTempCopyBaseDir().getAbsolutePath());
+        command.add("--json");
+
+        String output = runStructuredMaintenanceCommand(command, task.resolvePythonPath(cfg), 5L, "advance temp copy queue");
+        return TempCopyQueueSummary.fromJson(output);
+    }
+
     private static String runStructuredMaintenanceCommand(
         List<String> command,
         String pythonPath,
@@ -385,6 +408,86 @@ public class ForgeBackupProcess {
         private SnapshotListEntry(int version, String createdAt) {
             this.version = version;
             this.createdAt = createdAt;
+        }
+    }
+
+    private static final class TempCopyQueueSummary {
+        private final int deletedWorld;
+        private final int deletedEnvironment;
+        private final int queuedWorld;
+        private final int queuedEnvironment;
+
+        private TempCopyQueueSummary(int deletedWorld, int deletedEnvironment, int queuedWorld, int queuedEnvironment) {
+            this.deletedWorld = deletedWorld;
+            this.deletedEnvironment = deletedEnvironment;
+            this.queuedWorld = queuedWorld;
+            this.queuedEnvironment = queuedEnvironment;
+        }
+
+        private static TempCopyQueueSummary empty() {
+            return new TempCopyQueueSummary(0, 0, 0, 0);
+        }
+
+        private static TempCopyQueueSummary fromJson(String json) throws IOException {
+            try {
+                JsonObject object = new JsonParser().parse(json).getAsJsonObject();
+                return new TempCopyQueueSummary(
+                    jsonInt(object, "deleted_world"),
+                    jsonInt(object, "deleted_environment"),
+                    jsonInt(object, "queued_world"),
+                    jsonInt(object, "queued_environment")
+                );
+            } catch (Exception e) {
+                throw new IOException("Failed to parse temp copy queue summary", e);
+            }
+        }
+
+        private boolean hasChanges() {
+            return deletedWorld > 0 || deletedEnvironment > 0 || queuedWorld > 0 || queuedEnvironment > 0;
+        }
+
+        private List<String> toMessages() {
+            List<String> messages = new ArrayList<String>();
+            String deletedCounts = formatCounts(deletedWorld, deletedEnvironment);
+            if (deletedCounts != null) {
+                messages.add("Deleted " + deletedCounts + " from the temp copy prune queue.");
+            }
+
+            String queuedCounts = formatCounts(queuedWorld, queuedEnvironment);
+            if (queuedCounts != null) {
+                messages.add("Queued " + queuedCounts + " for deletion at the next backup start.");
+                messages.add("Copy them to a safe location before the next backup start if you want to keep them.");
+            }
+
+            return messages;
+        }
+
+        private static int jsonInt(JsonObject object, String key) {
+            if (object == null || !object.has(key) || object.get(key).isJsonNull()) {
+                return 0;
+            }
+            try {
+                return object.get(key).getAsInt();
+            } catch (Exception ignored) {
+                return 0;
+            }
+        }
+
+        private static String formatCounts(int worldCount, int environmentCount) {
+            List<String> parts = new ArrayList<String>();
+            if (worldCount > 0) {
+                parts.add(worldCount + " world temp " + (worldCount == 1 ? "copy" : "copies"));
+            }
+            if (environmentCount > 0) {
+                parts.add(environmentCount + " environment temp " + (environmentCount == 1 ? "copy" : "copies"));
+            }
+            if (parts.isEmpty()) {
+                return null;
+            }
+            if (parts.size() == 1) {
+                return parts.get(0);
+            }
+            return parts.get(0) + " and " + parts.get(1);
         }
     }
 
@@ -936,15 +1039,16 @@ public class ForgeBackupProcess {
             running = true;
 
             try {
+                ForgeBackupConfig cfg = ForgeBackupConfig.load();
+                helper.announceTempCopyQueueSummary(advanceTempCopyQueue(helper, cfg));
                 helper.disableSaving();
 
-                if (!helper.createTempCopy(ForgeBackupConfig.load())) {
+                if (!helper.createTempCopy(cfg)) {
                     helper.enableSaving();
                     helper.notifyOps("\u00a7cRestore aborted: failed to create pre-restore world copy.");
                     return;
                 }
 
-                ForgeBackupConfig cfg = ForgeBackupConfig.load();
                 Process preRestoreBackup = helper.spawnPython(cfg, buildPreRestoreBackupName());
                 if (preRestoreBackup == null) {
                     helper.enableSaving();
@@ -1427,6 +1531,10 @@ public class ForgeBackupProcess {
             ForgeBackupConfig cfg = ForgeBackupConfig.load();
 
             try {
+                TempCopyQueueSummary tempCopyQueueSummary = advanceTempCopyQueue(this, cfg);
+                announceTempCopyQueueSummary(tempCopyQueueSummary);
+                announceStart();
+
                 // ── Step 2: Create temp world copy while saves are paused
                 if (!createTempCopy(cfg)) {
                     enableSaving();
@@ -1945,6 +2053,26 @@ public class ForgeBackupProcess {
                     EntityPlayerMP player = (EntityPlayerMP) obj;
                     if (!opsOnly || player.canCommandSenderUseCommand(2, "mcbackup")) {
                         player.addChatMessage(McBackupMod.formatChatMessage(chatMsg));
+                    }
+                }
+            }
+        }
+
+        private void announceTempCopyQueueSummary(TempCopyQueueSummary summary) {
+            if (summary == null || !summary.hasChanges()) {
+                return;
+            }
+
+            boolean opsOnly = ForgeWorldSettings.shouldNotifyOpsOnly(server);
+            for (String message : summary.toMessages()) {
+                String chatMsg = "\u00a7e[McBackup] " + message;
+                McBackupMod.LOGGER.info(message);
+                for (Object obj : server.getConfigurationManager().playerEntityList) {
+                    if (obj instanceof EntityPlayerMP) {
+                        EntityPlayerMP player = (EntityPlayerMP) obj;
+                        if (!opsOnly || player.canCommandSenderUseCommand(2, "mcbackup")) {
+                            player.addChatMessage(McBackupMod.formatChatMessage(chatMsg));
+                        }
                     }
                 }
             }

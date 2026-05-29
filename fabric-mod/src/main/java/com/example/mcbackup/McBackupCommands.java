@@ -155,13 +155,7 @@ public class McBackupCommands {
 
         McBackupMod.LOGGER.info("Backup triggered by: {}", source.getName());
 
-        // Start backup asynchronously
         BackupProcess.startBackup(server);
-        if (McBackupWorldSettings.isSingleplayerServer(server)) {
-            BackupProcess.announceBackupStart(server);
-        } else {
-            sendSourceMessage(source, "§aStarting backup...");
-        }
 
         return 1;
     }
@@ -273,6 +267,7 @@ public class McBackupCommands {
             sendSourceMessage(source, "§6[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
         }
         sendSourceMessage(source, "§6[McBackup] A backup will be run first to save the current world before the restore begins.");
+        sendSourceMessage(source, "§6[McBackup] Temp copies are deleted during restore. Copy anything you want to keep to a safe location before confirming.");
         sendSourceMessage(source, "§6[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
         if (environmentSnapshotVersion != null) {
             sendSourceMessage(source, "§6[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");

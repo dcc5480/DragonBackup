@@ -71,11 +71,6 @@ public class BackupCommand extends CommandBase {
                         sendChat(sender, "\u00a7e[McBackup] " + warning);
                     }
                     ForgeBackupProcess.startBackup(MinecraftServer.getServer());
-                    if (ForgeWorldSettings.isSingleplayerServer(MinecraftServer.getServer())) {
-                        ForgeBackupProcess.announceBackupStart(MinecraftServer.getServer());
-                    } else {
-                        sendChat(sender, "\u00a7a[McBackup] Starting backup...");
-                    }
                 }
                 break;
 
@@ -375,6 +370,7 @@ public class BackupCommand extends CommandBase {
             sendChat(sender, "\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
         }
         sendChat(sender, "\u00a76[McBackup] A backup will be run first to save the current world before the restore begins.");
+        sendChat(sender, "\u00a76[McBackup] Temp copies are deleted during restore. Copy anything you want to keep to a safe location before confirming.");
         sendChat(sender, "\u00a76[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
         if (environmentSnapshotVersion != null) {
             sendChat(sender, "\u00a76[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");

@@ -6,6 +6,8 @@ from pathlib import Path
 from mcbackup.cli import (
     _ORPHAN_CATEGORY_TEMPCOPY,
     _ORPHAN_CATEGORY_SQLITE_ROW_REPORT,
+    _ORPHAN_STATUS_QUEUED,
+    _advance_tempcopy_queue,
     _apply_environment_restore_swap,
     _load_orphan_manifest,
     _prune_orphaned_artifacts,
@@ -87,7 +89,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertEqual(len(entries), 1)
             self.assertEqual(entries[0]['category'], _ORPHAN_CATEGORY_TEMPCOPY)
             self.assertEqual(entries[0]['status'], 'orphaned')
-            self.assertEqual(entries[0]['path'], str(orphan_root))
+            self.assertEqual(Path(entries[0]['path']).resolve(), orphan_root.resolve())
             self.assertGreater(entries[0]['size_bytes'], 0)
 
             removed, failed, reclaimed_bytes = _prune_orphaned_artifacts(
@@ -193,6 +195,54 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertTrue(rollback_env.exists())
             self.assertGreaterEqual(result['world_preserve']['paths_moved'], 1)
             self.assertGreaterEqual(result['environment_preserve']['paths_moved'], 1)
+
+    def test_advance_tempcopy_queue_deletes_queued_before_queueing_remaining(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            temp_base = root / '.temp-copies'
+            temp_base.mkdir()
+
+            queued_root = temp_base / 'mcbackup_old'
+            queued_root.mkdir()
+            (queued_root / 'world').mkdir()
+            (queued_root / 'world' / 'level.dat').write_bytes(b'old-world')
+            (queued_root / '__environment__' / 'env').mkdir(parents=True)
+            (queued_root / '__environment__' / 'env' / 'mods.txt').write_text('env', encoding='utf-8')
+
+            fresh_root = temp_base / 'mcbackup_new'
+            fresh_root.mkdir()
+            (fresh_root / 'world').mkdir()
+            (fresh_root / 'world' / 'level.dat').write_bytes(b'new-world')
+
+            manifest_path = temp_base / 'orphaned-data.json'
+            _update_temp_copy_orphan_entry(
+                manifest_path,
+                queued_root,
+                status=_ORPHAN_STATUS_QUEUED,
+                world_name='QueuedWorld',
+                temp_environment_copy_path=queued_root / '__environment__',
+            )
+            _update_temp_copy_orphan_entry(
+                manifest_path,
+                fresh_root,
+                status='orphaned',
+                world_name='FreshWorld',
+            )
+
+            summary = _advance_tempcopy_queue(temp_base)
+
+            self.assertEqual(summary['deleted_world'], 1)
+            self.assertEqual(summary['deleted_environment'], 1)
+            self.assertEqual(summary['queued_world'], 1)
+            self.assertEqual(summary['queued_environment'], 0)
+            self.assertFalse(queued_root.exists())
+            self.assertTrue(fresh_root.exists())
+
+            manifest = _load_orphan_manifest(manifest_path)
+            temp_entries = [entry for entry in manifest['entries'] if entry['category'] == _ORPHAN_CATEGORY_TEMPCOPY]
+            self.assertEqual(len(temp_entries), 1)
+            self.assertEqual(Path(temp_entries[0]['path']).resolve(), fresh_root.resolve())
+            self.assertEqual(temp_entries[0]['status'], _ORPHAN_STATUS_QUEUED)
 
 
 if __name__ == '__main__':
