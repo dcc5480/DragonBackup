@@ -64,9 +64,13 @@ public class ForgeBackupProcess {
     }
 
     public static synchronized void startBackup(MinecraftServer server) {
+        startBackup(server, null);
+    }
+
+    public static synchronized void startBackup(MinecraftServer server, String snapshotName) {
         if (currentRestoreTask != null && currentRestoreTask.isRunning()) return;
         if (currentTask != null && currentTask.isAlive()) return;
-        currentTask = new BackupTask(server);
+        currentTask = new BackupTask(server, snapshotName);
         currentTask.disableSaving();
         currentTask.start();
     }
@@ -199,7 +203,23 @@ public class ForgeBackupProcess {
     public static String getEnvironmentIssue() {
         ForgeBackupConfig cfg = ForgeBackupConfig.load();
         if (!cfg.autoSetupVenv) {
-            return null;
+            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
+                File pythonPath = new File(cfg.pythonPath);
+                if (!pythonPath.isAbsolute()) {
+                    pythonPath = new File(System.getProperty("user.dir"), cfg.pythonPath);
+                }
+                if (!pythonPath.exists()) {
+                    return "Configured pythonPath does not exist: " + pythonPath;
+                }
+                return null;
+            }
+
+            File projectRoot = cfg.getProjectRootDir();
+            if (new File(projectRoot, "src").isDirectory()) {
+                return null;
+            }
+
+            return "McBackup Python prerequisites are not configured. Set pythonPath/projectRoot, or enable autoSetupVenv/autoCloneRepo and run /mcbackup setup.";
         }
 
         File projectRoot = cfg.getProjectRootDir();
@@ -385,7 +405,10 @@ public class ForgeBackupProcess {
                 String createdAt = object.has("created_at") && !object.get("created_at").isJsonNull()
                     ? object.get("created_at").getAsString()
                     : null;
-                entries.add(new SnapshotListEntry(version, createdAt));
+                String name = object.has("name") && !object.get("name").isJsonNull()
+                    ? object.get("name").getAsString()
+                    : null;
+                entries.add(new SnapshotListEntry(version, createdAt, name));
             }
         } catch (Exception e) {
             McBackupMod.LOGGER.warn("Failed to parse snapshot list JSON", e);
@@ -404,10 +427,12 @@ public class ForgeBackupProcess {
     public static final class SnapshotListEntry {
         public final int version;
         public final String createdAt;
+        public final String name;
 
-        private SnapshotListEntry(int version, String createdAt) {
+        private SnapshotListEntry(int version, String createdAt, String name) {
             this.version = version;
             this.createdAt = createdAt;
+            this.name = name;
         }
     }
 
@@ -1211,9 +1236,6 @@ public class ForgeBackupProcess {
                 command.add("restore");
                 command.add(String.valueOf(snapshotVersion));
                 command.add(outputPath.toAbsolutePath().toString());
-                if (cfg.verbose) {
-                    command.add("--verbose");
-                }
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -1258,9 +1280,6 @@ public class ForgeBackupProcess {
                 command.add("restore");
                 command.add(String.valueOf(environmentSnapshotVersion));
                 command.add(outputPath.toAbsolutePath().toString());
-                if (cfg.verbose) {
-                    command.add("--verbose");
-                }
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -1513,6 +1532,7 @@ public class ForgeBackupProcess {
 
         private final MinecraftServer server;
         private final long startTime;
+        private final String defaultSnapshotName;
         private volatile boolean savePaused = false;
         private volatile Process activeBackupProcess;
         private String tempCopyPath;
@@ -1520,9 +1540,14 @@ public class ForgeBackupProcess {
         private File liveWorldDir;
 
         BackupTask(MinecraftServer server) {
+            this(server, null);
+        }
+
+        BackupTask(MinecraftServer server, String defaultSnapshotName) {
             super("McBackup-BackupThread");
             this.server  = server;
             this.startTime = System.currentTimeMillis();
+            this.defaultSnapshotName = defaultSnapshotName;
             this.setDaemon(false);
         }
 
@@ -1546,7 +1571,7 @@ public class ForgeBackupProcess {
                 enableSaving();
 
                 // ── Step 4: Spawn Python backup process against the temp copy
-                Process proc = spawnPython(cfg, null);
+                Process proc = spawnPython(cfg, defaultSnapshotName);
                 if (proc == null) {
                     notifyOps("\u00a7cBackup failed: could not launch Python process.");
                     return;

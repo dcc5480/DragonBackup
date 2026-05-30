@@ -63,14 +63,13 @@ public class BackupCommand extends CommandBase {
                 } else {
                     String envIssue = ForgeBackupProcess.getEnvironmentIssue();
                     if (envIssue != null) {
-                        sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
-                        sendChat(sender, "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites.");
+                        sendEnvironmentIssueMessages(sender, envIssue);
                         return;
                     }
                     for (String warning : ForgeBackupProcess.getBackupSpaceWarnings(MinecraftServer.getServer())) {
                         sendChat(sender, "\u00a7e[McBackup] " + warning);
                     }
-                    ForgeBackupProcess.startBackup(MinecraftServer.getServer());
+                    ForgeBackupProcess.startBackup(MinecraftServer.getServer(), "Manual backup");
                 }
                 break;
 
@@ -96,7 +95,7 @@ public class BackupCommand extends CommandBase {
                     sendChat(sender, "\u00a7a[McBackup] No backup in progress.");
                     String envIssue = ForgeBackupProcess.getEnvironmentIssue();
                     if (envIssue != null) {
-                        sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
+                        sendEnvironmentIssueMessages(sender, envIssue);
                     }
                 }
                 long sinceLastBackupTicks = ForgeBackupProcess.getTimeSinceLastSuccessfulBackupTicks(MinecraftServer.getServer());
@@ -245,8 +244,7 @@ public class BackupCommand extends CommandBase {
 
         String envIssue = ForgeBackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
-            sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
-            sendChat(sender, "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites.");
+            sendEnvironmentIssueMessages(sender, envIssue);
             return;
         }
 
@@ -295,6 +293,12 @@ public class BackupCommand extends CommandBase {
             }
         }
 
+        String envIssue = ForgeBackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendEnvironmentIssueMessages(sender, envIssue);
+            return;
+        }
+
         try {
             List<ForgeBackupProcess.SnapshotListEntry> snapshots = ForgeBackupProcess.listSnapshots(MinecraftServer.getServer(), environment);
             if (snapshots.isEmpty()) {
@@ -308,11 +312,11 @@ public class BackupCommand extends CommandBase {
             int endIndex = Math.min(snapshots.size(), startIndex + LIST_PAGE_SIZE);
 
             sendChat(sender, String.format("\u00a76[McBackup] Page %d of %d", page, totalPages));
-            sendChat(sender, String.format("\u00a7e%-12s %-10s %7s", "Date", "Time", "Version"));
+            sendChat(sender, String.format("\u00a7e%-12s %-10s %7s  %s", "Date", "Time", "Version", "Name"));
             for (int index = startIndex; index < endIndex; index++) {
                 ForgeBackupProcess.SnapshotListEntry entry = snapshots.get(index);
                 String[] timestampParts = splitTimestamp(entry.createdAt);
-                sendChat(sender, String.format("\u00a7a%-12s %-10s %7d", timestampParts[0], timestampParts[1], entry.version));
+                sendChat(sender, String.format("\u00a7a%-12s %-10s %7d  %s", timestampParts[0], timestampParts[1], entry.version, displaySnapshotName(entry.name)));
             }
         } catch (Exception e) {
             McBackupMod.LOGGER.error("Failed to list snapshots", e);
@@ -359,26 +363,27 @@ public class BackupCommand extends CommandBase {
 
         String envIssue = ForgeBackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
-            sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
-            sendChat(sender, "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites.");
+            sendEnvironmentIssueMessages(sender, envIssue);
             return;
         }
 
         pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, sender.getCommandSenderName(), System.currentTimeMillis() + 60000L);
-        sendChat(sender, "\u00a76[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
+        java.util.ArrayList<String> restoreMessages = new java.util.ArrayList<String>();
+        restoreMessages.add("\u00a76[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
         if (environmentSnapshotVersion != null) {
-            sendChat(sender, "\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
+            restoreMessages.add("\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
         }
-        sendChat(sender, "\u00a76[McBackup] A backup will be run first to save the current world before the restore begins.");
-        sendChat(sender, "\u00a76[McBackup] Temp copies are deleted during restore. Copy anything you want to keep to a safe location before confirming.");
-        sendChat(sender, "\u00a76[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
+        restoreMessages.add("\u00a76[McBackup] A backup will be run first to save the current world before the restore begins.");
+        restoreMessages.add("\u00a76[McBackup] Temp copies are deleted during restore. Copy anything you want to keep to a safe location before confirming.");
+        restoreMessages.add("\u00a76[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
         if (environmentSnapshotVersion != null) {
-            sendChat(sender, "\u00a76[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");
-            sendChat(sender, "\u00a76[McBackup] In singleplayer, Minecraft may need to close completely for the restore to finish.");
+            restoreMessages.add("\u00a76[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");
+            restoreMessages.add("\u00a76[McBackup] In singleplayer, Minecraft may need to close completely for the restore to finish.");
         } else {
-            sendChat(sender, "\u00a76[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
+            restoreMessages.add("\u00a76[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
         }
-        sendChat(sender, "\u00a76[McBackup] Run /mcbackup restore confirm within 60s to begin.");
+        restoreMessages.add("\u00a76[McBackup] Run /mcbackup restore confirm within 60s to begin.");
+        sendStaggeredRestoreMessages(sender, restoreMessages);
     }
 
     private void confirmRestore(ICommandSender sender, MinecraftServer server) {
@@ -486,5 +491,45 @@ public class BackupCommand extends CommandBase {
             return minutes + "m";
         }
         return seconds + "s";
+    }
+
+    private String displaySnapshotName(String name) {
+        return name == null || name.trim().isEmpty() ? "-" : name;
+    }
+
+    private void sendEnvironmentIssueMessages(ICommandSender sender, String envIssue) {
+        sendChat(sender, "\u00a7e[McBackup] Prerequisites not ready: " + envIssue);
+        ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        if (cfg.autoSetupVenv || cfg.autoCloneRepo) {
+            sendChat(sender, "\u00a7e[McBackup] Run /mcbackup setup twice to initialize prerequisites.");
+        } else {
+            sendChat(sender, "\u00a7e[McBackup] Enable autoSetupVenv/autoCloneRepo or configure pythonPath/projectRoot.");
+        }
+    }
+
+    private void sendStaggeredRestoreMessages(ICommandSender sender, List<String> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+
+        int immediateCount = Math.min(2, messages.size());
+        for (int index = 0; index < immediateCount; index++) {
+            sendChat(sender, messages.get(index));
+        }
+        if (messages.size() <= immediateCount) {
+            return;
+        }
+
+        List<String> delayedMessages = new java.util.ArrayList<String>(messages.subList(immediateCount, messages.size()));
+        new Thread(() -> {
+            try {
+                Thread.sleep(5000L);
+                for (String delayedMessage : delayedMessages) {
+                    sendChat(sender, delayedMessage);
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }, "McBackup-ForgeRestoreMessageDelay").start();
     }
 }

@@ -241,7 +241,7 @@ public final class FabricBackupScheduler {
         lastWarningTick = Long.MIN_VALUE;
         lastWarningWorldKey = settings.worldKey;
         McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
-        BackupProcess.startBackup(server);
+        BackupProcess.startBackup(server, "Scheduled backup");
     }
 
     private static long hoursToTicks(int hours) {

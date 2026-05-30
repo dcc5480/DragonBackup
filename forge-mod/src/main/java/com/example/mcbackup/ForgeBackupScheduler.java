@@ -116,7 +116,7 @@ public class ForgeBackupScheduler {
         lastWarningTick = Long.MIN_VALUE;
         lastWarningWorldKey = settings.worldKey;
         McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
-        ForgeBackupProcess.startBackup(server);
+        ForgeBackupProcess.startBackup(server, "Scheduled backup");
     }
 
     private static long resolveWorldTick(MinecraftServer server) {
