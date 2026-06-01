@@ -599,6 +599,10 @@ public class ForgeBackupProcess {
                 deleteRecursively(rollbackWorldRoot);
             }
 
+            Path rollbackParent = rollbackWorldRoot.getParent();
+            if (rollbackParent != null) {
+                Files.createDirectories(rollbackParent);
+            }
             Files.move(liveWorldRoot, rollbackWorldRoot, StandardCopyOption.REPLACE_EXISTING);
             Files.move(restoredWorldRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
             try {
@@ -1147,7 +1151,7 @@ public class ForgeBackupProcess {
                     return;
                 }
 
-                Process preRestoreBackup = helper.spawnPython(cfg, buildPreRestoreBackupName());
+                Process preRestoreBackup = helper.spawnPython(cfg, buildPreRestoreBackupName(), true);
                 if (preRestoreBackup == null) {
                     helper.enableSaving();
                     helper.notifyOps("\u00a7cRestore aborted: failed to start pre-restore backup.");
@@ -1217,6 +1221,12 @@ public class ForgeBackupProcess {
                         cleanupRestoreArtifacts();
                         return;
                     }
+                    restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
+                    if (!verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
+                        helper.enableSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
 
                     Path rollbackEnvironmentRoot = liveEnvironmentRoot.getParent() != null
                         ? liveEnvironmentRoot.getParent().resolve(liveEnvironmentRoot.getFileName().toString() + "__mcbackup_old_" + startTime)
@@ -1242,13 +1252,14 @@ public class ForgeBackupProcess {
                         cleanupRestoreArtifacts();
                         return;
                     }
+                    restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
                     if (!verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
                         helper.enableSaving();
                         cleanupRestoreArtifacts();
                         return;
                     }
 
-                    Path rollbackWorldRoot = liveWorldDir.toPath().getParent().resolve(liveWorldDir.getName() + "__mcbackup_old_" + startTime);
+                    Path rollbackWorldRoot = restoreSessionRoot.resolve("rollback").resolve(liveWorldDir.getName() + "__mcbackup_old_" + startTime);
                     recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
                 }
                 notifyRestorePrepared();
@@ -1274,7 +1285,7 @@ public class ForgeBackupProcess {
         }
 
         private String buildPreRestoreBackupName() {
-            return "Pre-restore backup before snapshot #" + snapshotVersion;
+            return "Pre-restore backup to " + snapshotVersion;
         }
 
         private void notifyPreRestoreBackupFailure(ForgeBackupConfig cfg, int exitCode) {
@@ -1409,6 +1420,55 @@ public class ForgeBackupProcess {
             }
         }
 
+        private Path normalizePreparedWorldRoot(Path preparedRoot, Path liveWorldRoot) throws IOException {
+            if (preparedRoot == null || !Files.isDirectory(preparedRoot) || isPreparedWorldRoot(preparedRoot)) {
+                return preparedRoot;
+            }
+
+            String expectedName = liveWorldRoot != null && liveWorldRoot.getFileName() != null
+                ? liveWorldRoot.getFileName().toString()
+                : null;
+            if (expectedName == null || expectedName.isEmpty()) {
+                return preparedRoot;
+            }
+
+            List<Path> children = new ArrayList<Path>();
+            try (java.util.stream.Stream<Path> stream = Files.list(preparedRoot)) {
+                stream.forEach(children::add);
+            }
+            if (children.size() != 1) {
+                return preparedRoot;
+            }
+
+            Path nestedRoot = children.get(0);
+            if (!Files.isDirectory(nestedRoot) || nestedRoot.getFileName() == null
+                || !expectedName.equals(nestedRoot.getFileName().toString())
+                || !isPreparedWorldRoot(nestedRoot)) {
+                return preparedRoot;
+            }
+
+            McBackupMod.LOGGER.warn("Prepared restore world was nested one level too deep; collapsing {} into {}", nestedRoot, preparedRoot);
+            try (java.util.stream.Stream<Path> nestedChildren = Files.list(nestedRoot)) {
+                for (Path child : nestedChildren.toArray(Path[]::new)) {
+                    Files.move(child, preparedRoot.resolve(child.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            Files.deleteIfExists(nestedRoot);
+            return preparedRoot;
+        }
+
+        private boolean isPreparedWorldRoot(Path candidate) {
+            if (candidate == null || !Files.isDirectory(candidate)) {
+                return false;
+            }
+            if (Files.exists(candidate.resolve("level.dat"))) {
+                return true;
+            }
+            return Files.isDirectory(candidate.resolve("region"))
+                || Files.isDirectory(candidate.resolve("DIM-1"))
+                || Files.isDirectory(candidate.resolve("DIM1"));
+        }
+
         private void cleanupRestoreArtifacts() {
             if (restoreSessionRoot == null) {
                 return;
@@ -1448,6 +1508,8 @@ public class ForgeBackupProcess {
             state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
             state.addProperty("restored_world_path", restoredRoot.toAbsolutePath().toString());
             state.addProperty("rollback_world_path", rollbackWorldRoot.toAbsolutePath().toString());
+            state.addProperty("world_backup_policy_file", ForgeBackupConfig.load().getWorldPolicyFile().getAbsolutePath());
+            state.addProperty("world_restore_policy_file", ForgeBackupConfig.load().getWorldRestorePolicyFile().getAbsolutePath());
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             }
@@ -1549,6 +1611,7 @@ public class ForgeBackupProcess {
         }
 
         private void requestServerShutdown() {
+            ForgeBackupConfig cfg = ForgeBackupConfig.load();
             if (environmentSnapshotVersion != null) {
                 if (requestFullApplicationShutdown()) {
                     McBackupMod.LOGGER.info("Requested full application shutdown for deferred environment restore");
@@ -1562,7 +1625,32 @@ public class ForgeBackupProcess {
                 McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
                 return;
             }
-            if (requestFullApplicationShutdown()) {
+
+            if (ForgeWorldSettings.isSingleplayerServer(server)) {
+                Thread shutdownHelperHook = buildWorldRestoreShutdownHelperHook(cfg);
+                if (shutdownHelperHook != null) {
+                    Runtime runtime = Runtime.getRuntime();
+                    boolean hookRegistered = false;
+                    boolean shutdownRequested = false;
+                    try {
+                        runtime.addShutdownHook(shutdownHelperHook);
+                        hookRegistered = true;
+                        if (requestFullApplicationShutdown()) {
+                            shutdownRequested = true;
+                            McBackupMod.LOGGER.info("Requested full application shutdown fallback for deferred restore swap");
+                            return;
+                        }
+                    } catch (IllegalStateException ignored) {
+                    } finally {
+                        if (hookRegistered && !shutdownRequested) {
+                            try {
+                                runtime.removeShutdownHook(shutdownHelperHook);
+                            } catch (IllegalStateException ignored) {
+                            }
+                        }
+                    }
+                }
+            } else if (requestFullApplicationShutdown()) {
                 McBackupMod.LOGGER.info("Requested full application shutdown fallback for deferred restore swap");
                 return;
             }
@@ -1571,6 +1659,52 @@ public class ForgeBackupProcess {
             helper.enableSaving();
             helper.notifyOps("\u00a7eRestore is still prepared, but McBackup could not close the server automatically.");
             helper.notifyOps("\u00a7eClose the world/server manually without making further changes if possible, and the swap will run during shutdown.");
+        }
+
+        private Thread buildWorldRestoreShutdownHelperHook(ForgeBackupConfig cfg) {
+            try {
+                String pythonExecutable = helper.resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    return null;
+                }
+
+                long pid = currentProcessId();
+                if (pid <= 0L || restoreSessionRoot == null) {
+                    return null;
+                }
+
+                final List<String> command = new ArrayList<String>();
+                command.add(pythonExecutable);
+                command.add("-m");
+                command.add("mcbackup");
+                command.add("complete-restore-swap");
+                command.add("--state-file");
+                command.add(getRestoreStatePath(server).toAbsolutePath().toString());
+                command.add("--wait-pid");
+                command.add(String.valueOf(pid));
+
+                final String pythonPath = helper.resolvePythonPath(cfg);
+                final File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
+                return new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            ProcessBuilder pb = new ProcessBuilder(command);
+                            pb.redirectErrorStream(true);
+                            if (pythonPath != null && !pythonPath.isEmpty()) {
+                                pb.environment().put("PYTHONPATH", pythonPath);
+                            }
+                            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
+                            pb.start();
+                        } catch (Exception e) {
+                            McBackupMod.LOGGER.error("Failed to start deferred world restore helper during shutdown", e);
+                        }
+                    }
+                }, "McBackup-WorldRestoreShutdownHook");
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to prepare deferred world restore helper", e);
+                return null;
+            }
         }
 
         private boolean requestFullApplicationShutdown() {
@@ -1878,6 +2012,10 @@ public class ForgeBackupProcess {
         // ── Step 4: spawn Python ──────────────────────────────────
 
         private Process spawnPython(ForgeBackupConfig cfg, String snapshotName) {
+            return spawnPython(cfg, snapshotName, false);
+        }
+
+        private Process spawnPython(ForgeBackupConfig cfg, String snapshotName, boolean forceValidate) {
             String notifyPath = new File(
                 cfg.getTempCopyBaseDir(),
                 "mcbackup_notify_" + startTime + ".json"
@@ -1915,7 +2053,7 @@ public class ForgeBackupProcess {
             cmd.add("--environment-path"); cmd.add(gameRoot.getAbsolutePath());
             cmd.add("--environment-name"); cmd.add(environmentName);
             cmd.add("--environment-policy-file"); cmd.add(cfg.getEnvironmentPolicyFile().getAbsolutePath());
-            cmd.add(cfg.validate ? "--validate" : "--no-validate");
+            cmd.add(forceValidate || cfg.validate ? "--validate" : "--no-validate");
             cmd.add("--diff-chain"); cmd.add(cfg.diffChain);
             cmd.add("--notify-failure-path"); cmd.add(notifyPath);
 

@@ -9,6 +9,7 @@ from mcbackup.cli import (
     _ORPHAN_STATUS_QUEUED,
     _advance_tempcopy_queue,
     _apply_environment_restore_swap,
+    _apply_world_restore_swap,
     _load_orphan_manifest,
     _prune_orphaned_artifacts,
     _record_sqlite_orphan_report,
@@ -17,6 +18,7 @@ from mcbackup.cli import (
     _scan_orphaned_sqlite_rows,
     _sweep_orphaned_artifacts,
     _update_temp_copy_orphan_entry,
+    cmd_complete_restore_swap,
     cmd_restore,
 )
 from mcbackup.restore_v2 import restore_selected_files_v2
@@ -230,6 +232,63 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertTrue(rollback_env.exists())
             self.assertGreaterEqual(result['world_preserve']['paths_moved'], 1)
             self.assertGreaterEqual(result['environment_preserve']['paths_moved'], 1)
+
+    def test_apply_world_restore_swap_moves_world_and_preserves_ignored_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            live_world = root / 'saves' / 'World1'
+            restored_world = root / 'restore-session' / 'World1'
+            rollback_world = root / 'restore-session' / 'rollback' / 'World1__old'
+
+            (live_world / 'backups').mkdir(parents=True)
+            (live_world / 'backups' / 'world-backup.zip').write_bytes(b'world-old')
+            (live_world / 'level.dat').write_bytes(b'world-old-live')
+            restored_world.mkdir(parents=True)
+            (restored_world / 'level.dat').write_bytes(b'world-new')
+
+            state = {
+                'live_world_path': str(live_world),
+                'restored_world_path': str(restored_world),
+                'rollback_world_path': str(rollback_world),
+            }
+
+            result = _apply_world_restore_swap(state)
+
+            self.assertEqual((live_world / 'level.dat').read_bytes(), b'world-new')
+            self.assertTrue(rollback_world.exists())
+            self.assertIn('world_preserve', result)
+
+    def test_complete_restore_swap_supports_world_only_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            live_world = root / 'saves' / 'World1'
+            restored_world = root / 'restore-session' / 'World1'
+            rollback_world = root / 'restore-session' / 'rollback' / 'World1__old'
+            state_path = root / 'restore-state.json'
+
+            live_world.mkdir(parents=True)
+            restored_world.mkdir(parents=True)
+            (live_world / 'level.dat').write_bytes(b'old')
+            (restored_world / 'level.dat').write_bytes(b'new')
+            state_path.write_text(json.dumps({
+                'status': 'prepared',
+                'live_world_path': str(live_world),
+                'restored_world_path': str(restored_world),
+                'rollback_world_path': str(rollback_world),
+            }), encoding='utf-8')
+
+            class Args:
+                wait_pid = None
+                state_file = state_path
+                json = False
+                quiet = True
+
+            exit_code = cmd_complete_restore_swap(Args())
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual((live_world / 'level.dat').read_bytes(), b'new')
+            state = json.loads(state_path.read_text(encoding='utf-8'))
+            self.assertEqual(state['status'], 'swapped')
 
     def test_advance_tempcopy_queue_deletes_queued_before_queueing_remaining(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

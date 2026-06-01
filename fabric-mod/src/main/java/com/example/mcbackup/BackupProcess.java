@@ -686,6 +686,10 @@ public class BackupProcess {
                 deleteRecursively(rollbackWorldRoot);
             }
 
+            Path rollbackParent = rollbackWorldRoot.getParent();
+            if (rollbackParent != null) {
+                Files.createDirectories(rollbackParent);
+            }
             Files.move(liveWorldRoot, rollbackWorldRoot, StandardCopyOption.REPLACE_EXISTING);
             Files.move(restoredWorldRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
             try {
@@ -1195,7 +1199,7 @@ public class BackupProcess {
                     return;
                 }
 
-                Process preRestoreBackup = helper.spawnBackupProcess(buildPreRestoreBackupName());
+                Process preRestoreBackup = helper.spawnBackupProcess(buildPreRestoreBackupName(), true);
                 if (preRestoreBackup == null) {
                     helper.enableWorldSaving();
                     helper.notifyOps("Restore aborted: failed to start pre-restore backup.");
@@ -1257,6 +1261,12 @@ public class BackupProcess {
                         cleanupRestoreArtifacts();
                         return;
                     }
+                    restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
+                    if (!verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
 
                     Path rollbackEnvironmentRoot = liveEnvironmentRoot.getParent() != null
                         ? liveEnvironmentRoot.getParent().resolve(liveEnvironmentRoot.getFileName().toString() + "__mcbackup_old_" + startTime)
@@ -1282,13 +1292,14 @@ public class BackupProcess {
                         cleanupRestoreArtifacts();
                         return;
                     }
+                    restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
                     if (!verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
                     }
 
-                    Path rollbackWorldRoot = liveWorldRoot.getParent().resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
+                    Path rollbackWorldRoot = restoreSessionRoot.resolve("rollback").resolve(liveWorldRoot.getFileName().toString() + "__mcbackup_old_" + startTime);
                     recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
                 }
                 notifyRestorePrepared();
@@ -1314,7 +1325,7 @@ public class BackupProcess {
         }
 
         private String buildPreRestoreBackupName() {
-            return "Pre-restore backup before snapshot #" + snapshotVersion;
+            return "Pre-restore backup to " + snapshotVersion;
         }
 
         private void notifyPreRestoreBackupFailure(int exitCode) {
@@ -1469,6 +1480,43 @@ public class BackupProcess {
             }
         }
 
+        private Path normalizePreparedWorldRoot(Path preparedRoot, Path liveWorldRoot) throws IOException {
+            if (preparedRoot == null || !Files.isDirectory(preparedRoot) || helper.isWorldRoot(preparedRoot)) {
+                return preparedRoot;
+            }
+
+            String expectedName = liveWorldRoot != null && liveWorldRoot.getFileName() != null
+                ? liveWorldRoot.getFileName().toString()
+                : null;
+            if (expectedName == null || expectedName.isEmpty()) {
+                return preparedRoot;
+            }
+
+            List<Path> children = new ArrayList<Path>();
+            try (java.util.stream.Stream<Path> stream = Files.list(preparedRoot)) {
+                stream.forEach(children::add);
+            }
+            if (children.size() != 1) {
+                return preparedRoot;
+            }
+
+            Path nestedRoot = children.get(0);
+            if (!Files.isDirectory(nestedRoot) || nestedRoot.getFileName() == null
+                || !expectedName.equals(nestedRoot.getFileName().toString())
+                || !helper.isWorldRoot(nestedRoot)) {
+                return preparedRoot;
+            }
+
+            McBackupMod.LOGGER.warn("Prepared restore world was nested one level too deep; collapsing {} into {}", nestedRoot, preparedRoot);
+            try (java.util.stream.Stream<Path> nestedChildren = Files.list(nestedRoot)) {
+                for (Path child : nestedChildren.toArray(Path[]::new)) {
+                    Files.move(child, preparedRoot.resolve(child.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            Files.deleteIfExists(nestedRoot);
+            return preparedRoot;
+        }
+
         private void cleanupRestoreArtifacts() {
             if (restoreSessionRoot == null) {
                 return;
@@ -1513,6 +1561,8 @@ public class BackupProcess {
             state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
             state.addProperty("restored_world_path", restoredRoot.toAbsolutePath().toString());
             state.addProperty("rollback_world_path", rollbackWorldRoot.toAbsolutePath().toString());
+            state.addProperty("world_backup_policy_file", McBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
+            state.addProperty("world_restore_policy_file", McBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             }
@@ -1638,15 +1688,83 @@ public class BackupProcess {
                     McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
                     return;
                 }
-                if (McBackupWorldSettings.isSingleplayerServer(server) && invokeClientShutdown()) {
-                    McBackupMod.LOGGER.info("Requested full client shutdown fallback for deferred restore swap");
-                    return;
+                if (McBackupWorldSettings.isSingleplayerServer(server)) {
+                    Thread shutdownHelperHook = buildWorldRestoreShutdownHelperHook();
+                    if (shutdownHelperHook != null) {
+                        Runtime runtime = Runtime.getRuntime();
+                        boolean hookRegistered = false;
+                        boolean shutdownRequested = false;
+                        try {
+                            runtime.addShutdownHook(shutdownHelperHook);
+                            hookRegistered = true;
+                            if (invokeClientShutdown()) {
+                                shutdownRequested = true;
+                                McBackupMod.LOGGER.info("Requested full client shutdown fallback for deferred restore swap");
+                                return;
+                            }
+                        } catch (IllegalStateException ignored) {
+                        } finally {
+                            if (hookRegistered && !shutdownRequested) {
+                                try {
+                                    runtime.removeShutdownHook(shutdownHelperHook);
+                                } catch (IllegalStateException ignored) {
+                                }
+                            }
+                        }
+                    }
                 }
                 McBackupMod.LOGGER.warn("Could not find a compatible server shutdown method for deferred restore; waiting for manual shutdown");
                 helper.notifyOps("Restore is still prepared, but McBackup could not close the server automatically.");
                 helper.notifyOps("Close the world/server manually without making further changes if possible, and the swap will run during shutdown.");
                 helper.enableWorldSaving();
             }, "request restore shutdown");
+        }
+
+        private Thread buildWorldRestoreShutdownHelperHook() {
+            try {
+                McBackupConfig cfg = McBackupConfig.load();
+                String pythonExecutable = helper.resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    return null;
+                }
+
+                long pid = currentProcessId();
+                if (pid <= 0L || restoreSessionRoot == null) {
+                    return null;
+                }
+
+                final List<String> command = new ArrayList<String>();
+                command.add(pythonExecutable);
+                command.add("-m");
+                command.add("mcbackup");
+                command.add("complete-restore-swap");
+                command.add("--state-file");
+                command.add(getRestoreStatePath(server).toAbsolutePath().toString());
+                command.add("--wait-pid");
+                command.add(String.valueOf(pid));
+
+                final String pythonPath = helper.resolvePythonPath(cfg);
+                final File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
+                return new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            ProcessBuilder pb = new ProcessBuilder(command);
+                            pb.redirectErrorStream(true);
+                            if (pythonPath != null && !pythonPath.isEmpty()) {
+                                pb.environment().put("PYTHONPATH", pythonPath);
+                            }
+                            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
+                            pb.start();
+                        } catch (Exception e) {
+                            McBackupMod.LOGGER.error("Failed to start deferred world restore helper during shutdown", e);
+                        }
+                    }
+                }, "McBackup-WorldRestoreShutdownHook");
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to prepare deferred world restore helper", e);
+                return null;
+            }
         }
 
         private boolean invokeClientShutdown() {
@@ -1945,6 +2063,10 @@ public class BackupProcess {
         }
 
         private Process spawnBackupProcess(String snapshotName) {
+            return spawnBackupProcess(snapshotName, false);
+        }
+
+        private Process spawnBackupProcess(String snapshotName, boolean forceValidate) {
             try {
                 Path worldRoot = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
                 String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(worldRoot);
@@ -2000,7 +2122,7 @@ public class BackupProcess {
                 command.add("--environment-policy-file");
                 command.add(McBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
 
-                if (cfg.validate) {
+                if (forceValidate || cfg.validate) {
                     command.add("--validate");
                 } else {
                     command.add("--no-validate");

@@ -1505,7 +1505,7 @@ def cmd_mod_backup(args):
             environment_version = create_snapshot_v2(
                 environment_backup_source,
                 environment_store,
-                name=None,
+                name=args.name,
                 world_name=args.environment_name or args.environment_path.name,
                 enable_diffs=True,
                 diff_chain_mode=args.diff_chain,
@@ -2003,6 +2003,39 @@ def _environment_policy_path(root: Path, file_name: str) -> Path:
     return root / 'config' / 'mcbackup' / file_name
 
 
+def _apply_world_restore_swap(state: dict) -> dict[str, object]:
+    live_world_root = _require_state_path(state, 'live_world_path')
+    restored_world_root = _require_state_path(state, 'restored_world_path')
+    rollback_world_root = _require_state_path(state, 'rollback_world_path')
+
+    if not restored_world_root.exists():
+        raise FileNotFoundError(f'Prepared restored world is missing: {restored_world_root}')
+    if not live_world_root.exists():
+        raise FileNotFoundError(f'Live world path is missing before deferred swap: {live_world_root}')
+
+    if rollback_world_root.exists():
+        shutil.rmtree(rollback_world_root)
+
+    rollback_parent = rollback_world_root.parent
+    if rollback_parent is not None:
+        rollback_parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(live_world_root), str(rollback_world_root))
+    shutil.move(str(restored_world_root), str(live_world_root))
+
+    raw_backup_policy = state.get('world_backup_policy_file')
+    raw_restore_policy = state.get('world_restore_policy_file')
+    backup_policy_file = Path(raw_backup_policy).resolve() if isinstance(raw_backup_policy, str) and raw_backup_policy else None
+    restore_policy_file = Path(raw_restore_policy).resolve() if isinstance(raw_restore_policy, str) and raw_restore_policy else None
+    world_preserve = _preserve_from_state(
+        source_root=rollback_world_root,
+        dest_root=live_world_root,
+        snapshot_kind='world',
+        backup_policy_file=backup_policy_file if backup_policy_file is not None and backup_policy_file.exists() else None,
+        restore_policy_file=restore_policy_file if restore_policy_file is not None and restore_policy_file.exists() else None,
+    )
+    return {'world_preserve': world_preserve}
+
+
 def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
     live_environment_root = _require_state_path(state, 'live_environment_path')
     restored_environment_root = _require_state_path(state, 'restored_environment_path')
@@ -2063,10 +2096,13 @@ def cmd_complete_restore_swap(args):
 
         state = _load_restore_state_for_helper(state_file)
         status = state.get('status')
-        if status not in {'prepared_external_swap', 'prepared_environment_swap'}:
+        if status == 'prepared':
+            preserve_stats = _apply_world_restore_swap(state)
+        elif status in {'prepared_external_swap', 'prepared_environment_swap'}:
+            preserve_stats = _apply_environment_restore_swap(state)
+        else:
             raise ValueError(f'Restore state is not ready for external completion: {status}')
 
-        preserve_stats = _apply_environment_restore_swap(state)
         state['status'] = 'swapped'
         state['swapped_at'] = _utc_now_iso()
         state['preserve_stats'] = preserve_stats
@@ -2074,6 +2110,8 @@ def cmd_complete_restore_swap(args):
 
         if args.json:
             print(json.dumps({'status': 'swapped', 'preserve_stats': preserve_stats}, indent=2))
+        elif not args.quiet and status == 'prepared':
+            print('Completed deferred world restore swap.')
         elif not args.quiet:
             print('Completed deferred environment restore swap.')
         return 0
@@ -2083,9 +2121,14 @@ def cmd_complete_restore_swap(args):
         except Exception:
             state = None
         if isinstance(state, dict):
-            state['status'] = 'swapped_preserve_failed'
-            state['swapped_at'] = _utc_now_iso()
-            state['ignored_preserve_error'] = str(e)
+            if state.get('status') == 'prepared':
+                state['status'] = 'swap_failed'
+                state['swap_failed_at'] = _utc_now_iso()
+                state['swap_failure_reason'] = str(e)
+            else:
+                state['status'] = 'swapped_preserve_failed'
+                state['swapped_at'] = _utc_now_iso()
+                state['ignored_preserve_error'] = str(e)
             _write_restore_state_for_helper(state_file, state)
         print(f"Error: {e}", file=sys.stderr)
         return 1
