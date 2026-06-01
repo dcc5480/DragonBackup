@@ -1834,7 +1834,63 @@ def cmd_restore(args):
     except ValueError:
         log_error(f"Invalid version number: {args.snapshot}")
         print(f"Error: Requires integer version number, got: {args.snapshot}", file=sys.stderr)
+        store.close()
         return 1
+
+    try:
+        success = restore_snapshot_v2(
+            store,
+            version,
+            args.output,
+            regions=args.region,
+            verbose=not args.quiet
+        )
+        log_command_end("restore", success, version=version, output=str(args.output))
+    except Exception as e:
+        log_exception(f"Restore failed: {e}")
+        if not args.quiet:
+            print(f"Error: {e}", file=sys.stderr)
+            print(f"See log file: {get_log_file()}", file=sys.stderr)
+        store.close()
+        return 1
+
+    if not args.quiet:
+        print(f"Log file: {get_log_file()}")
+
+    if success and args.restore_environment:
+        manifest = load_snapshot_v2(store, version, include_payload=False)
+        if manifest.get('snapshot_kind') == 'world':
+            linked_environment = _resolve_linked_environment(manifest, args.environment_source)
+            if linked_environment is None:
+                if not args.quiet:
+                    print("No linked environment snapshot found for this world snapshot.", file=sys.stderr)
+                store.close()
+                return 1
+
+            environment_output = args.environment_output
+            if environment_output is None:
+                environment_name = linked_environment.get('environment_name')
+                if not isinstance(environment_name, str) or not environment_name:
+                    env_root = linked_environment.get('environment_root')
+                    environment_name = env_root.name if isinstance(env_root, Path) else 'environment'
+                environment_output = args.output.parent / _sanitize_store_name(environment_name)
+
+            environment_store = BackupStoreV2(linked_environment['store_path'])
+            try:
+                env_success = restore_snapshot_v2(
+                    environment_store,
+                    linked_environment['version'],
+                    environment_output,
+                    verbose=not args.quiet,
+                )
+            finally:
+                environment_store.close()
+
+            if not env_success:
+                store.close()
+                return 1
+    store.close()
+    return 0 if success else 1
 
 
 def cmd_restore_preserve_ignored(args):
@@ -2033,61 +2089,6 @@ def cmd_complete_restore_swap(args):
             _write_restore_state_for_helper(state_file, state)
         print(f"Error: {e}", file=sys.stderr)
         return 1
-    
-    try:
-        success = restore_snapshot_v2(
-            store,
-            version,
-            args.output,
-            regions=args.region,
-            verbose=not args.quiet
-        )
-        log_command_end("restore", success, version=version, output=str(args.output))
-    except Exception as e:
-        log_exception(f"Restore failed: {e}")
-        if not args.quiet:
-            print(f"Error: {e}", file=sys.stderr)
-            print(f"See log file: {get_log_file()}", file=sys.stderr)
-        store.close()
-        return 1
-    
-    if not args.quiet:
-        print(f"Log file: {get_log_file()}")
-
-    if success and args.restore_environment:
-        manifest = load_snapshot_v2(store, version, include_payload=False)
-        if manifest.get('snapshot_kind') == 'world':
-            linked_environment = _resolve_linked_environment(manifest, args.environment_source)
-            if linked_environment is None:
-                if not args.quiet:
-                    print("No linked environment snapshot found for this world snapshot.", file=sys.stderr)
-                store.close()
-                return 1
-
-            environment_output = args.environment_output
-            if environment_output is None:
-                environment_name = linked_environment.get('environment_name')
-                if not isinstance(environment_name, str) or not environment_name:
-                    env_root = linked_environment.get('environment_root')
-                    environment_name = env_root.name if isinstance(env_root, Path) else 'environment'
-                environment_output = args.output.parent / _sanitize_store_name(environment_name)
-
-            environment_store = BackupStoreV2(linked_environment['store_path'])
-            try:
-                env_success = restore_snapshot_v2(
-                    environment_store,
-                    linked_environment['version'],
-                    environment_output,
-                    verbose=not args.quiet,
-                )
-            finally:
-                environment_store.close()
-
-            if not env_success:
-                store.close()
-                return 1
-    store.close()
-    return 0 if success else 1
 
 
 def cmd_restore_files(args):

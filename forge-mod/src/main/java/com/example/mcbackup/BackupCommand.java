@@ -277,7 +277,7 @@ public class BackupCommand extends CommandBase {
         int page = 1;
 
         if (args.length >= 2) {
-            if ("environment".equalsIgnoreCase(args[1])) {
+            if ("environment".equalsIgnoreCase(args[1]) || "environments".equalsIgnoreCase(args[1])) {
                 environment = true;
                 if (args.length >= 3) {
                     page = parsePositivePage(sender, args[2]);

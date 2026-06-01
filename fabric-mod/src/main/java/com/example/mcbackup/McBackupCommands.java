@@ -58,6 +58,14 @@ public class McBackupCommands {
                             true,
                             IntegerArgumentType.getInteger(context, "page")
                         ))))
+                .then(CommandManager.literal("environments")
+                    .executes(context -> listSnapshots(context.getSource(), true, 1))
+                    .then(CommandManager.argument("page", IntegerArgumentType.integer(1))
+                        .executes(context -> listSnapshots(
+                            context.getSource(),
+                            true,
+                            IntegerArgumentType.getInteger(context, "page")
+                        ))))
         );
 
         rootCommand.then(

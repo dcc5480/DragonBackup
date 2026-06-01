@@ -17,6 +17,7 @@ from mcbackup.cli import (
     _scan_orphaned_sqlite_rows,
     _sweep_orphaned_artifacts,
     _update_temp_copy_orphan_entry,
+    cmd_restore,
 )
 from mcbackup.restore_v2 import restore_selected_files_v2
 from mcbackup.snapshot_v2 import create_snapshot_v2
@@ -24,6 +25,40 @@ from mcbackup.store_v2 import BackupStoreV2
 
 
 class RestoreAndOrphanTests(unittest.TestCase):
+    def test_cmd_restore_restores_snapshot_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            source_root = root / 'source'
+            store_root = root / 'store'
+            restore_root = root / 'restore'
+            source_root.mkdir()
+            store_root.mkdir()
+
+            (source_root / 'level.dat').write_bytes(b'level')
+            (source_root / 'region').mkdir()
+            (source_root / 'region' / 'r.0.0.mca').write_bytes(b'')
+
+            store = BackupStoreV2(store_root)
+            try:
+                version = create_snapshot_v2(source_root, store, snapshot_kind='world')
+            finally:
+                store.close()
+
+            class Args:
+                store = store_root
+                snapshot = str(version)
+                output = restore_root
+                region = []
+                quiet = True
+                restore_environment = False
+                environment_source = None
+                environment_output = None
+
+            exit_code = cmd_restore(Args())
+
+            self.assertEqual(exit_code, 0)
+            self.assertTrue((restore_root / 'level.dat').exists())
+
     def test_restore_selected_files_supports_exact_and_glob_patterns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
