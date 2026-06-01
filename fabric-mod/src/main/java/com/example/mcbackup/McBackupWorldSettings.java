@@ -126,7 +126,13 @@ final class McBackupWorldSettings {
             return instance;
         }
 
-        filePath = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+        Path configDir = FabricLoader.getInstance().getConfigDir();
+        Path legacyPath = configDir.resolve(FILE_NAME);
+        filePath = configDir.resolve("mcbackup").resolve(FILE_NAME);
+        migrateLegacyStoreIfNeeded(legacyPath, filePath);
+        if (!Files.exists(filePath) && Files.exists(legacyPath)) {
+            filePath = legacyPath;
+        }
         if (Files.exists(filePath)) {
             try (FileReader reader = new FileReader(filePath.toFile())) {
                 instance = GSON.fromJson(reader, McBackupWorldSettings.class);
@@ -161,7 +167,7 @@ final class McBackupWorldSettings {
     private synchronized void save() {
         try {
             if (filePath == null) {
-                filePath = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+                filePath = FabricLoader.getInstance().getConfigDir().resolve("mcbackup").resolve(FILE_NAME);
             }
             Files.createDirectories(filePath.getParent());
             try (FileWriter writer = new FileWriter(filePath.toFile())) {
@@ -169,6 +175,20 @@ final class McBackupWorldSettings {
             }
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Failed to save world settings to {}: {}", filePath, e.getMessage());
+        }
+    }
+
+    private static void migrateLegacyStoreIfNeeded(Path legacyPath, Path newPath) {
+        if (!Files.exists(legacyPath) || Files.exists(newPath)) {
+            return;
+        }
+
+        try {
+            Files.createDirectories(newPath.getParent());
+            Files.move(legacyPath, newPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            McBackupMod.LOGGER.info("Moved legacy world settings from {} to {}", legacyPath, newPath);
+        } catch (IOException e) {
+            McBackupMod.LOGGER.warn("Failed to move legacy world settings from {} to {}: {}", legacyPath, newPath, e.getMessage());
         }
     }
 

@@ -9,6 +9,8 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -67,7 +69,13 @@ final class ForgeWorldSettings {
             return instance;
         }
 
-        fileRef = new File(new File("config"), FILE_NAME);
+        File rootConfigDir = new File("config");
+        File legacyFile = new File(rootConfigDir, FILE_NAME);
+        fileRef = new File(new File(rootConfigDir, "mcbackup"), FILE_NAME);
+        migrateLegacyStoreIfNeeded(legacyFile, fileRef);
+        if (!fileRef.exists() && legacyFile.exists()) {
+            fileRef = legacyFile;
+        }
         if (fileRef.exists()) {
             try (FileReader reader = new FileReader(fileRef)) {
                 instance = GSON.fromJson(reader, ForgeWorldSettings.class);
@@ -102,7 +110,7 @@ final class ForgeWorldSettings {
     private synchronized void save() {
         try {
             if (fileRef == null) {
-                fileRef = new File(new File("config"), FILE_NAME);
+                fileRef = new File(new File(new File("config"), "mcbackup"), FILE_NAME);
             }
             File parent = fileRef.getParentFile();
             if (parent != null) {
@@ -113,6 +121,23 @@ final class ForgeWorldSettings {
             }
         } catch (IOException e) {
             McBackupMod.LOGGER.error("Failed to save world settings to {}: {}", fileRef, e.getMessage());
+        }
+    }
+
+    private static void migrateLegacyStoreIfNeeded(File legacyFile, File newFile) {
+        if (!legacyFile.exists() || newFile.exists()) {
+            return;
+        }
+
+        try {
+            File parent = newFile.getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+            Files.move(legacyFile.toPath(), newFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            McBackupMod.LOGGER.info("Moved legacy world settings from {} to {}", legacyFile, newFile);
+        } catch (IOException e) {
+            McBackupMod.LOGGER.warn("Failed to move legacy world settings from {} to {}: {}", legacyFile, newFile, e.getMessage());
         }
     }
 

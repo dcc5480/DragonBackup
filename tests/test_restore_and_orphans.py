@@ -17,6 +17,7 @@ from mcbackup.cli import (
     _resolve_orphan_report_path,
     _scan_orphaned_sqlite_rows,
     _sweep_orphaned_artifacts,
+    _write_mod_notification,
     _update_temp_copy_orphan_entry,
     cmd_complete_restore_swap,
     cmd_restore,
@@ -169,7 +170,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertGreater(report['summary']['reclaimable_size_bytes'], 0)
 
             manifest_path = temp_base / 'orphaned-data.json'
-            report_path = _resolve_orphan_report_path(temp_base, store_root, 'sqlite-orphan-rows')
+            report_path = _resolve_orphan_report_path(store_root, 'sqlite-orphan-rows')
             _record_sqlite_orphan_report(
                 manifest_path,
                 store_path=store_root,
@@ -289,6 +290,28 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertEqual((live_world / 'level.dat').read_bytes(), b'new')
             state = json.loads(state_path.read_text(encoding='utf-8'))
             self.assertEqual(state['status'], 'swapped')
+
+    def test_store_log_paths_are_used_for_orphan_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            temp_root = root / '.temp-copies' / 'mcbackup_1234'
+            store_root = root / 'mc_backups' / 'World1'
+
+            manifest_path = _resolve_orphan_manifest_path(temp_root, store_root)
+            report_path = _resolve_orphan_report_path(store_root, 'sqlite-orphan-rows')
+
+            self.assertEqual(manifest_path, (store_root / 'logs' / 'orphaned-data.json').resolve())
+            self.assertEqual(report_path.parent, (store_root / 'logs' / 'reports').resolve())
+            self.assertTrue(report_path.name.startswith('sqlite-orphan-rows-'))
+
+    def test_write_mod_notification_creates_parent_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            notify_path = root / 'store' / 'logs' / 'notify' / 'mcbackup_notify_1.json'
+
+            _write_mod_notification(notify_path, {'status': 'ok'}, verbose=False)
+
+            self.assertEqual(json.loads(notify_path.read_text(encoding='utf-8')), {'status': 'ok'})
 
     def test_advance_tempcopy_queue_deletes_queued_before_queueing_remaining(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

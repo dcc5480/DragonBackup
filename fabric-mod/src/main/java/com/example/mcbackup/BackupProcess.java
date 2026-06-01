@@ -2075,7 +2075,7 @@ public class BackupProcess {
 
                 // Unique notify file per session so concurrent attempts don't collide
                 String notifyPath = new File(
-                    new File(McBackupConfig.getTempCopyBase()),
+                    McBackupConfig.load().getNotifyDirectory(worldName),
                     "mcbackup_notify_" + startTime + ".json"
                 ).getAbsolutePath();
 
@@ -2455,8 +2455,10 @@ public class BackupProcess {
         }
 
         private JsonObject readNotificationFile() {
+            Path worldRoot = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
+            String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(worldRoot);
             String notifyPath = new File(
-                new File(McBackupConfig.getTempCopyBase()),
+                McBackupConfig.load().getNotifyDirectory(worldName),
                 "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
 

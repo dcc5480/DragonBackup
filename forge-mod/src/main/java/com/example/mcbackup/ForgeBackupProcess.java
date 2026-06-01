@@ -2016,11 +2016,11 @@ public class ForgeBackupProcess {
         }
 
         private Process spawnPython(ForgeBackupConfig cfg, String snapshotName, boolean forceValidate) {
+            String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(liveWorldDir != null ? liveWorldDir : getWorldDirectory());
             String notifyPath = new File(
-                cfg.getTempCopyBaseDir(),
+                cfg.getNotifyDirectory(worldName),
                 "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
-            String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(liveWorldDir != null ? liveWorldDir : getWorldDirectory());
             File gameRoot = getGameRootDirectory();
             String environmentName = resolveEnvironmentName(gameRoot);
 
@@ -2362,8 +2362,9 @@ public class ForgeBackupProcess {
         }
 
         private JsonObject readNotificationFile(ForgeBackupConfig cfg) {
+            String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(liveWorldDir != null ? liveWorldDir : getWorldDirectory());
             String notifyPath = new File(
-                cfg.getTempCopyBaseDir(), "mcbackup_notify_" + startTime + ".json"
+                cfg.getNotifyDirectory(worldName), "mcbackup_notify_" + startTime + ".json"
             ).getAbsolutePath();
 
             try (FileReader reader = new FileReader(notifyPath)) {

@@ -55,15 +55,13 @@ public class ForgeBackupConfig {
         ".temp-copies/",
         "__pycache__/",
         ".pytest_cache/",
-        "[Cc]ache/",
-        "latest.log"
+        "[Cc]ache/"
     };
     private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
         ".temp-copies/",
         "__pycache__/",
         ".pytest_cache/",
-        "[Cc]ache/",
-        "latest.log"
+        "[Cc]ache/"
     };
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# Additional McBackup world exclusions for the mod.",
@@ -100,7 +98,7 @@ public class ForgeBackupConfig {
     public String  tempCopyBase    = null;
     public boolean validate        = true;
     public String  diffChain       = "jump";
-    public boolean verbose         = false;
+    public boolean verbose         = true;
     public boolean notifyOpsOnly   = true;
     public boolean autoPruneTempCopies = true;
     public boolean allowBackupsInHardcore = false;
@@ -312,5 +310,21 @@ public class ForgeBackupConfig {
 
     public File getEnvironmentRestorePolicyFile() {
         return getEnvironmentRestorePolicyFileStatic();
+    }
+
+    public File getStoreLogsDir(String worldName) {
+        File logsDir = new File(new File(getBackupStoreDir(), worldName), "logs");
+        if (!logsDir.exists()) {
+            logsDir.mkdirs();
+        }
+        return logsDir;
+    }
+
+    public File getNotifyDirectory(String worldName) {
+        File notifyDir = new File(getStoreLogsDir(worldName), "notify");
+        if (!notifyDir.exists()) {
+            notifyDir.mkdirs();
+        }
+        return notifyDir;
     }
 }

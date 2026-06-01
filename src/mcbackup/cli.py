@@ -228,6 +228,14 @@ def _default_environment_store_path(world_store_path: Path, environment_path: Pa
     return world_store_path.resolve().parent / '_environments' / _sanitize_store_name(base_name)
 
 
+def _store_logs_dir(store_path: Path) -> Path:
+    return store_path.resolve() / 'logs'
+
+
+def _store_notify_dir(store_path: Path) -> Path:
+    return _store_logs_dir(store_path) / 'notify'
+
+
 def _snapshot_total_new_size(manifest: dict) -> int:
     stats = manifest.get('stats', {})
     return (
@@ -253,6 +261,7 @@ def _write_mod_notification(path: Path | None, payload: dict[str, object], *, ve
     if path is None:
         return
 
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, 'w', encoding='utf-8') as handle:
         json.dump(payload, handle, indent=2)
 
@@ -303,7 +312,9 @@ def _save_orphan_manifest(path: Path, manifest: dict[str, object]) -> None:
     _write_json_atomic(path, manifest)
 
 
-def _resolve_orphan_manifest_path(temp_copy_root: Path | None) -> Path | None:
+def _resolve_orphan_manifest_path(temp_copy_root: Path | None, store_path: Path | None = None) -> Path | None:
+    if store_path is not None:
+        return _store_logs_dir(store_path) / _ORPHAN_MANIFEST_FILENAME
     if temp_copy_root is None:
         return None
     return temp_copy_root.parent / _ORPHAN_MANIFEST_FILENAME
@@ -324,9 +335,9 @@ def _calculate_artifact_size(path: Path) -> int:
     return 0
 
 
-def _resolve_orphan_report_path(temp_base: Path, store_path: Path, report_name: str) -> Path:
+def _resolve_orphan_report_path(store_path: Path, report_name: str) -> Path:
     safe_store_name = _sanitize_store_name(str(store_path.resolve()))
-    return temp_base / 'reports' / f'{report_name}-{safe_store_name}.json'
+    return _store_logs_dir(store_path) / 'reports' / f'{report_name}-{safe_store_name}.json'
 
 
 def _upsert_orphan_entry(path: Path, entry: dict[str, object]) -> None:
@@ -520,9 +531,10 @@ def _increment_tempcopy_summary(summary: dict[str, int], prefix: str, entry: dic
         summary[f'{prefix}_environment'] += 1
 
 
-def _advance_tempcopy_queue(temp_base_dir: Path) -> dict[str, int]:
+def _advance_tempcopy_queue(temp_base_dir: Path, manifest_path: Path | None = None) -> dict[str, int]:
     temp_base_dir = temp_base_dir.resolve()
-    manifest_path = temp_base_dir / _ORPHAN_MANIFEST_FILENAME
+    if manifest_path is None:
+        manifest_path = temp_base_dir / _ORPHAN_MANIFEST_FILENAME
     _sweep_orphaned_artifacts(
         manifest_path,
         temp_base_dir=temp_base_dir,
@@ -1399,7 +1411,7 @@ def cmd_mod_backup(args):
             temp_copy_root = temp_parent
         else:
             temp_copy_root = args.restore_path
-    orphan_manifest_path = _resolve_orphan_manifest_path(temp_copy_root)
+    orphan_manifest_path = _resolve_orphan_manifest_path(temp_copy_root, args.store_path)
     runtime_metadata = _build_mod_runtime_metadata(args)
     
     store = BackupStoreV2(args.store_path, store_uncompressed=False)
@@ -2175,7 +2187,8 @@ def cmd_prune(args):
         return 1
 
     temp_base = args.temp_base.resolve()
-    manifest_path = temp_base / _ORPHAN_MANIFEST_FILENAME
+    manifest_path = _resolve_orphan_manifest_path(None, args.store.resolve())
+    assert manifest_path is not None
     _sweep_orphaned_artifacts(
         manifest_path,
         temp_base_dir=temp_base,
@@ -2198,8 +2211,9 @@ def cmd_prune(args):
 
 def cmd_scan_orphaned_rows(args):
     store = BackupStoreV2(args.store.resolve())
-    manifest_path = args.temp_base.resolve() / _ORPHAN_MANIFEST_FILENAME
-    report_path = _resolve_orphan_report_path(args.temp_base.resolve(), args.store.resolve(), 'sqlite-orphan-rows')
+    manifest_path = _resolve_orphan_manifest_path(None, args.store.resolve())
+    assert manifest_path is not None
+    report_path = _resolve_orphan_report_path(args.store.resolve(), 'sqlite-orphan-rows')
 
     setup_logging(args.store, 'scan-orphaned-rows')
     log_command_start('scan-orphaned-rows', store=str(args.store), temp_base=str(args.temp_base))
@@ -2237,7 +2251,10 @@ def cmd_scan_orphaned_rows(args):
 
 def cmd_advance_tempcopy_queue(args):
     try:
-        summary = _advance_tempcopy_queue(args.temp_base.resolve())
+        summary = _advance_tempcopy_queue(
+            args.temp_base.resolve(),
+            manifest_path=_resolve_orphan_manifest_path(None, args.store.resolve()),
+        )
         if args.json:
             print(json.dumps(summary, indent=2))
         elif not args.quiet:
@@ -3051,7 +3068,7 @@ Examples:
     p_prune.add_argument('scope', choices=['orphaned'], help='Artifact scope to prune')
     p_prune.add_argument('target', choices=['tempcopies', 'all'], help='Which orphaned artifacts to prune')
     p_prune.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
-                         help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
+                         help='Temp copy base directory to scan for queued/orphaned temp copies (default: ./.temp-copies)')
     p_prune.set_defaults(func=cmd_prune)
 
     p_advance_tempcopy_queue = subparsers.add_parser(
@@ -3059,14 +3076,14 @@ Examples:
         help='Delete queued temp copies and queue any remaining stale temp copies for the next backup start',
     )
     p_advance_tempcopy_queue.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
-                                          help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
+                                          help='Temp copy base directory to scan for queued/orphaned temp copies (default: ./.temp-copies)')
     p_advance_tempcopy_queue.add_argument('--json', action='store_true',
                                           help='Emit queue summary as JSON')
     p_advance_tempcopy_queue.set_defaults(func=cmd_advance_tempcopy_queue)
 
     p_scan_orphaned_rows = subparsers.add_parser('scan-orphaned-rows', help='Scan the SQLite store for unreferenced rows and record a report')
     p_scan_orphaned_rows.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
-                                      help='Temp copy base directory containing orphaned-data.json (default: ./.temp-copies)')
+                                      help='Temp copy base directory to scan for queued/orphaned temp copies (default: ./.temp-copies)')
     p_scan_orphaned_rows.set_defaults(func=cmd_scan_orphaned_rows)
     
     # migrate command
