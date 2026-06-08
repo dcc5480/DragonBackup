@@ -2056,6 +2056,7 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
     live_environment_root = _require_state_path(state, 'live_environment_path')
     restored_environment_root = _require_state_path(state, 'restored_environment_path')
     rollback_environment_root = _require_state_path(state, 'rollback_environment_path')
+    environment_only_restore = bool(state.get('environment_only_restore'))
     live_world_root = _require_state_path(state, 'live_world_path')
     rollback_world_root = _require_state_path(state, 'rollback_world_path')
 
@@ -2071,15 +2072,25 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
     shutil.move(str(live_environment_root), str(rollback_environment_root))
     shutil.move(str(restored_environment_root), str(live_environment_root))
 
-    world_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_BACKUP_POLICY_FILE)
-    world_restore_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_RESTORE_POLICY_FILE)
-    world_preserve = _preserve_from_state(
-        source_root=rollback_world_root,
-        dest_root=live_world_root,
-        snapshot_kind='world',
-        backup_policy_file=world_policy_file if world_policy_file.exists() else None,
-        restore_policy_file=world_restore_policy_file if world_restore_policy_file.exists() else None,
-    )
+    if environment_only_restore:
+        world_preserve = {
+            'paths_selected': 0,
+            'paths_moved': 0,
+            'files_moved': 0,
+            'directories_moved': 0,
+            'bytes_moved': 0,
+            'conflicts_skipped': 0,
+        }
+    else:
+        world_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_BACKUP_POLICY_FILE)
+        world_restore_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_RESTORE_POLICY_FILE)
+        world_preserve = _preserve_from_state(
+            source_root=rollback_world_root,
+            dest_root=live_world_root,
+            snapshot_kind='world',
+            backup_policy_file=world_policy_file if world_policy_file.exists() else None,
+            restore_policy_file=world_restore_policy_file if world_restore_policy_file.exists() else None,
+        )
 
     environment_exclude_paths = []
     for raw_relative in state.get('environment_preserve_exclude_relpaths', []) or []:

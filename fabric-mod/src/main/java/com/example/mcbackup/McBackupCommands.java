@@ -17,7 +17,10 @@ import java.util.List;
 
 public class McBackupCommands {
     private static final int LIST_PAGE_SIZE = 8;
+    private static final long RESTORE_CONFIRM_WINDOW_MS = 600000L;
+    private static final long START_ALL_CONFIRM_WINDOW_MS = 60000L;
     private static volatile long setupConfirmUntilMs = 0L;
+    private static volatile long startAllConfirmUntilMs = 0L;
     private static volatile boolean setupRunning = false;
     private static volatile PendingRestoreRequest pendingRestoreRequest = null;
 
@@ -33,6 +36,8 @@ public class McBackupCommands {
         rootCommand.then(
             CommandManager.literal("start")
                 .executes(context -> startBackup(context.getSource()))
+                .then(CommandManager.literal("all")
+                    .executes(context -> startAllBackups(context.getSource())))
         );
 
         // /mcbackup status - Show backup status
@@ -70,8 +75,21 @@ public class McBackupCommands {
 
         rootCommand.then(
             CommandManager.literal("restore")
+                .then(CommandManager.literal("help")
+                    .executes(context -> sendRestoreHelp(context.getSource(), 1))
+                    .then(CommandManager.argument("page", IntegerArgumentType.integer(1))
+                        .executes(context -> sendRestoreHelp(
+                            context.getSource(),
+                            IntegerArgumentType.getInteger(context, "page")
+                        ))))
                 .then(CommandManager.literal("confirm")
                     .executes(context -> confirmRestore(context.getSource())))
+                .then(CommandManager.literal("environment")
+                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(1))
+                        .executes(context -> prepareEnvironmentRestore(
+                            context.getSource(),
+                            IntegerArgumentType.getInteger(context, "environmentSnapshot")
+                        ))))
                 .then(CommandManager.argument("snapshot", IntegerArgumentType.integer(1))
                     .executes(context -> prepareRestore(
                         context.getSource(),
@@ -167,6 +185,56 @@ public class McBackupCommands {
         return 1;
     }
 
+    private static int startAllBackups(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
+            return 0;
+        }
+
+        if (!McBackupWorldSettings.areBackupsAllowed(server)) {
+            sendSourceMessage(source, "§cBackups are disabled for this hardcore world by config.");
+            return 0;
+        }
+
+        if (!McBackupConfig.isEnabled()) {
+            sendSourceMessage(source, "§cMcBackup is disabled in config");
+            return 0;
+        }
+
+        if (BackupProcess.isOperationRunning()) {
+            String label = BackupProcess.getRunningOperationLabel();
+            sendSourceMessage(source, "§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            return 0;
+        }
+
+        String envIssue = BackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendEnvironmentIssueMessages(source, envIssue);
+            return 0;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now > startAllConfirmUntilMs) {
+            startAllConfirmUntilMs = now + START_ALL_CONFIRM_WINDOW_MS;
+            sendSourceMessage(source, "§6[McBackup] This will back up every valid world under saves/ once.");
+            for (String warning : BackupProcess.getAllWorldBackupSpaceWarnings(server)) {
+                sendSourceMessage(source, "§e" + warning);
+            }
+            sendSourceMessage(source, "§6[McBackup] Run /mcbackup start all again within 60s to proceed.");
+            return 1;
+        }
+
+        startAllConfirmUntilMs = 0L;
+        if (!BackupProcess.startAllWorldBackups(server, "Manual all-world backup")) {
+            sendSourceMessage(source, "§eCould not start the all-world backup because another operation is already in progress.");
+            return 0;
+        }
+
+        sendSourceMessage(source, "§a[McBackup] Starting all-world backup...");
+        return 1;
+    }
+
     private static int showStatus(ServerCommandSource source) {
         MinecraftServer server = resolveServer(source);
         if (server != null && !McBackupWorldSettings.areBackupsAllowed(server)) {
@@ -250,6 +318,14 @@ public class McBackupCommands {
     }
 
     private static int prepareRestore(ServerCommandSource source, int snapshotVersion, Integer environmentSnapshotVersion) {
+        return prepareRestoreRequest(source, Integer.valueOf(snapshotVersion), environmentSnapshotVersion);
+    }
+
+    private static int prepareEnvironmentRestore(ServerCommandSource source, int environmentSnapshotVersion) {
+        return prepareRestoreRequest(source, null, Integer.valueOf(environmentSnapshotVersion));
+    }
+
+    private static int prepareRestoreRequest(ServerCommandSource source, Integer snapshotVersion, Integer environmentSnapshotVersion) {
         MinecraftServer server = resolveServer(source);
         if (server == null) {
             sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
@@ -273,23 +349,17 @@ public class McBackupCommands {
             return 0;
         }
 
-        pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.getName(), System.currentTimeMillis() + 60000L);
-        java.util.ArrayList<String> restoreMessages = new java.util.ArrayList<String>();
-        restoreMessages.add("§6[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
-        if (environmentSnapshotVersion != null) {
-            restoreMessages.add("§6[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
-        }
-        restoreMessages.add("§6[McBackup] A backup will be run first to save the current world before the restore begins.");
-        restoreMessages.add("§6[McBackup] Temp copies are deleted during restore. Copy anything you want to keep to a safe location before confirming.");
-        restoreMessages.add("§6[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
-        if (environmentSnapshotVersion != null) {
-            restoreMessages.add("§6[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");
-            restoreMessages.add("§6[McBackup] In singleplayer, Minecraft may need to close completely for the restore to finish.");
+        pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.getName(), System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
+        if (snapshotVersion != null) {
+            sendSourceMessage(source, "§6[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
+            if (environmentSnapshotVersion != null) {
+                sendSourceMessage(source, "§6[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
+            }
         } else {
-            restoreMessages.add("§6[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
+            sendSourceMessage(source, "§6[McBackup] Restore requested for environment snapshot #" + environmentSnapshotVersion + ".");
         }
-        restoreMessages.add("§6[McBackup] Run /mcbackup restore confirm within 60s to begin.");
-        sendStaggeredRestoreMessages(source, server, restoreMessages);
+        sendSourceMessage(source, "§6[McBackup] To start a restore, read the instructions by running '/mcbackup restore help (page)'.");
+        sendSourceMessage(source, "§6[McBackup] Run /mcbackup restore confirm within 10m to begin.");
         return 1;
     }
 
@@ -314,17 +384,55 @@ public class McBackupCommands {
         }
 
         pendingRestoreRequest = null;
-        if (!BackupProcess.startRestore(server, request.snapshotVersion, request.environmentSnapshotVersion)) {
+        boolean started = request.snapshotVersion != null
+            ? BackupProcess.startRestore(server, request.snapshotVersion.intValue(), request.environmentSnapshotVersion)
+            : BackupProcess.startEnvironmentRestore(server, request.environmentSnapshotVersion.intValue());
+        if (!started) {
             sendSourceMessage(source, "§eCould not start the restore because another operation is already in progress.");
             return 0;
         }
 
         sendSourceMessage(
             source,
-            request.environmentSnapshotVersion != null
-                ? "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and environment snapshot #" + request.environmentSnapshotVersion + "..."
-                : "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "..."
+            request.snapshotVersion != null
+                ? (request.environmentSnapshotVersion != null
+                    ? "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and environment snapshot #" + request.environmentSnapshotVersion + "..."
+                    : "§a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "...")
+                : "§a[McBackup] Starting restore of environment snapshot #" + request.environmentSnapshotVersion + "..."
         );
+        return 1;
+    }
+
+    private static int sendRestoreHelp(ServerCommandSource source, int requestedPage) {
+        McBackupConfig cfg = McBackupConfig.load();
+        List<String> lines = new java.util.ArrayList<String>();
+        lines.add("Syntax:");
+        lines.add("/mcbackup restore <world snapshot> [environment snapshot]");
+        lines.add("/mcbackup restore environment <environment snapshot>");
+        lines.add("/mcbackup restore confirm");
+        lines.add("/mcbackup restore help <page>");
+        lines.add("A restore always runs a pre-restore backup of the current world first.");
+        lines.add("Run /mcbackup restore confirm within 10m after requesting a restore.");
+        lines.add("Environment restores can only finish after the current game process exits.");
+        lines.add("If you restore only the environment, the current world stays selected and worlds under saves/ are preserved through the swap.");
+        lines.add("All-world pre-restore backups before environment restore: " + (cfg.backupAllWorldsBeforeEnvironmentRestore ? "enabled" : "disabled") + ".");
+        lines.add("When enabled, McBackup backs up every valid world under saves/ into its matching world store under mc_backups before the environment restore.");
+        lines.add("This is enabled by default, can be disabled in config, and increases restore time.");
+        lines.add("Disabling it increases corruption risk if an environment restore changes shared files or other saved worlds.");
+        lines.add("Restart Minecraft/server after changing that config value before running restores.");
+        lines.add("Temp copies created for restore are deleted during restore preparation.");
+        lines.add("Anything you do after restore preparation starts may be discarded when shutdown happens for the swap.");
+
+        int pageSize = 6;
+        int totalPages = Math.max(1, (lines.size() + pageSize - 1) / pageSize);
+        int page = Math.max(1, Math.min(requestedPage, totalPages));
+        int startIndex = (page - 1) * pageSize;
+        int endIndex = Math.min(lines.size(), startIndex + pageSize);
+
+        sendSourceMessage(source, "§6[McBackup] Restore help page " + page + " of " + totalPages);
+        for (int index = startIndex; index < endIndex; index++) {
+            sendSourceMessage(source, "§e" + lines.get(index));
+        }
         return 1;
     }
 
@@ -355,12 +463,12 @@ public class McBackupCommands {
     }
 
     private static final class PendingRestoreRequest {
-        private final int snapshotVersion;
+        private final Integer snapshotVersion;
         private final Integer environmentSnapshotVersion;
         private final String requesterName;
         private final long expiresAtMs;
 
-        private PendingRestoreRequest(int snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
+        private PendingRestoreRequest(Integer snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
             this.snapshotVersion = snapshotVersion;
             this.environmentSnapshotVersion = environmentSnapshotVersion;
             this.requesterName = requesterName;
@@ -556,39 +664,6 @@ public class McBackupCommands {
         } else {
             sendSourceMessage(source, "§eEnable autoSetupVenv/autoCloneRepo or configure pythonPath/projectRoot.");
         }
-    }
-
-    private static void sendStaggeredRestoreMessages(ServerCommandSource source, MinecraftServer server, List<String> messages) {
-        if (messages == null || messages.isEmpty()) {
-            return;
-        }
-
-        int immediateCount = Math.min(2, messages.size());
-        for (int index = 0; index < immediateCount; index++) {
-            sendSourceMessage(source, messages.get(index));
-        }
-        if (messages.size() <= immediateCount || server == null) {
-            for (int index = immediateCount; index < messages.size(); index++) {
-                sendSourceMessage(source, messages.get(index));
-            }
-            return;
-        }
-
-        List<String> delayedMessages = new java.util.ArrayList<String>(messages.subList(immediateCount, messages.size()));
-        new Thread(() -> {
-            try {
-                Thread.sleep(5000L);
-                server.execute(() -> {
-                    for (String delayedMessage : delayedMessages) {
-                        sendSourceMessage(source, delayedMessage);
-                    }
-                });
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Failed to send delayed restore messages", e);
-            }
-        }, "McBackup-RestoreMessageDelay").start();
     }
 
     private static boolean isDevelopmentEnvironment() {

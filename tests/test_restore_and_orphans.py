@@ -266,6 +266,43 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertGreaterEqual(result['world_preserve']['paths_moved'], 1)
             self.assertGreaterEqual(result['environment_preserve']['paths_moved'], 1)
 
+    def test_apply_environment_restore_swap_environment_only_preserves_all_worlds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            live_env = root / 'game'
+            restored_env = root / 'restore-session' / 'game'
+            rollback_env = root / 'game__old'
+            current_world = live_env / 'saves' / 'World1'
+            other_world = live_env / 'saves' / 'World2'
+            config_dir = live_env / 'config' / 'mcbackup'
+            restored_config_dir = restored_env / 'config' / 'mcbackup'
+
+            current_world.mkdir(parents=True)
+            other_world.mkdir(parents=True)
+            (current_world / 'level.dat').write_bytes(b'world-one')
+            (other_world / 'level.dat').write_bytes(b'world-two')
+            config_dir.mkdir(parents=True)
+            restored_config_dir.mkdir(parents=True)
+            (restored_env / 'options.txt').write_text('restored\n', encoding='utf-8')
+
+            state = {
+                'status': 'prepared_environment_swap',
+                'environment_only_restore': True,
+                'live_environment_path': str(live_env),
+                'restored_environment_path': str(restored_env),
+                'rollback_environment_path': str(rollback_env),
+                'live_world_path': str(current_world),
+                'rollback_world_path': str(rollback_env / 'saves' / 'World1'),
+                'environment_preserve_exclude_relpaths': [],
+            }
+
+            result = _apply_environment_restore_swap(state)
+
+            self.assertEqual((live_env / 'saves' / 'World1' / 'level.dat').read_bytes(), b'world-one')
+            self.assertEqual((live_env / 'saves' / 'World2' / 'level.dat').read_bytes(), b'world-two')
+            self.assertEqual(result['world_preserve']['paths_moved'], 0)
+            self.assertGreaterEqual(result['environment_preserve']['paths_moved'], 1)
+
     def test_apply_world_restore_swap_moves_world_and_preserves_ignored_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class BackupProcess {
     private static volatile AbstractBackupTask currentBackupTask = null;
+    private static volatile AllWorldBackupTask currentAllWorldBackupTask = null;
     private static volatile RestoreTask currentRestoreTask = null;
     private static final String RESTORE_STATE_FILE_PREFIX = "mcbackup_restore_state_";
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
@@ -70,6 +72,9 @@ public class BackupProcess {
         if (currentRestoreTask != null && currentRestoreTask.isRunning()) {
             return;
         }
+        if (currentAllWorldBackupTask != null && currentAllWorldBackupTask.isRunning()) {
+            return;
+        }
         if (currentBackupTask != null && currentBackupTask.isRunning()) {
             // Backup already in progress
             return;
@@ -79,7 +84,26 @@ public class BackupProcess {
         currentBackupTask.start();
     }
 
+    public static synchronized boolean startAllWorldBackups(MinecraftServer server, String snapshotName) {
+        if (isOperationRunning()) {
+            return false;
+        }
+
+        currentAllWorldBackupTask = new AllWorldBackupTask(server, snapshotName);
+        currentAllWorldBackupTask.start()
+        ;
+        return true;
+    }
+
     public static synchronized boolean startRestore(MinecraftServer server, int snapshotVersion, Integer environmentSnapshotVersion) {
+        return startRestoreInternal(server, Integer.valueOf(snapshotVersion), environmentSnapshotVersion);
+    }
+
+    public static synchronized boolean startEnvironmentRestore(MinecraftServer server, int environmentSnapshotVersion) {
+        return startRestoreInternal(server, null, Integer.valueOf(environmentSnapshotVersion));
+    }
+
+    private static synchronized boolean startRestoreInternal(MinecraftServer server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
         if (isOperationRunning()) {
             return false;
         }
@@ -101,7 +125,8 @@ public class BackupProcess {
      * Check if a backup is currently running.
      */
     public static boolean isBackupRunning() {
-        return currentBackupTask != null && currentBackupTask.isRunning();
+        return (currentBackupTask != null && currentBackupTask.isRunning())
+            || (currentAllWorldBackupTask != null && currentAllWorldBackupTask.isRunning());
     }
 
     public static boolean isRestoreRunning() {
@@ -148,11 +173,19 @@ public class BackupProcess {
 
     public static long getRunningBackupDurationMillis() {
         AbstractBackupTask task = currentBackupTask;
-        if (task == null || !task.isRunning()) {
+        if (task != null && task.isRunning()) {
+            long startedAt = task.getStartTimeMillis();
+            if (startedAt > 0L) {
+                return Math.max(0L, System.currentTimeMillis() - startedAt);
+            }
+        }
+
+        AllWorldBackupTask allWorldTask = currentAllWorldBackupTask;
+        if (allWorldTask == null || !allWorldTask.isRunning()) {
             return -1L;
         }
 
-        long startedAt = task.getStartTimeMillis();
+        long startedAt = allWorldTask.getStartTimeMillis();
         if (startedAt <= 0L) {
             return -1L;
         }
@@ -283,6 +316,227 @@ public class BackupProcess {
         }
 
         return warnings;
+    }
+
+    public static List<String> getAllWorldBackupSpaceWarnings(MinecraftServer server) {
+        List<String> warnings = new ArrayList<String>();
+        if (server == null) {
+            return warnings;
+        }
+
+        try {
+            McBackupConfig cfg = McBackupConfig.load();
+            List<WorldBackupTarget> targets = collectWorldBackupTargets(server);
+            if (targets.isEmpty()) {
+                return warnings;
+            }
+
+            long totalWorldSize = 0L;
+            long totalStoreRequired = 0L;
+            List<SpaceRequirement> requirements = new ArrayList<SpaceRequirement>();
+            Path tempBase = new File(McBackupConfig.getTempCopyBase()).toPath();
+
+            for (WorldBackupTarget target : targets) {
+                Path storeDir = new File(McBackupConfig.getBackupStore(), target.worldName).toPath();
+                long worldSize = estimateIncludedSize(
+                    cfg,
+                    target.worldRoot,
+                    "world",
+                    storeDir,
+                    McBackupConfig.getWorldPolicyFile(),
+                    Collections.emptyList()
+                );
+                if (worldSize <= 0L) {
+                    continue;
+                }
+
+                totalWorldSize += worldSize;
+                long storeRequired = Files.exists(storeDir.resolve("store.db")) ? 0L : worldSize;
+                totalStoreRequired += storeRequired;
+                requirements.add(new SpaceRequirement(storeDir, storeRequired, "backup store for world " + target.worldName));
+            }
+
+            if (totalWorldSize <= 0L) {
+                return warnings;
+            }
+
+            warnings.add(
+                "All-world backup estimate: temporary world copies " + formatBytes(totalWorldSize)
+                    + " + backup storage up to " + formatBytes(totalStoreRequired)
+                    + "; worst-case total about " + formatBytes(totalWorldSize + totalStoreRequired) + "."
+            );
+
+            requirements.add(0, new SpaceRequirement(tempBase, totalWorldSize, "temporary world copies"));
+            warnings.addAll(buildGroupedSpaceWarnings(requirements));
+        } catch (Exception e) {
+            McBackupMod.LOGGER.warn("Failed to estimate all-world backup disk space: {}", e.getMessage());
+        }
+
+        return warnings;
+    }
+
+    private static List<WorldBackupTarget> collectWorldBackupTargets(MinecraftServer server) {
+        List<WorldBackupTarget> targets = new ArrayList<WorldBackupTarget>();
+        if (server == null) {
+            return targets;
+        }
+
+        AbstractBackupTask probe = new AbstractBackupTask(server);
+        Path currentWorldRoot = probe.resolveWorldRoot();
+        Path gameRoot = probe.resolveGameRoot();
+        LinkedHashMap<String, WorldBackupTarget> byPath = new LinkedHashMap<String, WorldBackupTarget>();
+
+        if (probe.isWorldRoot(currentWorldRoot)) {
+            Path normalized = currentWorldRoot.toAbsolutePath().normalize();
+            byPath.put(normalized.toString(), new WorldBackupTarget(normalized, probe.resolveWorldName(normalized), true));
+        }
+
+        Path savesDir = gameRoot.resolve("saves");
+        if (Files.isDirectory(savesDir)) {
+            try (java.util.stream.Stream<Path> stream = Files.list(savesDir)) {
+                for (Path candidate : stream.toArray(Path[]::new)) {
+                    if (!Files.isDirectory(candidate) || !probe.isWorldRoot(candidate)) {
+                        continue;
+                    }
+
+                    Path normalized = candidate.toAbsolutePath().normalize();
+                    String key = normalized.toString();
+                    if (!byPath.containsKey(key)) {
+                        byPath.put(key, new WorldBackupTarget(normalized, probe.resolveWorldName(normalized), false));
+                    }
+                }
+            } catch (IOException e) {
+                McBackupMod.LOGGER.warn("Failed to enumerate saves under {}: {}", savesDir, e.getMessage());
+            }
+        }
+
+        targets.addAll(byPath.values());
+        return targets;
+    }
+
+    private static List<WorldBackupTarget> collectAdditionalWorldBackupTargets(MinecraftServer server, Path currentWorldRoot) {
+        List<WorldBackupTarget> allTargets = collectWorldBackupTargets(server);
+        if (currentWorldRoot == null) {
+            return allTargets;
+        }
+
+        Path normalizedCurrent = currentWorldRoot.toAbsolutePath().normalize();
+        List<WorldBackupTarget> additional = new ArrayList<WorldBackupTarget>();
+        for (WorldBackupTarget target : allTargets) {
+            if (!normalizedCurrent.equals(target.worldRoot.toAbsolutePath().normalize())) {
+                additional.add(target.withCurrentWorld(false));
+            }
+        }
+        return additional;
+    }
+
+    private static StandaloneBackupResult runStandaloneWorldBackup(
+        AbstractBackupTask helper,
+        WorldBackupTarget target,
+        String snapshotName,
+        boolean includeEnvironment,
+        boolean forceValidate
+    ) {
+        Path previousLiveWorldRoot = helper.liveWorldRoot;
+        String previousBackupWorldName = helper.backupWorldName;
+        String previousTempCopyPath = helper.tempCopyPath;
+        String previousTempCopySessionPath = helper.tempCopySessionPath;
+        Process previousProcess = helper.activeBackupProcess;
+
+        helper.liveWorldRoot = target.worldRoot;
+        helper.backupWorldName = target.worldName;
+        helper.tempCopyPath = null;
+        helper.tempCopySessionPath = null;
+        helper.startTime = System.currentTimeMillis();
+
+        try {
+            if (!prepareTempWorldCopy(helper, target.worldRoot, target.worldName)) {
+                return StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy", false);
+            }
+
+            Process backupProcess = helper.spawnBackupProcess(snapshotName, forceValidate, includeEnvironment);
+            if (backupProcess == null) {
+                return StandaloneBackupResult.failed(target.worldName, "failed to start backup process", false);
+            }
+
+            helper.activeBackupProcess = backupProcess;
+            int exitCode = helper.waitForBackupProcess(backupProcess);
+            helper.activeBackupProcess = null;
+            if (exitCode == 0) {
+                return StandaloneBackupResult.succeeded(target.worldName);
+            }
+
+            String reason = readBackupFailureReason(helper);
+            return StandaloneBackupResult.failed(
+                target.worldName,
+                reason != null ? reason : "exit code " + exitCode,
+                exitCode == 2
+            );
+        } finally {
+            helper.liveWorldRoot = previousLiveWorldRoot;
+            helper.backupWorldName = previousBackupWorldName;
+            helper.tempCopyPath = previousTempCopyPath;
+            helper.tempCopySessionPath = previousTempCopySessionPath;
+            helper.activeBackupProcess = previousProcess;
+        }
+    }
+
+    private static boolean prepareTempWorldCopy(AbstractBackupTask helper, Path worldRoot, String worldName) {
+        try {
+            String timestamp = String.valueOf(Instant.now().getEpochSecond());
+            File tempSessionDir = new File(
+                McBackupConfig.getTempCopyBase(),
+                "mcbackup_" + timestamp + "_" + System.nanoTime() % 10000
+            );
+            helper.tempCopySessionPath = tempSessionDir.getAbsolutePath();
+
+            File tempCopyDir = new File(tempSessionDir, worldName);
+            helper.tempCopyPath = tempCopyDir.getAbsolutePath();
+            tempSessionDir.mkdirs();
+            tempCopyDir.mkdirs();
+
+            ProcessBuilder pb = new ProcessBuilder();
+            String os = System.getProperty("os.name").toLowerCase();
+            if (os.contains("win")) {
+                pb.command(
+                    "xcopy",
+                    worldRoot.toAbsolutePath().toString() + "\\*",
+                    helper.tempCopyPath,
+                    "/I",
+                    "/E",
+                    "/Y"
+                );
+            } else {
+                pb.command("cp", "-a", worldRoot.toAbsolutePath().toString() + "/.", helper.tempCopyPath);
+            }
+
+            pb.redirectErrorStream(true);
+            Process copyProcess = pb.start();
+            new Thread(() -> {
+                try (Scanner scanner = new Scanner(copyProcess.getInputStream())) {
+                    while (scanner.hasNextLine()) {
+                        scanner.nextLine();
+                    }
+                }
+            }, "McBackup-AllWorldCopyOutput").start();
+
+            boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
+            return finished && copyProcess.exitValue() == 0;
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to create temp copy for {}", worldRoot, e);
+            return false;
+        }
+    }
+
+    private static String readBackupFailureReason(AbstractBackupTask helper) {
+        try {
+            JsonObject notify = helper.readNotificationFile();
+            if (notify != null && notify.has("reason") && !notify.get("reason").isJsonNull()) {
+                return notify.get("reason").getAsString();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     public static String getEnvironmentIssue() {
@@ -1151,7 +1405,7 @@ public class BackupProcess {
      */
     static class RestoreTask extends Thread {
         private final MinecraftServer server;
-        private final int snapshotVersion;
+        private final Integer snapshotVersion;
         private final Integer environmentSnapshotVersion;
         private final AbstractBackupTask helper;
         private volatile boolean running = false;
@@ -1160,7 +1414,7 @@ public class BackupProcess {
         private Path restoredWorldRoot;
         private Path restoredEnvironmentRoot;
 
-        RestoreTask(MinecraftServer server, int snapshotVersion, Integer environmentSnapshotVersion) {
+        RestoreTask(MinecraftServer server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
             super("McBackup-RestoreTask");
             this.server = server;
             this.snapshotVersion = snapshotVersion;
@@ -1178,6 +1432,34 @@ public class BackupProcess {
             try {
                 McBackupConfig cfg = McBackupConfig.load();
                 helper.announceTempCopyQueueSummary(advanceTempCopyQueue(helper, cfg));
+
+                Path liveWorldRoot = helper.liveWorldRoot != null ? helper.liveWorldRoot : helper.resolveWorldRoot();
+                if (!helper.isWorldRoot(liveWorldRoot)) {
+                    helper.notifyOps("Restore aborted: could not resolve live world root.");
+                    return;
+                }
+
+                if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeEnvironmentRestore) {
+                    List<WorldBackupTarget> additionalTargets = collectAdditionalWorldBackupTargets(server, liveWorldRoot);
+                    for (WorldBackupTarget target : additionalTargets) {
+                        StandaloneBackupResult result = runStandaloneWorldBackup(
+                            new AbstractBackupTask(server),
+                            target,
+                            buildPreRestoreBackupName(),
+                            false,
+                            true
+                        );
+                        if (!result.success) {
+                            helper.notifyOps(
+                                "Restore aborted because the pre-restore backup for world "
+                                    + target.worldName
+                                    + " failed"
+                                    + (result.reason != null ? ": " + result.reason : ".")
+                            );
+                            return;
+                        }
+                    }
+                }
 
                 CompletableFuture<Void> saveOff = new CompletableFuture<Void>();
                 server.execute(() -> {
@@ -1199,7 +1481,11 @@ public class BackupProcess {
                     return;
                 }
 
-                Process preRestoreBackup = helper.spawnBackupProcess(buildPreRestoreBackupName(), true);
+                Process preRestoreBackup = helper.spawnBackupProcess(
+                    buildPreRestoreBackupName(),
+                    true,
+                    environmentSnapshotVersion != null
+                );
                 if (preRestoreBackup == null) {
                     helper.enableWorldSaving();
                     helper.notifyOps("Restore aborted: failed to start pre-restore backup.");
@@ -1216,13 +1502,10 @@ public class BackupProcess {
                 }
 
                 helper.recordSuccessfulBackup();
-                announceRestorePhase("Pre-restore backup complete. Restoring snapshot #" + snapshotVersion + " now...");
-
-                Path liveWorldRoot = helper.liveWorldRoot != null ? helper.liveWorldRoot : helper.resolveWorldRoot();
-                if (!helper.isWorldRoot(liveWorldRoot)) {
-                    helper.enableWorldSaving();
-                    helper.notifyOps("Restore aborted: could not resolve live world root.");
-                    return;
+                if (snapshotVersion != null) {
+                    announceRestorePhase("Pre-restore backup complete. Restoring snapshot #" + snapshotVersion + " now...");
+                } else {
+                    announceRestorePhase("Pre-restore backup complete. Restoring environment snapshot #" + environmentSnapshotVersion + " now...");
                 }
 
                 boolean restoreEnvironment = environmentSnapshotVersion != null;
@@ -1256,13 +1539,15 @@ public class BackupProcess {
                         return;
                     }
 
-                    if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
+                    if (snapshotVersion != null && !runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
                     }
-                    restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
-                    if (!verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
+                    if (snapshotVersion != null) {
+                        restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
+                    }
+                    if (snapshotVersion != null && !verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
@@ -1279,7 +1564,8 @@ public class BackupProcess {
                         liveEnvironmentRoot,
                         restoredEnvironmentRoot,
                         rollbackEnvironmentRoot,
-                        worldRelativePath
+                        worldRelativePath,
+                        snapshotVersion == null
                     );
                     if (!startExternalEnvironmentRestoreHelper()) {
                         helper.enableWorldSaving();
@@ -1325,7 +1611,10 @@ public class BackupProcess {
         }
 
         private String buildPreRestoreBackupName() {
-            return "Pre-restore backup to " + snapshotVersion;
+            if (snapshotVersion != null) {
+                return "Pre-restore backup to " + snapshotVersion;
+            }
+            return "Pre-restore backup before environment restore to " + environmentSnapshotVersion;
         }
 
         private void notifyPreRestoreBackupFailure(int exitCode) {
@@ -1532,8 +1821,12 @@ public class BackupProcess {
 
         private void notifyRestorePrepared() {
             final StringBuilder message = new StringBuilder();
-            message.append("Restore of world snapshot #").append(snapshotVersion).append(" is ready.");
-            if (environmentSnapshotVersion != null) {
+            if (snapshotVersion != null) {
+                message.append("Restore of world snapshot #").append(snapshotVersion).append(" is ready.");
+            } else {
+                message.append("Restore of environment snapshot #").append(environmentSnapshotVersion).append(" is ready.");
+            }
+            if (environmentSnapshotVersion != null && snapshotVersion != null) {
                 message.append(" Environment snapshot #").append(environmentSnapshotVersion).append(" is also prepared.");
             }
             message.append("\nA pre-restore backup has completed and the restored files have been prepared.");
@@ -1576,11 +1869,14 @@ public class BackupProcess {
             Path liveEnvironmentRoot,
             Path restoredEnvironmentRootPath,
             Path rollbackEnvironmentRoot,
-            Path worldRelativePath
+            Path worldRelativePath,
+            boolean environmentOnlyRestore
         ) throws IOException {
             JsonObject state = new JsonObject();
             state.addProperty("status", "prepared_external_swap");
-            state.addProperty("snapshot_version", snapshotVersion);
+            if (snapshotVersion != null) {
+                state.addProperty("snapshot_version", snapshotVersion);
+            }
             state.addProperty("environment_snapshot_version", environmentSnapshotVersion);
             state.addProperty("prepared_at", Instant.now().toString());
             state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
@@ -1590,6 +1886,7 @@ public class BackupProcess {
             state.addProperty("restored_environment_path", restoredEnvironmentRootPath.toAbsolutePath().toString());
             state.addProperty("rollback_environment_path", rollbackEnvironmentRoot.toAbsolutePath().toString());
             state.addProperty("world_relative_path", worldRelativePath.toString().replace(File.separatorChar, '/'));
+            state.addProperty("environment_only_restore", environmentOnlyRestore);
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             }
@@ -1831,6 +2128,161 @@ public class BackupProcess {
         }
     }
 
+    private static final class WorldBackupTarget {
+        private final Path worldRoot;
+        private final String worldName;
+        private final boolean currentWorld;
+
+        private WorldBackupTarget(Path worldRoot, String worldName, boolean currentWorld) {
+            this.worldRoot = worldRoot;
+            this.worldName = worldName;
+            this.currentWorld = currentWorld;
+        }
+
+        private WorldBackupTarget withCurrentWorld(boolean currentWorld) {
+            return new WorldBackupTarget(worldRoot, worldName, currentWorld);
+        }
+    }
+
+    private static final class StandaloneBackupResult {
+        private final boolean success;
+        private final String worldName;
+        private final String reason;
+
+        private StandaloneBackupResult(boolean success, String worldName, String reason) {
+            this.success = success;
+            this.worldName = worldName;
+            this.reason = reason;
+        }
+
+        private static StandaloneBackupResult succeeded(String worldName) {
+            return new StandaloneBackupResult(true, worldName, null);
+        }
+
+        private static StandaloneBackupResult failed(String worldName, String reason, boolean validationFailure) {
+            return new StandaloneBackupResult(false, worldName, reason);
+        }
+    }
+
+    private static final class AllWorldBackupTask extends Thread {
+        private final MinecraftServer server;
+        private final String snapshotName;
+        private final long startTimeMillis;
+        private volatile boolean running = false;
+
+        private AllWorldBackupTask(MinecraftServer server, String snapshotName) {
+            super("McBackup-AllWorldBackupTask");
+            this.server = server;
+            this.snapshotName = snapshotName;
+            this.startTimeMillis = System.currentTimeMillis();
+            this.setDaemon(false);
+        }
+
+        @Override
+        public void run() {
+            running = true;
+            AbstractBackupTask helper = new AbstractBackupTask(server);
+            int successCount = 0;
+            List<String> failures = new ArrayList<String>();
+
+            try {
+                List<WorldBackupTarget> targets = collectWorldBackupTargets(server);
+                if (targets.isEmpty()) {
+                    helper.notifyOps("All-world backup aborted: no valid worlds were found.");
+                    return;
+                }
+
+                helper.notifyOps(
+                    "Starting all-world backup for " + targets.size() + " world" + (targets.size() == 1 ? "" : "s") + "."
+                );
+
+                for (WorldBackupTarget target : targets) {
+                    StandaloneBackupResult result;
+                    if (target.currentWorld) {
+                        helper.startTime = System.currentTimeMillis();
+                        helper.liveWorldRoot = target.worldRoot;
+                        helper.backupWorldName = target.worldName;
+                        CompletableFuture<Void> saveOff = new CompletableFuture<Void>();
+                        server.execute(() -> {
+                            try {
+                                helper.pauseWorldSaving();
+                                helper.savePaused = true;
+                            } catch (Exception e) {
+                                McBackupMod.LOGGER.error("Error during all-world backup save-off", e);
+                            } finally {
+                                saveOff.complete(null);
+                            }
+                        });
+                        try {
+                            saveOff.get(30, TimeUnit.SECONDS);
+                            if (!helper.createTempWorldCopy()) {
+                                result = StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy", false);
+                            } else {
+                                helper.enableWorldSaving();
+                                Process backupProcess = helper.spawnBackupProcess(snapshotName, false, false);
+                                if (backupProcess == null) {
+                                    result = StandaloneBackupResult.failed(target.worldName, "failed to start backup process", false);
+                                } else {
+                                    helper.activeBackupProcess = backupProcess;
+                                    int exitCode = helper.waitForBackupProcess(backupProcess);
+                                    helper.activeBackupProcess = null;
+                                    if (exitCode == 0) {
+                                        result = StandaloneBackupResult.succeeded(target.worldName);
+                                    } else {
+                                        String reason = readBackupFailureReason(helper);
+                                        result = StandaloneBackupResult.failed(
+                                            target.worldName,
+                                            reason != null ? reason : "exit code " + exitCode,
+                                            exitCode == 2
+                                        );
+                                    }
+                                }
+                            }
+                        } finally {
+                            helper.enableWorldSaving();
+                        }
+                    } else {
+                        result = runStandaloneWorldBackup(helper, target, snapshotName, false, false);
+                    }
+
+                    if (result.success) {
+                        successCount += 1;
+                    } else {
+                        failures.add(result.worldName + (result.reason != null ? " (" + result.reason + ")" : ""));
+                    }
+                }
+
+                if (failures.isEmpty()) {
+                    helper.notifyOps(
+                        "All-world backup complete. Backed up " + successCount + " world" + (successCount == 1 ? "" : "s") + "."
+                    );
+                } else {
+                    helper.notifyOps(
+                        "All-world backup finished with " + successCount + " success"
+                            + (successCount == 1 ? "" : "es")
+                            + " and " + failures.size() + " failure"
+                            + (failures.size() == 1 ? "" : "s")
+                            + ": " + String.join(", ", failures)
+                    );
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("All-world backup task failed", e);
+                helper.notifyOps("All-world backup failed: " + e.getMessage());
+            } finally {
+                running = false;
+                currentAllWorldBackupTask = null;
+            }
+        }
+
+        private boolean isRunning() {
+            return running;
+        }
+
+        private long getStartTimeMillis() {
+            return startTimeMillis;
+        }
+    }
+
     private static void deleteRecursively(Path root) throws IOException {
         if (root == null || !Files.exists(root)) {
             return;
@@ -2063,10 +2515,14 @@ public class BackupProcess {
         }
 
         private Process spawnBackupProcess(String snapshotName) {
-            return spawnBackupProcess(snapshotName, false);
+            return spawnBackupProcess(snapshotName, false, true);
         }
 
         private Process spawnBackupProcess(String snapshotName, boolean forceValidate) {
+            return spawnBackupProcess(snapshotName, forceValidate, true);
+        }
+
+        private Process spawnBackupProcess(String snapshotName, boolean forceValidate, boolean includeEnvironment) {
             try {
                 Path worldRoot = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
                 String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(worldRoot);
@@ -2115,12 +2571,14 @@ public class BackupProcess {
                 command.add(McBackupMod.getModVersion());
                 command.add("--mod-minecraft-version");
                 command.add(McBackupMod.getMinecraftVersion());
-                command.add("--environment-path");
-                command.add(gameRoot.toAbsolutePath().toString());
-                command.add("--environment-name");
-                command.add(environmentName);
-                command.add("--environment-policy-file");
-                command.add(McBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
+                if (includeEnvironment) {
+                    command.add("--environment-path");
+                    command.add(gameRoot.toAbsolutePath().toString());
+                    command.add("--environment-name");
+                    command.add(environmentName);
+                    command.add("--environment-policy-file");
+                    command.add(McBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
+                }
 
                 if (forceValidate || cfg.validate) {
                     command.add("--validate");

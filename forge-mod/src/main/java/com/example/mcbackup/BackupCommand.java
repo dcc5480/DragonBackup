@@ -19,6 +19,8 @@ import java.util.List;
  */
 public class BackupCommand extends CommandBase {
     private static final int LIST_PAGE_SIZE = 8;
+    private static final long RESTORE_CONFIRM_WINDOW_MS = 600000L;
+    private static final long START_ALL_CONFIRM_WINDOW_MS = 60000L;
         @Override
         public boolean canCommandSenderUseCommand(ICommandSender sender) {
             MinecraftServer server = MinecraftServer.getServer();
@@ -29,6 +31,7 @@ public class BackupCommand extends CommandBase {
         }
 
     private static volatile long setupConfirmUntilMs = 0L;
+    private static volatile long startAllConfirmUntilMs = 0L;
     private static volatile boolean setupRunning = false;
     private static volatile PendingRestoreRequest pendingRestoreRequest = null;
 
@@ -54,6 +57,10 @@ public class BackupCommand extends CommandBase {
 
         switch (sub) {
             case "start":
+                if (args.length >= 2 && "all".equalsIgnoreCase(args[1])) {
+                    handleStartAll(sender);
+                    return;
+                }
                 if (!ForgeWorldSettings.areBackupsAllowed(MinecraftServer.getServer())) {
                     sendChat(sender, "\u00a7c[McBackup] Backups are disabled for this hardcore world by config.");
                     return;
@@ -139,6 +146,50 @@ public class BackupCommand extends CommandBase {
     @Override
     public int getRequiredPermissionLevel() {
         return 2;
+    }
+
+    private void handleStartAll(ICommandSender sender) {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (!ForgeWorldSettings.areBackupsAllowed(server)) {
+            sendChat(sender, "\u00a7c[McBackup] Backups are disabled for this hardcore world by config.");
+            return;
+        }
+
+        if (!ForgeBackupConfig.load().backupEnabled) {
+            sendChat(sender, "\u00a7c[McBackup] McBackup is disabled in config.");
+            return;
+        }
+
+        if (ForgeBackupProcess.isOperationRunning()) {
+            String label = ForgeBackupProcess.getRunningOperationLabel();
+            sendChat(sender, "\u00a7e[McBackup] A " + (label != null ? label : "backup") + " operation is already in progress.");
+            return;
+        }
+
+        String envIssue = ForgeBackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendEnvironmentIssueMessages(sender, envIssue);
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now > startAllConfirmUntilMs) {
+            startAllConfirmUntilMs = now + START_ALL_CONFIRM_WINDOW_MS;
+            sendChat(sender, "\u00a76[McBackup] This will back up every valid world under saves/ once.");
+            for (String warning : ForgeBackupProcess.getAllWorldBackupSpaceWarnings(server)) {
+                sendChat(sender, "\u00a7e[McBackup] " + warning);
+            }
+            sendChat(sender, "\u00a76[McBackup] Run /mcbackup start all again within 60s to proceed.");
+            return;
+        }
+
+        startAllConfirmUntilMs = 0L;
+        if (!ForgeBackupProcess.startAllWorldBackups(server, "Manual all-world backup")) {
+            sendChat(sender, "\u00a7e[McBackup] Could not start the all-world backup because another operation is already in progress.");
+            return;
+        }
+
+        sendChat(sender, "\u00a7a[McBackup] Starting all-world backup...");
     }
 
     private void handleSetup(ICommandSender sender) {
@@ -331,6 +382,31 @@ public class BackupCommand extends CommandBase {
             return;
         }
 
+        if (args.length >= 2 && "help".equalsIgnoreCase(args[1])) {
+            int page = 1;
+            if (args.length >= 3) {
+                page = parsePositivePage(sender, args[2]);
+                if (page < 1) {
+                    return;
+                }
+            }
+            sendRestoreHelp(sender, page);
+            return;
+        }
+
+        if (args.length >= 2 && "environment".equalsIgnoreCase(args[1])) {
+            if (args.length < 3) {
+                sendChat(sender, "\u00a7c[McBackup] Usage: /mcbackup restore environment <environment snapshot version>");
+                return;
+            }
+            int environmentSnapshotVersion = parsePositivePage(sender, args[2]);
+            if (environmentSnapshotVersion < 1) {
+                return;
+            }
+            prepareRestoreRequest(sender, null, Integer.valueOf(environmentSnapshotVersion));
+            return;
+        }
+
         if (args.length < 2) {
             sendChat(sender, "\u00a7c[McBackup] Usage: /mcbackup restore <world snapshot version> [environment snapshot version]");
             return;
@@ -361,29 +437,40 @@ public class BackupCommand extends CommandBase {
             environmentSnapshotVersion = Integer.valueOf(parsedEnvVersion);
         }
 
+        prepareRestoreRequest(sender, Integer.valueOf(snapshotVersion), environmentSnapshotVersion);
+    }
+
+    private void prepareRestoreRequest(ICommandSender sender, Integer snapshotVersion, Integer environmentSnapshotVersion) {
+        MinecraftServer server = MinecraftServer.getServer();
+
+        if (!ForgeWorldSettings.areBackupsAllowed(server)) {
+            sendChat(sender, "\u00a7c[McBackup] Backups are disabled for this hardcore world by config.");
+            return;
+        }
+
+        if (ForgeBackupProcess.isOperationRunning()) {
+            String label = ForgeBackupProcess.getRunningOperationLabel();
+            sendChat(sender, "\u00a7e[McBackup] A " + (label != null ? label : "backup") + " operation is already in progress.");
+            return;
+        }
+
         String envIssue = ForgeBackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
             sendEnvironmentIssueMessages(sender, envIssue);
             return;
         }
 
-        pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, sender.getCommandSenderName(), System.currentTimeMillis() + 60000L);
-        java.util.ArrayList<String> restoreMessages = new java.util.ArrayList<String>();
-        restoreMessages.add("\u00a76[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
-        if (environmentSnapshotVersion != null) {
-            restoreMessages.add("\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
-        }
-        restoreMessages.add("\u00a76[McBackup] A backup will be run first to save the current world before the restore begins.");
-        restoreMessages.add("\u00a76[McBackup] Temp copies are deleted during restore. Copy anything you want to keep to a safe location before confirming.");
-        restoreMessages.add("\u00a76[McBackup] Anything you do after the restore starts may be discarded when the server closes for the restore.");
-        if (environmentSnapshotVersion != null) {
-            restoreMessages.add("\u00a76[McBackup] Because an environment restore can change mods or game files, McBackup will finish the swap only after the current game process exits.");
-            restoreMessages.add("\u00a76[McBackup] In singleplayer, Minecraft may need to close completely for the restore to finish.");
+        pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, sender.getCommandSenderName(), System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
+        if (snapshotVersion != null) {
+            sendChat(sender, "\u00a76[McBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
+            if (environmentSnapshotVersion != null) {
+                sendChat(sender, "\u00a76[McBackup] Environment snapshot #" + environmentSnapshotVersion + " will also be restored.");
+            }
         } else {
-            restoreMessages.add("\u00a76[McBackup] When preparation is complete, McBackup will close the world/server automatically and swap the restored world in during shutdown.");
+            sendChat(sender, "\u00a76[McBackup] Restore requested for environment snapshot #" + environmentSnapshotVersion + ".");
         }
-        restoreMessages.add("\u00a76[McBackup] Run /mcbackup restore confirm within 60s to begin.");
-        sendStaggeredRestoreMessages(sender, restoreMessages);
+        sendChat(sender, "\u00a76[McBackup] To start a restore, read the instructions by running '/mcbackup restore help (page)'.");
+        sendChat(sender, "\u00a76[McBackup] Run /mcbackup restore confirm within 10m to begin.");
     }
 
     private void confirmRestore(ICommandSender sender, MinecraftServer server) {
@@ -401,17 +488,54 @@ public class BackupCommand extends CommandBase {
         }
 
         pendingRestoreRequest = null;
-        if (!ForgeBackupProcess.startRestore(server, request.snapshotVersion, request.environmentSnapshotVersion)) {
+        boolean started = request.snapshotVersion != null
+            ? ForgeBackupProcess.startRestore(server, request.snapshotVersion.intValue(), request.environmentSnapshotVersion)
+            : ForgeBackupProcess.startEnvironmentRestore(server, request.environmentSnapshotVersion.intValue());
+        if (!started) {
             sendChat(sender, "\u00a7e[McBackup] Could not start the restore because another operation is already in progress.");
             return;
         }
 
         sendChat(
             sender,
-            request.environmentSnapshotVersion != null
-                ? "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and environment snapshot #" + request.environmentSnapshotVersion + "..."
-                : "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "..."
+            request.snapshotVersion != null
+                ? (request.environmentSnapshotVersion != null
+                    ? "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + " and environment snapshot #" + request.environmentSnapshotVersion + "..."
+                    : "\u00a7a[McBackup] Starting restore of world snapshot #" + request.snapshotVersion + "...")
+                : "\u00a7a[McBackup] Starting restore of environment snapshot #" + request.environmentSnapshotVersion + "..."
         );
+    }
+
+    private void sendRestoreHelp(ICommandSender sender, int requestedPage) {
+        ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        java.util.ArrayList<String> lines = new java.util.ArrayList<String>();
+        lines.add("Syntax:");
+        lines.add("/mcbackup restore <world snapshot> [environment snapshot]");
+        lines.add("/mcbackup restore environment <environment snapshot>");
+        lines.add("/mcbackup restore confirm");
+        lines.add("/mcbackup restore help <page>");
+        lines.add("A restore always runs a pre-restore backup of the current world first.");
+        lines.add("Run /mcbackup restore confirm within 10m after requesting a restore.");
+        lines.add("Environment restores finish only after the current Minecraft process exits.");
+        lines.add("Environment-only restores keep the current world selected and preserve worlds under saves/ through the swap.");
+        lines.add("All-world pre-restore backups before environment restore: " + (cfg.backupAllWorldsBeforeEnvironmentRestore ? "enabled" : "disabled") + ".");
+        lines.add("When enabled, McBackup backs up every valid world under saves/ into its matching world store under mc_backups before the environment restore.");
+        lines.add("This is enabled by default, can be disabled in config, and increases restore time.");
+        lines.add("Disabling it increases corruption risk if an environment restore changes shared files or other saved worlds.");
+        lines.add("Restart Minecraft/server after changing that config value before running restores.");
+        lines.add("Temp copies created for restore are deleted during restore preparation.");
+        lines.add("Anything you do after restore preparation starts may be discarded when shutdown happens for the swap.");
+
+        int pageSize = 6;
+        int totalPages = Math.max(1, (lines.size() + pageSize - 1) / pageSize);
+        int page = Math.max(1, Math.min(requestedPage, totalPages));
+        int startIndex = (page - 1) * pageSize;
+        int endIndex = Math.min(lines.size(), startIndex + pageSize);
+
+        sendChat(sender, "\u00a76[McBackup] Restore help page " + page + " of " + totalPages);
+        for (int index = startIndex; index < endIndex; index++) {
+            sendChat(sender, "\u00a7e[McBackup] " + lines.get(index));
+        }
     }
 
     private int parsePositivePage(ICommandSender sender, String rawValue) {
@@ -455,12 +579,12 @@ public class BackupCommand extends CommandBase {
     }
 
     private static final class PendingRestoreRequest {
-        private final int snapshotVersion;
+        private final Integer snapshotVersion;
         private final Integer environmentSnapshotVersion;
         private final String requesterName;
         private final long expiresAtMs;
 
-        private PendingRestoreRequest(int snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
+        private PendingRestoreRequest(Integer snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
             this.snapshotVersion = snapshotVersion;
             this.environmentSnapshotVersion = environmentSnapshotVersion;
             this.requesterName = requesterName;
@@ -507,29 +631,4 @@ public class BackupCommand extends CommandBase {
         }
     }
 
-    private void sendStaggeredRestoreMessages(ICommandSender sender, List<String> messages) {
-        if (messages == null || messages.isEmpty()) {
-            return;
-        }
-
-        int immediateCount = Math.min(2, messages.size());
-        for (int index = 0; index < immediateCount; index++) {
-            sendChat(sender, messages.get(index));
-        }
-        if (messages.size() <= immediateCount) {
-            return;
-        }
-
-        List<String> delayedMessages = new java.util.ArrayList<String>(messages.subList(immediateCount, messages.size()));
-        new Thread(() -> {
-            try {
-                Thread.sleep(5000L);
-                for (String delayedMessage : delayedMessages) {
-                    sendChat(sender, delayedMessage);
-                }
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }, "McBackup-ForgeRestoreMessageDelay").start();
-    }
 }

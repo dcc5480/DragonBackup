@@ -101,6 +101,7 @@ public class ForgeBackupConfig {
     public boolean verbose         = true;
     public boolean notifyOpsOnly   = true;
     public boolean autoPruneTempCopies = true;
+    public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;
 
     // ── Python process settings ────────────────────────────────────
