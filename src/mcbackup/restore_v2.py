@@ -4,6 +4,7 @@ World restoration from version-based snapshots.
 Rebuilds complete, playable Minecraft worlds from V2 backup snapshots.
 """
 
+import os
 import sys
 import fnmatch
 from pathlib import Path
@@ -14,8 +15,8 @@ from .snapshot_v2 import (
     load_snapshot_v2,
     _get_chunk_blob_v2,
     _resolve_file_diff,
+    parse_file_manifest_ref,
     parse_chunk_manifest_ref,
-    parse_diff_ref,
 )
 
 
@@ -71,24 +72,10 @@ def _restore_file_entry(
     *,
     verbose: bool,
 ) -> bool:
-    if isinstance(ver_info, int):
-        file_version = ver_info
-        is_diff = False
-    elif isinstance(ver_info, str):
-        if ver_info.startswith("D:"):
-            file_version, _ = parse_diff_ref(ver_info[2:])
-            if file_version is None:
-                if verbose:
-                    print(f"  Invalid file version info: {file_key}", file=sys.stderr)
-                return False
-            is_diff = True
-        elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
-            return True
-        else:
-            if verbose:
-                print(f"  Invalid file version info: {file_key}", file=sys.stderr)
-            return False
-    else:
+    file_version, is_diff, is_removed, _, _, file_mode = parse_file_manifest_ref(ver_info)
+    if is_removed:
+        return True
+    if file_version is None:
         if verbose:
             print(f"  Invalid file version info: {file_key}", file=sys.stderr)
         return False
@@ -103,12 +90,22 @@ def _restore_file_entry(
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             with open(dest_path, 'wb') as handle:
                 handle.write(file_data)
+            _apply_restored_file_mode(dest_path, file_mode)
             return True
-        return store.files.copy_to(file_key, file_version, dest_path)
+        restored = store.files.copy_to(file_key, file_version, dest_path)
+        if restored:
+            _apply_restored_file_mode(dest_path, file_mode)
+        return restored
     except Exception as e:
         if verbose:
             print(f"  Failed to restore {file_key}: {e}", file=sys.stderr)
         return False
+
+
+def _apply_restored_file_mode(dest_path: Path, file_mode: int | None) -> None:
+    if file_mode is None:
+        return
+    os.chmod(dest_path, file_mode)
 
 
 def _file_key_matches_pattern(file_key: str, pattern: str) -> bool:
@@ -330,17 +327,22 @@ def verify_snapshot_v2(
     
     # Check files
     for file_key, ver_info in manifest.get("other_files", {}).items():
-        if isinstance(ver_info, dict):
+        if isinstance(ver_info, dict) and "_error" in ver_info:
             continue
         
         result["files_total"] += 1
-        
-        if isinstance(ver_info, int):
-            if store.files.has(file_key, ver_info):
-                result["files_found"] += 1
-            else:
-                result["files_missing"].append(f"{file_key}:v{ver_info}")
-                result["valid"] = False
+        file_version, _, is_removed, _, _, _ = parse_file_manifest_ref(ver_info)
+        if is_removed:
+            continue
+        if file_version is None:
+            result["files_missing"].append(file_key)
+            result["valid"] = False
+            continue
+        if store.files.has(file_key, file_version):
+            result["files_found"] += 1
+        else:
+            result["files_missing"].append(f"{file_key}:v{file_version}")
+            result["valid"] = False
     
     if verbose:
         print(f"Snapshot: version {version}", file=sys.stderr)

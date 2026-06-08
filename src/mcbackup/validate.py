@@ -20,7 +20,7 @@ from .snapshot_v2 import (
     _get_region_manifest_metadata,
     _count_region_manifest_chunks,
     parse_chunk_manifest_ref,
-    parse_diff_ref,
+    parse_file_manifest_ref,
 )
 from .region import RegionFile
 from .nbt import parse_nbt, serialize_nbt_canonical
@@ -580,7 +580,7 @@ def validate_snapshot_v2(
     
     # Validate other files (level.dat, etc.)
     for file_key, ver_info in manifest.get("other_files", {}).items():
-        if isinstance(ver_info, dict):
+        if isinstance(ver_info, dict) and '_error' in ver_info:
             continue
         
         orig_file = original_world / store_key_to_path(file_key)
@@ -593,25 +593,10 @@ def validate_snapshot_v2(
         
         result["files_total"] += 1
         
-        # Get file from store (resolving diffs if necessary)
-        if isinstance(ver_info, int):
-            file_version = ver_info
-            is_diff = False
-        elif isinstance(ver_info, str):
-            if ver_info.startswith("D:"):
-                file_version, _ = parse_diff_ref(ver_info[2:])
-                if file_version is None:
-                    result["files_total"] -= 1
-                    continue
-                is_diff = True
-            elif ver_info.startswith("RD:") or ver_info.startswith("R:"):
-                # File was removed in this snapshot - skip validation
-                continue
-            else:
-                # Unknown version format - skip without counting
-                result["files_total"] -= 1
-                continue
-        else:
+        file_version, is_diff, is_removed, _, _, _ = parse_file_manifest_ref(ver_info)
+        if is_removed:
+            continue
+        if file_version is None:
             # Unknown version format - skip without counting
             result["files_total"] -= 1
             continue

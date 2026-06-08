@@ -172,6 +172,27 @@ class BackupPolicyTests(unittest.TestCase):
             self.assertEqual(result["conflicts_skipped"], 1)
             self.assertFalse((source_root / "backups" / "keep.zip").exists())
 
+    def test_restore_preserve_skips_restore_excluded_descendants_inside_ignored_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            source_root = Path(tmp_dir) / "old-env"
+            dest_root = Path(tmp_dir) / "restored-env"
+            (source_root / "mc_backups" / ".temp-copies" / "old-temp").mkdir(parents=True)
+            (source_root / "mc_backups" / ".temp-copies" / "old-temp" / "stale.tmp").write_bytes(b"stale")
+            (source_root / "mc_backups" / "store.db").write_bytes(b"sqlite")
+            dest_root.mkdir()
+
+            result = move_restore_preserved_paths(
+                source_root,
+                dest_root,
+                backup_policy=BackupScanPolicy(base_patterns=("mc_backups/",)),
+                restore_policy=BackupScanPolicy(base_patterns=(".temp-copies/",)),
+            )
+
+            self.assertTrue((dest_root / "mc_backups" / "store.db").exists())
+            self.assertFalse((dest_root / "mc_backups" / ".temp-copies").exists())
+            self.assertTrue((source_root / "mc_backups" / ".temp-copies" / "old-temp" / "stale.tmp").exists())
+            self.assertGreaterEqual(result["paths_moved"], 1)
+
     def test_default_restore_patterns_do_not_exclude_backup_stores_or_worlds(self) -> None:
         self.assertNotIn("mc_backups/", DEFAULT_WORLD_RESTORE_PATTERNS)
         self.assertNotIn("_environments/", DEFAULT_WORLD_RESTORE_PATTERNS)

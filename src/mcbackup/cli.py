@@ -36,7 +36,7 @@ from .backup_policy import (
     move_restore_preserved_paths,
 )
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, parse_chunk_manifest_ref, parse_diff_ref, scan_snapshot_files
+from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, parse_chunk_manifest_ref, parse_diff_ref, parse_file_manifest_ref, scan_snapshot_files
 from .restore_v2 import restore_selected_files_v2, restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
@@ -236,6 +236,13 @@ def _store_notify_dir(store_path: Path) -> Path:
     return _store_logs_dir(store_path) / 'notify'
 
 
+def _shared_backup_root(store_path: Path) -> Path:
+    resolved = store_path.resolve()
+    if resolved.parent.name == '_environments' and resolved.parent.parent != resolved.parent:
+        return resolved.parent.parent
+    return resolved.parent
+
+
 def _snapshot_total_new_size(manifest: dict) -> int:
     stats = manifest.get('stats', {})
     return (
@@ -314,7 +321,7 @@ def _save_orphan_manifest(path: Path, manifest: dict[str, object]) -> None:
 
 def _resolve_orphan_manifest_path(temp_copy_root: Path | None, store_path: Path | None = None) -> Path | None:
     if store_path is not None:
-        return _store_logs_dir(store_path) / _ORPHAN_MANIFEST_FILENAME
+        return _shared_backup_root(store_path) / _ORPHAN_MANIFEST_FILENAME
     if temp_copy_root is None:
         return None
     return temp_copy_root.parent / _ORPHAN_MANIFEST_FILENAME
@@ -337,7 +344,7 @@ def _calculate_artifact_size(path: Path) -> int:
 
 def _resolve_orphan_report_path(store_path: Path, report_name: str) -> Path:
     safe_store_name = _sanitize_store_name(str(store_path.resolve()))
-    return _store_logs_dir(store_path) / 'reports' / f'{report_name}-{safe_store_name}.json'
+    return _shared_backup_root(store_path) / 'reports' / f'{report_name}-{safe_store_name}.json'
 
 
 def _upsert_orphan_entry(path: Path, entry: dict[str, object]) -> None:
@@ -730,15 +737,12 @@ def _collect_reachable_store_refs(store: BackupStoreV2) -> tuple[set[tuple[str, 
         for file_key, ver_info in manifest.get('other_files', {}).items():
             if isinstance(ver_info, dict) and '_error' in ver_info:
                 continue
-            if isinstance(ver_info, int):
-                _mark_reachable_file_chain(store, file_key, ver_info, reachable_files)
+            file_version, _, is_removed, _, _, _ = parse_file_manifest_ref(ver_info)
+            if is_removed:
                 continue
-            if not isinstance(ver_info, str):
+            if file_version is None:
                 continue
-            if ver_info.startswith('D:'):
-                file_version, _ = parse_diff_ref(ver_info[2:])
-                if file_version is not None:
-                    _mark_reachable_file_chain(store, file_key, file_version, reachable_files)
+            _mark_reachable_file_chain(store, file_key, file_version, reachable_files)
 
     return reachable_chunks, reachable_files
 

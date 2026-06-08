@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -94,6 +95,37 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertEqual((restore_root / 'level.dat').read_bytes(), b'level')
             self.assertEqual((restore_root / 'config' / 'settings.txt').read_text(encoding='utf-8'), 'settings')
             self.assertFalse((restore_root / 'notes' / 'todo.txt').exists())
+
+    def test_restore_preserves_file_mode_bits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            source_root = root / 'source'
+            store_root = root / 'store'
+            restore_root = root / 'restore'
+            source_root.mkdir()
+            store_root.mkdir()
+
+            script_path = source_root / 'bin' / 'python'
+            script_path.parent.mkdir(parents=True)
+            script_path.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            os.chmod(script_path, 0o755)
+
+            store = BackupStoreV2(store_root)
+            try:
+                version = create_snapshot_v2(source_root, store, snapshot_kind='environment')
+                success = restore_selected_files_v2(
+                    store,
+                    version,
+                    restore_root,
+                    ['bin/python'],
+                    verbose=False,
+                )
+            finally:
+                store.close()
+
+            self.assertTrue(success)
+            restored_mode = (restore_root / 'bin' / 'python').stat().st_mode & 0o777
+            self.assertEqual(restored_mode, 0o755)
 
     def test_tempcopy_orphans_are_tracked_and_prunable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -300,8 +332,8 @@ class RestoreAndOrphanTests(unittest.TestCase):
             manifest_path = _resolve_orphan_manifest_path(temp_root, store_root)
             report_path = _resolve_orphan_report_path(store_root, 'sqlite-orphan-rows')
 
-            self.assertEqual(manifest_path, (store_root / 'logs' / 'orphaned-data.json').resolve())
-            self.assertEqual(report_path.parent, (store_root / 'logs' / 'reports').resolve())
+            self.assertEqual(manifest_path, (root / 'mc_backups' / 'orphaned-data.json').resolve())
+            self.assertEqual(report_path.parent, (root / 'mc_backups' / 'reports').resolve())
             self.assertTrue(report_path.name.startswith('sqlite-orphan-rows-'))
 
     def test_write_mod_notification_creates_parent_directory(self) -> None:

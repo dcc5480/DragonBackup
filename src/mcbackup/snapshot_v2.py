@@ -169,6 +169,60 @@ def format_file_diff_ref(version: int, base_version: Optional[int], diff_chain_m
     return f"D:{version}"
 
 
+def parse_file_manifest_ref(ver_info: Any) -> Tuple[Optional[int], bool, bool, Optional[int], Optional[str], Optional[int]]:
+    """
+    Parse a file manifest reference.
+
+    Returns:
+        (version, is_diff, is_removed, diff_base_version, diff_ref_payload, mode)
+    """
+    mode = None
+    ref = ver_info
+
+    if isinstance(ver_info, dict):
+        if '_error' in ver_info:
+            return None, False, False, None, None, None
+        ref = ver_info.get('ref')
+        raw_mode = ver_info.get('mode')
+        if isinstance(raw_mode, int) and raw_mode >= 0:
+            mode = raw_mode
+
+    if isinstance(ref, int):
+        return ref, False, False, None, None, mode
+
+    if not isinstance(ref, str):
+        return None, False, False, None, None, mode
+
+    if ref.startswith("D:"):
+        ver, base = parse_diff_ref(ref[2:])
+        if ver is None:
+            return None, False, False, None, None, mode
+        return ver, True, False, base, ref[2:], mode
+
+    if ref.startswith("RD:"):
+        ver, base = parse_diff_ref(ref[3:])
+        if ver is None:
+            return None, True, True, None, None, mode
+        return ver, True, True, base, ref[3:], mode
+
+    if ref.startswith("R:"):
+        ver, _ = parse_diff_ref(ref[2:])
+        if ver is None:
+            return None, False, True, None, None, mode
+        return ver, False, True, None, None, mode
+
+    return None, False, False, None, None, mode
+
+
+def _build_file_manifest_entry(ref: int | str, *, mode: Optional[int]) -> int | str | dict[str, int | str]:
+    if mode is None:
+        return ref
+    return {
+        'ref': ref,
+        'mode': mode,
+    }
+
+
 def _get_region_manifest_metadata(region_entry: Any) -> Tuple[Optional[str], Optional[int]]:
     """Extract persisted whole-region metadata from a manifest entry."""
     if not isinstance(region_entry, dict):
@@ -936,25 +990,13 @@ def create_snapshot_v2(
     binary_files_time = 0.0
     
     # Build file version lookup from previous manifest
-    prev_file_versions: Dict[str, Tuple[int, bool, bool, Optional[int], Optional[str]]] = {}
+    prev_file_versions: Dict[str, Tuple[int, bool, bool, Optional[int], Optional[str], Optional[int]]] = {}
     if prev_manifest:
         for raw_path, ver_info in prev_manifest.get("other_files", {}).items():
             path = normalize_store_key(raw_path)
-            if isinstance(ver_info, int):
-                prev_file_versions[path] = (ver_info, False, False, None, None)
-            elif isinstance(ver_info, str):
-                if ver_info.startswith("D:"):
-                    ver, base = parse_diff_ref(ver_info[2:])
-                    if ver is not None:
-                        prev_file_versions[path] = (ver, True, False, base, ver_info[2:])
-                elif ver_info.startswith("RD:"):
-                    ver, base = parse_diff_ref(ver_info[3:])
-                    if ver is not None:
-                        prev_file_versions[path] = (ver, True, True, base, ver_info[3:])
-                elif ver_info.startswith("R:"):
-                    ver, _ = parse_diff_ref(ver_info[2:])
-                    if ver is not None:
-                        prev_file_versions[path] = (ver, False, True, None, None)
+            parsed = parse_file_manifest_ref(ver_info)
+            if parsed[0] is not None:
+                prev_file_versions[path] = parsed
     
     for file_path in sorted(files['other_files']):
         file_start = perf_counter()
@@ -963,6 +1005,7 @@ def create_snapshot_v2(
         is_nbt = False
         
         try:
+            current_mode = file_path.stat().st_mode & 0o7777
             file_data = file_path.read_bytes()
             file_hash = hash_bytes(file_data)
             
@@ -973,11 +1016,12 @@ def create_snapshot_v2(
             was_removed = False
             prev_diff_base = None
             prev_diff_payload = None
+            prev_mode = None
             prev_data = None
             prev_file_hash = None
             
             if prev_info is not None:
-                prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload = prev_info
+                prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload, prev_mode = prev_info
                 prev_data = store.files.get(rel_path, prev_ver)
                 if prev_data is not None:
                     # If previous was a diff, we need to resolve it first
@@ -992,11 +1036,17 @@ def create_snapshot_v2(
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
                 if prev_was_diff:
                     if prev_diff_payload is not None:
-                        manifest["other_files"][rel_path] = f"D:{prev_diff_payload}"
+                        manifest["other_files"][rel_path] = _build_file_manifest_entry(
+                            f"D:{prev_diff_payload}",
+                            mode=current_mode,
+                        )
                     else:
-                        manifest["other_files"][rel_path] = f"D:{prev_ver}"
+                        manifest["other_files"][rel_path] = _build_file_manifest_entry(
+                            f"D:{prev_ver}",
+                            mode=current_mode,
+                        )
                 else:
-                    manifest["other_files"][rel_path] = prev_ver
+                    manifest["other_files"][rel_path] = _build_file_manifest_entry(prev_ver, mode=current_mode)
                 files_unchanged += 1
                 if is_nbt:
                     nbt_files_unchanged += 1
@@ -1041,8 +1091,9 @@ def create_snapshot_v2(
                         files_diff_size += len(diff_data)
                         nbt_files_diff += 1
                         nbt_files_diff_size += len(diff_data)
-                        manifest["other_files"][rel_path] = format_file_diff_ref(
-                            version, diff_base_version, diff_chain_mode
+                        manifest["other_files"][rel_path] = _build_file_manifest_entry(
+                            format_file_diff_ref(version, diff_base_version, diff_chain_mode),
+                            mode=current_mode,
                         )
                         file_result = "diff"
                     else:
@@ -1052,7 +1103,7 @@ def create_snapshot_v2(
                         files_updated_size += len(file_data)
                         nbt_files_updated += 1
                         nbt_files_updated_size += len(file_data)
-                        manifest["other_files"][rel_path] = version
+                        manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
                         file_result = "updated"
                     nbt_files_total += 1
                 else:
@@ -1068,7 +1119,7 @@ def create_snapshot_v2(
                         binary_files_updated += 1
                         binary_files_updated_size += len(file_data)
                         binary_files_total += 1
-                    manifest["other_files"][rel_path] = version
+                    manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
                     file_result = "updated"
             elif prev_ver is not None:
                 # Changed but diffs disabled - store full
@@ -1085,7 +1136,7 @@ def create_snapshot_v2(
                     binary_files_updated += 1
                     binary_files_updated_size += len(file_data)
                     binary_files_total += 1
-                manifest["other_files"][rel_path] = version
+                manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
                 file_result = "updated"
             else:
                 # New file
@@ -1103,6 +1154,7 @@ def create_snapshot_v2(
                     binary_files_added += 1
                     binary_files_added_size += len(file_data)
                     binary_files_total += 1
+                manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
                 file_result = "added"
             
             files_processed += 1
@@ -1144,21 +1196,28 @@ def create_snapshot_v2(
     if prev_manifest:
         for raw_file_path, ver_info in prev_manifest.get("other_files", {}).items():
             file_path = normalize_store_key(raw_file_path)
-            if isinstance(ver_info, dict):
+            if isinstance(ver_info, dict) and '_error' in ver_info:
                 continue
             
             # If file was in previous manifest but not in current, mark as removed
             if file_path not in manifest["other_files"]:
-                # Parse previous version info
-                if isinstance(ver_info, int):
-                    manifest["other_files"][file_path] = f"R:{ver_info}"
-                elif isinstance(ver_info, str):
-                    if ver_info.startswith("D:"):
-                        manifest["other_files"][file_path] = f"RD:{ver_info[2:]}"
-                    elif ver_info.startswith("RD:"):
-                        manifest["other_files"][file_path] = ver_info  # Keep RD: indicator
-                    elif ver_info.startswith("R:"):
-                        manifest["other_files"][file_path] = ver_info  # Keep R: indicator
+                prev_ver, prev_was_diff, was_removed, _, prev_diff_payload, _ = parse_file_manifest_ref(ver_info)
+                if prev_ver is None:
+                    continue
+                if was_removed:
+                    if prev_was_diff and prev_diff_payload is not None:
+                        manifest["other_files"][file_path] = f"RD:{prev_diff_payload}"
+                    elif prev_was_diff:
+                        manifest["other_files"][file_path] = f"RD:{prev_ver}"
+                    else:
+                        manifest["other_files"][file_path] = f"R:{prev_ver}"
+                elif prev_was_diff:
+                    if prev_diff_payload is not None:
+                        manifest["other_files"][file_path] = f"RD:{prev_diff_payload}"
+                    else:
+                        manifest["other_files"][file_path] = f"RD:{prev_ver}"
+                else:
+                    manifest["other_files"][file_path] = f"R:{prev_ver}"
     
     # Update stats
     manifest["stats"] = {

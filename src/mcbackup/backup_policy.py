@@ -194,17 +194,34 @@ def move_restore_preserved_paths(
 
     dest_root.mkdir(parents=True, exist_ok=True)
     for source_path in candidates:
-        _merge_move_path(source_root, source_path, dest_root, stats)
+        _merge_move_path(source_root, source_path, dest_root, compiled_restore_policy, stats)
 
     return stats
 
 
-def _merge_move_path(source_root: Path, source_path: Path, dest_root: Path, stats: dict[str, int]) -> None:
+def _merge_move_path(
+    source_root: Path,
+    source_path: Path,
+    dest_root: Path,
+    restore_policy: CompiledBackupScanPolicy,
+    stats: dict[str, int],
+) -> None:
     if not source_path.exists():
         return
 
     relative = source_path.relative_to(source_root)
     dest_path = dest_root / relative
+
+    if source_path.is_dir() and _has_restore_excluded_descendant(source_path, restore_policy):
+        for child in sorted(source_path.iterdir()):
+            if restore_policy.should_exclude(child):
+                continue
+            _merge_move_path(source_root, child, dest_root, restore_policy, stats)
+        try:
+            source_path.rmdir()
+        except OSError:
+            pass
+        return
 
     if not dest_path.exists():
         dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -220,7 +237,9 @@ def _merge_move_path(source_root: Path, source_path: Path, dest_root: Path, stat
 
     if source_path.is_dir() and dest_path.is_dir():
         for child in sorted(source_path.iterdir()):
-            _merge_move_path(source_root, child, dest_root, stats)
+            if restore_policy.should_exclude(child):
+                continue
+            _merge_move_path(source_root, child, dest_root, restore_policy, stats)
         try:
             source_path.rmdir()
         except OSError:
@@ -246,3 +265,13 @@ def _path_size_bytes(path: Path) -> int:
             except OSError:
                 continue
     return total
+
+
+def _has_restore_excluded_descendant(path: Path, restore_policy: CompiledBackupScanPolicy) -> bool:
+    if not path.is_dir():
+        return False
+
+    for child in path.rglob('*'):
+        if restore_policy.should_exclude(child):
+            return True
+    return False
