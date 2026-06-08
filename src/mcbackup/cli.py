@@ -956,6 +956,23 @@ def _build_environment_scan_policy(
     )
 
 
+def _build_environment_only_scan_policy(
+    *,
+    environment_path: Path,
+    environment_store_path: Path,
+    environment_policy_file: Path | None = None,
+) -> BackupScanPolicy:
+    return _build_scan_policy(
+        root_path=environment_path,
+        base_patterns=tuple(DEFAULT_ENVIRONMENT_PATTERNS),
+        store_path=environment_store_path,
+        exclude=None,
+        include=None,
+        policy_file=environment_policy_file,
+        exclude_paths=[environment_store_path],
+    )
+
+
 def _build_restore_preserve_policy(
     *,
     root_path: Path,
@@ -1834,6 +1851,161 @@ def cmd_mod_backup(args):
     if args.verbose:
         print(f"[mod-backup] Backup and validation completed successfully", file=sys.stderr)
     
+    return 0
+
+
+def cmd_mod_backup_environment(args):
+    """Create an environment-only snapshot for mod integration."""
+    args.environment_path = args.environment_path.resolve()
+    args.store_path = args.store_path.resolve()
+    if args.environment_restore_path is not None:
+        args.environment_restore_path = args.environment_restore_path.resolve()
+    if args.project_root is not None:
+        args.project_root = args.project_root.resolve()
+
+    environment_store_path = args.store_path
+    environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
+    environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
+    environment_cleanup_root = None
+    runtime_metadata = _build_mod_runtime_metadata(args)
+
+    setup_logging(environment_store_path, 'mod-backup-environment')
+    log_command_start(
+        'mod-backup-environment',
+        environment_path=str(args.environment_path),
+        backup_source=str(environment_backup_source),
+        store=str(environment_store_path),
+    )
+
+    try:
+        environment_policy = _build_environment_only_scan_policy(
+            environment_path=args.environment_path,
+            environment_store_path=environment_store_path,
+            environment_policy_file=args.environment_policy_file,
+        )
+
+        if args.environment_restore_path is None:
+            temp_parent = environment_store_path / '.temp-environment-copies' / (
+                f"mcbackup_env_{int(time.time())}_{os.getpid()}"
+            )
+            temp_parent.mkdir(parents=True, exist_ok=True)
+            environment_backup_source, environment_cleanup_root = _prepare_environment_copy(
+                environment_path=args.environment_path,
+                environment_store_path=environment_store_path,
+                world_path=args.environment_path,
+                world_store_path=environment_store_path,
+                environment_policy=environment_policy,
+                temp_parent=temp_parent,
+                environment_name=args.environment_name or args.environment_path.name,
+                verbose=args.verbose,
+            )
+
+        warning_messages = _build_backup_space_warnings(
+            environment_backup_source,
+            environment_store_path,
+            include_temp_copy=False,
+            first_backup=len(environment_store.list_snapshot_versions()) == 0,
+            estimated_source_size=_estimate_snapshot_source_size(environment_backup_source, environment_policy),
+        )
+        _emit_backup_space_warnings(warning_messages, quiet=not args.verbose)
+
+        metadata = {
+            'environment_root': str(args.environment_path),
+            'environment_store': str(environment_store_path),
+            'linked_environment_name': args.environment_name or args.environment_path.name,
+            'policy_files': [str(path) for path in environment_policy.policy_files],
+            'policy_patterns': list(environment_policy.patterns),
+        }
+        metadata.update(runtime_metadata)
+
+        version = create_snapshot_v2(
+            environment_backup_source,
+            environment_store,
+            name=args.name,
+            world_name=args.environment_name or args.environment_path.name,
+            enable_diffs=True,
+            diff_chain_mode=args.diff_chain,
+            diff_threshold=args.diff_threshold,
+            verbose=False,
+            snapshot_kind='environment',
+            scan_policy=environment_policy,
+            metadata=metadata,
+        )
+        manifest = load_snapshot_v2(environment_store, version)
+        _log_snapshot_summary(manifest, prefix='Environment ')
+
+        if args.validate:
+            result = _run_validation_pass(
+                environment_store,
+                version,
+                environment_backup_source,
+                quiet=not args.verbose,
+                label='Environment',
+                max_errors=100,
+                tag_tracker=None,
+                verbose=args.verbose,
+            )
+            if not result['valid']:
+                reason = 'environment validation failed'
+                _write_mod_notification(
+                    args.notify_failure_path,
+                    {
+                        'status': 'validation_failed',
+                        'timestamp': datetime.now(timezone.utc).isoformat(),
+                        'reason': reason,
+                        'environment_files_valid': result['files_valid'],
+                        'environment_files_total': result['files_total'],
+                        'environment_store_path': str(environment_store_path),
+                        'latest_environment_snapshot_version': version,
+                        'keep_for_troubleshooting': True,
+                    },
+                    verbose=args.verbose,
+                )
+                environment_store.close()
+                if environment_cleanup_root is not None and environment_cleanup_root.exists():
+                    shutil.rmtree(environment_cleanup_root, ignore_errors=True)
+                return 2
+
+        source_size = _estimate_snapshot_source_size(environment_backup_source, environment_policy)
+        snapshot_added_size = _snapshot_total_new_size(manifest)
+        store_total_size = _store_total_size(environment_store)
+
+        _write_mod_notification(
+            args.notify_failure_path,
+            {
+                'status': 'success',
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+                'latest_environment_snapshot_version': version,
+                'environment_name': args.environment_name or args.environment_path.name,
+                'environment_source_path': str(environment_backup_source),
+                'environment_source_size': source_size,
+                'environment_snapshot_added_size': snapshot_added_size,
+                'environment_store_path': str(environment_store_path),
+                'environment_store_total_size': store_total_size,
+            },
+            verbose=args.verbose,
+        )
+        log_command_end('mod-backup-environment', True, version=version)
+    except Exception as e:
+        log_exception(f"Environment-only backup failed: {e}")
+        _write_mod_notification(
+            args.notify_failure_path,
+            {
+                'status': 'backup_failed',
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+                'reason': str(e),
+                'environment_store_path': str(environment_store_path),
+            },
+            verbose=args.verbose,
+        )
+        environment_store.close()
+        if environment_cleanup_root is not None and environment_cleanup_root.exists():
+            shutil.rmtree(environment_cleanup_root, ignore_errors=True)
+        return 1
+
+    environment_store.close()
+    if environment_cleanup_root is not None and environment_cleanup_root.exists():
+        shutil.rmtree(environment_cleanup_root, ignore_errors=True)
     return 0
 
 
@@ -2954,6 +3126,44 @@ Examples:
     p_mod_backup.add_argument('-v', '--verbose', action='store_true',
                                help='Enable verbose logging')
     p_mod_backup.set_defaults(func=cmd_mod_backup)
+
+    p_mod_backup_environment = subparsers.add_parser(
+        'mod-backup-environment',
+        help='Environment-only backup invoked by Minecraft mod'
+    )
+    p_mod_backup_environment.add_argument('--environment-path', type=Path, required=True,
+                                          help='Path to Minecraft environment root')
+    p_mod_backup_environment.add_argument('--store-path', type=Path, required=True,
+                                          help='Path to environment backup store')
+    p_mod_backup_environment.add_argument('--environment-restore-path', type=Path, default=None,
+                                          help='Path to filtered environment copy for backup input')
+    p_mod_backup_environment.add_argument('--validate', action='store_true', default=True,
+                                          help='Run validation after backup (default: enabled)')
+    p_mod_backup_environment.add_argument('--no-validate', dest='validate', action='store_false',
+                                          help='Skip validation')
+    p_mod_backup_environment.add_argument('--environment-name', type=str, default=None,
+                                          help='Environment display/store name')
+    p_mod_backup_environment.add_argument('--name', type=str, default=None,
+                                          help='Human-readable name for the created snapshot')
+    p_mod_backup_environment.add_argument('--notify-failure-path', type=Path, default=None,
+                                          help='Path to write failure notification JSON on validation failure')
+    p_mod_backup_environment.add_argument('--diff-chain', choices=['jump', 'linear'], default='jump',
+                                          help='Diff chain mode (default: jump)')
+    p_mod_backup_environment.add_argument('--diff-threshold', type=float, default=0.5,
+                                          help='Diff efficiency threshold (default: 0.5)')
+    p_mod_backup_environment.add_argument('--environment-policy-file', type=Path, default=None,
+                                          help='Additional gitignore-style policy file for environment backup')
+    p_mod_backup_environment.add_argument('--project-root', type=Path, default=None,
+                                          help='Path to the Minecraft-Compression repository used by the mod')
+    p_mod_backup_environment.add_argument('--mod-loader', type=str, default=None,
+                                          help='Loader name for the invoking mod runtime')
+    p_mod_backup_environment.add_argument('--mod-version', type=str, default=None,
+                                          help='Mod version for the invoking mod runtime')
+    p_mod_backup_environment.add_argument('--mod-minecraft-version', type=str, default=None,
+                                          help='Minecraft version for the invoking mod runtime')
+    p_mod_backup_environment.add_argument('-v', '--verbose', action='store_true',
+                                          help='Enable verbose logging')
+    p_mod_backup_environment.set_defaults(func=cmd_mod_backup_environment)
 
     p_estimate_size = subparsers.add_parser('estimate-size', help='Estimate included source size after backup policy filtering')
     p_estimate_size.add_argument('--source-path', type=Path, required=True,

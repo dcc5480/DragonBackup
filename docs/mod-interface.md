@@ -60,6 +60,18 @@ python -m mcbackup mod-backup \
   --verbose
 ```
 
+### Environment-Only Backup Invocation
+
+```bash
+python -m mcbackup mod-backup-environment \
+  --environment-path /path/to/minecraft-root \
+  --store-path /path/to/backup/store/_environments/MyInstance \
+  --validate \
+  --environment-name "MyInstance" \
+  --notify-failure-path /path/to/notify \
+  --verbose
+```
+
 ### Arguments
 
 | Argument | Type | Required | Description |
@@ -83,6 +95,8 @@ python -m mcbackup mod-backup \
 | 1 | Backup failed (pre-validation) | Keep temp copy, apply /save-on, notify error; **keep copy for troubleshooting** |
 | 2 | Validation failed | Keep temp copy, apply /save-on, notify validation failure; **write failure JSON to notify file** |
 | Other | System error | Keep temp copy, log error, apply /save-on, notify critical error |
+
+The same exit code meanings apply to `mod-backup-environment`, except there is no world temp copy involved.
 
 ### Stdout/Stderr
 
@@ -137,6 +151,30 @@ When `--notify-failure-path` is provided and validation fails (exit code 2), the
    - Code 0: Delete temp copy, post success message
    - Code 2: Parse notify file, keep temp copy, post detailed error with troubleshooting path
    - Code 1 or other: Post generic error, keep temp copy
+
+## Environment Backup Protocol
+
+For `/mcbackup start environment`, the mod does not pause world saving and does not create a world snapshot. Instead it:
+
+1. Resolves the current game root and environment store.
+2. Spawns `python -m mcbackup mod-backup-environment ...`.
+3. Lets the Python side create a filtered environment copy when needed.
+4. Waits for completion and reports the environment snapshot result.
+
+This complements `/mcbackup restore environment <snapshot>` and uses the same environment store layout.
+
+## Environment Restore Safety Protocol
+
+Environment restores are intentionally more conservative than world-only restores.
+
+1. Create a pre-restore backup of the current world.
+2. If `backupAllWorldsBeforeEnvironmentRestore` is enabled, create separate world-only backups for every other valid world under `saves/`.
+3. Prepare the restored environment tree.
+4. Write deferred restore state.
+5. Exit Minecraft/server.
+6. Run `python -m mcbackup complete-restore-swap` after process exit to finish the swap safely.
+
+The mod help text for this flow is paged through `/mcbackup restore help <page>` and the restore confirmation window is 10 minutes.
 
 ---
 

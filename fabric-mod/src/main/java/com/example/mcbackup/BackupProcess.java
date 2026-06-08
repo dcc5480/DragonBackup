@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 public class BackupProcess {
     private static volatile AbstractBackupTask currentBackupTask = null;
     private static volatile AllWorldBackupTask currentAllWorldBackupTask = null;
+    private static volatile EnvironmentBackupTask currentEnvironmentBackupTask = null;
     private static volatile RestoreTask currentRestoreTask = null;
     private static final String RESTORE_STATE_FILE_PREFIX = "mcbackup_restore_state_";
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
@@ -75,6 +76,9 @@ public class BackupProcess {
         if (currentAllWorldBackupTask != null && currentAllWorldBackupTask.isRunning()) {
             return;
         }
+        if (currentEnvironmentBackupTask != null && currentEnvironmentBackupTask.isRunning()) {
+            return;
+        }
         if (currentBackupTask != null && currentBackupTask.isRunning()) {
             // Backup already in progress
             return;
@@ -82,6 +86,16 @@ public class BackupProcess {
 
         currentBackupTask = new AbstractBackupTask(server, snapshotName);
         currentBackupTask.start();
+    }
+
+    public static synchronized boolean startEnvironmentBackup(MinecraftServer server, String snapshotName) {
+        if (isOperationRunning()) {
+            return false;
+        }
+
+        currentEnvironmentBackupTask = new EnvironmentBackupTask(server, snapshotName);
+        currentEnvironmentBackupTask.start();
+        return true;
     }
 
     public static synchronized boolean startAllWorldBackups(MinecraftServer server, String snapshotName) {
@@ -126,7 +140,8 @@ public class BackupProcess {
      */
     public static boolean isBackupRunning() {
         return (currentBackupTask != null && currentBackupTask.isRunning())
-            || (currentAllWorldBackupTask != null && currentAllWorldBackupTask.isRunning());
+            || (currentAllWorldBackupTask != null && currentAllWorldBackupTask.isRunning())
+            || (currentEnvironmentBackupTask != null && currentEnvironmentBackupTask.isRunning());
     }
 
     public static boolean isRestoreRunning() {
@@ -181,11 +196,19 @@ public class BackupProcess {
         }
 
         AllWorldBackupTask allWorldTask = currentAllWorldBackupTask;
-        if (allWorldTask == null || !allWorldTask.isRunning()) {
+        if (allWorldTask != null && allWorldTask.isRunning()) {
+            long startedAt = allWorldTask.getStartTimeMillis();
+            if (startedAt > 0L) {
+                return Math.max(0L, System.currentTimeMillis() - startedAt);
+            }
+        }
+
+        EnvironmentBackupTask environmentTask = currentEnvironmentBackupTask;
+        if (environmentTask == null || !environmentTask.isRunning()) {
             return -1L;
         }
 
-        long startedAt = allWorldTask.getStartTimeMillis();
+        long startedAt = environmentTask.getStartTimeMillis();
         if (startedAt <= 0L) {
             return -1L;
         }
@@ -375,6 +398,53 @@ public class BackupProcess {
         return warnings;
     }
 
+    public static List<String> getEnvironmentBackupSpaceWarnings(MinecraftServer server) {
+        List<String> warnings = new ArrayList<String>();
+        if (server == null) {
+            return warnings;
+        }
+
+        try {
+            AbstractBackupTask probe = new AbstractBackupTask(server);
+            Path worldRoot = probe.resolveWorldRoot();
+            Path gameRoot = probe.resolveGameRoot();
+            if (!probe.isWorldRoot(worldRoot) || gameRoot == null) {
+                return warnings;
+            }
+
+            McBackupConfig cfg = McBackupConfig.load();
+            String worldName = probe.resolveWorldName(worldRoot);
+            Path worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName).toPath();
+            Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, probe.resolveEnvironmentName(gameRoot));
+            long environmentSize = estimateIncludedSize(
+                cfg,
+                gameRoot,
+                "environment",
+                environmentStoreDir,
+                McBackupConfig.getEnvironmentPolicyFile(),
+                Arrays.asList(worldRoot, new File(McBackupConfig.getTempCopyBase()).toPath(), McBackupConfig.load().getBackupStoreDir().toPath())
+            );
+            if (environmentSize <= 0L) {
+                return warnings;
+            }
+
+            long storeRequired = Files.exists(environmentStoreDir.resolve("store.db")) ? 0L : environmentSize;
+            warnings.add(
+                "Environment backup estimate: scanned environment data " + formatBytes(environmentSize)
+                    + " + backup storage up to " + formatBytes(storeRequired)
+                    + "; worst-case total about " + formatBytes(environmentSize + storeRequired) + "."
+            );
+
+            List<SpaceRequirement> requirements = new ArrayList<SpaceRequirement>();
+            requirements.add(new SpaceRequirement(environmentStoreDir, storeRequired, "environment backup store"));
+            warnings.addAll(buildGroupedSpaceWarnings(requirements));
+        } catch (Exception e) {
+            McBackupMod.LOGGER.warn("Failed to estimate environment backup disk space: {}", e.getMessage());
+        }
+
+        return warnings;
+    }
+
     private static List<WorldBackupTarget> collectWorldBackupTargets(MinecraftServer server) {
         List<WorldBackupTarget> targets = new ArrayList<WorldBackupTarget>();
         if (server == null) {
@@ -395,7 +465,7 @@ public class BackupProcess {
         if (Files.isDirectory(savesDir)) {
             try (java.util.stream.Stream<Path> stream = Files.list(savesDir)) {
                 for (Path candidate : stream.toArray(Path[]::new)) {
-                    if (!Files.isDirectory(candidate) || !probe.isWorldRoot(candidate)) {
+                    if (!Files.isDirectory(candidate) || !Files.exists(candidate.resolve("level.dat"))) {
                         continue;
                     }
 
@@ -537,6 +607,32 @@ public class BackupProcess {
         } catch (Exception ignored) {
         }
         return null;
+    }
+
+    private static String buildEnvironmentBackupSuccessMessage(JsonObject notify, long durationSeconds) {
+        if (notify == null) {
+            return String.format("Environment backup successful (%d seconds)", durationSeconds);
+        }
+
+        String version = notify.has("latest_environment_snapshot_version")
+            ? notify.get("latest_environment_snapshot_version").getAsString()
+            : "unknown";
+        long sourceSize = 0L;
+        if (notify.has("environment_source_size")) {
+            sourceSize = notify.get("environment_source_size").getAsLong();
+        }
+        long addedSize = 0L;
+        if (notify.has("environment_snapshot_added_size")) {
+            addedSize = notify.get("environment_snapshot_added_size").getAsLong();
+        }
+        long storeTotalSize = 0L;
+        if (notify.has("environment_store_total_size")) {
+            storeTotalSize = notify.get("environment_store_total_size").getAsLong();
+        }
+        return "Environment backup #" + version + " complete (" + durationSeconds + " seconds)."
+            + " Source: " + formatBytes(sourceSize)
+            + ". Added: " + formatBytes(addedSize)
+            + ". Store total: " + formatBytes(storeTotalSize) + ".";
     }
 
     public static String getEnvironmentIssue() {
@@ -2283,6 +2379,66 @@ public class BackupProcess {
         }
     }
 
+    private static final class EnvironmentBackupTask extends Thread {
+        private final MinecraftServer server;
+        private final String snapshotName;
+        private final long startTimeMillis;
+        private volatile boolean running = false;
+
+        private EnvironmentBackupTask(MinecraftServer server, String snapshotName) {
+            super("McBackup-EnvironmentBackupTask");
+            this.server = server;
+            this.snapshotName = snapshotName;
+            this.startTimeMillis = System.currentTimeMillis();
+            this.setDaemon(false);
+        }
+
+        @Override
+        public void run() {
+            running = true;
+            AbstractBackupTask helper = new AbstractBackupTask(server);
+            try {
+                helper.startTime = System.currentTimeMillis();
+                helper.notifyOps("Starting environment backup...");
+                Process backupProcess = helper.spawnEnvironmentBackupProcess(snapshotName, false);
+                if (backupProcess == null) {
+                    helper.notifyOps("Environment backup failed: could not start backup process.");
+                    return;
+                }
+
+                helper.activeBackupProcess = backupProcess;
+                int exitCode = helper.waitForBackupProcess(backupProcess);
+                helper.activeBackupProcess = null;
+                if (exitCode == 0) {
+                    JsonObject notify = helper.readNotificationFile();
+                    helper.notifyOps(buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
+                    return;
+                }
+
+                String reason = readBackupFailureReason(helper);
+                if (exitCode == 2) {
+                    helper.notifyOps("Environment backup validation failed" + (reason != null ? ": " + reason : "."));
+                } else {
+                    helper.notifyOps("Environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Environment backup task failed", e);
+                helper.notifyOps("Environment backup failed: " + e.getMessage());
+            } finally {
+                running = false;
+                currentEnvironmentBackupTask = null;
+            }
+        }
+
+        private boolean isRunning() {
+            return running;
+        }
+
+        private long getStartTimeMillis() {
+            return startTimeMillis;
+        }
+    }
+
     private static void deleteRecursively(Path root) throws IOException {
         if (root == null || !Files.exists(root)) {
             return;
@@ -2516,6 +2672,76 @@ public class BackupProcess {
 
         private Process spawnBackupProcess(String snapshotName) {
             return spawnBackupProcess(snapshotName, false, true);
+        }
+
+        private Process spawnEnvironmentBackupProcess(String snapshotName, boolean forceValidate) {
+            try {
+                Path gameRoot = resolveGameRoot();
+                Path worldRoot = resolveWorldRoot();
+                String worldName = resolveWorldName(worldRoot);
+                String environmentName = resolveEnvironmentName(gameRoot);
+
+                String notifyPath = new File(
+                    McBackupConfig.load().getNotifyDirectory(worldName),
+                    "mcbackup_notify_" + startTime + ".json"
+                ).getAbsolutePath();
+
+                McBackupConfig cfg = McBackupConfig.load();
+                String pythonExecutable = resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    McBackupMod.LOGGER.error("No usable Python executable found");
+                    return null;
+                }
+
+                File worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName);
+                Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir.toPath(), environmentName);
+                List<String> command = new ArrayList<String>();
+                command.add(pythonExecutable);
+                command.add("-m");
+                command.add("mcbackup");
+                command.add("mod-backup-environment");
+                command.add("--environment-path");
+                command.add(gameRoot.toAbsolutePath().toString());
+                command.add("--store-path");
+                command.add(environmentStoreDir.toAbsolutePath().toString());
+                command.add("--environment-name");
+                command.add(environmentName);
+                command.add("--environment-policy-file");
+                command.add(McBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
+                command.add("--project-root");
+                command.add(resolveProjectRoot(cfg).toAbsolutePath().toString());
+                command.add("--mod-loader");
+                command.add("fabric");
+                command.add("--mod-version");
+                command.add(McBackupMod.getModVersion());
+                command.add("--mod-minecraft-version");
+                command.add(McBackupMod.getMinecraftVersion());
+                if (snapshotName != null && !snapshotName.isEmpty()) {
+                    command.add("--name");
+                    command.add(snapshotName);
+                }
+                command.add(forceValidate || cfg.validate ? "--validate" : "--no-validate");
+                command.add("--diff-chain");
+                command.add(McBackupConfig.getDiffChain());
+                command.add("--notify-failure-path");
+                command.add(notifyPath);
+                if (McBackupConfig.isVerbose()) {
+                    command.add("--verbose");
+                }
+
+                ProcessBuilder pb = new ProcessBuilder(command);
+                pb.redirectErrorStream(true);
+                String pythonPath = resolvePythonPath(cfg);
+                if (pythonPath != null && !pythonPath.isEmpty()) {
+                    pb.environment().put("PYTHONPATH", pythonPath);
+                }
+
+                McBackupMod.LOGGER.info("Spawning environment backup process: {}", String.join(" ", command));
+                return pb.start();
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to spawn environment backup process", e);
+                return null;
+            }
         }
 
         private Process spawnBackupProcess(String snapshotName, boolean forceValidate) {

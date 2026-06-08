@@ -57,9 +57,9 @@ single-player runs an **integrated server** inside the client process.
 
 ### What is the same
 
-- The backup flow is identical: save-off, temp world copy, Python `mcbackup`, validation.
+- The mods call the same Python backup engine.
 - The same config file is used (`config/mcbackup.json`).
-- The same command is used (`/mcbackup start`).
+- The same command family is used in both loaders.
 
 ### What is different for single-player
 
@@ -255,6 +255,25 @@ If the mod does not appear in the in-game mod list or `/mcbackup` is missing:
 /mcbackup start
 ```
 
+Other useful commands:
+
+```text
+/mcbackup start environment
+/mcbackup start all
+/mcbackup list [page]
+/mcbackup list environment [page]
+/mcbackup restore help <page>
+/mcbackup restore <world snapshot> [environment snapshot]
+/mcbackup restore environment <environment snapshot>
+/mcbackup restore confirm
+```
+
+`/mcbackup start environment` creates only an environment snapshot for the current instance and does not create a world snapshot.
+
+`/mcbackup start all` backs up every valid world under `saves/` after a 60-second warning/confirm cycle.
+
+`/mcbackup restore help <page>` is the recommended place to read the restore instructions in game before confirming a restore.
+
 Monitor `logs/latest.log` for progress. A successful backup logs:
 
 ```
@@ -303,6 +322,7 @@ Same as the Fabric mod — edit `config/mcbackup.json`:
   "backupStore": "./backups",
   "tempCopyBase": "/tmp",
   "validate": true,
+  "backupAllWorldsBeforeEnvironmentRestore": true,
   "diffChain": "jump",
   "verbose": false,
   "notifyOpsOnly": true,
@@ -315,11 +335,15 @@ The `worldPath` field is optional. If `null`, the mod auto-detects the
 world directory from the server's save handler. Set it explicitly if
 auto-detection fails (e.g. `"worldPath": "./world"`).
 
+`backupAllWorldsBeforeEnvironmentRestore` controls whether environment restores first create separate world-only backups for every other valid world under `saves/`. It is enabled by default. If you change it, restart Minecraft or the server before relying on the new value.
+
 ### Step 4 — Run a backup
 
 ```
 /mcbackup start
 ```
+
+Forge also supports `/mcbackup start environment`, `/mcbackup start all`, `/mcbackup restore help <page>`, and `/mcbackup restore environment <snapshot>`.
 
 ---
 
@@ -443,3 +467,9 @@ temp copy. Check:
 3. The server log for Python process output
 
 Delete the temp copy once you've identified the issue.
+
+### Environment restore notes
+
+- Environment restores are prepared while the game is still running, but the final swap only happens after the Minecraft process exits.
+- The restore confirmation window is 10 minutes.
+- By default, environment restores also create pre-restore world-only backups for every other valid world under `saves/`.

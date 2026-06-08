@@ -1,17 +1,18 @@
 # Minecraft World Backup Compression
 
-A chunk-level deduplicated backup system for Minecraft Java Edition worlds.
+A deduplicated backup system for Minecraft Java Edition worlds and game environments.
 
 ## Overview
 
-This tool creates efficient backups of Minecraft worlds by exploiting the fact that most chunks remain unchanged between play sessions. Instead of storing complete copies, we hash each chunk and store only unique content—achieving significant storage savings for worlds with multiple backups.
+This project creates efficient backups by exploiting the fact that most chunks and many non-world files remain unchanged between sessions. Instead of storing complete copies every time, it stores unique content once and reuses prior data across snapshots.
 
 **Key features**:
-- Works across Minecraft versions (1.7.10+)
-- Supports modded worlds with custom dimensions
+- Chunk-level deduplicated world snapshots
+- Separate environment snapshots for mods, configs, logs, and other non-world files
+- Fabric and Forge mod integrations
+- Pre-restore safety backups, including optional all-world pre-backups before environment restores
+- Per-snapshot restore and validation
 - Content-addressable storage for automatic deduplication
-- Per-snapshot restoration
-- Optional block palette parsing for advanced analysis
 
 ## Installation
 
@@ -31,34 +32,34 @@ pip install -r requirements.txt
 ## Quick Start
 
 ```bash
-# Create a backup
+# Create a world snapshot
 python -m mcbackup backup /path/to/world --name "Before exploring the nether"
 
-# Create a world backup plus linked environment backup
-python -m mcbackup --store ./world-store backup /path/to/world \
-	--environment /path/to/minecraft-root
+# Create a world snapshot plus a linked environment snapshot
+python -m mcbackup backup /path/to/world \
+	--store ./world-store \
+	--environment /path/to/minecraft-root \
+	--environment-name "My Instance"
 
-# Create a world-only backup when no environment should be recorded
-python -m mcbackup --store ./world-store backup /path/to/world --no-environment
+# List world snapshots
+python -m mcbackup --store ./world-store list
 
-# List backups
-python -m mcbackup list
+# List environment snapshots
+python -m mcbackup --store ./world-store/_environments/My\ Instance list
 
-# Restore a backup
-python -m mcbackup restore <snapshot_id> /path/to/output
+# Restore a snapshot to an output directory
+python -m mcbackup --store ./world-store restore 12 /path/to/output
 ```
-
-## How It Works
 
 ## Environment Backups
 
-The CLI can now create a linked environment snapshot alongside a world snapshot. By default, `backup` requires `--environment`; use `--no-environment` only when you intentionally want a world-only backup.
+The CLI can create a linked environment snapshot alongside a world snapshot. Environment snapshots are stored separately from the world store and use environment-oriented filtering so world saves are not duplicated into the environment store.
 
 World backups also honor gitignore-style filtering now. The CLI automatically loads `.mcbackupignore` from the world root, and environment backups automatically load `.mcbackupignore` from the environment root.
 
 Environment snapshots use a separate store from the world store. If you do not pass `--environment-store`, the CLI creates a sibling store under `_environments/<environment-name>`.
 
-When a world snapshot is linked to an environment snapshot, `backup --validate` validates them in separate passes by default, and `validate` will also follow that link unless you pass `--no-associated-environment`. `restore` remains world-only by default, but `--restore-environment` will restore the linked environment snapshot in a separate pass as well.
+When a world snapshot is linked to an environment snapshot, validation runs in separate passes for the world and the environment. Restores remain world-only by default; mod-triggered environment restores use a deferred external swap so the JVM never tries to replace the live game root in place.
 
 World and environment filtering both use gitignore-style rules. For world backups, place `.mcbackupignore` in the world root and optionally add more rules with `--exclude`, `--include`, and `--policy-file`. For environment backups, place `.mcbackupignore` in the environment root and optionally add more rules with `--environment-exclude`, `--environment-include`, and `--environment-policy-file`.
 
@@ -79,23 +80,51 @@ cache/
 
 The default environment policy is conservative about excluding data. It keeps logs and crash reports, and mainly excludes known backup directories, caches, and common world-save locations so the environment store stays separate from world stores.
 
+## Restore Safety
+
+Environment restores are treated differently from world-only restores because swapping the live game root inside a running client or server process is unsafe.
+
+- The mod first creates a pre-restore backup of the current world.
+- If an environment restore is requested and the config toggle is enabled, it also creates separate pre-restore world-only backups for every other valid world under `saves/`.
+- The restored environment is prepared first, then a detached Python helper finishes the final swap after Minecraft exits.
+- The restore help shown in game is paged through `/mcbackup restore help <page>`.
+
+The all-world pre-backup toggle is enabled by default in both mods. Disabling it reduces restore time but increases the risk of losing or corrupting other saved worlds if the environment restore changes shared files.
+
 ## Mod Commands
 
-Fabric and Forge both support the same basic command set:
+Fabric and Forge both support the same core command set:
 
 ```text
 /mcbackup start
+/mcbackup start environment
+/mcbackup start all
 /mcbackup status
+/mcbackup list [page]
+/mcbackup list environment [page]
+/mcbackup restore help <page>
+/mcbackup restore <world snapshot> [environment snapshot]
+/mcbackup restore environment <environment snapshot>
+/mcbackup restore confirm
 /mcbackup setup
 /mcbackup schedule <hours>
 /mcbackup schedule off
 ```
 
+Command notes:
+
+- `/mcbackup start` backs up the current world, and can also create a linked environment snapshot when the mod path requests one.
+- `/mcbackup start environment` creates only a snapshot of the current environment store and does not create a world snapshot.
+- `/mcbackup start all` backs up every valid world under `saves/` after a 60-second warning/confirm cycle.
+- `/mcbackup restore confirm` now stays valid for 10 minutes.
+- `/mcbackup restore environment <n>` restores only the environment snapshot while keeping the current world selection.
+- `/mcbackup restore help <page>` is the canonical in-game explanation for restore behavior and safety warnings.
+
 `/mcbackup schedule <hours>` uses real-world-equivalent gameplay hours, counted only while the world is actively ticking. One scheduled hour is `72000` ticks, so `schedule 6` means one backup every `432000` ticks of active play time. If the game is paused and the world stops ticking, the schedule pauses too. The schedule is persisted in `config/mcbackup.json`, and if you set a new schedule while one already exists, the mod warns and replaces the old one.
 
 `/mcbackup status` reports both the current backup state and the scheduler state, including the next due run when one is configured.
 
-After a mod-triggered backup finishes, the completion message now includes the backup number, the size of the live world or temp copy used as input, the amount of data added by that snapshot, and the total world-store size after the backup.
+After a mod-triggered backup finishes, the completion message includes the snapshot number, the size of the backed-up source, the amount of data added by that snapshot, and the total store size. Environment-only backups report the same information for the environment store.
 
 ### Region Files & Chunks
 
@@ -138,16 +167,19 @@ minecraft-compression/
 
 ## Documentation
 
-See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for detailed technical documentation including:
-- Region file format specification
-- NBT format details
-- Canonical representation rules
-- Storage architecture
+Additional documentation lives under `docs/`:
+
+- `docs/install.md` for setup and mod installation
+- `docs/mod-interface.md` for the Python subprocess contract used by the mods
+- `docs/validation.md` for validation semantics and guarantees
+- `PROJECT_OUTLINE.md` for broader implementation notes
 
 ## Requirements
 
 - Python 3.10+
-- See `requirements.txt` for dependencies
+- See `requirements.txt` for Python dependencies
+- Java 21+ for modern Fabric builds
+- Java 8 at runtime for Forge 1.7.10
 
 ## License
 

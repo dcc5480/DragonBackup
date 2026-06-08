@@ -57,6 +57,10 @@ public class BackupCommand extends CommandBase {
 
         switch (sub) {
             case "start":
+                if (args.length >= 2 && "environment".equalsIgnoreCase(args[1])) {
+                    handleStartEnvironment(sender);
+                    return;
+                }
                 if (args.length >= 2 && "all".equalsIgnoreCase(args[1])) {
                     handleStartAll(sender);
                     return;
@@ -190,6 +194,42 @@ public class BackupCommand extends CommandBase {
         }
 
         sendChat(sender, "\u00a7a[McBackup] Starting all-world backup...");
+    }
+
+    private void handleStartEnvironment(ICommandSender sender) {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (!ForgeWorldSettings.areBackupsAllowed(server)) {
+            sendChat(sender, "\u00a7c[McBackup] Backups are disabled for this hardcore world by config.");
+            return;
+        }
+
+        if (!ForgeBackupConfig.load().backupEnabled) {
+            sendChat(sender, "\u00a7c[McBackup] McBackup is disabled in config.");
+            return;
+        }
+
+        if (ForgeBackupProcess.isOperationRunning()) {
+            String label = ForgeBackupProcess.getRunningOperationLabel();
+            sendChat(sender, "\u00a7e[McBackup] A " + (label != null ? label : "backup") + " operation is already in progress.");
+            return;
+        }
+
+        String envIssue = ForgeBackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendEnvironmentIssueMessages(sender, envIssue);
+            return;
+        }
+
+        for (String warning : ForgeBackupProcess.getEnvironmentBackupSpaceWarnings(server)) {
+            sendChat(sender, "\u00a7e[McBackup] " + warning);
+        }
+
+        if (!ForgeBackupProcess.startEnvironmentBackup(server, "Manual environment backup")) {
+            sendChat(sender, "\u00a7e[McBackup] Could not start the environment backup because another operation is already in progress.");
+            return;
+        }
+
+        sendChat(sender, "\u00a7a[McBackup] Starting environment backup...");
     }
 
     private void handleSetup(ICommandSender sender) {

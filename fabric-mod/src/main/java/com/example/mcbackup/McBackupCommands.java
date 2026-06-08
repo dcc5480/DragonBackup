@@ -36,6 +36,8 @@ public class McBackupCommands {
         rootCommand.then(
             CommandManager.literal("start")
                 .executes(context -> startBackup(context.getSource()))
+                .then(CommandManager.literal("environment")
+                    .executes(context -> startEnvironmentBackup(context.getSource())))
                 .then(CommandManager.literal("all")
                     .executes(context -> startAllBackups(context.getSource())))
         );
@@ -232,6 +234,48 @@ public class McBackupCommands {
         }
 
         sendSourceMessage(source, "§a[McBackup] Starting all-world backup...");
+        return 1;
+    }
+
+    private static int startEnvironmentBackup(ServerCommandSource source) {
+        MinecraftServer server = resolveServer(source);
+        if (server == null) {
+            sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
+            return 0;
+        }
+
+        if (!McBackupWorldSettings.areBackupsAllowed(server)) {
+            sendSourceMessage(source, "§cBackups are disabled for this hardcore world by config.");
+            return 0;
+        }
+
+        if (!McBackupConfig.isEnabled()) {
+            sendSourceMessage(source, "§cMcBackup is disabled in config");
+            return 0;
+        }
+
+        if (BackupProcess.isOperationRunning()) {
+            String label = BackupProcess.getRunningOperationLabel();
+            sendSourceMessage(source, "§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            return 0;
+        }
+
+        String envIssue = BackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendEnvironmentIssueMessages(source, envIssue);
+            return 0;
+        }
+
+        for (String warning : BackupProcess.getEnvironmentBackupSpaceWarnings(server)) {
+            sendSourceMessage(source, "§e" + warning);
+        }
+
+        if (!BackupProcess.startEnvironmentBackup(server, "Manual environment backup")) {
+            sendSourceMessage(source, "§eCould not start the environment backup because another operation is already in progress.");
+            return 0;
+        }
+
+        sendSourceMessage(source, "§a[McBackup] Starting environment backup...");
         return 1;
     }
 
