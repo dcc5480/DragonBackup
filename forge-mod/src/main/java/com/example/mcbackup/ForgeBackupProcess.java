@@ -52,10 +52,12 @@ public class ForgeBackupProcess {
     private static volatile EnvironmentBackupTask currentEnvironmentTask = null;
     private static volatile RestoreTask currentRestoreTask = null;
     private static final String RESTORE_STATE_FILE_PREFIX = "mcbackup_restore_state_";
+    private static final String ORPHAN_MANIFEST_FILE_NAME = "orphaned-data.json";
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
     private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
+    private static final List<String> pendingStartupNotifications = new ArrayList<String>();
 
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -137,6 +139,10 @@ public class ForgeBackupProcess {
         } catch (Exception e) {
             McBackupMod.LOGGER.error("Failed to finalize deferred restore cleanup", e);
         }
+    }
+
+    public static void onServerTick(MinecraftServer server) {
+        flushPendingStartupNotifications(server);
     }
 
     public static void onServerStopped(MinecraftServer server) {
@@ -570,7 +576,7 @@ public class ForgeBackupProcess {
         String status = jsonString(state, "status");
         if ("swap_failed".equals(status)) {
             notifyDeferredRestoreFailure(server, state);
-            cleanupFailedDeferredRestore(server, state);
+            queueFailedDeferredRestore(server, state);
             deleteRestoreState(server);
             return;
         }
@@ -684,22 +690,33 @@ public class ForgeBackupProcess {
     }
 
     private static void notifyDeferredRestoreFailure(MinecraftServer server, JsonObject state) {
-        BackupTask helper = new BackupTask(server);
         String reason = jsonString(state, "swap_failure_reason");
-        helper.notifyOps("\u00a7cMcBackup could not finish the previous restore swap: " + (reason != null ? reason : "unknown error."));
-        helper.notifyOps("\u00a7eThe pending restore swap has been cleared, and leftover restore-session directories have been cleaned up.");
-        helper.notifyOps("\u00a7eYou can run the restore again. If automatic shutdown still fails, close the world/server manually before starting it again.");
+        enqueueStartupNotification("\u00a7cMcBackup could not finish the previous restore swap: " + (reason != null ? reason : "unknown error."));
+
+        Path restoredEnvironmentRoot = pathFromJson(state, "restored_environment_path");
+        Path restoredWorldRoot = pathFromJson(state, "restored_world_path");
+        Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
+
+        if (restoredEnvironmentRoot != null && Files.exists(restoredEnvironmentRoot)) {
+            enqueueStartupNotification("\u00a7ePrepared restored files remain at: " + restoredEnvironmentRoot.toAbsolutePath());
+            enqueueStartupNotification("\u00a7eYou can manually finish the restore by swapping the current game files with that restored copy after Minecraft is closed.");
+        } else if (restoredWorldRoot != null && Files.exists(restoredWorldRoot)) {
+            enqueueStartupNotification("\u00a7ePrepared restored world remains at: " + restoredWorldRoot.toAbsolutePath());
+            enqueueStartupNotification("\u00a7eYou can manually finish the restore by swapping the current save with that restored copy after Minecraft is closed.");
+        }
+
+        if (rollbackWorldRoot != null && Files.exists(rollbackWorldRoot)) {
+            enqueueStartupNotification("\u00a7eThe previous live world copy was preserved at: " + rollbackWorldRoot.toAbsolutePath());
+        }
+
+        enqueueStartupNotification("\u00a7eThe failed restore session has been queued for deletion at the start of a future backup. Copy it somewhere safe first if you want to keep it.");
     }
 
-    private static void cleanupFailedDeferredRestore(MinecraftServer server, JsonObject state) throws IOException {
+    private static void queueFailedDeferredRestore(MinecraftServer server, JsonObject state) throws IOException {
         Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
-
-        if (restoreSessionRoot != null && Files.exists(restoreSessionRoot)) {
-            deleteRecursively(restoreSessionRoot);
-        }
-        cleanupRestoreSessionDirectories(server);
-        cleanupLegacyRestoreDirectoriesInSaves(liveWorldRoot != null ? liveWorldRoot.getParent() : null);
+        Path restoredEnvironmentRoot = pathFromJson(state, "restored_environment_path");
+        queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Deferred restore swap failed");
     }
 
     private static void cleanupRestoreSessionDirectories(MinecraftServer server) throws IOException {
@@ -790,6 +807,141 @@ public class ForgeBackupProcess {
 
     private static void deleteRestoreState(MinecraftServer server) throws IOException {
         Files.deleteIfExists(getRestoreStatePath(server));
+    }
+
+    private static void enqueueStartupNotification(String message) {
+        synchronized (pendingStartupNotifications) {
+            pendingStartupNotifications.add(message);
+        }
+    }
+
+    private static void flushPendingStartupNotifications(MinecraftServer server) {
+        List<String> messages;
+        synchronized (pendingStartupNotifications) {
+            if (pendingStartupNotifications.isEmpty()) {
+                return;
+            }
+            if (!hasNotifiablePlayers(server, ForgeWorldSettings.shouldNotifyOpsOnly(server))) {
+                return;
+            }
+            messages = new ArrayList<String>(pendingStartupNotifications);
+            pendingStartupNotifications.clear();
+        }
+
+        BackupTask helper = new BackupTask(server);
+        for (String message : messages) {
+            helper.notifyOps(message);
+        }
+    }
+
+    private static boolean hasNotifiablePlayers(MinecraftServer server, boolean opsOnly) {
+        if (server == null || server.getConfigurationManager() == null) {
+            return false;
+        }
+
+        for (Object obj : server.getConfigurationManager().playerEntityList) {
+            if (obj instanceof EntityPlayerMP) {
+                EntityPlayerMP player = (EntityPlayerMP) obj;
+                if (!opsOnly || player.canCommandSenderUseCommand(2, "mcbackup")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean queueRestoreArtifactsForDeletion(
+        MinecraftServer server,
+        Path liveWorldRoot,
+        Path restoreSessionRoot,
+        Path restoredEnvironmentRoot,
+        String reason
+    ) throws IOException {
+        if (liveWorldRoot == null || restoreSessionRoot == null || !Files.exists(restoreSessionRoot)) {
+            return false;
+        }
+
+        ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        BackupTask helper = new BackupTask(server);
+        String worldName = helper.resolveWorldName(liveWorldRoot.toFile());
+        Path worldStoreDir = new File(cfg.getBackupStoreDir(), worldName).toPath().toAbsolutePath().normalize();
+        Path backupRoot = worldStoreDir.getParent() != null ? worldStoreDir.getParent() : worldStoreDir;
+        Path manifestPath = backupRoot.resolve(ORPHAN_MANIFEST_FILE_NAME);
+
+        JsonObject manifest = loadOrphanManifest(manifestPath);
+        JsonArray entries = manifest.has("entries") && manifest.get("entries").isJsonArray()
+            ? manifest.getAsJsonArray("entries")
+            : new JsonArray();
+
+        String restorePath = restoreSessionRoot.toAbsolutePath().normalize().toString();
+        JsonObject entry = null;
+        for (JsonElement element : entries) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject object = element.getAsJsonObject();
+            if (!"tempcopy".equals(jsonString(object, "category"))) {
+                continue;
+            }
+            String existingPath = jsonString(object, "path");
+            if (existingPath != null && restorePath.equals(new File(existingPath).toPath().toAbsolutePath().normalize().toString())) {
+                entry = object;
+                break;
+            }
+        }
+
+        if (entry == null) {
+            entry = new JsonObject();
+            entry.addProperty("first_seen_at", Instant.now().toString());
+            entries.add(entry);
+        }
+
+        entry.addProperty("category", "tempcopy");
+        entry.addProperty("path", restorePath);
+        entry.addProperty("status", "orphaned");
+        entry.addProperty("reason", reason);
+        entry.addProperty("world_name", worldName);
+        entry.addProperty("store_path", worldStoreDir.toString());
+        entry.addProperty("last_seen_at", Instant.now().toString());
+        if (restoredEnvironmentRoot != null) {
+            entry.addProperty("temp_environment_copy_path", restoredEnvironmentRoot.toAbsolutePath().normalize().toString());
+        }
+
+        manifest.addProperty("version", 1);
+        manifest.addProperty("updated_at", Instant.now().toString());
+        manifest.add("entries", entries);
+        Files.createDirectories(manifestPath.getParent());
+        try (java.io.Writer writer = Files.newBufferedWriter(manifestPath)) {
+            writer.write(manifest.toString());
+        }
+        return true;
+    }
+
+    private static JsonObject loadOrphanManifest(Path manifestPath) throws IOException {
+        if (!Files.exists(manifestPath)) {
+            JsonObject manifest = new JsonObject();
+            manifest.addProperty("version", 1);
+            manifest.addProperty("updated_at", Instant.now().toString());
+            manifest.add("entries", new JsonArray());
+            return manifest;
+        }
+
+        try (java.io.Reader reader = Files.newBufferedReader(manifestPath)) {
+            JsonElement element = new JsonParser().parse(reader);
+            if (element != null && element.isJsonObject()) {
+                JsonObject manifest = element.getAsJsonObject();
+                if (!manifest.has("entries") || !manifest.get("entries").isJsonArray()) {
+                    manifest.add("entries", new JsonArray());
+                }
+                return manifest;
+            }
+        }
+
+        JsonObject manifest = new JsonObject();
+        manifest.addProperty("version", 1);
+        manifest.addProperty("updated_at", Instant.now().toString());
+        manifest.add("entries", new JsonArray());
+        return manifest;
     }
 
     private static Path getRestoreStatePath(MinecraftServer server) {
@@ -1847,11 +1999,28 @@ public class ForgeBackupProcess {
                 return;
             }
             try {
-                if (Files.exists(restoreSessionRoot)) {
-                    deleteRecursively(restoreSessionRoot);
+                File currentWorldDir = helper.getWorldDirectory();
+                if (!queueRestoreArtifactsForDeletion(
+                    server,
+                    currentWorldDir != null ? currentWorldDir.toPath() : null,
+                    restoreSessionRoot,
+                    restoredEnvironmentRoot,
+                    "Restore preparation failed"
+                )) {
+                    return;
                 }
+                Path preservedPath = restoredEnvironmentRoot != null ? restoredEnvironmentRoot : restoredWorldRoot;
+                if (preservedPath != null && Files.exists(preservedPath)) {
+                    helper.notifyOps(restoredEnvironmentRoot != null
+                        ? "\u00a7eIncomplete restored files were preserved at: " + preservedPath.toAbsolutePath()
+                        : "\u00a7eIncomplete restored world files were preserved at: " + preservedPath.toAbsolutePath());
+                } else {
+                    helper.notifyOps("\u00a7eIncomplete restore artifacts were preserved at: " + restoreSessionRoot.toAbsolutePath());
+                }
+                helper.notifyOps("\u00a7eThey have been queued for deletion at the start of the next backup. Copy them somewhere safe first if you want to inspect them.");
+                helper.notifyOps("\u00a7eDo not swap this incomplete restore into place manually.");
             } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Failed to clean up restore temp directory {}: {}", restoreSessionRoot, e.getMessage());
+                McBackupMod.LOGGER.warn("Failed to queue restore temp directory {} for later cleanup: {}", restoreSessionRoot, e.getMessage());
             }
         }
 

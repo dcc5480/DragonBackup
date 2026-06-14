@@ -198,6 +198,8 @@ public final class FabricBackupScheduler {
     }
 
     private static void onServerTick(MinecraftServer server) {
+        BackupProcess.onServerTick(server);
+
         if (!McBackupWorldSettings.areBackupsAllowed(server)) {
             return;
         }

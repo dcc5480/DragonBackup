@@ -73,6 +73,8 @@ public class ForgeBackupScheduler {
             return;
         }
 
+        ForgeBackupProcess.onServerTick(server);
+
         if (!ForgeWorldSettings.areBackupsAllowed(server)) {
             return;
         }

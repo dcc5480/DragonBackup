@@ -2119,6 +2119,32 @@ def cmd_restore_preserve_ignored(args):
 
 
 def _wait_for_process_exit(pid: int) -> None:
+    if pid <= 0:
+        return
+
+    if os.name == 'nt':
+        import ctypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        synchronize = 0x00100000
+        query_information = 0x0400
+        wait_object_0 = 0x00000000
+        wait_timeout = 0x00000102
+
+        handle = kernel32.OpenProcess(synchronize | query_information, False, pid)
+        if not handle:
+            return
+
+        try:
+            while True:
+                wait_result = kernel32.WaitForSingleObject(handle, 500)
+                if wait_result == wait_object_0:
+                    return
+                if wait_result != wait_timeout:
+                    raise OSError(f'WaitForSingleObject failed for pid {pid}: {wait_result}')
+        finally:
+            kernel32.CloseHandle(handle)
+
     while True:
         try:
             os.kill(pid, 0)
