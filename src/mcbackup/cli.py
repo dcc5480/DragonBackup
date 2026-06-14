@@ -1664,11 +1664,6 @@ def cmd_mod_backup(args):
             environment_policy_file=args.environment_policy_file,
         )
         environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
-        environment_scan_result = scan_snapshot_files(
-            environment_backup_source,
-            classify_regions=False,
-            policy=environment_policy,
-        )
 
         if orphan_manifest_path is not None:
             _sweep_orphaned_artifacts(
@@ -1698,6 +1693,12 @@ def cmd_mod_backup(args):
                 environment_store_path=environment_store_path,
                 temp_environment_copy_path=environment_cleanup_root,
             )
+
+        environment_scan_result = scan_snapshot_files(
+            environment_backup_source,
+            classify_regions=False,
+            policy=environment_policy,
+        )
 
         environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
         environment_warnings = _build_backup_space_warnings(

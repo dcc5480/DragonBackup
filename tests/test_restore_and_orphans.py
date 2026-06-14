@@ -21,6 +21,7 @@ from mcbackup.cli import (
     _write_mod_notification,
     _update_temp_copy_orphan_entry,
     cmd_complete_restore_swap,
+    cmd_mod_backup,
     cmd_restore,
 )
 from mcbackup.restore_v2 import restore_selected_files_v2
@@ -29,6 +30,60 @@ from mcbackup.store_v2 import BackupStoreV2
 
 
 class RestoreAndOrphanTests(unittest.TestCase):
+    def test_cmd_mod_backup_uses_staged_environment_scan_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            world_root = root / 'worlds' / 'source-world'
+            restore_root = root / 'mc_backups' / '.temp-copies' / 'mcbackup_1234' / 'source-world'
+            store_root = root / 'mc_backups' / 'source-world'
+            environment_root = root / 'environment'
+            environment_store_root = root / 'mc_backups' / '_environments' / 'environment'
+
+            world_root.mkdir(parents=True)
+            restore_root.mkdir(parents=True)
+            store_root.mkdir(parents=True)
+            environment_root.mkdir(parents=True)
+            environment_store_root.mkdir(parents=True)
+
+            (world_root / 'level.dat').write_bytes(b'live-world')
+            (restore_root / 'level.dat').write_bytes(b'temp-world')
+            (restore_root / 'region').mkdir()
+            (restore_root / 'region' / 'r.0.0.mca').write_bytes(b'')
+            (environment_root / 'config').mkdir()
+            (environment_root / 'config' / 'settings.txt').write_text('settings', encoding='utf-8')
+
+            class Args:
+                world_path = world_root
+                store_path = store_root
+                restore_path = restore_root
+                validate = False
+                world_name = 'source-world'
+                name = None
+                notify_failure_path = None
+                diff_chain = 'jump'
+                diff_threshold = 0.5
+                environment_path = environment_root
+                environment_store_path = environment_store_root
+                environment_restore_path = None
+                environment_name = 'environment'
+                policy_file = None
+                environment_policy_file = None
+                project_root = None
+                mod_loader = None
+                mod_version = None
+                mod_minecraft_version = None
+                progress_file = None
+                verbose = False
+
+            exit_code = cmd_mod_backup(Args())
+
+            self.assertEqual(exit_code, 0)
+            environment_store = BackupStoreV2(environment_store_root)
+            try:
+                self.assertEqual(environment_store.list_snapshot_versions(), [0])
+            finally:
+                environment_store.close()
+
     def test_cmd_restore_restores_snapshot_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
