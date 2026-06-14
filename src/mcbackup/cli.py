@@ -19,8 +19,19 @@ import subprocess
 import sys
 import shutil
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 from .backup_policy import (
     BackupScanPolicy,
@@ -294,54 +305,106 @@ def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
     os.replace(temp_path, path)
 
 
+def _default_progress_state() -> dict[str, object]:
+    return {
+        'phase': None,
+        'backup_non_region_total': -1,
+        'backup_non_region_completed': 0,
+        'backup_region_total': -1,
+        'backup_region_completed': 0,
+        'restore_non_region_total': -1,
+        'restore_non_region_completed': 0,
+        'restore_region_total': -1,
+        'restore_region_completed': 0,
+        'updated_at': _utc_now_iso(),
+    }
+
+
+def _load_progress_state(path: Path) -> dict[str, object]:
+    if path.exists():
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                data = json.load(handle)
+            if isinstance(data, dict):
+                state = _default_progress_state()
+                state.update(data)
+                return state
+        except Exception:
+            pass
+    return _default_progress_state()
+
+
+def _acquire_progress_lock(lock_handle) -> None:
+    if msvcrt is not None:
+        while True:
+            try:
+                lock_handle.seek(0)
+                msvcrt.locking(lock_handle.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError:
+                time.sleep(0.05)
+    elif fcntl is not None:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+
+
+def _release_progress_lock(lock_handle) -> None:
+    if msvcrt is not None:
+        lock_handle.seek(0)
+        msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+    elif fcntl is not None:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _locked_progress_state(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + '.lock')
+    with open(lock_path, 'a+', encoding='utf-8') as lock_handle:
+        _acquire_progress_lock(lock_handle)
+        try:
+            yield _load_progress_state(path)
+        finally:
+            _release_progress_lock(lock_handle)
+
+
 class _ModProgressReporter:
     def __init__(self, path: Path):
         self.path = path.resolve()
-        self.state = self._load_existing_state()
         self.pending_updates = 0
         self.last_write_monotonic = 0.0
-
-    def _load_existing_state(self) -> dict[str, object]:
-        if self.path.exists():
-            try:
-                with open(self.path, 'r', encoding='utf-8') as handle:
-                    data = json.load(handle)
-                if isinstance(data, dict):
-                    return data
-            except Exception:
-                pass
-        return {
-            'phase': None,
-            'backup_non_region_total': -1,
+        self.pending_completed = {
             'backup_non_region_completed': 0,
-            'backup_region_total': -1,
             'backup_region_completed': 0,
-            'restore_non_region_total': -1,
             'restore_non_region_completed': 0,
-            'restore_region_total': -1,
             'restore_region_completed': 0,
-            'updated_at': _utc_now_iso(),
         }
 
-    def set_phase(self, phase: str) -> None:
-        self.state['phase'] = phase
-        self.flush(force=True)
+    def _write_locked_state(self, state: dict[str, object]) -> None:
+        state['updated_at'] = _utc_now_iso()
+        _write_json_atomic(self.path, state)
 
-    def set_backup_totals(self, *, non_region_total: int, region_total: int) -> None:
-        self.state['backup_non_region_total'] = max(0, int(non_region_total))
-        self.state['backup_non_region_completed'] = 0
-        self.state['backup_region_total'] = max(0, int(region_total))
-        self.state['backup_region_completed'] = 0
-        self.flush(force=True)
+    def set_phase(self, phase: str) -> None:
+        with _locked_progress_state(self.path) as state:
+            state['phase'] = phase
+            self._write_locked_state(state)
+
+    def add_backup_totals(self, *, non_region_total: int, region_total: int) -> None:
+        with _locked_progress_state(self.path) as state:
+            state['backup_non_region_total'] = max(0, int(state.get('backup_non_region_total', -1))) + max(0, int(non_region_total))
+            state['backup_region_total'] = max(0, int(state.get('backup_region_total', -1))) + max(0, int(region_total))
+            state['backup_non_region_completed'] = max(0, int(state.get('backup_non_region_completed', 0)))
+            state['backup_region_completed'] = max(0, int(state.get('backup_region_completed', 0)))
+            self._write_locked_state(state)
 
     def ensure_restore_totals(self, *, non_region_total: int, region_total: int) -> None:
-        if int(self.state.get('restore_non_region_total', -1)) >= 0 and int(self.state.get('restore_region_total', -1)) >= 0:
-            return
-        self.state['restore_non_region_total'] = max(0, int(non_region_total))
-        self.state['restore_non_region_completed'] = 0
-        self.state['restore_region_total'] = max(0, int(region_total))
-        self.state['restore_region_completed'] = 0
-        self.flush(force=True)
+        with _locked_progress_state(self.path) as state:
+            if int(state.get('restore_non_region_total', -1)) >= 0 and int(state.get('restore_region_total', -1)) >= 0:
+                return
+            state['restore_non_region_total'] = max(0, int(non_region_total))
+            state['restore_non_region_completed'] = 0
+            state['restore_region_total'] = max(0, int(region_total))
+            state['restore_region_completed'] = 0
+            self._write_locked_state(state)
 
     def advance_backup_non_region(self) -> None:
         self._increment('backup_non_region_completed')
@@ -356,7 +419,7 @@ class _ModProgressReporter:
         self._increment('restore_region_completed')
 
     def _increment(self, key: str) -> None:
-        self.state[key] = int(self.state.get(key, 0)) + 1
+        self.pending_completed[key] = int(self.pending_completed.get(key, 0)) + 1
         self.pending_updates += 1
         self.flush(force=False)
 
@@ -365,8 +428,14 @@ class _ModProgressReporter:
         if not force:
             if self.pending_updates < _PROGRESS_WRITE_UPDATE_GRANULARITY and (now - self.last_write_monotonic) < _PROGRESS_WRITE_INTERVAL_SECONDS:
                 return
-        self.state['updated_at'] = _utc_now_iso()
-        _write_json_atomic(self.path, self.state)
+        pending = {key: value for key, value in self.pending_completed.items() if value}
+        if pending:
+            with _locked_progress_state(self.path) as state:
+                for key, value in pending.items():
+                    state[key] = max(0, int(state.get(key, 0))) + value
+                self._write_locked_state(state)
+            for key in pending:
+                self.pending_completed[key] = 0
         self.pending_updates = 0
         self.last_write_monotonic = now
 
@@ -1642,7 +1711,7 @@ def cmd_mod_backup(args):
 
         if progress_reporter is not None:
             progress_reporter.set_phase('backup')
-            progress_reporter.set_backup_totals(
+            progress_reporter.add_backup_totals(
                 non_region_total=len(world_scan_result['other_files']) + len(environment_scan_result['other_files']),
                 region_total=len(world_scan_result['region_files']),
             )
@@ -1719,7 +1788,7 @@ def cmd_mod_backup(args):
 
     elif progress_reporter is not None:
         progress_reporter.set_phase('backup')
-        progress_reporter.set_backup_totals(
+        progress_reporter.add_backup_totals(
             non_region_total=len(world_scan_result['other_files']),
             region_total=len(world_scan_result['region_files']),
         )

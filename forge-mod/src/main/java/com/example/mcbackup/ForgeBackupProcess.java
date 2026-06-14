@@ -1649,18 +1649,13 @@ public class ForgeBackupProcess {
                 Path liveWorldRoot = liveWorldDir.toPath().toAbsolutePath().normalize();
                 progressFilePath = resolveProgressFilePath(liveWorldRoot, cfg);
                 Files.deleteIfExists(progressFilePath);
+                Path liveEnvironmentRoot = helper.getGameRootDirectory().toPath().toAbsolutePath().normalize();
+                seedRestoreProgressTotals(cfg, liveWorldRoot, liveEnvironmentRoot);
 
                 if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeEnvironmentRestore) {
                     List<WorldBackupTarget> additionalTargets = collectAdditionalWorldBackupTargets(server, liveWorldRoot);
                     for (WorldBackupTarget target : additionalTargets) {
-                        StandaloneBackupResult result = runStandaloneWorldBackup(
-                            new BackupTask(server),
-                            cfg,
-                            target,
-                            buildPreRestoreBackupName(),
-                            false,
-                            true
-                        );
+                        StandaloneBackupResult result = runTrackedStandaloneWorldBackup(cfg, target);
                         if (!result.success) {
                             helper.notifyOps(
                                 "\u00a7cRestore aborted because the pre-restore backup for world "
@@ -1718,7 +1713,6 @@ public class ForgeBackupProcess {
                 }
 
                 boolean restoreEnvironment = environmentSnapshotVersion != null;
-                Path liveEnvironmentRoot = helper.getGameRootDirectory().toPath().toAbsolutePath().normalize();
                 Path worldRelativePath = null;
                 if (restoreEnvironment) {
                     try {
@@ -1740,7 +1734,6 @@ public class ForgeBackupProcess {
                     restoredWorldRoot = restoreSessionRoot.resolve(liveWorldDir.getName());
                 }
                 Files.createDirectories(restoreSessionRoot);
-                seedRestoreProgressTotals(cfg, liveWorldRoot, liveEnvironmentRoot);
 
                 if (restoreEnvironment) {
                     if (!runEnvironmentRestoreProcess(cfg, liveWorldRoot, liveEnvironmentRoot, restoredEnvironmentRoot)) {
@@ -1842,6 +1835,52 @@ public class ForgeBackupProcess {
                 return;
             }
             helper.notifyOps("\u00a7cRestore aborted because the pre-restore backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+        }
+
+        private StandaloneBackupResult runTrackedStandaloneWorldBackup(ForgeBackupConfig cfg, WorldBackupTarget target) {
+            BackupTask trackedHelper = new BackupTask(server);
+            File previousWorldDir = trackedHelper.liveWorldDir;
+            String previousWorldName = trackedHelper.backupWorldName;
+            String previousTempCopyPath = trackedHelper.tempCopyPath;
+            Process previousProcess = trackedHelper.activeBackupProcess;
+
+            trackedHelper.liveWorldDir = target.worldRoot.toFile();
+            trackedHelper.backupWorldName = target.worldName;
+            trackedHelper.tempCopyPath = null;
+
+            try {
+                if (!trackedHelper.createTempCopy(cfg)) {
+                    return StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy");
+                }
+
+                Process backupProcess = trackedHelper.spawnPython(
+                    cfg,
+                    buildPreRestoreBackupName(),
+                    true,
+                    false,
+                    progressFilePath.toAbsolutePath().toString()
+                );
+                if (backupProcess == null) {
+                    return StandaloneBackupResult.failed(target.worldName, "failed to start backup process");
+                }
+
+                trackedHelper.activeBackupProcess = backupProcess;
+                int exitCode = waitForRestoreProcess(backupProcess, cfg, progressFilePath);
+                trackedHelper.activeBackupProcess = null;
+                if (exitCode == 0) {
+                    return StandaloneBackupResult.succeeded(target.worldName);
+                }
+
+                String reason = readBackupFailureReason(trackedHelper, cfg);
+                return StandaloneBackupResult.failed(target.worldName, reason != null ? reason : "exit code " + exitCode);
+            } catch (Exception e) {
+                return StandaloneBackupResult.failed(target.worldName, e.getMessage());
+            } finally {
+                trackedHelper.liveWorldDir = previousWorldDir;
+                trackedHelper.backupWorldName = previousWorldName;
+                trackedHelper.tempCopyPath = previousTempCopyPath;
+                trackedHelper.activeBackupProcess = previousProcess;
+            }
         }
 
         private boolean runRestoreProcess(ForgeBackupConfig cfg, Path liveWorldRoot, Path outputPath) {

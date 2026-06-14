@@ -1689,17 +1689,13 @@ public class BackupProcess {
                 }
                 progressFilePath = resolveProgressFilePath(liveWorldRoot);
                 Files.deleteIfExists(progressFilePath);
+                Path liveEnvironmentRoot = helper.resolveGameRoot();
+                seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
 
                 if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeEnvironmentRestore) {
                     List<WorldBackupTarget> additionalTargets = collectAdditionalWorldBackupTargets(server, liveWorldRoot);
                     for (WorldBackupTarget target : additionalTargets) {
-                        StandaloneBackupResult result = runStandaloneWorldBackup(
-                            new AbstractBackupTask(server),
-                            target,
-                            buildPreRestoreBackupName(),
-                            false,
-                            true
-                        );
+                        StandaloneBackupResult result = runTrackedStandaloneWorldBackup(target);
                         if (!result.success) {
                             helper.notifyOps(
                                 "Restore aborted because the pre-restore backup for world "
@@ -1761,7 +1757,6 @@ public class BackupProcess {
                 }
 
                 boolean restoreEnvironment = environmentSnapshotVersion != null;
-                Path liveEnvironmentRoot = helper.resolveGameRoot();
                 Path worldRelativePath = null;
                 if (restoreEnvironment) {
                     try {
@@ -1783,7 +1778,6 @@ public class BackupProcess {
                     restoredWorldRoot = restoreSessionRoot.resolve(liveWorldRoot.getFileName().toString());
                 }
                 Files.createDirectories(restoreSessionRoot);
-                seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
 
                 if (restoreEnvironment) {
                     if (!runEnvironmentRestoreProcess(liveWorldRoot, liveEnvironmentRoot, restoredEnvironmentRoot)) {
@@ -1892,6 +1886,57 @@ public class BackupProcess {
                 "Restore aborted because the pre-restore backup failed"
                     + (reason != null ? ": " + reason : " (exit code " + exitCode + ").")
             );
+        }
+
+        private StandaloneBackupResult runTrackedStandaloneWorldBackup(WorldBackupTarget target) {
+            AbstractBackupTask trackedHelper = new AbstractBackupTask(server);
+            Path previousLiveWorldRoot = trackedHelper.liveWorldRoot;
+            String previousBackupWorldName = trackedHelper.backupWorldName;
+            String previousTempCopyPath = trackedHelper.tempCopyPath;
+            String previousTempCopySessionPath = trackedHelper.tempCopySessionPath;
+            Process previousProcess = trackedHelper.activeBackupProcess;
+
+            trackedHelper.liveWorldRoot = target.worldRoot;
+            trackedHelper.backupWorldName = target.worldName;
+            trackedHelper.tempCopyPath = null;
+            trackedHelper.tempCopySessionPath = null;
+            trackedHelper.startTime = System.currentTimeMillis();
+
+            try {
+                if (!prepareTempWorldCopy(trackedHelper, target.worldRoot, target.worldName)) {
+                    return StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy", false);
+                }
+
+                Process backupProcess = trackedHelper.spawnBackupProcess(
+                    buildPreRestoreBackupName(),
+                    true,
+                    false,
+                    progressFilePath.toAbsolutePath().toString()
+                );
+                if (backupProcess == null) {
+                    return StandaloneBackupResult.failed(target.worldName, "failed to start backup process", false);
+                }
+
+                trackedHelper.activeBackupProcess = backupProcess;
+                int exitCode = waitForRestoreProcess(backupProcess, progressFilePath);
+                trackedHelper.activeBackupProcess = null;
+                if (exitCode == 0) {
+                    return StandaloneBackupResult.succeeded(target.worldName);
+                }
+
+                String reason = readBackupFailureReason(trackedHelper);
+                return StandaloneBackupResult.failed(
+                    target.worldName,
+                    reason != null ? reason : "exit code " + exitCode,
+                    exitCode == 2
+                );
+            } finally {
+                trackedHelper.liveWorldRoot = previousLiveWorldRoot;
+                trackedHelper.backupWorldName = previousBackupWorldName;
+                trackedHelper.tempCopyPath = previousTempCopyPath;
+                trackedHelper.tempCopySessionPath = previousTempCopySessionPath;
+                trackedHelper.activeBackupProcess = previousProcess;
+            }
         }
 
         private void announceRestorePhase(String message) {
