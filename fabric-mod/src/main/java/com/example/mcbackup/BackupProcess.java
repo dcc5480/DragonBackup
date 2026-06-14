@@ -14,6 +14,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -53,6 +54,9 @@ public class BackupProcess {
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
     private static final List<String> pendingStartupNotifications = new ArrayList<String>();
+    private static final long RESTORE_PROGRESS_POLL_INTERVAL_MS = 5000L;
+    private static final long RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS = 60000L;
+    private static final String RESTORE_PROGRESS_FILE_PREFIX = "mcbackup_progress_";
 
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -1657,6 +1661,7 @@ public class BackupProcess {
         private Path restoreSessionRoot;
         private Path restoredWorldRoot;
         private Path restoredEnvironmentRoot;
+        private Path progressFilePath;
 
         RestoreTask(MinecraftServer server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
             super("McBackup-RestoreTask");
@@ -1682,6 +1687,8 @@ public class BackupProcess {
                     helper.notifyOps("Restore aborted: could not resolve live world root.");
                     return;
                 }
+                progressFilePath = resolveProgressFilePath(liveWorldRoot);
+                Files.deleteIfExists(progressFilePath);
 
                 if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeEnvironmentRestore) {
                     List<WorldBackupTarget> additionalTargets = collectAdditionalWorldBackupTargets(server, liveWorldRoot);
@@ -1728,7 +1735,8 @@ public class BackupProcess {
                 Process preRestoreBackup = helper.spawnBackupProcess(
                     buildPreRestoreBackupName(),
                     true,
-                    environmentSnapshotVersion != null
+                    environmentSnapshotVersion != null,
+                    progressFilePath.toAbsolutePath().toString()
                 );
                 if (preRestoreBackup == null) {
                     helper.enableWorldSaving();
@@ -1737,7 +1745,7 @@ public class BackupProcess {
                 }
 
                 helper.activeBackupProcess = preRestoreBackup;
-                int backupExitCode = helper.waitForBackupProcess(preRestoreBackup);
+                int backupExitCode = waitForRestoreProcess(preRestoreBackup, progressFilePath);
                 helper.activeBackupProcess = null;
                 if (backupExitCode != 0) {
                     helper.enableWorldSaving();
@@ -1775,6 +1783,7 @@ public class BackupProcess {
                     restoredWorldRoot = restoreSessionRoot.resolve(liveWorldRoot.getFileName().toString());
                 }
                 Files.createDirectories(restoreSessionRoot);
+                seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
 
                 if (restoreEnvironment) {
                     if (!runEnvironmentRestoreProcess(liveWorldRoot, liveEnvironmentRoot, restoredEnvironmentRoot)) {
@@ -1912,6 +1921,8 @@ public class BackupProcess {
                 command.add("restore");
                 command.add(String.valueOf(snapshotVersion));
                 command.add(outputPath.toAbsolutePath().toString());
+                command.add("--progress-file");
+                command.add(progressFilePath.toAbsolutePath().toString());
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -1922,7 +1933,7 @@ public class BackupProcess {
 
                 McBackupMod.LOGGER.info("Spawning restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
-                int exitCode = helper.waitForBackupProcess(restoreProcess);
+                int exitCode = waitForRestoreProcess(restoreProcess, progressFilePath);
                 if (exitCode != 0) {
                     helper.notifyOps("Restore failed while rebuilding snapshot #" + snapshotVersion + " (exit code " + exitCode + ").");
                     return false;
@@ -1958,6 +1969,8 @@ public class BackupProcess {
                 command.add("restore");
                 command.add(String.valueOf(environmentSnapshotVersion));
                 command.add(outputPath.toAbsolutePath().toString());
+                command.add("--progress-file");
+                command.add(progressFilePath.toAbsolutePath().toString());
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -1968,7 +1981,7 @@ public class BackupProcess {
 
                 McBackupMod.LOGGER.info("Spawning environment restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
-                int exitCode = helper.waitForBackupProcess(restoreProcess);
+                int exitCode = waitForRestoreProcess(restoreProcess, progressFilePath);
                 if (exitCode != 0) {
                     helper.notifyOps("Environment restore failed while rebuilding snapshot #" + environmentSnapshotVersion + " (exit code " + exitCode + ").");
                     return false;
@@ -1984,6 +1997,196 @@ public class BackupProcess {
                 helper.notifyOps("Environment restore failed: " + e.getMessage());
                 return false;
             }
+        }
+
+        private int waitForRestoreProcess(Process process, Path progressPath) {
+            try {
+                new Thread(() -> {
+                    try (Scanner scanner = new Scanner(process.getInputStream())) {
+                        while (scanner.hasNextLine()) {
+                            String line = scanner.nextLine();
+                            if (McBackupConfig.isVerbose()) {
+                                McBackupMod.LOGGER.info("[backup] {}", line);
+                            }
+                        }
+                    }
+                }, "McBackup-RestoreOutputReader").start();
+
+                long nextAnnouncementAt = System.currentTimeMillis() + RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS;
+                while (true) {
+                    if (process.waitFor(RESTORE_PROGRESS_POLL_INTERVAL_MS, TimeUnit.MILLISECONDS)) {
+                        return process.exitValue();
+                    }
+
+                    long now = System.currentTimeMillis();
+                    if (now >= nextAnnouncementAt) {
+                        announceProgress(progressPath);
+                        nextAnnouncementAt = now + RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS;
+                    }
+                }
+            } catch (InterruptedException e) {
+                McBackupMod.LOGGER.error("Restore process interrupted", e);
+                process.destroyForcibly();
+                return -1;
+            }
+        }
+
+        private void announceProgress(Path progressPath) {
+            Double progressPercent = readOverallProgressPercent(progressPath);
+            if (progressPercent == null) {
+                return;
+            }
+            announceRestorePhase(String.format("Restore progress: %.2f%% complete.", progressPercent.doubleValue()));
+        }
+
+        private void seedRestoreProgressTotals(Path liveWorldRoot, Path liveEnvironmentRoot) throws IOException, InterruptedException {
+            McBackupConfig cfg = McBackupConfig.load();
+            String worldName = helper.resolveWorldName(liveWorldRoot);
+            Path worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName).toPath();
+
+            int restoreRegionTotal = 0;
+            int restoreNonRegionTotal = 0;
+            if (environmentSnapshotVersion != null) {
+                Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot));
+                int[] environmentCounts = querySnapshotCounts(cfg, environmentStoreDir, environmentSnapshotVersion.intValue());
+                restoreRegionTotal += environmentCounts[0];
+                restoreNonRegionTotal += environmentCounts[1];
+            }
+            if (snapshotVersion != null) {
+                int[] worldCounts = querySnapshotCounts(cfg, worldStoreDir, snapshotVersion.intValue());
+                restoreRegionTotal += worldCounts[0];
+                restoreNonRegionTotal += worldCounts[1];
+            }
+
+            JsonObject progress = readProgressFile(progressFilePath);
+            if (progress == null) {
+                progress = new JsonObject();
+            }
+            progress.addProperty("phase", "restore");
+            progress.addProperty("restore_region_total", restoreRegionTotal);
+            progress.addProperty("restore_region_completed", 0);
+            progress.addProperty("restore_non_region_total", restoreNonRegionTotal);
+            progress.addProperty("restore_non_region_completed", 0);
+            progress.addProperty("updated_at", Instant.now().toString());
+            writeProgressFile(progressFilePath, progress);
+        }
+
+        private int[] querySnapshotCounts(McBackupConfig cfg, Path storeDir, int version) throws IOException, InterruptedException {
+            String pythonExecutable = helper.resolvePythonExecutable(cfg);
+            if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                throw new IOException("No usable Python executable found.");
+            }
+
+            List<String> command = new ArrayList<String>();
+            command.add(pythonExecutable);
+            command.add("-m");
+            command.add("mcbackup");
+            command.add("--store");
+            command.add(storeDir.toAbsolutePath().toString());
+            command.add("snapshot-counts");
+            command.add(String.valueOf(version));
+            command.add("--json");
+
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            String pythonPath = helper.resolvePythonPath(cfg);
+            if (pythonPath != null && !pythonPath.isEmpty()) {
+                pb.environment().put("PYTHONPATH", pythonPath);
+            }
+
+            Process process = pb.start();
+            StringBuilder output = new StringBuilder();
+            try (Scanner scanner = new Scanner(process.getInputStream(), "UTF-8")) {
+                while (scanner.hasNextLine()) {
+                    output.append(scanner.nextLine());
+                }
+            }
+
+            if (!process.waitFor(2, TimeUnit.MINUTES)) {
+                process.destroyForcibly();
+                throw new IOException("Timed out while reading snapshot counts for version " + version + ".");
+            }
+            if (process.exitValue() != 0) {
+                throw new IOException("Snapshot counts command failed for version " + version + ": " + output.toString());
+            }
+
+            JsonObject counts;
+            try {
+                counts = (JsonObject) JsonParser.class.getMethod("parseString", String.class).invoke(null, output.toString());
+            } catch (Exception ignored) {
+                counts = new JsonParser().parse(output.toString()).getAsJsonObject();
+            }
+            return new int[] {
+                jsonInt(counts, "region_file_count", 0),
+                jsonInt(counts, "other_file_count", 0)
+            };
+        }
+
+        private Double readOverallProgressPercent(Path progressPath) {
+            JsonObject progress = readProgressFile(progressPath);
+            if (progress == null) {
+                return null;
+            }
+
+            double backupNonRegion = categoryCompletion(progress, "backup_non_region_total", "backup_non_region_completed");
+            double backupRegion = categoryCompletion(progress, "backup_region_total", "backup_region_completed");
+            double restoreNonRegion = categoryCompletion(progress, "restore_non_region_total", "restore_non_region_completed");
+            double restoreRegion = categoryCompletion(progress, "restore_region_total", "restore_region_completed");
+            double total = ((backupNonRegion + backupRegion + restoreNonRegion + restoreRegion) / 4.0d) * 100.0d;
+            return Double.valueOf(Math.round(total * 100.0d) / 100.0d);
+        }
+
+        private double categoryCompletion(JsonObject progress, String totalKey, String completedKey) {
+            int total = jsonInt(progress, totalKey, -1);
+            int completed = jsonInt(progress, completedKey, 0);
+            if (total <= 0) {
+                return 1.0d;
+            }
+            double fraction = completed / (double) total;
+            return Math.max(0.0d, Math.min(1.0d, fraction));
+        }
+
+        private int jsonInt(JsonObject object, String key, int defaultValue) {
+            if (object == null || !object.has(key) || object.get(key).isJsonNull()) {
+                return defaultValue;
+            }
+            try {
+                return object.get(key).getAsInt();
+            } catch (Exception ignored) {
+                return defaultValue;
+            }
+        }
+
+        private JsonObject readProgressFile(Path progressPath) {
+            if (progressPath == null || !Files.exists(progressPath)) {
+                return null;
+            }
+            try (FileReader reader = new FileReader(progressPath.toFile())) {
+                try {
+                    return (JsonObject) JsonParser.class.getMethod("parseReader", java.io.Reader.class)
+                        .invoke(null, reader);
+                } catch (Exception ignored) {
+                    return new JsonParser().parse(reader).getAsJsonObject();
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not read progress file {}: {}", progressPath, e.getMessage());
+                return null;
+            }
+        }
+
+        private void writeProgressFile(Path progressPath, JsonObject progress) throws IOException {
+            Files.createDirectories(progressPath.getParent());
+            Path tempPath = progressPath.resolveSibling(progressPath.getFileName().toString() + ".tmp");
+            Files.write(tempPath, progress.toString().getBytes(StandardCharsets.UTF_8));
+            Files.move(tempPath, progressPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        }
+
+        private Path resolveProgressFilePath(Path liveWorldRoot) {
+            String worldName = helper.resolveWorldName(liveWorldRoot);
+            return new File(
+                McBackupConfig.load().getNotifyDirectory(worldName),
+                RESTORE_PROGRESS_FILE_PREFIX + startTime + ".json"
+            ).toPath();
         }
 
         private boolean verifyPreparedRestoreOutput(Path outputPath, boolean environmentRestore) {
@@ -2830,7 +3033,7 @@ public class BackupProcess {
         }
 
         private Process spawnBackupProcess(String snapshotName) {
-            return spawnBackupProcess(snapshotName, false, true);
+            return spawnBackupProcess(snapshotName, false, true, null);
         }
 
         private Process spawnEnvironmentBackupProcess(String snapshotName, boolean forceValidate) {
@@ -2904,10 +3107,14 @@ public class BackupProcess {
         }
 
         private Process spawnBackupProcess(String snapshotName, boolean forceValidate) {
-            return spawnBackupProcess(snapshotName, forceValidate, true);
+            return spawnBackupProcess(snapshotName, forceValidate, true, null);
         }
 
         private Process spawnBackupProcess(String snapshotName, boolean forceValidate, boolean includeEnvironment) {
+            return spawnBackupProcess(snapshotName, forceValidate, includeEnvironment, null);
+        }
+
+        private Process spawnBackupProcess(String snapshotName, boolean forceValidate, boolean includeEnvironment, String progressPath) {
             try {
                 Path worldRoot = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
                 String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(worldRoot);
@@ -2979,6 +3186,10 @@ public class BackupProcess {
                 command.add(McBackupConfig.getDiffChain());
                 command.add("--notify-failure-path");
                 command.add(notifyPath);
+                if (progressPath != null && !progressPath.isEmpty()) {
+                    command.add("--progress-file");
+                    command.add(progressPath);
+                }
 
                 // Set PYTHONPATH if configured
                 ProcessBuilder pb = new ProcessBuilder(command);

@@ -8,7 +8,7 @@ import os
 import sys
 import fnmatch
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from .store_v2 import BackupStoreV2, normalize_store_key, store_key_to_path
 from .snapshot_v2 import (
@@ -124,7 +124,9 @@ def restore_snapshot_v2(
     version: int,
     output_path: Path,
     regions: Optional[List[str]] = None,
-    verbose: bool = False
+    verbose: bool = False,
+    on_region_processed: Optional[Callable[[], None]] = None,
+    on_other_file_processed: Optional[Callable[[], None]] = None,
 ) -> bool:
     """
     Restore a world from a V2 snapshot.
@@ -163,6 +165,8 @@ def restore_snapshot_v2(
         if isinstance(chunk_versions, dict) and "_error" in chunk_versions:
             if verbose:
                 print(f"  Skipping {region_key} (error in snapshot)", file=sys.stderr)
+            if on_region_processed is not None:
+                on_region_processed()
             continue
         
         region_path = output_path / store_key_to_path(region_key)
@@ -211,6 +215,9 @@ def restore_snapshot_v2(
             if verbose:
                 print(f" ERROR: {e}", file=sys.stderr)
             chunks_failed += len(chunk_versions)
+        finally:
+            if on_region_processed is not None:
+                on_region_processed()
     
     # Restore other files
     files_restored = 0
@@ -220,12 +227,16 @@ def restore_snapshot_v2(
     
     for file_key, ver_info in sorted(other_files.items()):
         if isinstance(ver_info, dict) and "_error" in ver_info:
+            if on_other_file_processed is not None:
+                on_other_file_processed()
             continue
         dest_path = output_path / store_key_to_path(file_key)
         if _restore_file_entry(store, file_key, ver_info, dest_path, verbose=verbose):
             files_restored += 1
         else:
             files_failed += 1
+        if on_other_file_processed is not None:
+            on_other_file_processed()
     
     if verbose:
         print(file=sys.stderr)

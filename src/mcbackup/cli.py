@@ -51,6 +51,8 @@ _ORPHAN_CATEGORY_SQLITE_ROW_REPORT = 'sqlite-row-report'
 _ORPHAN_STATUS_IN_PROGRESS = 'in-progress'
 _ORPHAN_STATUS_ORPHANED = 'orphaned'
 _ORPHAN_STATUS_QUEUED = 'queued'
+_PROGRESS_WRITE_INTERVAL_SECONDS = 2.0
+_PROGRESS_WRITE_UPDATE_GRANULARITY = 32
 
 
 def _resolve_git_commit_hash(project_root: Path) -> str | None:
@@ -290,6 +292,108 @@ def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
     with open(temp_path, 'w', encoding='utf-8') as handle:
         json.dump(payload, handle, indent=2)
     os.replace(temp_path, path)
+
+
+class _ModProgressReporter:
+    def __init__(self, path: Path):
+        self.path = path.resolve()
+        self.state = self._load_existing_state()
+        self.pending_updates = 0
+        self.last_write_monotonic = 0.0
+
+    def _load_existing_state(self) -> dict[str, object]:
+        if self.path.exists():
+            try:
+                with open(self.path, 'r', encoding='utf-8') as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {
+            'phase': None,
+            'backup_non_region_total': -1,
+            'backup_non_region_completed': 0,
+            'backup_region_total': -1,
+            'backup_region_completed': 0,
+            'restore_non_region_total': -1,
+            'restore_non_region_completed': 0,
+            'restore_region_total': -1,
+            'restore_region_completed': 0,
+            'updated_at': _utc_now_iso(),
+        }
+
+    def set_phase(self, phase: str) -> None:
+        self.state['phase'] = phase
+        self.flush(force=True)
+
+    def set_backup_totals(self, *, non_region_total: int, region_total: int) -> None:
+        self.state['backup_non_region_total'] = max(0, int(non_region_total))
+        self.state['backup_non_region_completed'] = 0
+        self.state['backup_region_total'] = max(0, int(region_total))
+        self.state['backup_region_completed'] = 0
+        self.flush(force=True)
+
+    def ensure_restore_totals(self, *, non_region_total: int, region_total: int) -> None:
+        if int(self.state.get('restore_non_region_total', -1)) >= 0 and int(self.state.get('restore_region_total', -1)) >= 0:
+            return
+        self.state['restore_non_region_total'] = max(0, int(non_region_total))
+        self.state['restore_non_region_completed'] = 0
+        self.state['restore_region_total'] = max(0, int(region_total))
+        self.state['restore_region_completed'] = 0
+        self.flush(force=True)
+
+    def advance_backup_non_region(self) -> None:
+        self._increment('backup_non_region_completed')
+
+    def advance_backup_region(self) -> None:
+        self._increment('backup_region_completed')
+
+    def advance_restore_non_region(self) -> None:
+        self._increment('restore_non_region_completed')
+
+    def advance_restore_region(self) -> None:
+        self._increment('restore_region_completed')
+
+    def _increment(self, key: str) -> None:
+        self.state[key] = int(self.state.get(key, 0)) + 1
+        self.pending_updates += 1
+        self.flush(force=False)
+
+    def flush(self, *, force: bool) -> None:
+        now = time.monotonic()
+        if not force:
+            if self.pending_updates < _PROGRESS_WRITE_UPDATE_GRANULARITY and (now - self.last_write_monotonic) < _PROGRESS_WRITE_INTERVAL_SECONDS:
+                return
+        self.state['updated_at'] = _utc_now_iso()
+        _write_json_atomic(self.path, self.state)
+        self.pending_updates = 0
+        self.last_write_monotonic = now
+
+
+def _snapshot_file_counts(manifest: dict[str, object]) -> dict[str, int | str]:
+    regions = manifest.get('regions', {})
+    other_files = manifest.get('other_files', {})
+
+    region_file_count = 0
+    if isinstance(regions, dict):
+        region_file_count = sum(
+            1 for entry in regions.values()
+            if not (isinstance(entry, dict) and '_error' in entry)
+        )
+
+    other_file_count = 0
+    if isinstance(other_files, dict):
+        other_file_count = sum(
+            1 for entry in other_files.values()
+            if not (isinstance(entry, dict) and '_error' in entry)
+        )
+
+    return {
+        'snapshot_kind': str(manifest.get('snapshot_kind', 'world')),
+        'region_file_count': region_file_count,
+        'other_file_count': other_file_count,
+    }
 
 
 def _load_orphan_manifest(path: Path) -> dict[str, object]:
@@ -1416,6 +1520,8 @@ def cmd_mod_backup(args):
         args.environment_restore_path = args.environment_restore_path.resolve()
     if args.project_root is not None:
         args.project_root = args.project_root.resolve()
+    if args.progress_file is not None:
+        args.progress_file = args.progress_file.resolve()
     
     # Use restore-path if provided (temp world copy), otherwise original world
     backup_source = args.restore_path if args.restore_path else args.world_path
@@ -1426,6 +1532,7 @@ def cmd_mod_backup(args):
     environment_version = None
     environment_backup_source = None
     environment_cleanup_root = None
+    progress_reporter = _ModProgressReporter(args.progress_file) if args.progress_file is not None else None
     if args.restore_path:
         temp_parent = args.restore_path.parent
         if temp_parent.name.startswith('mcbackup_') and temp_parent.parent.name == '.temp-copies':
@@ -1440,6 +1547,11 @@ def cmd_mod_backup(args):
         world_path=backup_source,
         world_store_path=args.store_path,
         world_policy_file=args.policy_file,
+    )
+    world_scan_result = scan_snapshot_files(
+        backup_source,
+        classify_regions=True,
+        policy=world_policy,
     )
     
     # Set up logging
@@ -1483,6 +1595,11 @@ def cmd_mod_backup(args):
             environment_policy_file=args.environment_policy_file,
         )
         environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
+        environment_scan_result = scan_snapshot_files(
+            environment_backup_source,
+            classify_regions=False,
+            policy=environment_policy,
+        )
 
         if orphan_manifest_path is not None:
             _sweep_orphaned_artifacts(
@@ -1523,6 +1640,13 @@ def cmd_mod_backup(args):
         )
         _emit_backup_space_warnings(environment_warnings, quiet=not args.verbose)
 
+        if progress_reporter is not None:
+            progress_reporter.set_phase('backup')
+            progress_reporter.set_backup_totals(
+                non_region_total=len(world_scan_result['other_files']) + len(environment_scan_result['other_files']),
+                region_total=len(world_scan_result['region_files']),
+            )
+
         try:
             environment_metadata = {
                 'environment_root': str(args.environment_path),
@@ -1547,6 +1671,8 @@ def cmd_mod_backup(args):
                 snapshot_kind='environment',
                 scan_policy=environment_policy,
                 metadata=environment_metadata,
+                scan_result=environment_scan_result,
+                on_other_file_processed=progress_reporter.advance_backup_non_region if progress_reporter is not None else None,
             )
             environment_manifest = load_snapshot_v2(environment_store, environment_version)
             _log_snapshot_summary(environment_manifest, prefix='Environment ')
@@ -1591,6 +1717,13 @@ def cmd_mod_backup(args):
                 environment_store.close()
             return 1
 
+    elif progress_reporter is not None:
+        progress_reporter.set_phase('backup')
+        progress_reporter.set_backup_totals(
+            non_region_total=len(world_scan_result['other_files']),
+            region_total=len(world_scan_result['region_files']),
+        )
+
     warning_messages = _build_backup_space_warnings(
         backup_source,
         args.store_path,
@@ -1621,8 +1754,11 @@ def cmd_mod_backup(args):
             enable_diffs=True,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
-                verbose=args.verbose,
-                scan_policy=world_policy,
+            verbose=args.verbose,
+            scan_policy=world_policy,
+            scan_result=world_scan_result,
+            on_region_processed=progress_reporter.advance_backup_region if progress_reporter is not None else None,
+            on_other_file_processed=progress_reporter.advance_backup_non_region if progress_reporter is not None else None,
         )
         manifest = load_snapshot_v2(store, version)
         _update_temp_copy_orphan_entry(
@@ -1784,6 +1920,9 @@ def cmd_mod_backup(args):
         
         if args.verbose:
             print(f"[mod-backup] Validation PASSED", file=sys.stderr)
+
+    if progress_reporter is not None:
+        progress_reporter.flush(force=True)
 
     source_size = _estimate_snapshot_source_size(backup_source, world_policy)
     snapshot_added_size = _snapshot_total_new_size(manifest)
@@ -2009,9 +2148,37 @@ def cmd_mod_backup_environment(args):
     return 0
 
 
+def cmd_snapshot_counts(args):
+    store = BackupStoreV2(args.store)
+
+    try:
+        version = int(args.snapshot)
+    except ValueError:
+        print(f"Error: Requires integer version number, got: {args.snapshot}", file=sys.stderr)
+        store.close()
+        return 1
+
+    try:
+        manifest = load_snapshot_v2(store, version, include_payload=False)
+    finally:
+        store.close()
+
+    counts = _snapshot_file_counts(manifest)
+    if args.json:
+        print(json.dumps(counts, indent=2))
+    else:
+        print(
+            f"Snapshot counts: {counts['region_file_count']} region files, "
+            f"{counts['other_file_count']} other files ({counts['snapshot_kind']})"
+        )
+    return 0
+
+
 def cmd_restore(args):
     """Restore a world from a snapshot."""
     store = BackupStoreV2(args.store)
+    progress_file = getattr(args, 'progress_file', None)
+    progress_reporter = _ModProgressReporter(progress_file.resolve()) if progress_file is not None else None
     
     # Set up logging
     setup_logging(args.store, "restore")
@@ -2026,12 +2193,38 @@ def cmd_restore(args):
         return 1
 
     try:
+        manifest = load_snapshot_v2(store, version, include_payload=False)
+        if progress_reporter is not None:
+            counts = _snapshot_file_counts(manifest)
+            restore_non_region_total = int(counts['other_file_count'])
+            restore_region_total = int(counts['region_file_count'])
+
+            if args.restore_environment and manifest.get('snapshot_kind') == 'world':
+                linked_environment = _resolve_linked_environment(manifest, args.environment_source)
+                if linked_environment is not None:
+                    environment_store = BackupStoreV2(linked_environment['store_path'])
+                    try:
+                        environment_manifest = load_snapshot_v2(environment_store, linked_environment['version'], include_payload=False)
+                    finally:
+                        environment_store.close()
+                    environment_counts = _snapshot_file_counts(environment_manifest)
+                    restore_non_region_total += int(environment_counts['other_file_count'])
+                    restore_region_total += int(environment_counts['region_file_count'])
+
+            progress_reporter.set_phase('restore')
+            progress_reporter.ensure_restore_totals(
+                non_region_total=restore_non_region_total,
+                region_total=restore_region_total,
+            )
+
         success = restore_snapshot_v2(
             store,
             version,
             args.output,
             regions=args.region,
-            verbose=not args.quiet
+            verbose=not args.quiet,
+            on_region_processed=progress_reporter.advance_restore_region if progress_reporter is not None else None,
+            on_other_file_processed=progress_reporter.advance_restore_non_region if progress_reporter is not None else None,
         )
         log_command_end("restore", success, version=version, output=str(args.output))
     except Exception as e:
@@ -2046,7 +2239,6 @@ def cmd_restore(args):
         print(f"Log file: {get_log_file()}")
 
     if success and args.restore_environment:
-        manifest = load_snapshot_v2(store, version, include_payload=False)
         if manifest.get('snapshot_kind') == 'world':
             linked_environment = _resolve_linked_environment(manifest, args.environment_source)
             if linked_environment is None:
@@ -2070,6 +2262,8 @@ def cmd_restore(args):
                     linked_environment['version'],
                     environment_output,
                     verbose=not args.quiet,
+                    on_region_processed=progress_reporter.advance_restore_region if progress_reporter is not None else None,
+                    on_other_file_processed=progress_reporter.advance_restore_non_region if progress_reporter is not None else None,
                 )
             finally:
                 environment_store.close()
@@ -2077,6 +2271,9 @@ def cmd_restore(args):
             if not env_success:
                 store.close()
                 return 1
+    if progress_reporter is not None:
+        progress_reporter.set_phase('complete')
+        progress_reporter.flush(force=True)
     store.close()
     return 0 if success else 1
 
@@ -3149,6 +3346,8 @@ Examples:
                                help='Mod version for the invoking mod runtime')
     p_mod_backup.add_argument('--mod-minecraft-version', type=str, default=None,
                                help='Minecraft version for the invoking mod runtime')
+    p_mod_backup.add_argument('--progress-file', type=Path, default=None,
+                               help='Optional JSON file for reporting backup progress')
     p_mod_backup.add_argument('-v', '--verbose', action='store_true',
                                help='Enable verbose logging')
     p_mod_backup.set_defaults(func=cmd_mod_backup)
@@ -3216,7 +3415,14 @@ Examples:
                            help='Output directory for linked environment restore')
     p_restore.add_argument('--environment-source', type=Path, default=None,
                            help='Override source environment root when following linked environment metadata')
+    p_restore.add_argument('--progress-file', type=Path, default=None,
+                           help='Optional JSON file for reporting restore progress')
     p_restore.set_defaults(func=cmd_restore)
+
+    p_snapshot_counts = subparsers.add_parser('snapshot-counts', help='Show region/non-region file counts for a snapshot')
+    p_snapshot_counts.add_argument('snapshot', help='Snapshot version to inspect')
+    p_snapshot_counts.add_argument('--json', action='store_true', help='Emit counts as JSON')
+    p_snapshot_counts.set_defaults(func=cmd_snapshot_counts)
 
     p_restore_files = subparsers.add_parser('restore-files', help='Restore selected non-region files from a snapshot')
     p_restore_files.add_argument('snapshot', help='Snapshot version to restore from')

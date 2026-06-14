@@ -12,7 +12,7 @@ import gzip
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .backup_policy import BackupScanPolicy
 from .region import RegionFile
@@ -598,6 +598,9 @@ def create_snapshot_v2(
     snapshot_kind: str = 'world',
     scan_policy: Optional[BackupScanPolicy] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    scan_result: Optional[Dict[str, List[Path]]] = None,
+    on_region_processed: Optional[Callable[[], None]] = None,
+    on_other_file_processed: Optional[Callable[[], None]] = None,
 ) -> int:
     """
     Create a snapshot of a Minecraft world using version-based storage.
@@ -639,7 +642,7 @@ def create_snapshot_v2(
         mc_version, data_version = None, None
     
     # Scan source files
-    files = scan_snapshot_files(
+    files = scan_result if scan_result is not None else scan_snapshot_files(
         world_path,
         classify_regions=snapshot_kind == 'world',
         policy=scan_policy,
@@ -916,6 +919,9 @@ def create_snapshot_v2(
             if verbose:
                 print(f" ERROR: {e}", file=sys.stderr)
             manifest["regions"][region_key] = {"_error": str(e)}
+        finally:
+            if on_region_processed is not None:
+                on_region_processed()
     
     # Track removed chunks - chunks that were in previous manifest but not in current world
     if prev_manifest:
@@ -1191,6 +1197,9 @@ def create_snapshot_v2(
                     binary_files_unchanged_time += file_elapsed
         except Exception as e:
             manifest["other_files"][rel_path] = {"_error": str(e)}
+        finally:
+            if on_other_file_processed is not None:
+                on_other_file_processed()
     
     # Track removed files - files that were in previous manifest but not in current world
     if prev_manifest:
