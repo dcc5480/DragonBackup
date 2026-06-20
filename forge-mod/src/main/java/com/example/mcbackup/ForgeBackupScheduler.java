@@ -100,10 +100,6 @@ public class ForgeBackupScheduler {
             return;
         }
 
-        if (ForgeBackupProcess.isRunning()) {
-            return;
-        }
-
         String envIssue = ForgeBackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
             if (lastWarningTick != settings.schedulerNextRunTick || (settings.worldKey != null && !settings.worldKey.equals(lastWarningWorldKey))) {
@@ -114,11 +110,17 @@ public class ForgeBackupScheduler {
             return;
         }
 
+        ForgeBackupProcess.ScheduledBackupStartResult startResult = ForgeBackupProcess.startScheduledBackup(server);
+        if (startResult == ForgeBackupProcess.ScheduledBackupStartResult.BLOCKED) {
+            return;
+        }
+
         ForgeWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
         lastWarningTick = Long.MIN_VALUE;
         lastWarningWorldKey = settings.worldKey;
-        McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
-        ForgeBackupProcess.startBackup(server, "Scheduled backup");
+        if (startResult == ForgeBackupProcess.ScheduledBackupStartResult.STARTED) {
+            McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
+        }
     }
 
     private static long resolveWorldTick(MinecraftServer server) {

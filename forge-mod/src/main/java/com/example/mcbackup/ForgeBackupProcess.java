@@ -47,6 +47,11 @@ import java.util.concurrent.TimeUnit;
  * handing off to the background thread — no CompletableFuture is needed.
  */
 public class ForgeBackupProcess {
+    enum ScheduledBackupStartResult {
+        STARTED,
+        SKIPPED_ALREADY_RUNNING,
+        BLOCKED
+    }
 
     private static volatile BackupTask currentTask = null;
     private static volatile AllWorldBackupTask currentAllWorldTask = null;
@@ -62,6 +67,9 @@ public class ForgeBackupProcess {
     private static final long RESTORE_PROGRESS_POLL_INTERVAL_MS = 5000L;
     private static final long RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS = 60000L;
     private static final String RESTORE_PROGRESS_FILE_PREFIX = "mcbackup_progress_";
+    private static final int SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD = 3;
+    private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "\u00a7e[McBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
+    private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "\u00a7c[McBackup] Warning: the last three scheduled backups have failed. Stopping the game/server during a backup will cancel it.";
 
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -81,9 +89,40 @@ public class ForgeBackupProcess {
         if (currentAllWorldTask != null && currentAllWorldTask.isRunning()) return;
         if (currentEnvironmentTask != null && currentEnvironmentTask.isRunning()) return;
         if (currentTask != null && currentTask.isAlive()) return;
-        currentTask = new BackupTask(server, snapshotName);
+        currentTask = new BackupTask(server, snapshotName, false);
         currentTask.disableSaving();
         currentTask.start();
+    }
+
+    static synchronized ScheduledBackupStartResult startScheduledBackup(MinecraftServer server) {
+        if (isRunning()) {
+            broadcastServerMessage(server, SCHEDULED_BACKUP_SKIP_MESSAGE, ForgeWorldSettings.shouldNotifyOpsOnly(server));
+            McBackupMod.LOGGER.warn("Scheduled backup skipped because another backup is already running.");
+            return ScheduledBackupStartResult.SKIPPED_ALREADY_RUNNING;
+        }
+        if (isRestoreRunning()) {
+            return ScheduledBackupStartResult.BLOCKED;
+        }
+
+        currentTask = new BackupTask(server, "Scheduled backup", true);
+        currentTask.disableSaving();
+        currentTask.start();
+        return ScheduledBackupStartResult.STARTED;
+    }
+
+    private static void broadcastServerMessage(MinecraftServer server, String message, boolean opsOnly) {
+        if (server == null || server.getConfigurationManager() == null || message == null || message.isEmpty()) {
+            return;
+        }
+
+        for (Object obj : server.getConfigurationManager().playerEntityList) {
+            if (obj instanceof EntityPlayerMP) {
+                EntityPlayerMP player = (EntityPlayerMP) obj;
+                if (!opsOnly || player.canCommandSenderUseCommand(2, "mcbackup")) {
+                    player.addChatMessage(McBackupMod.formatChatMessage(message));
+                }
+            }
+        }
     }
 
     public static synchronized boolean startAllWorldBackups(MinecraftServer server, String snapshotName) {
@@ -2710,6 +2749,7 @@ public class ForgeBackupProcess {
         private final MinecraftServer server;
         private final long startTime;
         private final String defaultSnapshotName;
+        private final boolean scheduledBackup;
         private volatile boolean savePaused = false;
         private volatile Process activeBackupProcess;
         private String tempCopyPath;
@@ -2721,10 +2761,15 @@ public class ForgeBackupProcess {
         }
 
         BackupTask(MinecraftServer server, String defaultSnapshotName) {
+            this(server, defaultSnapshotName, false);
+        }
+
+        BackupTask(MinecraftServer server, String defaultSnapshotName, boolean scheduledBackup) {
             super("McBackup-BackupThread");
             this.server  = server;
             this.startTime = System.currentTimeMillis();
             this.defaultSnapshotName = defaultSnapshotName;
+            this.scheduledBackup = scheduledBackup;
             this.setDaemon(false);
         }
 
@@ -2741,6 +2786,7 @@ public class ForgeBackupProcess {
                 if (!createTempCopy(cfg)) {
                     enableSaving();
                     notifyOps("\u00a7cBackup aborted: could not create temp world copy.");
+                    recordScheduledBackupFailureIfNeeded();
                     return;
                 }
 
@@ -2751,11 +2797,12 @@ public class ForgeBackupProcess {
                 Process proc = spawnPython(cfg, defaultSnapshotName);
                 if (proc == null) {
                     notifyOps("\u00a7cBackup failed: could not launch Python process.");
+                    recordScheduledBackupFailureIfNeeded();
                     return;
                 }
                 activeBackupProcess = proc;
 
-                // ── Step 5: Wait up to 30 minutes, handle exit code
+                // ── Step 5: Wait for completion, handle exit code
                 int exit = wait(proc, cfg);
                 handleResult(exit, cfg);
 
@@ -2763,6 +2810,7 @@ public class ForgeBackupProcess {
                 McBackupMod.LOGGER.error("Backup thread crashed", e);
                 enableSaving();
                 notifyOps("\u00a7cBackup error: " + e.getMessage());
+                recordScheduledBackupFailureIfNeeded();
             } finally {
                 activeBackupProcess = null;
             }
@@ -3260,13 +3308,7 @@ public class ForgeBackupProcess {
                 }
             }, "McBackup-ProcOutput").start();
 
-            boolean done = proc.waitFor(30, TimeUnit.MINUTES);
-            if (!done) {
-                McBackupMod.LOGGER.error("Backup timed out after 30 minutes.");
-                proc.destroy();
-                return -1;
-            }
-            return proc.exitValue();
+            return proc.waitFor();
         }
 
         // ── Result handling ───────────────────────────────────────
@@ -3283,6 +3325,9 @@ public class ForgeBackupProcess {
                     ForgeWorldSettings.update(server, worldSettings -> {
                         worldSettings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(completedAt);
                         worldSettings.lastSuccessfulBackupWorldTick = Long.valueOf(worldTick);
+                        if (scheduledBackup) {
+                            worldSettings.scheduledBackupConsecutiveFailures = Integer.valueOf(0);
+                        }
                     });
                     JsonObject successNotify = readNotificationFile(cfg);
                     notifyOps("\u00a7a" + buildSuccessMessage(successNotify, secs));
@@ -3299,9 +3344,32 @@ public class ForgeBackupProcess {
                         McBackupMod.LOGGER.warn("Could not read failure notification: {}", e.getMessage());
                     }
                     notifyOps("\u00a7cValidation FAILED" + (reason != null ? ": " + reason : ""));
+                    recordScheduledBackupFailureIfNeeded();
                     break;
                 default:
                     notifyOps("\u00a7cBackup failed (exit code " + exit + ").");
+                    recordScheduledBackupFailureIfNeeded();
+            }
+        }
+
+        private void recordScheduledBackupFailureIfNeeded() {
+            if (!scheduledBackup) {
+                return;
+            }
+
+            final int[] failureCount = new int[] {0};
+            ForgeWorldSettings.update(server, worldSettings -> {
+                int nextValue = 1;
+                if (worldSettings.scheduledBackupConsecutiveFailures != null) {
+                    nextValue = Math.max(0, worldSettings.scheduledBackupConsecutiveFailures.intValue()) + 1;
+                }
+                worldSettings.scheduledBackupConsecutiveFailures = Integer.valueOf(nextValue);
+                failureCount[0] = nextValue;
+            });
+
+            if (failureCount[0] >= SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD) {
+                broadcastServerMessage(server, SCHEDULED_BACKUP_FAILURE_WARNING, ForgeWorldSettings.shouldNotifyOpsOnly(server));
+                McBackupMod.LOGGER.warn("{}", SCHEDULED_BACKUP_FAILURE_WARNING);
             }
         }
 

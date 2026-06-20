@@ -225,10 +225,6 @@ public final class FabricBackupScheduler {
             return;
         }
 
-        if (BackupProcess.isBackupRunning()) {
-            return;
-        }
-
         String envIssue = BackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
             if (lastWarningTick != settings.schedulerNextRunTick || (settings.worldKey != null && !settings.worldKey.equals(lastWarningWorldKey))) {
@@ -239,11 +235,17 @@ public final class FabricBackupScheduler {
             return;
         }
 
+        BackupProcess.ScheduledBackupStartResult startResult = BackupProcess.startScheduledBackup(server);
+        if (startResult == BackupProcess.ScheduledBackupStartResult.BLOCKED) {
+            return;
+        }
+
         McBackupWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
         lastWarningTick = Long.MIN_VALUE;
         lastWarningWorldKey = settings.worldKey;
-        McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
-        BackupProcess.startBackup(server, "Scheduled backup");
+        if (startResult == BackupProcess.ScheduledBackupStartResult.STARTED) {
+            McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
+        }
     }
 
     private static long hoursToTicks(int hours) {

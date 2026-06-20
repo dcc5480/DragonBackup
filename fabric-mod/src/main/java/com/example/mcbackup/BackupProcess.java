@@ -43,6 +43,12 @@ import java.util.concurrent.TimeUnit;
  * 6. Notify players/ops
  */
 public class BackupProcess {
+    enum ScheduledBackupStartResult {
+        STARTED,
+        SKIPPED_ALREADY_RUNNING,
+        BLOCKED
+    }
+
     private static volatile AbstractBackupTask currentBackupTask = null;
     private static volatile AllWorldBackupTask currentAllWorldBackupTask = null;
     private static volatile EnvironmentBackupTask currentEnvironmentBackupTask = null;
@@ -57,6 +63,9 @@ public class BackupProcess {
     private static final long RESTORE_PROGRESS_POLL_INTERVAL_MS = 5000L;
     private static final long RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS = 60000L;
     private static final String RESTORE_PROGRESS_FILE_PREFIX = "mcbackup_progress_";
+    private static final int SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD = 3;
+    private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "§e[McBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
+    private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
 
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -75,7 +84,7 @@ public class BackupProcess {
         startBackup(server, null);
     }
 
-    public static void startBackup(MinecraftServer server, String snapshotName) {
+    public static synchronized void startBackup(MinecraftServer server, String snapshotName) {
         if (currentRestoreTask != null && currentRestoreTask.isRunning()) {
             return;
         }
@@ -90,8 +99,56 @@ public class BackupProcess {
             return;
         }
 
-        currentBackupTask = new AbstractBackupTask(server, snapshotName);
+        currentBackupTask = new AbstractBackupTask(server, snapshotName, false);
         currentBackupTask.start();
+    }
+
+    static synchronized ScheduledBackupStartResult startScheduledBackup(MinecraftServer server) {
+        if (currentBackupTask != null && currentBackupTask.isRunning()) {
+            broadcastScheduledBackupSkip(server);
+            return ScheduledBackupStartResult.SKIPPED_ALREADY_RUNNING;
+        }
+        if (currentAllWorldBackupTask != null && currentAllWorldBackupTask.isRunning()) {
+            broadcastScheduledBackupSkip(server);
+            return ScheduledBackupStartResult.SKIPPED_ALREADY_RUNNING;
+        }
+        if (currentEnvironmentBackupTask != null && currentEnvironmentBackupTask.isRunning()) {
+            broadcastScheduledBackupSkip(server);
+            return ScheduledBackupStartResult.SKIPPED_ALREADY_RUNNING;
+        }
+        if (currentRestoreTask != null && currentRestoreTask.isRunning()) {
+            return ScheduledBackupStartResult.BLOCKED;
+        }
+
+        currentBackupTask = new AbstractBackupTask(server, "Scheduled backup", true);
+        currentBackupTask.start();
+        return ScheduledBackupStartResult.STARTED;
+    }
+
+    private static void broadcastScheduledBackupSkip(MinecraftServer server) {
+        queueBroadcastMessage(server, SCHEDULED_BACKUP_SKIP_MESSAGE);
+        McBackupMod.LOGGER.warn("Scheduled backup skipped because another backup is already running.");
+    }
+
+    private static void queueBroadcastMessage(MinecraftServer server, String message) {
+        if (server == null || message == null || message.isEmpty()) {
+            return;
+        }
+
+        try {
+            server.execute(() -> {
+                try {
+                    new AbstractBackupTask(server, null, false)
+                        .broadcastMessage(message, McBackupWorldSettings.shouldNotifyOpsOnly(server));
+                } catch (Exception e) {
+                    McBackupMod.LOGGER.error("Failed to broadcast scheduler message", e);
+                }
+            });
+        } catch (IllegalStateException e) {
+            McBackupMod.LOGGER.warn("Server closed before it could broadcast scheduler message: {}", e.getMessage());
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to queue scheduler message broadcast", e);
+        }
     }
 
     public static synchronized boolean startEnvironmentBackup(MinecraftServer server, String snapshotName) {
@@ -2869,6 +2926,7 @@ public class BackupProcess {
     static class AbstractBackupTask extends Thread {
         private final MinecraftServer server;
         private final String defaultSnapshotName;
+        private final boolean scheduledBackup;
         private volatile boolean running = false;
         private volatile boolean completed = false;
         private volatile boolean savePaused = false;
@@ -2884,9 +2942,14 @@ public class BackupProcess {
         }
 
         public AbstractBackupTask(MinecraftServer server, String defaultSnapshotName) {
+            this(server, defaultSnapshotName, false);
+        }
+
+        public AbstractBackupTask(MinecraftServer server, String defaultSnapshotName, boolean scheduledBackup) {
             super("McBackup-BackupTask");
             this.server = server;
             this.defaultSnapshotName = defaultSnapshotName;
+            this.scheduledBackup = scheduledBackup;
             this.setDaemon(false);
         }
 
@@ -3452,18 +3515,12 @@ public class BackupProcess {
                     }
                 }, "McBackup-OutputReader").start();
 
-                boolean finished = process.waitFor(30, TimeUnit.MINUTES);
-                if (!finished) {
-                    McBackupMod.LOGGER.error("Backup process timed out after 30 minutes");
-                    process.destroyForcibly();
-                    return -1;
-                }
-
-                return process.exitValue();
+                return process.waitFor();
 
             } catch (InterruptedException e) {
                 McBackupMod.LOGGER.error("Backup process interrupted", e);
                 process.destroyForcibly();
+                Thread.currentThread().interrupt();
                 return -1;
             }
         }
@@ -3508,6 +3565,9 @@ public class BackupProcess {
             McBackupWorldSettings.update(server, worldSettings -> {
                 worldSettings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(completedAt);
                 worldSettings.lastSuccessfulBackupWorldTick = Long.valueOf(worldTick);
+                if (scheduledBackup) {
+                    worldSettings.scheduledBackupConsecutiveFailures = Integer.valueOf(0);
+                }
             });
         }
 
@@ -3541,12 +3601,35 @@ public class BackupProcess {
                 McBackupMod.LOGGER.error("Backup copy preserved for troubleshooting at: {}", path);
                 notifyOps("Temp copy preserved at: " + path);
             }
+
+            recordScheduledBackupFailureIfNeeded();
         }
 
         private void notifyFailure(String reason) {
             notifyOps("Backup failed: " + reason);
             //Keep temp copy for analysis
             McBackupMod.LOGGER.error("Backup failed: {}", reason);
+            recordScheduledBackupFailureIfNeeded();
+        }
+
+        private void recordScheduledBackupFailureIfNeeded() {
+            if (!scheduledBackup) {
+                return;
+            }
+
+            final int[] failureCount = new int[] {0};
+            McBackupWorldSettings.update(server, worldSettings -> {
+                int nextValue = 1;
+                if (worldSettings.scheduledBackupConsecutiveFailures != null) {
+                    nextValue = Math.max(0, worldSettings.scheduledBackupConsecutiveFailures.intValue()) + 1;
+                }
+                worldSettings.scheduledBackupConsecutiveFailures = Integer.valueOf(nextValue);
+                failureCount[0] = nextValue;
+            });
+
+            if (failureCount[0] >= SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD) {
+                notifyOps(SCHEDULED_BACKUP_FAILURE_WARNING);
+            }
         }
 
         long getStartTimeMillis() {
