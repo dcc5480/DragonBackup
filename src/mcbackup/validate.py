@@ -411,7 +411,9 @@ def validate_snapshot_v2(
     original_world: Path,
     verbose: bool = False,
     max_errors: int = 10,
-    tag_tracker: Optional[Any] = None
+    tag_tracker: Optional[Any] = None,
+    on_region_processed: Optional[Callable[[], None]] = None,
+    on_other_file_processed: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
     """
     Validate a V2 snapshot against the original world.
@@ -471,228 +473,235 @@ def validate_snapshot_v2(
     for region_key, chunk_versions in manifest.get("regions", {}).items():
         if not isinstance(chunk_versions, dict):
             continue
-        
-        # Find the original region file
-        region_path = original_world / store_key_to_path(region_key)
-        if not region_path.exists():
-            if verbose:
-                print(f"  Warning: Region file not found: {region_path}")
-            continue
-
-        region_hash, region_size = _get_region_manifest_metadata(chunk_versions)
-        if tag_tracker is None and region_hash is not None:
-            try:
-                current_size = region_path.stat().st_size
-            except OSError:
-                current_size = None
-
-            if current_size == region_size and hash_file(region_path) == region_hash:
-                region_manifest_total = _count_region_manifest_chunks(chunk_versions)
-                region_removed = 0
-                for coord, ver_info in chunk_versions.items():
-                    if coord.startswith('_'):
-                        continue
-                    _, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
-                    if is_removed:
-                        region_removed += 1
-
-                region_valid = region_manifest_total - region_removed
-                result["chunks_manifest_total"] += region_manifest_total
-                result["chunks_removed"] += region_removed
-                result["chunks_total"] += region_valid
-                result["chunks_valid"] += region_valid
-
+        try:
+            # Find the original region file
+            region_path = original_world / store_key_to_path(region_key)
+            if not region_path.exists():
                 if verbose:
-                    print(f"  Region fast path validated {region_key}: {region_valid} chunks, {region_removed} removed")
-                continue
-        
-        orig_rf = RegionFile(region_path)
-        
-        # Skip empty region files
-        if orig_rf.is_empty:
-            if verbose:
-                print(f"  Warning: Empty region file: {region_path}")
-            continue
-        
-        for coord, ver_info in chunk_versions.items():
-            if coord.startswith('_'):
+                    print(f"  Warning: Region file not found: {region_path}")
                 continue
 
-            result["chunks_manifest_total"] += 1
-            
-            x, z = map(int, coord.split(','))
-            
-            # Parse chunk version from manifest (same as restore does)
-            chunk_version, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
-            if is_removed:
-                result["chunks_removed"] += 1
-                continue
-            result["chunks_total"] += 1
-            if chunk_version is None:
-                result["chunks_invalid"] += 1
-                if len(result["chunk_errors"]) < max_errors:
-                    result["chunk_errors"].append(f"{region_key}:{coord} - Invalid version info: {ver_info}")
-                result["valid"] = False
-                continue
-            
-            # Get original chunk
-            orig_result = orig_rf.get_chunk_raw(x, z)
-            if not orig_result:
-                # Chunk might have been deleted or not exist in original
-                # This is valid - chunk could be new in this snapshot
-                result["chunks_valid"] += 1
-                continue
-            
-            orig_blob, _ = orig_result
-            
-            # Get restored chunk from store using the correct chunk version
-            restored_blob = _get_chunk_blob_v2(store, region_key, x, z, chunk_version)
-            if not restored_blob:
-                result["chunks_invalid"] += 1
-                if len(result["chunk_errors"]) < max_errors:
-                    result["chunk_errors"].append(f"{region_key}:{coord} - Could not restore from store")
-                result["valid"] = False
-                continue
-            
-            # Validate using the snapshot's normalization profile
-            is_valid, issues = validate_chunk(orig_blob, restored_blob)
-            
-            if is_valid:
-                result["chunks_valid"] += 1
-            else:
-                result["chunks_invalid"] += 1
-                if len(result["chunk_errors"]) < max_errors:
-                    result["chunk_errors"].append(f"{region_key}:{coord} - {'; '.join(issues[:3])}")
-                result["valid"] = False
-            
-            # Track chunk tags if tracker is enabled
-            if tag_tracker:
+            region_hash, region_size = _get_region_manifest_metadata(chunk_versions)
+            if tag_tracker is None and region_hash is not None:
                 try:
-                    orig_raw = decompress_chunk_blob(orig_blob)
-                    if orig_raw:
-                        _, orig_nbt = parse_nbt(orig_raw, compressed=False)
-                        tag_tracker.track_chunk(orig_nbt)
-                except Exception:
-                    pass  # Ignore tracking errors
-            
-            if verbose and result["chunks_total"] % 1000 == 0:
-                print(f"  Validated {result['chunks_total']} chunks...")
+                    current_size = region_path.stat().st_size
+                except OSError:
+                    current_size = None
+
+                if current_size == region_size and hash_file(region_path) == region_hash:
+                    region_manifest_total = _count_region_manifest_chunks(chunk_versions)
+                    region_removed = 0
+                    for coord, ver_info in chunk_versions.items():
+                        if coord.startswith('_'):
+                            continue
+                        _, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
+                        if is_removed:
+                            region_removed += 1
+
+                    region_valid = region_manifest_total - region_removed
+                    result["chunks_manifest_total"] += region_manifest_total
+                    result["chunks_removed"] += region_removed
+                    result["chunks_total"] += region_valid
+                    result["chunks_valid"] += region_valid
+
+                    if verbose:
+                        print(f"  Region fast path validated {region_key}: {region_valid} chunks, {region_removed} removed")
+                    continue
+
+            orig_rf = RegionFile(region_path)
+
+            # Skip empty region files
+            if orig_rf.is_empty:
+                if verbose:
+                    print(f"  Warning: Empty region file: {region_path}")
+                continue
+
+            for coord, ver_info in chunk_versions.items():
+                if coord.startswith('_'):
+                    continue
+
+                result["chunks_manifest_total"] += 1
+
+                x, z = map(int, coord.split(','))
+
+                # Parse chunk version from manifest (same as restore does)
+                chunk_version, _, is_removed, _, _ = parse_chunk_manifest_ref(ver_info)
+                if is_removed:
+                    result["chunks_removed"] += 1
+                    continue
+                result["chunks_total"] += 1
+                if chunk_version is None:
+                    result["chunks_invalid"] += 1
+                    if len(result["chunk_errors"]) < max_errors:
+                        result["chunk_errors"].append(f"{region_key}:{coord} - Invalid version info: {ver_info}")
+                    result["valid"] = False
+                    continue
+
+                # Get original chunk
+                orig_result = orig_rf.get_chunk_raw(x, z)
+                if not orig_result:
+                    # Chunk might have been deleted or not exist in original
+                    # This is valid - chunk could be new in this snapshot
+                    result["chunks_valid"] += 1
+                    continue
+
+                orig_blob, _ = orig_result
+
+                # Get restored chunk from store using the correct chunk version
+                restored_blob = _get_chunk_blob_v2(store, region_key, x, z, chunk_version)
+                if not restored_blob:
+                    result["chunks_invalid"] += 1
+                    if len(result["chunk_errors"]) < max_errors:
+                        result["chunk_errors"].append(f"{region_key}:{coord} - Could not restore from store")
+                    result["valid"] = False
+                    continue
+
+                # Validate using the snapshot's normalization profile
+                is_valid, issues = validate_chunk(orig_blob, restored_blob)
+
+                if is_valid:
+                    result["chunks_valid"] += 1
+                else:
+                    result["chunks_invalid"] += 1
+                    if len(result["chunk_errors"]) < max_errors:
+                        result["chunk_errors"].append(f"{region_key}:{coord} - {'; '.join(issues[:3])}")
+                    result["valid"] = False
+
+                # Track chunk tags if tracker is enabled
+                if tag_tracker:
+                    try:
+                        orig_raw = decompress_chunk_blob(orig_blob)
+                        if orig_raw:
+                            _, orig_nbt = parse_nbt(orig_raw, compressed=False)
+                            tag_tracker.track_chunk(orig_nbt)
+                    except Exception:
+                        pass  # Ignore tracking errors
+
+                if verbose and result["chunks_total"] % 1000 == 0:
+                    print(f"  Validated {result['chunks_total']} chunks...")
+        finally:
+            if on_region_processed is not None:
+                on_region_processed()
     
     # Validate other files (level.dat, etc.)
     for file_key, ver_info in manifest.get("other_files", {}).items():
-        if isinstance(ver_info, dict) and '_error' in ver_info:
-            continue
-        
-        orig_file = original_world / store_key_to_path(file_key)
-        if not orig_file.exists():
-            # File in manifest but not in original world - track these
-            if "files_missing_in_original" not in result:
-                result["files_missing_in_original"] = []
-            result["files_missing_in_original"].append(file_key)
-            continue
-        
-        result["files_total"] += 1
-        
-        file_version, is_diff, is_removed, _, _, _ = parse_file_manifest_ref(ver_info)
-        if is_removed:
-            continue
-        if file_version is None:
-            # Unknown version format - skip without counting
-            result["files_total"] -= 1
-            continue
-        
         try:
-            if is_diff:
-                # Resolve diff chain to get actual file data
-                stored_data = _resolve_file_diff(store, file_key, file_version)
-            else:
-                stored_data = store.files.get(file_key, file_version)
-        except Exception as e:
-            result["files_invalid"] += 1
-            if len(result["file_errors"]) < max_errors:
-                result["file_errors"].append(f"{file_key} - Error loading from store: {e}")
-            result["valid"] = False
-            # Still classify by extension so counts add up
-            if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
-                result["nbt_files_total"] += 1
-                result["nbt_files_invalid"] += 1
-            else:
-                result["binary_files_total"] += 1
-                result["binary_files_invalid"] += 1
-            continue
-        
-        if stored_data is None:
-            result["files_invalid"] += 1
-            if len(result["file_errors"]) < max_errors:
-                result["file_errors"].append(f"{file_key} - Not found in store")
-            result["valid"] = False
-            # Still classify by extension so counts add up
-            if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
-                result["nbt_files_total"] += 1
-                result["nbt_files_invalid"] += 1
-            else:
-                result["binary_files_total"] += 1
-                result["binary_files_invalid"] += 1
-            continue
-        
-        # Read original file
-        try:
-            with open(orig_file, 'rb') as f:
-                orig_data = f.read()
-        except Exception as e:
-            result["files_invalid"] += 1
-            if len(result["file_errors"]) < max_errors:
-                result["file_errors"].append(f"{file_key} - Error reading original: {e}")
-            result["valid"] = False
-            # Still classify by extension so counts add up
-            if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
-                result["nbt_files_total"] += 1
-                result["nbt_files_invalid"] += 1
-            else:
-                result["binary_files_total"] += 1
-                result["binary_files_invalid"] += 1
-            continue
-        
-        # Validate based on file type (content-based detection)
-        file_path = Path(file_key)
-        has_nbt_extension = file_path.suffix.lower() in NBT_EXTENSIONS
-        has_nbt_content = is_nbt_data(orig_data)
-        is_nbt = has_nbt_extension and has_nbt_content
-        is_valid, issues = validate_file(file_key, orig_data, stored_data)
-        
-        if is_nbt:
-            result["nbt_files_total"] += 1
-            if is_valid:
-                result["nbt_files_valid"] += 1
-            else:
-                result["nbt_files_invalid"] += 1
-                if len(result["nbt_file_errors"]) < max_errors:
-                    result["nbt_file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
-                result["valid"] = False
-        else:
-            result["binary_files_total"] += 1
-            if is_valid:
-                result["binary_files_valid"] += 1
-            else:
-                result["binary_files_invalid"] += 1
-                if len(result["binary_file_errors"]) < max_errors:
-                    result["binary_file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
-                result["valid"] = False
-        
-        # Update combined totals
-        if is_valid:
-            result["files_valid"] += 1
-        else:
-            result["files_invalid"] += 1
-            if len(result["file_errors"]) < max_errors:
-                result["file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
-        
-        # Track file tags if tracker is enabled and it's an NBT file
-        if tag_tracker and is_nbt:
+            if isinstance(ver_info, dict) and '_error' in ver_info:
+                continue
+
+            orig_file = original_world / store_key_to_path(file_key)
+            if not orig_file.exists():
+                # File in manifest but not in original world - track these
+                if "files_missing_in_original" not in result:
+                    result["files_missing_in_original"] = []
+                result["files_missing_in_original"].append(file_key)
+                continue
+
+            result["files_total"] += 1
+
+            file_version, is_diff, is_removed, _, _, _ = parse_file_manifest_ref(ver_info)
+            if is_removed:
+                continue
+            if file_version is None:
+                # Unknown version format - skip without counting
+                result["files_total"] -= 1
+                continue
+
             try:
-                orig_nbt = _parse_nbt_file(orig_data)
-                tag_tracker.track_file(orig_nbt)
-            except Exception:
-                pass  # Ignore tracking errors
+                if is_diff:
+                    # Resolve diff chain to get actual file data
+                    stored_data = _resolve_file_diff(store, file_key, file_version)
+                else:
+                    stored_data = store.files.get(file_key, file_version)
+            except Exception as e:
+                result["files_invalid"] += 1
+                if len(result["file_errors"]) < max_errors:
+                    result["file_errors"].append(f"{file_key} - Error loading from store: {e}")
+                result["valid"] = False
+                # Still classify by extension so counts add up
+                if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
+                    result["nbt_files_total"] += 1
+                    result["nbt_files_invalid"] += 1
+                else:
+                    result["binary_files_total"] += 1
+                    result["binary_files_invalid"] += 1
+                continue
+
+            if stored_data is None:
+                result["files_invalid"] += 1
+                if len(result["file_errors"]) < max_errors:
+                    result["file_errors"].append(f"{file_key} - Not found in store")
+                result["valid"] = False
+                # Still classify by extension so counts add up
+                if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
+                    result["nbt_files_total"] += 1
+                    result["nbt_files_invalid"] += 1
+                else:
+                    result["binary_files_total"] += 1
+                    result["binary_files_invalid"] += 1
+                continue
+
+            # Read original file
+            try:
+                with open(orig_file, 'rb') as f:
+                    orig_data = f.read()
+            except Exception as e:
+                result["files_invalid"] += 1
+                if len(result["file_errors"]) < max_errors:
+                    result["file_errors"].append(f"{file_key} - Error reading original: {e}")
+                result["valid"] = False
+                # Still classify by extension so counts add up
+                if Path(file_key).suffix.lower() in NBT_EXTENSIONS:
+                    result["nbt_files_total"] += 1
+                    result["nbt_files_invalid"] += 1
+                else:
+                    result["binary_files_total"] += 1
+                    result["binary_files_invalid"] += 1
+                continue
+
+            # Validate based on file type (content-based detection)
+            file_path = Path(file_key)
+            has_nbt_extension = file_path.suffix.lower() in NBT_EXTENSIONS
+            has_nbt_content = is_nbt_data(orig_data)
+            is_nbt = has_nbt_extension and has_nbt_content
+            is_valid, issues = validate_file(file_key, orig_data, stored_data)
+
+            if is_nbt:
+                result["nbt_files_total"] += 1
+                if is_valid:
+                    result["nbt_files_valid"] += 1
+                else:
+                    result["nbt_files_invalid"] += 1
+                    if len(result["nbt_file_errors"]) < max_errors:
+                        result["nbt_file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
+                    result["valid"] = False
+            else:
+                result["binary_files_total"] += 1
+                if is_valid:
+                    result["binary_files_valid"] += 1
+                else:
+                    result["binary_files_invalid"] += 1
+                    if len(result["binary_file_errors"]) < max_errors:
+                        result["binary_file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
+                    result["valid"] = False
+
+            # Update combined totals
+            if is_valid:
+                result["files_valid"] += 1
+            else:
+                result["files_invalid"] += 1
+                if len(result["file_errors"]) < max_errors:
+                    result["file_errors"].append(f"{file_key} - {'; '.join(issues[:3])}")
+
+            # Track file tags if tracker is enabled and it's an NBT file
+            if tag_tracker and is_nbt:
+                try:
+                    orig_nbt = _parse_nbt_file(orig_data)
+                    tag_tracker.track_file(orig_nbt)
+                except Exception:
+                    pass  # Ignore tracking errors
+        finally:
+            if on_other_file_processed is not None:
+                on_other_file_processed()
     
     return result

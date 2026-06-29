@@ -2230,18 +2230,69 @@ public class BackupProcess {
                 return null;
             }
 
-            double backupNonRegion = categoryCompletion(progress, "backup_non_region_total", "backup_non_region_completed");
-            double backupRegion = categoryCompletion(progress, "backup_region_total", "backup_region_completed");
-            double restoreNonRegion = categoryCompletion(progress, "restore_non_region_total", "restore_non_region_completed");
-            double restoreRegion = categoryCompletion(progress, "restore_region_total", "restore_region_completed");
-            double total = ((backupNonRegion + backupRegion + restoreNonRegion + restoreRegion) / 4.0d) * 100.0d;
+            double backupCompletion = phaseCompletion(
+                progress,
+                "backup_non_region_total",
+                "backup_non_region_completed",
+                "backup_region_total",
+                "backup_region_completed"
+            );
+            double validationCompletion = phaseCompletion(
+                progress,
+                "validation_non_region_total",
+                "validation_non_region_completed",
+                "validation_region_total",
+                "validation_region_completed"
+            );
+            double restoreCompletion = phaseCompletion(
+                progress,
+                "restore_non_region_total",
+                "restore_non_region_completed",
+                "restore_region_total",
+                "restore_region_completed"
+            );
+            double total = ((backupCompletion + validationCompletion + restoreCompletion) / 3.0d) * 100.0d;
             return Double.valueOf(Math.round(total * 100.0d) / 100.0d);
+        }
+
+        private double phaseCompletion(
+            JsonObject progress,
+            String nonRegionTotalKey,
+            String nonRegionCompletedKey,
+            String regionTotalKey,
+            String regionCompletedKey
+        ) {
+            double nonRegionWeight = 0.2d;
+            double regionWeight = 0.8d;
+            double weightedCompletion = 0.0d;
+            double weightSum = 0.0d;
+
+            double nonRegionCompletion = categoryCompletion(progress, nonRegionTotalKey, nonRegionCompletedKey);
+            if (nonRegionCompletion >= 0.0d) {
+                weightedCompletion += nonRegionWeight * nonRegionCompletion;
+                weightSum += nonRegionWeight;
+            }
+
+            double regionCompletion = categoryCompletion(progress, regionTotalKey, regionCompletedKey);
+            if (regionCompletion >= 0.0d) {
+                weightedCompletion += regionWeight * regionCompletion;
+                weightSum += regionWeight;
+            }
+
+            if (weightSum <= 0.0d) {
+                return 0.0d;
+            }
+
+            return weightedCompletion / weightSum;
         }
 
         private double categoryCompletion(JsonObject progress, String totalKey, String completedKey) {
             int total = jsonInt(progress, totalKey, -1);
             int completed = jsonInt(progress, completedKey, 0);
-            if (total <= 0) {
+            if (total < 0) {
+                return -1.0d;
+            }
+            if (total == 0) {
                 return 1.0d;
             }
             double fraction = completed / (double) total;

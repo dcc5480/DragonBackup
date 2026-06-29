@@ -312,6 +312,10 @@ def _default_progress_state() -> dict[str, object]:
         'backup_non_region_completed': 0,
         'backup_region_total': -1,
         'backup_region_completed': 0,
+        'validation_non_region_total': -1,
+        'validation_non_region_completed': 0,
+        'validation_region_total': -1,
+        'validation_region_completed': 0,
         'restore_non_region_total': -1,
         'restore_non_region_completed': 0,
         'restore_region_total': -1,
@@ -375,6 +379,8 @@ class _ModProgressReporter:
         self.pending_completed = {
             'backup_non_region_completed': 0,
             'backup_region_completed': 0,
+            'validation_non_region_completed': 0,
+            'validation_region_completed': 0,
             'restore_non_region_completed': 0,
             'restore_region_completed': 0,
         }
@@ -406,6 +412,14 @@ class _ModProgressReporter:
             state['restore_region_completed'] = 0
             self._write_locked_state(state)
 
+    def add_validation_totals(self, *, non_region_total: int, region_total: int) -> None:
+        with _locked_progress_state(self.path) as state:
+            state['validation_non_region_total'] = max(0, int(state.get('validation_non_region_total', -1))) + max(0, int(non_region_total))
+            state['validation_region_total'] = max(0, int(state.get('validation_region_total', -1))) + max(0, int(region_total))
+            state['validation_non_region_completed'] = max(0, int(state.get('validation_non_region_completed', 0)))
+            state['validation_region_completed'] = max(0, int(state.get('validation_region_completed', 0)))
+            self._write_locked_state(state)
+
     def advance_backup_non_region(self) -> None:
         self._increment('backup_non_region_completed')
 
@@ -417,6 +431,12 @@ class _ModProgressReporter:
 
     def advance_restore_region(self) -> None:
         self._increment('restore_region_completed')
+
+    def advance_validation_non_region(self) -> None:
+        self._increment('validation_non_region_completed')
+
+    def advance_validation_region(self) -> None:
+        self._increment('validation_region_completed')
 
     def _increment(self, key: str) -> None:
         self.pending_completed[key] = int(self.pending_completed.get(key, 0)) + 1
@@ -1272,6 +1292,8 @@ def _run_validation_pass(
     max_errors: int,
     tag_tracker=None,
     verbose: bool | None = None,
+    on_region_processed=None,
+    on_other_file_processed=None,
 ) -> dict:
     if verbose is None:
         verbose = not quiet
@@ -1287,6 +1309,8 @@ def _run_validation_pass(
         verbose=verbose,
         max_errors=max_errors,
         tag_tracker=tag_tracker,
+        on_region_processed=on_region_processed,
+        on_other_file_processed=on_other_file_processed,
     )
 
     for err in result.get('chunk_errors', []):
@@ -1746,6 +1770,12 @@ def cmd_mod_backup(args):
             )
             environment_manifest = load_snapshot_v2(environment_store, environment_version)
             _log_snapshot_summary(environment_manifest, prefix='Environment ')
+            if progress_reporter is not None and args.validate:
+                environment_counts = _snapshot_file_counts(environment_manifest)
+                progress_reporter.add_validation_totals(
+                    non_region_total=int(environment_counts['other_file_count']),
+                    region_total=int(environment_counts['region_file_count']),
+                )
             if args.verbose:
                 print(f"[mod-backup] Environment snapshot version: {environment_version}", file=sys.stderr)
                 print(f"[mod-backup] Environment store: {environment_store_path}", file=sys.stderr)
@@ -1831,6 +1861,12 @@ def cmd_mod_backup(args):
             on_other_file_processed=progress_reporter.advance_backup_non_region if progress_reporter is not None else None,
         )
         manifest = load_snapshot_v2(store, version)
+        if progress_reporter is not None and args.validate:
+            world_counts = _snapshot_file_counts(manifest)
+            progress_reporter.add_validation_totals(
+                non_region_total=int(world_counts['other_file_count']),
+                region_total=int(world_counts['region_file_count']),
+            )
         _update_temp_copy_orphan_entry(
             orphan_manifest_path,
             temp_copy_root,
@@ -1904,6 +1940,8 @@ def cmd_mod_backup(args):
 
         if environment_store is not None and environment_version is not None and environment_backup_source is not None:
             try:
+                if progress_reporter is not None:
+                    progress_reporter.set_phase('validation')
                 environment_result = _run_validation_pass(
                     environment_store,
                     environment_version,
@@ -1913,6 +1951,8 @@ def cmd_mod_backup(args):
                     max_errors=100,
                     tag_tracker=None,
                     verbose=args.verbose,
+                    on_region_processed=progress_reporter.advance_validation_region if progress_reporter is not None else None,
+                    on_other_file_processed=progress_reporter.advance_validation_non_region if progress_reporter is not None else None,
                 )
                 if not environment_result['valid']:
                     validation_errors.append('environment validation failed')
@@ -1921,6 +1961,8 @@ def cmd_mod_backup(args):
                 log_exception(f"Environment validation error: {e}")
 
         try:
+            if progress_reporter is not None:
+                progress_reporter.set_phase('validation')
             world_result = _run_validation_pass(
                 store,
                 version,
@@ -1930,6 +1972,8 @@ def cmd_mod_backup(args):
                 max_errors=100,
                 tag_tracker=None,
                 verbose=args.verbose,
+                on_region_processed=progress_reporter.advance_validation_region if progress_reporter is not None else None,
+                on_other_file_processed=progress_reporter.advance_validation_non_region if progress_reporter is not None else None,
             )
             if not world_result['valid']:
                 validation_errors.append('world validation failed')
