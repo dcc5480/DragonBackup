@@ -7,18 +7,22 @@ import net.minecraft.world.WorldServer;
 
 public class ForgeBackupScheduler {
     private static final long TICKS_PER_SCHEDULE_HOUR = 72000L;
+    private static final long TICKS_PER_SCHEDULE_MINUTE = TICKS_PER_SCHEDULE_HOUR / 60L;
     private static volatile long lastWarningTick = Long.MIN_VALUE;
     private static volatile String lastWarningWorldKey = null;
 
-    public static synchronized Integer setSchedule(MinecraftServer server, int intervalHours) {
+    public static synchronized Integer setSchedule(MinecraftServer server, int intervalHours, int intervalMinutes) {
         ForgeWorldSettings.ResolvedWorldSettings settings = ForgeWorldSettings.resolve(server);
-        Integer previous = settings.schedulerEnabled ? Integer.valueOf(settings.schedulerIntervalHours) : null;
-        int normalizedHours = Math.max(1, intervalHours);
+        Integer previous = settings.schedulerEnabled ? Integer.valueOf(settings.schedulerIntervalMinutes) : null;
+        int normalizedHours = Math.max(0, intervalHours);
+        int normalizedMinutes = Math.max(0, Math.min(59, intervalMinutes));
+        int totalMinutes = Math.max(1, normalizedHours * 60 + normalizedMinutes);
         long currentTick = resolveWorldTick(server);
         ForgeWorldSettings.update(server, worldSettings -> {
             worldSettings.schedulerEnabled = Boolean.TRUE;
-            worldSettings.schedulerIntervalHours = Integer.valueOf(normalizedHours);
-            worldSettings.schedulerNextRunTick = Long.valueOf(currentTick >= 0L ? currentTick + hoursToTicks(normalizedHours) : -1L);
+            worldSettings.schedulerIntervalHours = Integer.valueOf(totalMinutes / 60);
+            worldSettings.schedulerIntervalMinutes = Integer.valueOf(totalMinutes);
+            worldSettings.schedulerNextRunTick = Long.valueOf(currentTick >= 0L ? currentTick + minutesToTicks(totalMinutes) : -1L);
         });
         lastWarningTick = Long.MIN_VALUE;
         lastWarningWorldKey = settings.worldKey;
@@ -53,13 +57,13 @@ public class ForgeBackupScheduler {
 
         long currentTick = resolveWorldTick(server);
         if (currentTick < 0L || settings.schedulerNextRunTick < 0L) {
-            return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, settings.schedulerIntervalHours)
-                + "h in-game; next run will be initialized when world time is available.";
+            return "\u00a7a[McBackup] Scheduled backups every " + formatScheduleInterval(settings.schedulerIntervalMinutes)
+                + " in-game; next run will be initialized when world time is available.";
         }
 
         long ticksUntil = Math.max(0L, settings.schedulerNextRunTick - currentTick);
-        return "\u00a7a[McBackup] Scheduled backups every " + Math.max(1, settings.schedulerIntervalHours)
-            + "h in-game; next run in " + formatGameplayDuration(ticksUntil) + ".";
+        return "\u00a7a[McBackup] Scheduled backups every " + formatScheduleInterval(settings.schedulerIntervalMinutes)
+            + " in-game; next run in " + formatGameplayDuration(ticksUntil) + ".";
     }
 
     @SubscribeEvent
@@ -89,11 +93,17 @@ public class ForgeBackupScheduler {
             return;
         }
 
-        int intervalHours = Math.max(1, settings.schedulerIntervalHours);
-        long intervalTicks = hoursToTicks(intervalHours);
+        int intervalMinutes = Math.max(1, settings.schedulerIntervalMinutes);
+        long intervalTicks = minutesToTicks(intervalMinutes);
         if (settings.schedulerNextRunTick < 0L) {
             ForgeWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(currentTick + intervalTicks));
             return;
+        }
+
+        long maxAllowedNextRunTick = currentTick + intervalTicks;
+        if (settings.schedulerNextRunTick > maxAllowedNextRunTick) {
+            ForgeWorldSettings.update(server, worldSettings -> worldSettings.schedulerNextRunTick = Long.valueOf(maxAllowedNextRunTick));
+            settings = ForgeWorldSettings.resolve(server);
         }
 
         if (currentTick < settings.schedulerNextRunTick) {
@@ -119,7 +129,7 @@ public class ForgeBackupScheduler {
         lastWarningTick = Long.MIN_VALUE;
         lastWarningWorldKey = settings.worldKey;
         if (startResult == ForgeBackupProcess.ScheduledBackupStartResult.STARTED) {
-            McBackupMod.LOGGER.info("Starting scheduled backup (every {} gameplay hour(s))", intervalHours);
+            McBackupMod.LOGGER.info("Starting scheduled backup (every {})", formatScheduleInterval(intervalMinutes));
         }
     }
 
@@ -132,8 +142,8 @@ public class ForgeBackupScheduler {
         return overworld != null ? overworld.getTotalWorldTime() : -1L;
     }
 
-    private static long hoursToTicks(int hours) {
-        return (long) Math.max(1, hours) * TICKS_PER_SCHEDULE_HOUR;
+    private static long minutesToTicks(int minutes) {
+        return (long) Math.max(1, minutes) * TICKS_PER_SCHEDULE_MINUTE;
     }
 
     static String formatGameplayDuration(long ticksUntil) {
@@ -150,5 +160,19 @@ public class ForgeBackupScheduler {
             return hours + "h";
         }
         return hours + "h " + minutes + "m";
+    }
+
+    static String formatScheduleInterval(int totalMinutes) {
+        int minutes = Math.max(1, totalMinutes);
+        int hoursPart = minutes / 60;
+        int minutesPart = minutes % 60;
+
+        if (hoursPart > 0 && minutesPart > 0) {
+            return hoursPart + "h " + minutesPart + "m";
+        }
+        if (hoursPart > 0) {
+            return hoursPart + "h";
+        }
+        return minutesPart + "m";
     }
 }

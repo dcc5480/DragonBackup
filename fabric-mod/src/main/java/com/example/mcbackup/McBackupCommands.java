@@ -111,11 +111,18 @@ public class McBackupCommands {
                 .executes(context -> showSchedule(context.getSource()))
                 .then(CommandManager.literal("off")
                     .executes(context -> clearSchedule(context.getSource())))
-                .then(CommandManager.argument("hours", IntegerArgumentType.integer(1))
+                .then(CommandManager.argument("hours", IntegerArgumentType.integer(0))
                     .executes(context -> setSchedule(
                         context.getSource(),
-                        IntegerArgumentType.getInteger(context, "hours")
-                    )))
+                        IntegerArgumentType.getInteger(context, "hours"),
+                        0
+                    ))
+                    .then(CommandManager.argument("minutes", IntegerArgumentType.integer(0, 59))
+                        .executes(context -> setSchedule(
+                            context.getSource(),
+                            IntegerArgumentType.getInteger(context, "hours"),
+                            IntegerArgumentType.getInteger(context, "minutes")
+                        ))))
         );
 
         rootCommand.then(
@@ -546,16 +553,21 @@ public class McBackupCommands {
         return 1;
     }
 
-    private static int setSchedule(ServerCommandSource source, int hours) {
+    private static int setSchedule(ServerCommandSource source, int hours, int minutes) {
         MinecraftServer server = resolveServer(source);
         if (server == null) {
             sendSourceMessage(source, "§cFailed to resolve server instance (see logs)");
             return 0;
         }
 
-        Integer previous = FabricBackupScheduler.setSchedule(server, hours);
+        if (hours < 0 || minutes < 0 || minutes > 59 || (hours == 0 && minutes == 0)) {
+            sendSourceMessage(source, "§cSchedule interval must be at least 1 in-game minute, with minutes between 0 and 59.");
+            return 0;
+        }
+
+        Integer previous = FabricBackupScheduler.setSchedule(server, hours, minutes);
         if (previous != null) {
-            sendSourceMessage(source, "§eOverwriting existing schedule of every " + previous + "h in-game.");
+            sendSourceMessage(source, "§eOverwriting existing schedule of every " + FabricBackupScheduler.formatScheduleInterval(previous.intValue()) + " in-game.");
         }
         sendSourceMessage(source, FabricBackupScheduler.describeSchedule(server));
         return 1;

@@ -297,6 +297,7 @@ final class McBackupWorldSettings {
         final String worldKey;
         final boolean schedulerEnabled;
         final int schedulerIntervalHours;
+        final int schedulerIntervalMinutes;
         final long schedulerNextRunTick;
         final long lastSuccessfulBackupCompletedAtMs;
         final long lastSuccessfulBackupWorldTick;
@@ -306,6 +307,7 @@ final class McBackupWorldSettings {
             String worldKey,
             boolean schedulerEnabled,
             int schedulerIntervalHours,
+            int schedulerIntervalMinutes,
             long schedulerNextRunTick,
             long lastSuccessfulBackupCompletedAtMs,
             long lastSuccessfulBackupWorldTick,
@@ -314,6 +316,7 @@ final class McBackupWorldSettings {
             this.worldKey = worldKey;
             this.schedulerEnabled = schedulerEnabled;
             this.schedulerIntervalHours = schedulerIntervalHours;
+            this.schedulerIntervalMinutes = schedulerIntervalMinutes;
             this.schedulerNextRunTick = schedulerNextRunTick;
             this.lastSuccessfulBackupCompletedAtMs = lastSuccessfulBackupCompletedAtMs;
             this.lastSuccessfulBackupWorldTick = lastSuccessfulBackupWorldTick;
@@ -325,6 +328,7 @@ final class McBackupWorldSettings {
                 worldKey,
                 defaults.schedulerEnabled,
                 defaults.schedulerIntervalHours,
+                Math.max(1, defaults.schedulerIntervalHours * 60),
                 defaults.schedulerNextRunTick,
                 defaults.lastSuccessfulBackupCompletedAtMs,
                 defaults.lastSuccessfulBackupWorldTick,
@@ -336,6 +340,7 @@ final class McBackupWorldSettings {
     static final class StoredWorldSettings {
         Boolean schedulerEnabled;
         Integer schedulerIntervalHours;
+        Integer schedulerIntervalMinutes;
         Long schedulerNextRunTick;
         Long lastSuccessfulBackupCompletedAtMs;
         Long lastSuccessfulBackupWorldTick;
@@ -345,6 +350,7 @@ final class McBackupWorldSettings {
             StoredWorldSettings settings = new StoredWorldSettings();
             settings.schedulerEnabled = Boolean.valueOf(defaults.schedulerEnabled);
             settings.schedulerIntervalHours = Integer.valueOf(defaults.schedulerIntervalHours);
+            settings.schedulerIntervalMinutes = Integer.valueOf(Math.max(1, defaults.schedulerIntervalHours * 60));
             settings.schedulerNextRunTick = Long.valueOf(defaults.schedulerNextRunTick);
             settings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(defaults.lastSuccessfulBackupCompletedAtMs);
             settings.lastSuccessfulBackupWorldTick = Long.valueOf(defaults.lastSuccessfulBackupWorldTick);
@@ -353,10 +359,13 @@ final class McBackupWorldSettings {
         }
 
         ResolvedWorldSettings resolve(String worldKey, McBackupConfig defaults) {
+            int resolvedHours = schedulerIntervalHours != null ? schedulerIntervalHours.intValue() : defaults.schedulerIntervalHours;
+            int fallbackMinutes = Math.max(1, resolvedHours * 60);
             return new ResolvedWorldSettings(
                 worldKey,
                 schedulerEnabled != null ? schedulerEnabled.booleanValue() : defaults.schedulerEnabled,
-                schedulerIntervalHours != null ? schedulerIntervalHours.intValue() : defaults.schedulerIntervalHours,
+                resolvedHours,
+                schedulerIntervalMinutes != null ? Math.max(1, schedulerIntervalMinutes.intValue()) : fallbackMinutes,
                 schedulerNextRunTick != null ? schedulerNextRunTick.longValue() : defaults.schedulerNextRunTick,
                 lastSuccessfulBackupCompletedAtMs != null ? lastSuccessfulBackupCompletedAtMs.longValue() : defaults.lastSuccessfulBackupCompletedAtMs,
                 lastSuccessfulBackupWorldTick != null ? lastSuccessfulBackupWorldTick.longValue() : defaults.lastSuccessfulBackupWorldTick,

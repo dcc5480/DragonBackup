@@ -295,18 +295,28 @@ public class BackupCommand extends CommandBase {
         try {
             hours = Integer.parseInt(args[1]);
         } catch (NumberFormatException e) {
-            sendChat(sender, "\u00a7c[McBackup] Schedule interval must be a positive integer number of in-game hours.");
+            sendChat(sender, "\u00a7c[McBackup] Schedule hours must be a non-negative integer.");
             return;
         }
 
-        if (hours < 1) {
-            sendChat(sender, "\u00a7c[McBackup] Schedule interval must be at least 1 in-game hour.");
+        int minutes = 0;
+        if (args.length >= 3) {
+            try {
+                minutes = Integer.parseInt(args[2]);
+            } catch (NumberFormatException e) {
+                sendChat(sender, "\u00a7c[McBackup] Schedule minutes must be an integer between 0 and 59.");
+                return;
+            }
+        }
+
+        if (hours < 0 || minutes < 0 || minutes > 59 || (hours == 0 && minutes == 0)) {
+            sendChat(sender, "\u00a7c[McBackup] Schedule interval must be at least 1 in-game minute, with minutes between 0 and 59.");
             return;
         }
 
-        Integer previous = ForgeBackupScheduler.setSchedule(server, hours);
+        Integer previous = ForgeBackupScheduler.setSchedule(server, hours, minutes);
         if (previous != null) {
-            sendChat(sender, "\u00a7e[McBackup] Overwriting existing schedule of every " + previous + "h in-game.");
+            sendChat(sender, "\u00a7e[McBackup] Overwriting existing schedule of every " + ForgeBackupScheduler.formatScheduleInterval(previous.intValue()) + " in-game.");
         }
         sendChat(sender, ForgeBackupScheduler.describeSchedule(server));
     }
