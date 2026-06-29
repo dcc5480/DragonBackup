@@ -1099,18 +1099,29 @@ public class BackupProcess {
                 throw new IOException("Live world path is missing before deferred swap: " + liveWorldRoot);
             }
 
-            if (Files.exists(rollbackWorldRoot)) {
-                deleteRecursively(rollbackWorldRoot);
-            }
+            List<WorldSwapEntry> swapEntries = worldRestoreSwapEntries(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
+            for (WorldSwapEntry entry : swapEntries) {
+                if (!Files.exists(entry.restoredRoot)) {
+                    throw new IOException("Prepared restored world is missing: " + entry.restoredRoot);
+                }
+                if (!Files.exists(entry.liveRoot)) {
+                    throw new IOException("Live world path is missing before deferred swap: " + entry.liveRoot);
+                }
+                if (Files.exists(entry.rollbackRoot)) {
+                    deleteRecursively(entry.rollbackRoot);
+                }
 
-            Path rollbackParent = rollbackWorldRoot.getParent();
-            if (rollbackParent != null) {
-                Files.createDirectories(rollbackParent);
+                Path rollbackParent = entry.rollbackRoot.getParent();
+                if (rollbackParent != null) {
+                    Files.createDirectories(rollbackParent);
+                }
+                Files.move(entry.liveRoot, entry.rollbackRoot, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(entry.restoredRoot, entry.liveRoot, StandardCopyOption.REPLACE_EXISTING);
             }
-            Files.move(liveWorldRoot, rollbackWorldRoot, StandardCopyOption.REPLACE_EXISTING);
-            Files.move(restoredWorldRoot, liveWorldRoot, StandardCopyOption.REPLACE_EXISTING);
             try {
-                preserveIgnoredWorldPaths(server, rollbackWorldRoot, liveWorldRoot);
+                for (WorldSwapEntry entry : swapEntries) {
+                    preserveIgnoredWorldPaths(server, entry.rollbackRoot, entry.liveRoot);
+                }
             } catch (Exception e) {
                 state.addProperty("status", "swapped_preserve_failed");
                 state.addProperty("swapped_at", Instant.now().toString());
@@ -1233,6 +1244,68 @@ public class BackupProcess {
         for (String line : outputLines) {
             McBackupMod.LOGGER.info("Restore ignored-path preservation: {}", line);
         }
+    }
+
+    private static final class WorldSwapEntry {
+        private final Path liveRoot;
+        private final Path restoredRoot;
+        private final Path rollbackRoot;
+
+        private WorldSwapEntry(Path liveRoot, Path restoredRoot, Path rollbackRoot) {
+            this.liveRoot = liveRoot;
+            this.restoredRoot = restoredRoot;
+            this.rollbackRoot = rollbackRoot;
+        }
+    }
+
+    private static boolean looksLikeWorldRoot(Path candidate) {
+        if (candidate == null || !Files.isDirectory(candidate)) {
+            return false;
+        }
+        return Files.exists(candidate.resolve("level.dat"))
+            || Files.isDirectory(candidate.resolve("region"))
+            || Files.isDirectory(candidate.resolve("DIM-1"))
+            || Files.isDirectory(candidate.resolve("DIM1"));
+    }
+
+    private static List<WorldSwapEntry> worldRestoreSwapEntries(Path liveWorldRoot, Path restoredWorldRoot, Path rollbackWorldRoot) throws IOException {
+        if (liveWorldRoot == null || restoredWorldRoot == null || rollbackWorldRoot == null) {
+            return Collections.emptyList();
+        }
+
+        if (!looksLikeWorldRoot(restoredWorldRoot) && Files.isDirectory(restoredWorldRoot)) {
+            List<Path> children = new ArrayList<Path>();
+            try (java.util.stream.Stream<Path> stream = Files.list(restoredWorldRoot)) {
+                stream.filter(Files::isDirectory).forEach(children::add);
+            }
+            boolean hasPrimaryChild = false;
+            for (Path child : children) {
+                if (liveWorldRoot.getFileName() != null && liveWorldRoot.getFileName().equals(child.getFileName())) {
+                    hasPrimaryChild = true;
+                    break;
+                }
+            }
+            if (hasPrimaryChild) {
+                List<WorldSwapEntry> entries = new ArrayList<WorldSwapEntry>();
+                Path liveParent = liveWorldRoot.getParent();
+                Path rollbackParent = rollbackWorldRoot.getParent();
+                for (Path child : children) {
+                    if (liveParent == null || rollbackParent == null) {
+                        continue;
+                    }
+                    entries.add(new WorldSwapEntry(
+                        liveParent.resolve(child.getFileName()),
+                        child,
+                        rollbackParent.resolve(child.getFileName())
+                    ));
+                }
+                if (!entries.isEmpty()) {
+                    return entries;
+                }
+            }
+        }
+
+        return Collections.singletonList(new WorldSwapEntry(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot));
     }
 
     private static JsonObject readRestoreState(MinecraftServer server) throws IOException {
@@ -3408,13 +3481,16 @@ public class BackupProcess {
                 McBackupMod.LOGGER.info("Bootstrapping McBackup virtual environment at {}", venvDir);
                 bootstrapVenv(cfg, venvDir, venvPython);
             }
-
             return venvPython.toAbsolutePath().toString();
         }
 
         private String resolvePythonPath(McBackupConfig cfg) {
             if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-                return cfg.pythonPath;
+                Path configured = Paths.get(cfg.pythonPath);
+                Path normalized = configured.isAbsolute()
+                    ? configured.normalize()
+                    : Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
+                return normalized.toAbsolutePath().toString();
             }
 
             Path projectRoot = resolveProjectRoot(cfg);

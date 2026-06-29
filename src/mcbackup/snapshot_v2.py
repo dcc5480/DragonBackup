@@ -601,6 +601,7 @@ def create_snapshot_v2(
     scan_result: Optional[Dict[str, List[Path]]] = None,
     on_region_processed: Optional[Callable[[], None]] = None,
     on_other_file_processed: Optional[Callable[[], None]] = None,
+    minecraft_info_path: Optional[Path] = None,
 ) -> int:
     """
     Create a snapshot of a Minecraft world using version-based storage.
@@ -637,7 +638,8 @@ def create_snapshot_v2(
     
     # Get version info
     if snapshot_kind == 'world':
-        mc_version, data_version = get_minecraft_version(world_path)
+        info_root = Path(minecraft_info_path) if minecraft_info_path is not None else world_path
+        mc_version, data_version = get_minecraft_version(info_root)
     else:
         mc_version, data_version = None, None
     

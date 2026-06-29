@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import shutil
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -148,6 +149,217 @@ def _estimate_snapshot_source_size(root: Path, policy: BackupScanPolicy | None =
         except OSError:
             continue
     return total
+
+
+def _looks_like_world_root(path: Path) -> bool:
+    return path.is_dir() and (
+        (path / 'level.dat').exists()
+        or (path / 'region').is_dir()
+        or (path / 'DIM-1').is_dir()
+        or (path / 'DIM1').is_dir()
+    )
+
+
+def _world_root_name(root: Path) -> str:
+    name = root.name.strip()
+    if not name:
+        raise ValueError(f'World root must have a directory name: {root}')
+    return name
+
+
+def _normalize_world_roots(world_roots: list[Path]) -> list[Path]:
+    normalized: list[Path] = []
+    seen_paths: set[str] = set()
+    seen_names: dict[str, Path] = {}
+
+    for raw_root in world_roots:
+        root = raw_root.resolve()
+        if not root.exists() or not root.is_dir():
+            raise ValueError(f'World root does not exist or is not a directory: {root}')
+
+        root_key = str(root)
+        if root_key in seen_paths:
+            continue
+
+        root_name = _world_root_name(root)
+        previous = seen_names.get(root_name)
+        if previous is not None and previous != root:
+            raise ValueError(
+                f'Multi-root backups require unique directory names, but both {previous} and {root} use {root_name!r}.'
+            )
+
+        seen_paths.add(root_key)
+        seen_names[root_name] = root
+        normalized.append(root)
+
+    return normalized
+
+
+def _world_root_metadata_updates(world_roots: list[Path]) -> dict[str, object]:
+    if len(world_roots) <= 1:
+        return {}
+    return {
+        'world_root_names': [_world_root_name(root) for root in world_roots],
+        'primary_world_root_name': _world_root_name(world_roots[0]),
+    }
+
+
+def _manifest_world_root_names(manifest: dict) -> list[str]:
+    metadata = manifest.get('metadata')
+    if not isinstance(metadata, dict):
+        return []
+
+    raw_names = metadata.get('world_root_names')
+    if isinstance(raw_names, list):
+        names = [str(value).strip() for value in raw_names if isinstance(value, str) and value.strip()]
+        if names:
+            return names
+
+    primary_name = metadata.get('primary_world_root_name')
+    if isinstance(primary_name, str) and primary_name.strip():
+        return [primary_name.strip()]
+
+    return []
+
+
+def _bundle_root_child_names(bundle_root: Path) -> list[str]:
+    try:
+        return sorted(child.name for child in bundle_root.iterdir() if child.is_dir())
+    except OSError:
+        return []
+
+
+def _is_multi_root_bundle_root(bundle_root: Path, *, primary_root_name: str | None = None, expected_root_names: list[str] | None = None) -> bool:
+    if not bundle_root.exists() or not bundle_root.is_dir() or _looks_like_world_root(bundle_root):
+        return False
+
+    child_names = _bundle_root_child_names(bundle_root)
+    if not child_names:
+        return False
+
+    if primary_root_name is not None and primary_root_name not in child_names:
+        return False
+
+    if expected_root_names:
+        return all((bundle_root / root_name).is_dir() for root_name in expected_root_names)
+
+    return True
+
+
+def _link_or_copy_filtered_tree(source_root: Path, dest_root: Path, policy: BackupScanPolicy) -> dict[str, int]:
+    compiled_policy = policy.compile(source_root)
+    files_copied = 0
+    bytes_copied = 0
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    for path in sorted(source_root.rglob('*')):
+        if compiled_policy.should_exclude(path):
+            continue
+
+        relative = path.relative_to(source_root)
+        target = dest_root / relative
+        if path.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if not path.is_file():
+            continue
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(path, target)
+        except OSError:
+            shutil.copy2(path, target)
+        files_copied += 1
+        try:
+            bytes_copied += path.stat().st_size
+        except OSError:
+            pass
+
+    return {
+        'files_copied': files_copied,
+        'bytes_copied': bytes_copied,
+    }
+
+
+def _stage_multi_root_world_bundle(
+    *,
+    world_roots: list[Path],
+    store_path: Path,
+    world_exclude: list[str] | None = None,
+    world_include: list[str] | None = None,
+    world_policy_file: Path | None = None,
+    verbose: bool = False,
+) -> Path:
+    stage_base = _shared_backup_root(store_path) / '.temp-multi-root'
+    stage_base.mkdir(parents=True, exist_ok=True)
+    bundle_root = Path(tempfile.mkdtemp(prefix='mcbackup_world_bundle_', dir=stage_base))
+
+    try:
+        for world_root in world_roots:
+            staged_root = bundle_root / _world_root_name(world_root)
+            policy = _build_world_scan_policy(
+                world_path=world_root,
+                world_store_path=store_path,
+                world_exclude=world_exclude,
+                world_include=world_include,
+                world_policy_file=world_policy_file,
+            )
+            copy_stats = _link_or_copy_filtered_tree(world_root, staged_root, policy)
+            if verbose:
+                print(
+                    f"[mcbackup] Staged world root {world_root} -> {staged_root} "
+                    f"({copy_stats['files_copied']} files, {_format_bytes(copy_stats['bytes_copied'])})",
+                    file=sys.stderr,
+                )
+        return bundle_root
+    except Exception:
+        shutil.rmtree(bundle_root, ignore_errors=True)
+        raise
+
+
+def _cleanup_temp_path(path: Path | None) -> None:
+    if path is None:
+        return
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _resolve_validation_world_source(
+    *,
+    manifest: dict,
+    primary_root: Path,
+    extra_world_roots: list[Path],
+    store_path: Path,
+    quiet: bool,
+) -> tuple[Path, Path | None]:
+    if extra_world_roots:
+        world_roots = _normalize_world_roots([primary_root] + extra_world_roots)
+        bundle_root = _stage_multi_root_world_bundle(
+            world_roots=world_roots,
+            store_path=store_path,
+            verbose=not quiet,
+        )
+        return bundle_root, bundle_root
+
+    expected_root_names = _manifest_world_root_names(manifest)
+    if len(expected_root_names) <= 1:
+        return primary_root, None
+
+    if _is_multi_root_bundle_root(primary_root, expected_root_names=expected_root_names):
+        return primary_root, None
+
+    sibling_roots = [primary_root.parent / root_name for root_name in expected_root_names]
+    missing = [root for root in sibling_roots if not root.exists() or not root.is_dir()]
+    if missing:
+        raise ValueError(
+            'Multi-root snapshot validation requires all world roots. Missing: ' + ', '.join(str(root) for root in missing)
+        )
+
+    bundle_root = _stage_multi_root_world_bundle(
+        world_roots=_normalize_world_roots(sibling_roots),
+        store_path=store_path,
+        verbose=not quiet,
+    )
+    return bundle_root, bundle_root
 
 
 def _existing_path_for_usage(path: Path) -> Path:
@@ -1134,10 +1346,13 @@ def _build_environment_scan_policy(
     environment_store_path: Path,
     world_path: Path,
     world_store_path: Path,
+    world_paths: list[Path] | None = None,
     environment_exclude: list[str] | None = None,
     environment_include: list[str] | None = None,
     environment_policy_file: Path | None = None,
 ) -> BackupScanPolicy:
+    exclude_paths = list(world_paths or [world_path])
+    exclude_paths.append(world_store_path)
     return _build_scan_policy(
         root_path=environment_path,
         base_patterns=tuple(DEFAULT_ENVIRONMENT_PATTERNS),
@@ -1145,7 +1360,7 @@ def _build_environment_scan_policy(
         exclude=environment_exclude,
         include=environment_include,
         policy_file=environment_policy_file,
-        exclude_paths=[world_path, world_store_path],
+        exclude_paths=exclude_paths,
     )
 
 
@@ -1244,6 +1459,7 @@ def _resolve_linked_world(manifest: dict) -> dict[str, object] | None:
         'store_path': Path(store_path),
         'world_root': world_root,
         'world_name': world_name if isinstance(world_name, str) else None,
+        'world_root_names': _manifest_world_root_names(manifest),
     }
 
 
@@ -1374,9 +1590,31 @@ def cmd_backup(args):
             return 1
 
     args.world = args.world.resolve()
+    args.extra_world = [path.resolve() for path in getattr(args, 'extra_world', [])]
     args.store = args.store.resolve()
 
-    world_policy = _build_world_scan_policy(
+    try:
+        world_roots = _normalize_world_roots([args.world] + args.extra_world)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    staged_world_bundle = None
+    backup_world_source = args.world
+    validate_world_source = args.world
+    if len(world_roots) > 1:
+        staged_world_bundle = _stage_multi_root_world_bundle(
+            world_roots=world_roots,
+            store_path=args.store,
+            world_exclude=args.exclude,
+            world_include=args.include,
+            world_policy_file=args.policy_file,
+            verbose=not args.quiet,
+        )
+        backup_world_source = staged_world_bundle
+        validate_world_source = staged_world_bundle
+
+    world_policy = None if staged_world_bundle is not None else _build_world_scan_policy(
         world_path=args.world,
         world_store_path=args.store,
         world_exclude=args.exclude,
@@ -1391,112 +1629,125 @@ def cmd_backup(args):
     
     # Set up logging
     setup_logging(args.store, "backup")
-    log_command_start("backup", world=str(args.world), store=str(args.store))
+    log_command_start("backup", world=str(args.world), world_roots=[str(root) for root in world_roots], store=str(args.store))
 
-    if args.environment is not None:
-        environment_store_path = (
-            args.environment_store.resolve()
-            if args.environment_store is not None
-            else _default_environment_store_path(args.store, args.environment, args.environment_name)
-        )
-        if environment_store_path == args.store:
-            print("Error: environment store must be separate from the world store.", file=sys.stderr)
-            store.close()
-            return 1
-
-        environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
-        environment_warnings = _build_backup_space_warnings(
-            args.environment,
-            environment_store_path,
-            include_temp_copy=False,
-            first_backup=len(environment_store.list_snapshot_versions()) == 0,
-        )
-        _emit_backup_space_warnings(environment_warnings, quiet=args.quiet)
-
-        environment_policy = _build_environment_scan_policy(
-            environment_path=args.environment,
-            environment_store_path=environment_store_path,
-            world_path=args.world,
-            world_store_path=args.store,
-            environment_exclude=args.environment_exclude,
-            environment_include=args.environment_include,
-            environment_policy_file=args.environment_policy_file,
-        )
-        environment_metadata = {
-            'environment_root': str(args.environment),
-            'environment_store': str(environment_store_path),
-            'linked_environment_name': args.environment_name or args.environment.name,
-            'policy_files': [str(path) for path in environment_policy.policy_files],
-            'policy_patterns': list(environment_policy.patterns),
-            'linked_world_store': str(args.store),
-            'linked_world_root': str(args.world),
-        }
-
-        try:
-            environment_version = create_snapshot_v2(
-                args.environment,
-                environment_store,
-                name=args.name,
-                world_name=args.environment_name or args.environment.name,
-                enable_diffs=not args.disable_diffs,
-                diff_chain_mode=args.diff_chain,
-                diff_threshold=args.diff_threshold,
-                verbose=False,
-                snapshot_kind='environment',
-                scan_policy=environment_policy,
-                metadata=environment_metadata,
-            )
-            environment_manifest = load_snapshot_v2(environment_store, environment_version)
-            _log_snapshot_summary(environment_manifest, prefix='Environment ')
-            log_info(f"Environment snapshot version {environment_version} created successfully")
-        except Exception as e:
-            log_exception(f"Environment backup failed: {e}")
-            if not args.quiet:
-                print(f"Error: environment backup failed: {e}", file=sys.stderr)
-                print(f"See log file: {get_log_file()}", file=sys.stderr)
-            store.close()
-            environment_store.close()
-            return 1
-
-    warning_messages = _build_backup_space_warnings(
-        args.world,
-        args.store,
-        include_temp_copy=False,
-        first_backup=len(store.list_snapshot_versions()) == 0,
-    )
-    _emit_backup_space_warnings(warning_messages, quiet=args.quiet)
-    
     try:
+        if args.environment is not None:
+            environment_store_path = (
+                args.environment_store.resolve()
+                if args.environment_store is not None
+                else _default_environment_store_path(args.store, args.environment, args.environment_name)
+            )
+            if environment_store_path == args.store:
+                print("Error: environment store must be separate from the world store.", file=sys.stderr)
+                store.close()
+                return 1
+
+            environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
+            environment_warnings = _build_backup_space_warnings(
+                args.environment,
+                environment_store_path,
+                include_temp_copy=False,
+                first_backup=len(environment_store.list_snapshot_versions()) == 0,
+            )
+            _emit_backup_space_warnings(environment_warnings, quiet=args.quiet)
+
+            environment_policy = _build_environment_scan_policy(
+                environment_path=args.environment,
+                environment_store_path=environment_store_path,
+                world_path=args.world,
+                world_store_path=args.store,
+                world_paths=world_roots,
+                environment_exclude=args.environment_exclude,
+                environment_include=args.environment_include,
+                environment_policy_file=args.environment_policy_file,
+            )
+            environment_metadata = {
+                'environment_root': str(args.environment),
+                'environment_store': str(environment_store_path),
+                'linked_environment_name': args.environment_name or args.environment.name,
+                'policy_files': [str(path) for path in environment_policy.policy_files],
+                'policy_patterns': list(environment_policy.patterns),
+                'linked_world_store': str(args.store),
+                'linked_world_root': str(args.world),
+            }
+            if len(world_roots) > 1:
+                environment_metadata['linked_world_roots'] = [str(root) for root in world_roots]
+                environment_metadata.update(_world_root_metadata_updates(world_roots))
+
+            try:
+                environment_version = create_snapshot_v2(
+                    args.environment,
+                    environment_store,
+                    name=args.name,
+                    world_name=args.environment_name or args.environment.name,
+                    enable_diffs=not args.disable_diffs,
+                    diff_chain_mode=args.diff_chain,
+                    diff_threshold=args.diff_threshold,
+                    verbose=False,
+                    snapshot_kind='environment',
+                    scan_policy=environment_policy,
+                    metadata=environment_metadata,
+                )
+                environment_manifest = load_snapshot_v2(environment_store, environment_version)
+                _log_snapshot_summary(environment_manifest, prefix='Environment ')
+                log_info(f"Environment snapshot version {environment_version} created successfully")
+            except Exception as e:
+                log_exception(f"Environment backup failed: {e}")
+                if not args.quiet:
+                    print(f"Error: environment backup failed: {e}", file=sys.stderr)
+                    print(f"See log file: {get_log_file()}", file=sys.stderr)
+                store.close()
+                environment_store.close()
+                return 1
+
+        warning_messages = _build_backup_space_warnings(
+            backup_world_source,
+            args.store,
+            include_temp_copy=False,
+            first_backup=len(store.list_snapshot_versions()) == 0,
+            estimated_source_size=_estimate_directory_size(backup_world_source) if staged_world_bundle is not None else None,
+        )
+        _emit_backup_space_warnings(warning_messages, quiet=args.quiet)
+
+        metadata = {
+            'linked_environment_snapshot_version': environment_version,
+            'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
+            'linked_environment_root': str(args.environment) if args.environment is not None else None,
+            'linked_environment_name': args.environment_name or (args.environment.name if args.environment is not None else None),
+            'policy_files': [str(path) for path in world_policy.policy_files] if world_policy is not None else [],
+            'policy_patterns': list(world_policy.patterns) if world_policy is not None else [],
+        }
+        metadata.update(_world_root_metadata_updates(world_roots))
+
         version = create_snapshot_v2(
-            args.world,
+            backup_world_source,
             store,
             name=args.name,
-            metadata={
-                'linked_environment_snapshot_version': environment_version,
-                'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
-                'linked_environment_root': str(args.environment) if args.environment is not None else None,
-                'linked_environment_name': args.environment_name or (args.environment.name if args.environment is not None else None),
-                'policy_files': [str(path) for path in world_policy.policy_files],
-                'policy_patterns': list(world_policy.patterns),
-            },
+            metadata=metadata,
             enable_diffs=not args.disable_diffs,
             diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
             verbose=not args.quiet,
             scan_policy=world_policy,
+            minecraft_info_path=args.world,
         )
         manifest = load_snapshot_v2(store, version)
         _log_snapshot_summary(manifest)
         log_info(f"Snapshot version {version} created successfully")
 
         if environment_store is not None and environment_version is not None:
+            environment_updates = {
+                'linked_world_snapshot_version': version,
+                'linked_world_name': args.world.name,
+            }
+            if len(world_roots) > 1:
+                environment_updates['linked_world_roots'] = [str(root) for root in world_roots]
+                environment_updates.update(_world_root_metadata_updates(world_roots))
             _update_snapshot_metadata(
                 environment_store,
                 environment_version,
-                {
-                    'linked_world_snapshot_version': version,
-                    'linked_world_name': args.world.name,
-                },
+                environment_updates,
             )
     except Exception as e:
         log_exception(f"Backup failed: {e}")
@@ -1506,6 +1757,7 @@ def cmd_backup(args):
         store.close()
         if environment_store is not None:
             environment_store.close()
+        _cleanup_temp_path(staged_world_bundle)
         return 1
     
     if not args.quiet:
@@ -1550,7 +1802,7 @@ def cmd_backup(args):
             result = _run_validation_pass(
                 store,
                 version,
-                args.world,
+                validate_world_source,
                 quiet=args.quiet,
                 label='World',
                 max_errors=10,
@@ -1564,6 +1816,7 @@ def cmd_backup(args):
             store.close()
             if environment_store is not None:
                 environment_store.close()
+            _cleanup_temp_path(staged_world_bundle)
             return 1
         
         # Write tag tracking report if enabled
@@ -1579,12 +1832,14 @@ def cmd_backup(args):
             store.close()
             if environment_store is not None:
                 environment_store.close()
+            _cleanup_temp_path(staged_world_bundle)
             return 1
     
     log_command_end("backup", True, version=version)
     store.close()
     if environment_store is not None:
         environment_store.close()
+    _cleanup_temp_path(staged_world_bundle)
     return 0
 
 
@@ -1602,6 +1857,7 @@ def cmd_mod_backup(args):
     failure details to that file for the mod to display to players.
     """
     args.world_path = args.world_path.resolve()
+    args.additional_world_path = [path.resolve() for path in getattr(args, 'additional_world_path', [])]
     args.store_path = args.store_path.resolve()
     if args.restore_path is not None:
         args.restore_path = args.restore_path.resolve()
@@ -1616,9 +1872,44 @@ def cmd_mod_backup(args):
     if args.progress_file is not None:
         args.progress_file = args.progress_file.resolve()
     
-    # Use restore-path if provided (temp world copy), otherwise original world
-    backup_source = args.restore_path if args.restore_path else args.world_path
-    validate_source = backup_source  # Validate against the copied snapshot source used for backup
+    try:
+        world_roots = _normalize_world_roots([args.world_path] + args.additional_world_path)
+    except ValueError as e:
+        log_error(str(e))
+        if args.verbose:
+            print(f"[mod-backup] ERROR: {e}", file=sys.stderr)
+        return 1
+
+    staged_world_bundle = None
+    existing_bundle_root_names: list[str] = []
+    if args.restore_path is not None and _is_multi_root_bundle_root(args.restore_path, primary_root_name=args.world_path.name):
+        backup_source = args.restore_path
+        validate_source = args.restore_path
+        existing_bundle_root_names = _bundle_root_child_names(args.restore_path)
+    elif len(world_roots) > 1:
+        if args.restore_path is not None:
+            message = 'Multi-root mod backups with --restore-path require the restore path to already contain the bundled world roots.'
+            log_error(message)
+            if args.verbose:
+                print(f"[mod-backup] ERROR: {message}", file=sys.stderr)
+            return 1
+        staged_world_bundle = _stage_multi_root_world_bundle(
+            world_roots=world_roots,
+            store_path=args.store_path,
+            world_policy_file=args.policy_file,
+            verbose=args.verbose,
+        )
+        backup_source = staged_world_bundle
+        validate_source = staged_world_bundle
+    else:
+        # Use restore-path if provided (temp world copy), otherwise original world
+        backup_source = args.restore_path if args.restore_path else args.world_path
+        validate_source = backup_source
+
+    effective_world_root_names = existing_bundle_root_names or [_world_root_name(root) for root in world_roots]
+    environment_world_roots = world_roots
+    if len(existing_bundle_root_names) > 1:
+        environment_world_roots = _normalize_world_roots([args.world_path.parent / root_name for root_name in effective_world_root_names])
     temp_copy_root = None
     environment_store = None
     environment_store_path = None
@@ -1636,7 +1927,7 @@ def cmd_mod_backup(args):
     runtime_metadata = _build_mod_runtime_metadata(args)
     
     store = BackupStoreV2(args.store_path, store_uncompressed=False)
-    world_policy = _build_world_scan_policy(
+    world_policy = None if (staged_world_bundle is not None or existing_bundle_root_names) else _build_world_scan_policy(
         world_path=backup_source,
         world_store_path=args.store_path,
         world_policy_file=args.policy_file,
@@ -1651,6 +1942,7 @@ def cmd_mod_backup(args):
     setup_logging(args.store_path, "mod-backup")
     log_command_start("mod-backup", 
                       world_path=str(args.world_path),
+                      world_roots=effective_world_root_names,
                       backup_source=str(backup_source),
                       store=str(args.store_path))
 
@@ -1679,12 +1971,14 @@ def cmd_mod_backup(args):
         if environment_store_path == args.store_path:
             log_error("Environment store must be separate from world store")
             store.close()
+            _cleanup_temp_path(staged_world_bundle)
             return 1
         environment_policy = _build_environment_scan_policy(
             environment_path=args.environment_path,
             environment_store_path=environment_store_path,
             world_path=args.world_path,
             world_store_path=args.store_path,
+            world_paths=environment_world_roots,
             environment_policy_file=args.environment_policy_file,
         )
         environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
@@ -1751,6 +2045,10 @@ def cmd_mod_backup(args):
                 'policy_files': [str(path) for path in environment_policy.policy_files],
                 'policy_patterns': list(environment_policy.patterns),
             }
+            if len(effective_world_root_names) > 1:
+                environment_metadata['linked_world_roots'] = [str(root) for root in environment_world_roots]
+                environment_metadata['world_root_names'] = list(effective_world_root_names)
+                environment_metadata['primary_world_root_name'] = args.world_path.name
             environment_metadata.update(runtime_metadata)
 
             environment_version = create_snapshot_v2(
@@ -1815,6 +2113,7 @@ def cmd_mod_backup(args):
             store.close()
             if environment_store is not None:
                 environment_store.close()
+            _cleanup_temp_path(staged_world_bundle)
             return 1
 
     elif progress_reporter is not None:
@@ -1829,7 +2128,7 @@ def cmd_mod_backup(args):
         args.store_path,
         include_temp_copy=False,
         first_backup=len(store.list_snapshot_versions()) == 0,
-        estimated_source_size=_estimate_snapshot_source_size(backup_source, world_policy),
+        estimated_source_size=_estimate_directory_size(backup_source) if world_policy is None else _estimate_snapshot_source_size(backup_source, world_policy),
     )
     _emit_backup_space_warnings(warning_messages, quiet=not args.verbose)
     
@@ -1840,9 +2139,12 @@ def cmd_mod_backup(args):
             'linked_environment_store': str(environment_store_path) if environment_store_path is not None else None,
             'linked_environment_root': str(args.environment_path) if args.environment_path is not None else None,
             'linked_environment_name': args.environment_name or (args.environment_path.name if args.environment_path is not None else None),
-            'policy_files': [str(path) for path in world_policy.policy_files],
-            'policy_patterns': list(world_policy.patterns),
+            'policy_files': [str(path) for path in world_policy.policy_files] if world_policy is not None else [],
+            'policy_patterns': list(world_policy.patterns) if world_policy is not None else [],
         }
+        if len(effective_world_root_names) > 1:
+            world_metadata['world_root_names'] = list(effective_world_root_names)
+            world_metadata['primary_world_root_name'] = args.world_path.name
         world_metadata.update(runtime_metadata)
 
         version = create_snapshot_v2(
@@ -1859,6 +2161,7 @@ def cmd_mod_backup(args):
             scan_result=world_scan_result,
             on_region_processed=progress_reporter.advance_backup_region if progress_reporter is not None else None,
             on_other_file_processed=progress_reporter.advance_backup_non_region if progress_reporter is not None else None,
+            minecraft_info_path=args.world_path,
         )
         manifest = load_snapshot_v2(store, version)
         if progress_reporter is not None and args.validate:
@@ -1886,13 +2189,17 @@ def cmd_mod_backup(args):
             print(f"[mod-backup] Snapshot version {version} created", file=sys.stderr)
 
         if environment_store is not None and environment_version is not None:
+            environment_updates = {
+                'linked_world_snapshot_version': version,
+                'linked_world_name': args.world_name,
+            }
+            if len(effective_world_root_names) > 1:
+                environment_updates['world_root_names'] = list(effective_world_root_names)
+                environment_updates['primary_world_root_name'] = args.world_path.name
             _update_snapshot_metadata(
                 environment_store,
                 environment_version,
-                {
-                    'linked_world_snapshot_version': version,
-                    'linked_world_name': args.world_name,
-                },
+                environment_updates,
             )
         
     except Exception as e:
@@ -1927,6 +2234,7 @@ def cmd_mod_backup(args):
         store.close()
         if environment_store is not None:
             environment_store.close()
+        _cleanup_temp_path(staged_world_bundle)
         return 1
     
     # Validation is enabled by default for mod backups
@@ -2030,6 +2338,7 @@ def cmd_mod_backup(args):
             store.close()
             if environment_store is not None:
                 environment_store.close()
+            _cleanup_temp_path(staged_world_bundle)
             return 2  # Validation failure exit code
         
         if args.verbose:
@@ -2038,7 +2347,7 @@ def cmd_mod_backup(args):
     if progress_reporter is not None:
         progress_reporter.flush(force=True)
 
-    source_size = _estimate_snapshot_source_size(backup_source, world_policy)
+    source_size = _estimate_directory_size(backup_source) if world_policy is None else _estimate_snapshot_source_size(backup_source, world_policy)
     snapshot_added_size = _snapshot_total_new_size(manifest)
     store_total_size = _store_total_size(store)
     environment_source_size = _estimate_snapshot_source_size(environment_backup_source, environment_policy) if environment_backup_source is not None else None
@@ -2100,6 +2409,7 @@ def cmd_mod_backup(args):
     store.close()
     if environment_store is not None:
         environment_store.close()
+    _cleanup_temp_path(staged_world_bundle)
     
     if args.verbose:
         print(f"[mod-backup] Backup and validation completed successfully", file=sys.stderr)
@@ -2528,6 +2838,49 @@ def _environment_policy_path(root: Path, file_name: str) -> Path:
     return root / 'config' / 'mcbackup' / file_name
 
 
+def _world_restore_swap_entries(
+    live_world_root: Path,
+    restored_world_root: Path,
+    rollback_world_root: Path,
+) -> list[tuple[Path, Path, Path]]:
+    if _is_multi_root_bundle_root(restored_world_root, primary_root_name=live_world_root.name):
+        entries: list[tuple[Path, Path, Path]] = []
+        live_parent = live_world_root.parent
+        rollback_parent = rollback_world_root.parent
+        for root_name in _bundle_root_child_names(restored_world_root):
+            restored_child = restored_world_root / root_name
+            if not restored_child.is_dir():
+                continue
+            rollback_child = rollback_world_root if root_name == live_world_root.name else rollback_parent / root_name
+            entries.append((
+                live_parent / root_name,
+                restored_child,
+                rollback_child,
+            ))
+        if entries:
+            return entries
+    return [(live_world_root, restored_world_root, rollback_world_root)]
+
+
+def _world_preserve_entries_from_rollback(
+    live_world_root: Path,
+    rollback_world_root: Path,
+) -> list[tuple[Path, Path]]:
+    entries = [(live_world_root, rollback_world_root)]
+    live_parent = live_world_root.parent
+    rollback_parent = rollback_world_root.parent
+    if rollback_parent == rollback_world_root or not rollback_parent.exists():
+        return entries
+
+    for child in sorted(rollback_parent.iterdir()):
+        if child == rollback_world_root or not child.is_dir():
+            continue
+        live_candidate = live_parent / child.name
+        if live_candidate.exists():
+            entries.append((live_candidate, child))
+    return entries
+
+
 def _apply_world_restore_swap(state: dict) -> dict[str, object]:
     live_world_root = _require_state_path(state, 'live_world_path')
     restored_world_root = _require_state_path(state, 'restored_world_path')
@@ -2538,26 +2891,48 @@ def _apply_world_restore_swap(state: dict) -> dict[str, object]:
     if not live_world_root.exists():
         raise FileNotFoundError(f'Live world path is missing before deferred swap: {live_world_root}')
 
-    if rollback_world_root.exists():
-        shutil.rmtree(rollback_world_root)
-
-    rollback_parent = rollback_world_root.parent
-    if rollback_parent is not None:
-        rollback_parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(live_world_root), str(rollback_world_root))
-    shutil.move(str(restored_world_root), str(live_world_root))
-
     raw_backup_policy = state.get('world_backup_policy_file')
     raw_restore_policy = state.get('world_restore_policy_file')
     backup_policy_file = Path(raw_backup_policy).resolve() if isinstance(raw_backup_policy, str) and raw_backup_policy else None
     restore_policy_file = Path(raw_restore_policy).resolve() if isinstance(raw_restore_policy, str) and raw_restore_policy else None
-    world_preserve = _preserve_from_state(
-        source_root=rollback_world_root,
-        dest_root=live_world_root,
-        snapshot_kind='world',
-        backup_policy_file=backup_policy_file if backup_policy_file is not None and backup_policy_file.exists() else None,
-        restore_policy_file=restore_policy_file if restore_policy_file is not None and restore_policy_file.exists() else None,
-    )
+
+    world_preserve = {
+        'paths_selected': 0,
+        'paths_moved': 0,
+        'files_moved': 0,
+        'directories_moved': 0,
+        'bytes_moved': 0,
+        'conflicts_skipped': 0,
+    }
+    for live_root, restored_root, rollback_root in _world_restore_swap_entries(
+        live_world_root,
+        restored_world_root,
+        rollback_world_root,
+    ):
+        if not restored_root.exists():
+            raise FileNotFoundError(f'Prepared restored world is missing: {restored_root}')
+        if not live_root.exists():
+            raise FileNotFoundError(f'Live world path is missing before deferred swap: {live_root}')
+
+        if rollback_root.exists():
+            shutil.rmtree(rollback_root)
+
+        rollback_parent = rollback_root.parent
+        if rollback_parent is not None:
+            rollback_parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(live_root), str(rollback_root))
+        shutil.move(str(restored_root), str(live_root))
+
+        preserve_stats = _preserve_from_state(
+            source_root=rollback_root,
+            dest_root=live_root,
+            snapshot_kind='world',
+            backup_policy_file=backup_policy_file if backup_policy_file is not None and backup_policy_file.exists() else None,
+            restore_policy_file=restore_policy_file if restore_policy_file is not None and restore_policy_file.exists() else None,
+        )
+        for key, value in preserve_stats.items():
+            world_preserve[key] = int(world_preserve.get(key, 0)) + int(value)
+
     return {'world_preserve': world_preserve}
 
 
@@ -2591,15 +2966,29 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
             'conflicts_skipped': 0,
         }
     else:
-        world_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_BACKUP_POLICY_FILE)
-        world_restore_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_RESTORE_POLICY_FILE)
-        world_preserve = _preserve_from_state(
-            source_root=rollback_world_root,
-            dest_root=live_world_root,
-            snapshot_kind='world',
-            backup_policy_file=world_policy_file if world_policy_file.exists() else None,
-            restore_policy_file=world_restore_policy_file if world_restore_policy_file.exists() else None,
-        )
+        world_preserve = {
+            'paths_selected': 0,
+            'paths_moved': 0,
+            'files_moved': 0,
+            'directories_moved': 0,
+            'bytes_moved': 0,
+            'conflicts_skipped': 0,
+        }
+        for live_root, rollback_root in _world_preserve_entries_from_rollback(
+            live_world_root,
+            rollback_world_root,
+        ):
+            world_policy_file = _environment_policy_path(rollback_root, DEFAULT_BACKUP_POLICY_FILE)
+            world_restore_policy_file = _environment_policy_path(rollback_root, DEFAULT_RESTORE_POLICY_FILE)
+            preserve_stats = _preserve_from_state(
+                source_root=rollback_root,
+                dest_root=live_root,
+                snapshot_kind='world',
+                backup_policy_file=world_policy_file if world_policy_file.exists() else None,
+                restore_policy_file=world_restore_policy_file if world_restore_policy_file.exists() else None,
+            )
+            for key, value in preserve_stats.items():
+                world_preserve[key] = int(world_preserve.get(key, 0)) + int(value)
 
     environment_exclude_paths = []
     for raw_relative in state.get('environment_preserve_exclude_relpaths', []) or []:
@@ -2861,6 +3250,7 @@ def cmd_verify(args):
 def cmd_validate(args):
     """Validate snapshot against original world for semantic equivalence."""
     store = BackupStoreV2(args.store)
+    args.extra_world = [path.resolve() for path in getattr(args, 'extra_world', [])]
     
     # Set up logging
     setup_logging(args.store, "validate")
@@ -2873,13 +3263,26 @@ def cmd_validate(args):
         print(f"Error: V2 requires integer version number, got: {args.snapshot}", file=sys.stderr)
         return 1
     
-    original_world = Path(args.world)
+    original_world = Path(args.world).resolve()
     if not original_world.exists():
         log_error(f"Original source not found: {original_world}")
         print(f"Error: Original source not found: {original_world}", file=sys.stderr)
         return 1
 
     manifest = load_snapshot_v2(store, version, include_payload=False)
+    try:
+        validation_world_source, validation_cleanup_root = _resolve_validation_world_source(
+            manifest=manifest,
+            primary_root=original_world,
+            extra_world_roots=args.extra_world,
+            store_path=args.store.resolve(),
+            quiet=args.quiet,
+        )
+    except Exception as e:
+        log_exception(f"Failed to prepare validation source: {e}")
+        print(f"Error: {e}", file=sys.stderr)
+        store.close()
+        return 1
     
     # Initialize tag tracker if requested
     tag_tracker = None
@@ -2896,7 +3299,7 @@ def cmd_validate(args):
         result = _run_validation_pass(
             store,
             version,
-            original_world,
+            validation_world_source,
             quiet=args.quiet,
             label='Environment' if manifest.get('snapshot_kind') == 'environment' else 'World',
             max_errors=args.max_errors,
@@ -2908,6 +3311,7 @@ def cmd_validate(args):
             print(f"Validation error: {e}", file=sys.stderr)
             print(f"See log file: {get_log_file()}", file=sys.stderr)
         store.close()
+        _cleanup_temp_path(validation_cleanup_root)
         return 1
 
     if manifest.get('snapshot_kind') == 'world' and not args.no_associated_environment:
@@ -2935,6 +3339,7 @@ def cmd_validate(args):
                     environment_store.close()
 
     store.close()
+    _cleanup_temp_path(validation_cleanup_root)
     
     # Write tag tracking report if enabled
     if tag_tracker and args.track_tags:
@@ -3028,6 +3433,9 @@ def cmd_info(args):
         if metadata.get('linked_world_snapshot_version') is not None:
             print(f"  Linked world snapshot: {metadata.get('linked_world_snapshot_version')}")
             print(f"  Linked world store: {metadata.get('linked_world_store')}")
+        world_root_names = _manifest_world_root_names(manifest)
+        if len(world_root_names) > 1:
+            print(f"  World roots: {', '.join(world_root_names)}")
         for line in build_snapshot_stats_lines(manifest):
             print(line)
     
@@ -3380,6 +3788,8 @@ Examples:
     # backup command
     p_backup = subparsers.add_parser('backup', help='Create a snapshot of a world')
     p_backup.add_argument('world', type=Path, help='Path to Minecraft world directory')
+    p_backup.add_argument('--extra-world', type=Path, action='append', default=[],
+                          help='Additional world root to include under its directory name (repeatable)')
     p_backup.add_argument('--name', '-n', help='Human-readable name for the snapshot')
     p_backup.add_argument('--disable-diffs', action='store_true',
                           help='Disable chunk diff storage (store full chunks instead of diffs)')
@@ -3422,6 +3832,8 @@ Examples:
                                           help='Backup invoked by Minecraft mod (for mod integration)')
     p_mod_backup.add_argument('--world-path', type=Path, required=True,
                                help='Path to Minecraft world directory')
+    p_mod_backup.add_argument('--additional-world-path', type=Path, action='append', default=[],
+                               help='Additional world root to include under its directory name (repeatable)')
     p_mod_backup.add_argument('--store-path', type=Path, required=True,
                                help='Path to backup store')
     p_mod_backup.add_argument('--restore-path', type=Path, default=None,
@@ -3590,6 +4002,8 @@ Examples:
     p_validate = subparsers.add_parser('validate', help='Validate snapshot against original world')
     p_validate.add_argument('snapshot', help='Snapshot version to validate')
     p_validate.add_argument('world', type=Path, help='Path to original world or environment directory')
+    p_validate.add_argument('--extra-world', type=Path, action='append', default=[],
+                            help='Additional world root when validating a multi-root world snapshot (repeatable)')
     p_validate.add_argument('--environment', type=Path, default=None,
                             help='Override the associated environment path when validating a linked world snapshot')
     p_validate.add_argument('--no-associated-environment', action='store_true',

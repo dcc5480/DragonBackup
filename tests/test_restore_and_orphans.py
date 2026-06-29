@@ -383,6 +383,45 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertTrue(rollback_world.exists())
             self.assertIn('world_preserve', result)
 
+    def test_apply_world_restore_swap_moves_multi_root_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            live_world = root / 'saves' / 'World1'
+            live_nether = root / 'saves' / 'World1_nether'
+            restored_bundle = root / 'restore-session' / 'bundle'
+            restored_world = restored_bundle / 'World1'
+            restored_nether = restored_bundle / 'World1_nether'
+            rollback_world = root / 'restore-session' / 'rollback' / 'World1__old'
+            rollback_nether = rollback_world.parent / 'World1_nether'
+
+            (live_world / 'backups').mkdir(parents=True)
+            (live_nether / 'backups').mkdir(parents=True)
+            (live_world / 'backups' / 'world-backup.zip').write_bytes(b'world-old')
+            (live_nether / 'backups' / 'nether-backup.zip').write_bytes(b'nether-old')
+            (live_world / 'level.dat').write_bytes(b'world-old-live')
+            (live_nether / 'level.dat').write_bytes(b'nether-old-live')
+
+            restored_world.mkdir(parents=True)
+            restored_nether.mkdir(parents=True)
+            (restored_world / 'level.dat').write_bytes(b'world-new')
+            (restored_nether / 'level.dat').write_bytes(b'nether-new')
+
+            state = {
+                'live_world_path': str(live_world),
+                'restored_world_path': str(restored_bundle),
+                'rollback_world_path': str(rollback_world),
+            }
+
+            result = _apply_world_restore_swap(state)
+
+            self.assertEqual((live_world / 'level.dat').read_bytes(), b'world-new')
+            self.assertEqual((live_nether / 'level.dat').read_bytes(), b'nether-new')
+            self.assertTrue(rollback_world.exists())
+            self.assertTrue(rollback_nether.exists())
+            self.assertEqual((live_world / 'backups' / 'world-backup.zip').read_bytes(), b'world-old')
+            self.assertEqual((live_nether / 'backups' / 'nether-backup.zip').read_bytes(), b'nether-old')
+            self.assertGreaterEqual(result['world_preserve']['paths_moved'], 2)
+
     def test_complete_restore_swap_supports_world_only_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
