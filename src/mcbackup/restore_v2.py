@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """
 World restoration from version-based snapshots.
 

@@ -144,8 +144,12 @@ public class McBackupConfig {
         if (Files.exists(configFile)) {
             try (FileReader reader = new FileReader(configFile.toFile())) {
                 instance = GSON.fromJson(reader, McBackupConfig.class);
+                if (instance == null) {
+                    instance = new McBackupConfig();
+                }
                 McBackupMod.LOGGER.info("Loaded McBackup config from: {}", configFile);
                 ensureDefaultPolicyFiles();
+                instance.save();
             } catch (IOException e) {
                 McBackupMod.LOGGER.error("Failed to load McBackup config from {}: {}", configFile, e.getMessage());
                 instance = new McBackupConfig();

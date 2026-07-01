@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """
 Version-based snapshot creation and management for Minecraft world backups.
 

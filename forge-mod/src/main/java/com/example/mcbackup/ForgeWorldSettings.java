@@ -103,6 +103,11 @@ final class ForgeWorldSettings {
             settings = StoredWorldSettings.fromDefaults(defaults);
             worlds.put(worldKey, settings);
             save();
+            return settings;
+        }
+
+        if (settings.backfillMissingDefaults(defaults)) {
+            save();
         }
         return settings;
     }
@@ -204,6 +209,40 @@ final class ForgeWorldSettings {
             settings.lastSuccessfulBackupWorldTick = Long.valueOf(defaults.lastSuccessfulBackupWorldTick);
             settings.scheduledBackupConsecutiveFailures = Integer.valueOf(0);
             return settings;
+        }
+
+        boolean backfillMissingDefaults(ForgeBackupConfig defaults) {
+            boolean changed = false;
+            if (schedulerEnabled == null) {
+                schedulerEnabled = Boolean.valueOf(defaults.schedulerEnabled);
+                changed = true;
+            }
+            if (schedulerIntervalHours == null) {
+                schedulerIntervalHours = Integer.valueOf(defaults.schedulerIntervalHours);
+                changed = true;
+            }
+            if (schedulerIntervalMinutes == null) {
+                int baseHours = schedulerIntervalHours != null ? schedulerIntervalHours.intValue() : defaults.schedulerIntervalHours;
+                schedulerIntervalMinutes = Integer.valueOf(Math.max(1, baseHours * 60));
+                changed = true;
+            }
+            if (schedulerNextRunTick == null) {
+                schedulerNextRunTick = Long.valueOf(defaults.schedulerNextRunTick);
+                changed = true;
+            }
+            if (lastSuccessfulBackupCompletedAtMs == null) {
+                lastSuccessfulBackupCompletedAtMs = Long.valueOf(defaults.lastSuccessfulBackupCompletedAtMs);
+                changed = true;
+            }
+            if (lastSuccessfulBackupWorldTick == null) {
+                lastSuccessfulBackupWorldTick = Long.valueOf(defaults.lastSuccessfulBackupWorldTick);
+                changed = true;
+            }
+            if (scheduledBackupConsecutiveFailures == null) {
+                scheduledBackupConsecutiveFailures = Integer.valueOf(0);
+                changed = true;
+            }
+            return changed;
         }
 
         ResolvedWorldSettings resolve(String worldKey, ForgeBackupConfig defaults) {

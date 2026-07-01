@@ -142,8 +142,12 @@ public class ForgeBackupConfig {
         if (configFile.exists()) {
             try (FileReader reader = new FileReader(configFile)) {
                 instance = GSON.fromJson(reader, ForgeBackupConfig.class);
+                if (instance == null) {
+                    instance = new ForgeBackupConfig();
+                }
                 McBackupMod.LOGGER.info("Loaded McBackup config from {}", configFile);
                 ensureDefaultPolicyFiles();
+                instance.save();
             } catch (IOException e) {
                 McBackupMod.LOGGER.error("Failed to load config, using defaults: {}", e.getMessage());
                 instance = new ForgeBackupConfig();
