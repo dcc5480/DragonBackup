@@ -57,7 +57,7 @@ public class BackupCommand extends CommandBase {
 
         switch (sub) {
             case "start":
-                if (args.length >= 2 && "environment".equalsIgnoreCase(args[1])) {
+                if (args.length >= 2 && ("environment".equalsIgnoreCase(args[1]) || "env".equalsIgnoreCase(args[1]))) {
                     handleStartEnvironment(sender);
                     return;
                 }
@@ -378,7 +378,8 @@ public class BackupCommand extends CommandBase {
         int page = 1;
 
         if (args.length >= 2) {
-            if ("environment".equalsIgnoreCase(args[1]) || "environments".equalsIgnoreCase(args[1])) {
+            if ("environment".equalsIgnoreCase(args[1]) || "environments".equalsIgnoreCase(args[1])
+                || "env".equalsIgnoreCase(args[1]) || "envs".equalsIgnoreCase(args[1])) {
                 environment = true;
                 if (args.length >= 3) {
                     page = parsePositivePage(sender, args[2]);
@@ -444,7 +445,7 @@ public class BackupCommand extends CommandBase {
             return;
         }
 
-        if (args.length >= 2 && "environment".equalsIgnoreCase(args[1])) {
+        if (args.length >= 2 && ("environment".equalsIgnoreCase(args[1]) || "env".equalsIgnoreCase(args[1]))) {
             if (args.length < 3) {
                 sendChat(sender, "\u00a7c[McBackup] Usage: /mcbackup restore environment <environment snapshot version>");
                 return;

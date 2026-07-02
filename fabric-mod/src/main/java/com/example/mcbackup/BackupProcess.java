@@ -2528,6 +2528,9 @@ public class BackupProcess {
             if (environmentSnapshotVersion != null) {
                 message.append("\nMcBackup must wait for the current game process to exit before swapping the restored environment into place safely.");
                 message.append("\nIf this is singleplayer, Minecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
+            } else if (McBackupWorldSettings.isSingleplayerServer(server)) {
+                message.append("\nMcBackup must wait for the current game process to exit before swapping the restored world into place safely.");
+                message.append("\nMinecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
             } else {
                 message.append("\nThe server will now close automatically so McBackup can swap the restored world into place safely.");
             }
@@ -2657,6 +2660,58 @@ public class BackupProcess {
             }
         }
 
+        private boolean startExternalWorldRestoreHelper() {
+            try {
+                McBackupConfig cfg = McBackupConfig.load();
+                String pythonExecutable = helper.resolvePythonExecutable(cfg);
+                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                    helper.notifyOps("Restore failed: no usable Python executable found for deferred world swap.");
+                    return false;
+                }
+
+                long pid = currentProcessId();
+                if (pid <= 0L) {
+                    helper.notifyOps("Restore failed: could not determine the current process ID for deferred world swap.");
+                    return false;
+                }
+
+                JsonObject state = readRestoreState(server);
+                if (state == null) {
+                    helper.notifyOps("Restore failed: deferred restore state was missing before world swap startup.");
+                    return false;
+                }
+                state.addProperty("status", "prepared_external_swap");
+                writeRestoreState(server, state);
+
+                List<String> command = new ArrayList<String>();
+                command.add(pythonExecutable);
+                command.add("-m");
+                command.add("mcbackup");
+                command.add("complete-restore-swap");
+                command.add("--state-file");
+                command.add(getRestoreStatePath(server).toAbsolutePath().toString());
+                command.add("--wait-pid");
+                command.add(String.valueOf(pid));
+
+                ProcessBuilder pb = new ProcessBuilder(command);
+                pb.redirectErrorStream(true);
+                String pythonPath = helper.resolvePythonPath(cfg);
+                if (pythonPath != null && !pythonPath.isEmpty()) {
+                    pb.environment().put("PYTHONPATH", pythonPath);
+                }
+
+                File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
+                pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
+                pb.start();
+                McBackupMod.LOGGER.info("Spawned deferred world restore helper: {}", String.join(" ", command));
+                return true;
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Failed to start deferred world restore helper", e);
+                helper.notifyOps("Restore failed: could not start the deferred world restore helper.");
+                return false;
+            }
+        }
+
         private void requestServerShutdown() {
             helper.runServerTaskSafely(() -> {
                 if (environmentSnapshotVersion != null) {
@@ -2674,6 +2729,18 @@ public class BackupProcess {
                     McBackupMod.LOGGER.error("Could not find a compatible shutdown method for deferred environment restore");
                     helper.notifyOps("Restore failed: could not request shutdown for the environment restore.");
                     helper.enableWorldSaving();
+                    return;
+                }
+                if (McBackupWorldSettings.isSingleplayerServer(server)) {
+                    if (!startExternalWorldRestoreHelper()) {
+                        helper.enableWorldSaving();
+                        return;
+                    }
+                    if (invokeClientShutdown()) {
+                        McBackupMod.LOGGER.info("Requested full client shutdown for deferred world restore");
+                        return;
+                    }
+                    helper.notifyOps("Restore is waiting for the Minecraft process to exit. If the client stays open, close it manually.");
                     return;
                 }
                 if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {

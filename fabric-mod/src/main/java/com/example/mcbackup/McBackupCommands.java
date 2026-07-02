@@ -38,6 +38,8 @@ public class McBackupCommands {
                 .executes(context -> startBackup(context.getSource()))
                 .then(CommandManager.literal("environment")
                     .executes(context -> startEnvironmentBackup(context.getSource())))
+                .then(CommandManager.literal("env")
+                    .executes(context -> startEnvironmentBackup(context.getSource())))
                 .then(CommandManager.literal("all")
                     .executes(context -> startAllBackups(context.getSource())))
         );
@@ -58,6 +60,22 @@ public class McBackupCommands {
                         IntegerArgumentType.getInteger(context, "page")
                     )))
                 .then(CommandManager.literal("environment")
+                    .executes(context -> listSnapshots(context.getSource(), true, 1))
+                    .then(CommandManager.argument("page", IntegerArgumentType.integer(1))
+                        .executes(context -> listSnapshots(
+                            context.getSource(),
+                            true,
+                            IntegerArgumentType.getInteger(context, "page")
+                        ))))
+                .then(CommandManager.literal("env")
+                    .executes(context -> listSnapshots(context.getSource(), true, 1))
+                    .then(CommandManager.argument("page", IntegerArgumentType.integer(1))
+                        .executes(context -> listSnapshots(
+                            context.getSource(),
+                            true,
+                            IntegerArgumentType.getInteger(context, "page")
+                        ))))
+                .then(CommandManager.literal("envs")
                     .executes(context -> listSnapshots(context.getSource(), true, 1))
                     .then(CommandManager.argument("page", IntegerArgumentType.integer(1))
                         .executes(context -> listSnapshots(
@@ -87,6 +105,12 @@ public class McBackupCommands {
                 .then(CommandManager.literal("confirm")
                     .executes(context -> confirmRestore(context.getSource())))
                 .then(CommandManager.literal("environment")
+                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(1))
+                        .executes(context -> prepareEnvironmentRestore(
+                            context.getSource(),
+                            IntegerArgumentType.getInteger(context, "environmentSnapshot")
+                        ))))
+                .then(CommandManager.literal("env")
                     .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(1))
                         .executes(context -> prepareEnvironmentRestore(
                             context.getSource(),
