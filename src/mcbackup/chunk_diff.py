@@ -181,7 +181,111 @@ ORDERED_LIST_OF_LISTS_PATHS: Set[str] = {
 
 
 
-def decode_block_states(palette: List[Dict], block_states: LongArray) -> List[Dict]:
+def _decode_palette_indices(data: Union[List[int], LongArray], bits_per_entry: int,
+                            entry_count: int, padded: bool = False) -> List[int]:
+    """Decode palette indices from a LongArray.
+
+    When padded is True, each 64-bit long stores floor(64 / bits_per_entry)
+    values and the remaining high bits are unused. This matches the padded
+    PalettedContainer layout used by modern Minecraft chunk sections.
+    """
+    raw = data.data if hasattr(data, 'data') else data
+    if not raw or bits_per_entry <= 0 or entry_count <= 0:
+        return []
+
+    arr = np.array(raw, dtype=np.int64).view(np.uint64)
+    mask = np.uint64((1 << bits_per_entry) - 1)
+    indices: List[int] = []
+
+    if padded:
+        values_per_long = max(1, 64 // bits_per_entry)
+        for long_val in arr:
+            for offset_index in range(values_per_long):
+                if len(indices) >= entry_count:
+                    return indices
+                bit_offset = offset_index * bits_per_entry
+                indices.append(int((long_val >> np.uint64(bit_offset)) & mask))
+        return indices
+
+    bit_index = 0
+    for _ in range(entry_count):
+        long_index = bit_index // 64
+        if long_index >= len(arr):
+            break
+
+        bit_offset = bit_index % 64
+        if bit_offset + bits_per_entry <= 64:
+            value = int((arr[long_index] >> np.uint64(bit_offset)) & mask)
+        else:
+            bits_in_first = 64 - bit_offset
+            bits_in_second = bits_per_entry - bits_in_first
+            value = int((arr[long_index] >> np.uint64(bit_offset)) & ((np.uint64(1) << np.uint64(bits_in_first)) - 1))
+            if long_index + 1 < len(arr):
+                value |= int(arr[long_index + 1] & ((np.uint64(1) << np.uint64(bits_in_second)) - 1)) << bits_in_first
+        indices.append(value)
+        bit_index += bits_per_entry
+
+    return indices
+
+
+def _pack_palette_indices(indices: List[int], bits_per_entry: int,
+                          padded: bool = False) -> LongArray:
+    """Pack palette indices into a LongArray.
+
+    When padded is True, each 64-bit long stores floor(64 / bits_per_entry)
+    values and the remaining high bits are left unused.
+    """
+    if not indices:
+        return LongArray([0])
+
+    def to_signed(val: int) -> int:
+        if val >= (1 << 63):
+            return val - (1 << 64)
+        return val
+
+    longs: List[int] = []
+
+    if padded:
+        values_per_long = max(1, 64 // bits_per_entry)
+        current_long = 0
+        values_used = 0
+        for index in indices:
+            current_long |= (int(index) << (values_used * bits_per_entry))
+            values_used += 1
+            if values_used == values_per_long:
+                longs.append(to_signed(current_long))
+                current_long = 0
+                values_used = 0
+        if values_used > 0:
+            longs.append(to_signed(current_long))
+        return LongArray(longs)
+
+    current_long = 0
+    bits_used = 0
+    for index in indices:
+        if bits_used + bits_per_entry <= 64:
+            current_long |= (int(index) << bits_used)
+            bits_used += bits_per_entry
+        else:
+            bits_in_first = 64 - bits_used
+            bits_in_second = bits_per_entry - bits_in_first
+            current_long |= (int(index) & ((1 << bits_in_first) - 1)) << bits_used
+            longs.append(to_signed(current_long))
+            current_long = int(index) >> bits_in_first
+            bits_used = bits_in_second
+
+        if bits_used == 64:
+            longs.append(to_signed(current_long))
+            current_long = 0
+            bits_used = 0
+
+    if bits_used > 0:
+        longs.append(to_signed(current_long))
+    return LongArray(longs)
+
+
+def decode_block_states(palette: List[Dict], block_states: LongArray,
+                        padded: bool = False) -> List[Dict]:
     """
     Decode palette-indexed BlockStates to a list of block state entries.
     
@@ -195,49 +299,14 @@ def decode_block_states(palette: List[Dict], block_states: LongArray) -> List[Di
     if not palette or not block_states:
         return []
     
-    data = block_states.data if hasattr(block_states, 'data') else block_states
-    if not data:
-        return []
-    
-    def to_unsigned(val):
-        """Convert signed 64-bit to unsigned 64-bit."""
-        if val < 0:
-            return val + (1 << 64)
-        return val
-    
     palette_size = len(palette)
     bits_per_block = max(4, (palette_size - 1).bit_length())
-    
     blocks = []
-    bit_index = 0
-    blocks_per_section = 4096
-    
-    for _ in range(blocks_per_section):
-        long_index = bit_index // 64
-        if long_index >= len(data):
-            break
-        
-        bit_offset = bit_index % 64
-        long_val = to_unsigned(data[long_index])
-        
-        if bit_offset + bits_per_block <= 64:
-            value = (long_val >> bit_offset) & ((1 << bits_per_block) - 1)
-        else:
-            bits_in_first = 64 - bit_offset
-            bits_in_second = bits_per_block - bits_in_first
-            value = (long_val >> bit_offset) & ((1 << bits_in_first) - 1)
-            if long_index + 1 < len(data):
-                next_val = to_unsigned(data[long_index + 1])
-                value |= (next_val & ((1 << bits_in_second) - 1)) << bits_in_first
-        
+    for value in _decode_palette_indices(block_states, bits_per_block, 4096, padded=padded):
         if value < palette_size:
-            # Copy the palette entry (Name + Properties together)
             blocks.append(dict(palette[value]))
         else:
             blocks.append({'Name': 'minecraft:air'})
-        
-        bit_index += bits_per_block
-    
     return blocks
 
 
@@ -484,76 +553,18 @@ def _encode_biome_data_with_palette(biomes: List[str], palette: List[str]) -> Lo
     return LongArray(longs)
 
 
-def _pack_block_indices(indices: List[int], palette_size: int) -> LongArray:
+def _pack_block_indices(indices: List[int], palette_size: int,
+                        padded: bool = False) -> LongArray:
     """Pack palette indices into a LongArray for BlockStates."""
     bits_per_block = max(4, (palette_size - 1).bit_length())
-    
-    def to_signed(val):
-        if val >= (1 << 63):
-            return val - (1 << 64)
-        return val
-    
-    longs = []
-    current_long = 0
-    bits_used = 0
-    
-    for index in indices:
-        if bits_used + bits_per_block <= 64:
-            current_long |= (index << bits_used)
-            bits_used += bits_per_block
-        else:
-            bits_in_first = 64 - bits_used
-            bits_in_second = bits_per_block - bits_in_first
-            current_long |= (index & ((1 << bits_in_first) - 1)) << bits_used
-            longs.append(to_signed(current_long))
-            current_long = index >> bits_in_first
-            bits_used = bits_in_second
-        
-        if bits_used == 64:
-            longs.append(to_signed(current_long))
-            current_long = 0
-            bits_used = 0
-    
-    if bits_used > 0:
-        longs.append(to_signed(current_long))
-    
-    return LongArray(longs)
+    return _pack_palette_indices(indices, bits_per_block, padded=padded)
 
 
-def _pack_biome_indices(indices: List[int], palette_size: int) -> LongArray:
+def _pack_biome_indices(indices: List[int], palette_size: int,
+                        padded: bool = False) -> LongArray:
     """Pack palette indices into a LongArray for biome data."""
     bits_per_entry = max(1, (palette_size - 1).bit_length())
-    
-    def to_signed(val):
-        if val >= (1 << 63):
-            return val - (1 << 64)
-        return val
-    
-    longs = []
-    current_long = 0
-    bits_used = 0
-    
-    for index in indices:
-        if bits_used + bits_per_entry <= 64:
-            current_long |= (index << bits_used)
-            bits_used += bits_per_entry
-        else:
-            bits_in_first = 64 - bits_used
-            bits_in_second = bits_per_entry - bits_in_first
-            current_long |= (index & ((1 << bits_in_first) - 1)) << bits_used
-            longs.append(to_signed(current_long))
-            current_long = index >> bits_in_first
-            bits_used = bits_in_second
-        
-        if bits_used == 64:
-            longs.append(to_signed(current_long))
-            current_long = 0
-            bits_used = 0
-    
-    if bits_used > 0:
-        longs.append(to_signed(current_long))
-    
-    return LongArray(longs)
+    return _pack_palette_indices(indices, bits_per_entry, padded=padded)
 
 
 def _hash_biome(biome: str) -> int:
@@ -579,8 +590,9 @@ def _hash_block_state(entry: Dict) -> int:
     return _xxhash64(canonical.encode('utf-8'))
 
 
-def decode_block_states_hashed(palette: List[Dict], block_states: LongArray, 
-                                check_collision: bool = False) -> Tuple[LongArray, bool]:
+def decode_block_states_hashed(palette: List[Dict], block_states: LongArray,
+                                check_collision: bool = False,
+                                padded: bool = False) -> Tuple[LongArray, bool]:
     """
     Decode palette-indexed BlockStates to a LongArray of block state hashes.
     
@@ -617,53 +629,9 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray,
     
     palette_size = len(palette)
     bits_per_block = max(4, (palette_size - 1).bit_length())
-    blocks_per_section = 4096
-    
-    # Convert to numpy uint64 for fast unsigned operations
-    data_arr = np.array(data, dtype=np.int64).view(np.uint64)
-    
-    # Pre-compute all bit indices
-    bit_indices = np.arange(blocks_per_section, dtype=np.uint64) * bits_per_block
-    long_indices = bit_indices // 64
-    bit_offsets = bit_indices % 64
-    
-    # Determine which blocks fit in one long vs span two
-    mask = np.uint64((1 << bits_per_block) - 1)
-    fits_in_one = bit_offsets + bits_per_block <= 64
-    
-    # Extract palette indices - vectorized
-    indices = np.zeros(blocks_per_section, dtype=np.uint64)
-    
-    # Blocks that fit in one long
-    valid_single = fits_in_one & (long_indices < len(data_arr))
-    if np.any(valid_single):
-        li = long_indices[valid_single]
-        bo = bit_offsets[valid_single]
-        indices[valid_single] = (data_arr[li] >> bo) & mask
-    
-    # Blocks that span two longs
-    spans_two = ~fits_in_one & (long_indices < len(data_arr))
-    if np.any(spans_two):
-        li = long_indices[spans_two]
-        bo = bit_offsets[spans_two]
-        bits_in_first = 64 - bo
-        bits_in_second = bits_per_block - bits_in_first
-        
-        # First part from current long
-        indices[spans_two] = (data_arr[li] >> bo) & ((np.uint64(1) << bits_in_first) - 1)
-        
-        # Second part from next long (if valid)
-        has_next = (li + 1) < len(data_arr)
-        if np.any(has_next):
-            spans_with_next = np.zeros(blocks_per_section, dtype=bool)
-            spans_with_next[spans_two] = has_next
-            li_next = long_indices[spans_with_next] + 1
-            bits_second = (bits_per_block - (64 - bit_offsets[spans_with_next])).astype(np.uint64)
-            bits_first = (64 - bit_offsets[spans_with_next]).astype(np.uint64)
-            second_mask = (np.uint64(1) << bits_second) - 1
-            indices[spans_with_next] |= (data_arr[li_next] & second_mask) << bits_first
-    
-    # Clamp invalid indices to air (use 0 which maps to first palette entry)
+    indices = np.array(_decode_palette_indices(block_states, bits_per_block, 4096, padded=padded), dtype=np.int64)
+    if len(indices) < 4096:
+        indices = np.pad(indices, (0, 4096 - len(indices)), constant_values=0)
     indices = np.where(indices < palette_size, indices, 0)
     
     # Map indices to hashes using numpy advanced indexing
@@ -935,8 +903,9 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: Union
                 block_states = bs_compound.get('data')
         
         if palette and block_states:
+            is_new_format = 'block_states' in section and isinstance(section.get('block_states'), dict)
             # Replace with hash-based representation (no collision check needed for hashing)
-            hashed_blocks, _ = decode_block_states_hashed(palette, block_states)
+            hashed_blocks, _ = decode_block_states_hashed(palette, block_states, padded=is_new_format)
             section['decoded_blocks'] = hashed_blocks
             # Remove originals (not needed for hashing)
             for key in ['block_states', 'BlockStates', 'Palette', 'palette']:
@@ -949,7 +918,7 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: Union
             biome_data = biomes['data']
             if biome_palette and biome_data:
                 # Hash biomes too (no collision check needed for hashing)
-                biome_hashes, _ = _decode_biome_hashed(biome_palette, biome_data)
+                biome_hashes, _ = _decode_biome_hashed(biome_palette, biome_data, padded=True)
                 section['decoded_biomes'] = biome_hashes
                 del section['biomes']
     
@@ -1011,7 +980,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
             # Convert BlockStates to hashes for efficient comparison
             # Enable collision detection - if collision found, diff will use REPLACE
             hashed_blocks, has_block_collision = decode_block_states_hashed(
-                palette, block_states_data, check_collision=True)
+                palette, block_states_data, check_collision=True, padded=is_new_format)
             section['block_hashes'] = hashed_blocks
             if has_block_collision:
                 section['_block_hash_collision'] = True
@@ -1034,7 +1003,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
                 # Convert biome data to hashes for efficient comparison
                 # Enable collision detection
                 biome_hashes, has_biome_collision = _decode_biome_hashed(
-                    biome_palette, biome_data, check_collision=True)
+                    biome_palette, biome_data, check_collision=True, padded=True)
                 section['biome_hashes'] = biome_hashes
                 if has_biome_collision:
                     section['_biome_hash_collision'] = True
@@ -1045,7 +1014,8 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
     return result
 
 
-def _decode_biome_palette(palette: List[str], data: LongArray) -> List[str]:
+def _decode_biome_palette(palette: List[str], data: LongArray,
+                          padded: bool = False) -> List[str]:
     """
     Decode palette-indexed biome data.
     
@@ -1054,45 +1024,20 @@ def _decode_biome_palette(palette: List[str], data: LongArray) -> List[str]:
     if not palette or not data:
         return []
     
-    arr = data.data if hasattr(data, 'data') else data
-    if not arr:
-        return []
-    
     palette_size = len(palette)
     bits_per_biome = max(1, (palette_size - 1).bit_length())
-    
     biomes = []
-    bit_index = 0
-    biomes_per_section = 64  # 4x4x4
-    
-    for _ in range(biomes_per_section):
-        long_index = bit_index // 64
-        if long_index >= len(arr):
-            break
-        
-        bit_offset = bit_index % 64
-        
-        if bit_offset + bits_per_biome <= 64:
-            value = (arr[long_index] >> bit_offset) & ((1 << bits_per_biome) - 1)
-        else:
-            bits_in_first = 64 - bit_offset
-            bits_in_second = bits_per_biome - bits_in_first
-            value = (arr[long_index] >> bit_offset) & ((1 << bits_in_first) - 1)
-            if long_index + 1 < len(arr):
-                value |= (arr[long_index + 1] & ((1 << bits_in_second) - 1)) << bits_in_first
-        
+    for value in _decode_palette_indices(data, bits_per_biome, 64, padded=padded):
         if value < palette_size:
             biomes.append(palette[value])
         else:
             biomes.append('minecraft:plains')  # Default biome
-        
-        bit_index += bits_per_biome
-    
     return biomes
 
 
 def _decode_biome_hashed(palette: List[str], data: LongArray,
-                          check_collision: bool = False) -> Tuple[LongArray, bool]:
+                          check_collision: bool = False,
+                          padded: bool = False) -> Tuple[LongArray, bool]:
     """
     Decode palette-indexed biome data to hashes for fast comparison.
     
@@ -1114,11 +1059,6 @@ def _decode_biome_hashed(palette: List[str], data: LongArray,
     if not arr:
         return LongArray([]), False
     
-    def to_unsigned(val):
-        if val < 0:
-            return val + (1 << 64)
-        return val
-    
     # Pre-compute hashes for palette using the module-level FNV-1a hash
     palette_hashes = [_hash_biome(b) for b in palette]
     default_hash = _hash_biome('minecraft:plains')
@@ -1132,35 +1072,11 @@ def _decode_biome_hashed(palette: List[str], data: LongArray,
     bits_per_biome = max(1, (palette_size - 1).bit_length())
     
     hashes = []
-    bit_index = 0
-    biomes_per_section = 64  # 4x4x4
-    
-    for _ in range(biomes_per_section):
-        long_index = bit_index // 64
-        if long_index >= len(arr):
-            hashes.append(default_hash)
-            bit_index += bits_per_biome
-            continue
-        
-        bit_offset = bit_index % 64
-        long_val = to_unsigned(arr[long_index])
-        
-        if bit_offset + bits_per_biome <= 64:
-            value = (long_val >> bit_offset) & ((1 << bits_per_biome) - 1)
-        else:
-            bits_in_first = 64 - bit_offset
-            bits_in_second = bits_per_biome - bits_in_first
-            value = (long_val >> bit_offset) & ((1 << bits_in_first) - 1)
-            if long_index + 1 < len(arr):
-                next_val = to_unsigned(arr[long_index + 1])
-                value |= (next_val & ((1 << bits_in_second) - 1)) << bits_in_first
-        
-        if value < palette_size:
-            hashes.append(palette_hashes[value])
-        else:
-            hashes.append(default_hash)
-        
-        bit_index += bits_per_biome
+    indices = _decode_palette_indices(data, bits_per_biome, 64, padded=padded)
+    for value in indices:
+        hashes.append(palette_hashes[value] if value < palette_size else default_hash)
+    while len(hashes) < 64:
+        hashes.append(default_hash)
     
     return LongArray(hashes), has_collision
 
@@ -2579,7 +2495,7 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = Fals
             indices = indices.tolist()
             
             # Pack indices into BlockStates
-            block_states = _pack_block_indices(indices, len(palette))
+            block_states = _pack_block_indices(indices, len(palette), padded=is_new_format)
             
             if is_new_format:
                 section['block_states']['data'] = block_states
@@ -2612,7 +2528,7 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = Fals
             indices = indices.tolist()
             
             # Pack indices into biome data
-            biome_data = _pack_biome_indices(indices, len(biome_palette))
+            biome_data = _pack_biome_indices(indices, len(biome_palette), padded=True)
             section['biomes']['data'] = biome_data
         
         # Final cleanup: remove any remaining internal keys that shouldn't be in output

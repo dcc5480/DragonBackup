@@ -263,8 +263,6 @@ public class McBackupCommands {
             sendSourceMessage(source, "§eCould not start the all-world backup because another operation is already in progress.");
             return 0;
         }
-
-        sendSourceMessage(source, "§a[McBackup] Starting all-world backup...");
         return 1;
     }
 
@@ -305,8 +303,6 @@ public class McBackupCommands {
             sendSourceMessage(source, "§eCould not start the environment backup because another operation is already in progress.");
             return 0;
         }
-
-        sendSourceMessage(source, "§a[McBackup] Starting environment backup...");
         return 1;
     }
 

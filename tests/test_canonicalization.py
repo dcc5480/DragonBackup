@@ -4,7 +4,8 @@ sys.path.insert(0, 'src')
 
 from mcbackup.chunk_diff import (
     canonicalize_chunk_level2, _reencode_blocks, _encode_biome_palette,
-    _decode_biome_palette, decode_block_states, encode_block_states
+    _decode_biome_palette, decode_block_states, encode_block_states,
+    _pack_block_indices, _pack_biome_indices
 )
 from mcbackup.nbt import LongArray
 
@@ -137,6 +138,37 @@ def test_canonicalize_biomes():
     print('canonicalize biomes: OK')
 
 
+def test_modern_block_states_use_padded_packing():
+    """Modern block_states sections should use padded PalettedContainer packing."""
+    palette = [{'Name': f'minecraft:test_{i}'} for i in range(17)]
+    indices = [(i % len(palette)) for i in range(4096)]
+    packed = _pack_block_indices(indices, len(palette), padded=True)
+
+    assert len(packed.data) == 342
+
+    decoded = decode_block_states(palette, packed, padded=True)
+    assert len(decoded) == 4096
+    assert decoded[0] == palette[0]
+    assert decoded[1] == palette[1]
+    assert decoded[16] == palette[16]
+    assert decoded[17] == palette[0]
+    print('modern block padded packing: OK')
+
+
+def test_modern_biomes_use_padded_packing():
+    """Modern biome palettes should use padded PalettedContainer packing."""
+    palette = [f'minecraft:test_biome_{i}' for i in range(17)]
+    indices = [(i % len(palette)) for i in range(64)]
+    packed = _pack_biome_indices(indices, len(palette), padded=True)
+
+    assert len(packed.data) == 6
+
+    decoded = _decode_biome_palette(palette, packed, padded=True)
+    assert decoded[:17] == palette
+    assert decoded[17] == palette[0]
+    print('modern biome padded packing: OK')
+
+
 if __name__ == '__main__':
     test_decode_block_states()
     test_encode_block_states()
@@ -145,4 +177,6 @@ if __name__ == '__main__':
     test_canonicalize_removes_originals()
     test_reencode_restores_format()
     test_canonicalize_biomes()
+    test_modern_block_states_use_padded_packing()
+    test_modern_biomes_use_padded_packing()
     print('\nAll canonicalization tests passed!')
