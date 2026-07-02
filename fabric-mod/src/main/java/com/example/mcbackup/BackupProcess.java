@@ -67,6 +67,17 @@ public class BackupProcess {
     private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "§e[McBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
     private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
 
+    private static long currentProcessIdStatic() {
+        try {
+            String runtimeName = ManagementFactory.getRuntimeMXBean().getName();
+            int atIndex = runtimeName.indexOf('@');
+            String pidText = atIndex >= 0 ? runtimeName.substring(0, atIndex) : runtimeName;
+            return Long.parseLong(pidText);
+        } catch (Exception ignored) {
+            return -1L;
+        }
+    }
+
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             AbstractBackupTask task = currentBackupTask;
@@ -239,6 +250,9 @@ public class BackupProcess {
 
     public static void onServerStopped(MinecraftServer server) {
         try {
+            if (maybeStartSingleplayerWorldRestoreHelper(server)) {
+                return;
+            }
             applyDeferredRestoreSwap(server);
         } catch (Exception e) {
             McBackupMod.LOGGER.error("Failed to apply deferred restore swap", e);
@@ -1146,6 +1160,67 @@ public class BackupProcess {
         } catch (IOException e) {
             markDeferredRestoreSwapFailed(server, state, e.getMessage());
             throw e;
+        }
+    }
+
+    private static boolean maybeStartSingleplayerWorldRestoreHelper(MinecraftServer server) throws IOException {
+        if (!McBackupWorldSettings.isSingleplayerServer(server)) {
+            return false;
+        }
+
+        JsonObject state = readRestoreState(server);
+        if (state == null || !"prepared".equals(jsonString(state, "status"))) {
+            return false;
+        }
+        if (pathFromJson(state, "restored_environment_path") != null) {
+            return false;
+        }
+
+        Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
+        return restoreSessionRoot != null && startDetachedWorldRestoreHelper(server, restoreSessionRoot, false);
+    }
+
+    private static boolean startDetachedWorldRestoreHelper(MinecraftServer server, Path restoreSessionRoot, boolean waitForProcessExit) {
+        try {
+            McBackupConfig cfg = McBackupConfig.load();
+            AbstractBackupTask helper = new AbstractBackupTask(server);
+            String pythonExecutable = helper.resolvePythonExecutable(cfg);
+            if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                return false;
+            }
+
+            List<String> command = new ArrayList<String>();
+            command.add(pythonExecutable);
+            command.add("-m");
+            command.add("mcbackup");
+            command.add("complete-restore-swap");
+            command.add("--state-file");
+            command.add(getRestoreStatePath(server).toAbsolutePath().toString());
+
+            if (waitForProcessExit) {
+                long pid = currentProcessIdStatic();
+                if (pid <= 0L) {
+                    return false;
+                }
+                command.add("--wait-pid");
+                command.add(String.valueOf(pid));
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            String pythonPath = helper.resolvePythonPath(cfg);
+            if (pythonPath != null && !pythonPath.isEmpty()) {
+                pb.environment().put("PYTHONPATH", pythonPath);
+            }
+
+            File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
+            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
+            pb.start();
+            McBackupMod.LOGGER.info("Spawned deferred world restore helper: {}", String.join(" ", command));
+            return true;
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to start deferred world restore helper", e);
+            return false;
         }
     }
 
@@ -2528,11 +2603,8 @@ public class BackupProcess {
             if (environmentSnapshotVersion != null) {
                 message.append("\nMcBackup must wait for the current game process to exit before swapping the restored environment into place safely.");
                 message.append("\nIf this is singleplayer, Minecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
-            } else if (McBackupWorldSettings.isSingleplayerServer(server)) {
-                message.append("\nMcBackup must wait for the current game process to exit before swapping the restored world into place safely.");
-                message.append("\nMinecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
             } else {
-                message.append("\nThe server will now close automatically so McBackup can swap the restored world into place safely.");
+                message.append("\nThe world/server will now close automatically so McBackup can swap the restored world into place safely.");
             }
             message.append("\nAfter the world/server starts again, McBackup will remove the preserved old on-disk copy if startup succeeds.");
 
@@ -2660,58 +2732,6 @@ public class BackupProcess {
             }
         }
 
-        private boolean startExternalWorldRestoreHelper() {
-            try {
-                McBackupConfig cfg = McBackupConfig.load();
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-                    helper.notifyOps("Restore failed: no usable Python executable found for deferred world swap.");
-                    return false;
-                }
-
-                long pid = currentProcessId();
-                if (pid <= 0L) {
-                    helper.notifyOps("Restore failed: could not determine the current process ID for deferred world swap.");
-                    return false;
-                }
-
-                JsonObject state = readRestoreState(server);
-                if (state == null) {
-                    helper.notifyOps("Restore failed: deferred restore state was missing before world swap startup.");
-                    return false;
-                }
-                state.addProperty("status", "prepared_external_swap");
-                writeRestoreState(server, state);
-
-                List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
-                command.add("complete-restore-swap");
-                command.add("--state-file");
-                command.add(getRestoreStatePath(server).toAbsolutePath().toString());
-                command.add("--wait-pid");
-                command.add(String.valueOf(pid));
-
-                ProcessBuilder pb = new ProcessBuilder(command);
-                pb.redirectErrorStream(true);
-                String pythonPath = helper.resolvePythonPath(cfg);
-                if (pythonPath != null && !pythonPath.isEmpty()) {
-                    pb.environment().put("PYTHONPATH", pythonPath);
-                }
-
-                File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
-                pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
-                pb.start();
-                McBackupMod.LOGGER.info("Spawned deferred world restore helper: {}", String.join(" ", command));
-                return true;
-            } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to start deferred world restore helper", e);
-                helper.notifyOps("Restore failed: could not start the deferred world restore helper.");
-                return false;
-            }
-        }
-
         private void requestServerShutdown() {
             helper.runServerTaskSafely(() -> {
                 if (environmentSnapshotVersion != null) {
@@ -2729,18 +2749,6 @@ public class BackupProcess {
                     McBackupMod.LOGGER.error("Could not find a compatible shutdown method for deferred environment restore");
                     helper.notifyOps("Restore failed: could not request shutdown for the environment restore.");
                     helper.enableWorldSaving();
-                    return;
-                }
-                if (McBackupWorldSettings.isSingleplayerServer(server)) {
-                    if (!startExternalWorldRestoreHelper()) {
-                        helper.enableWorldSaving();
-                        return;
-                    }
-                    if (invokeClientShutdown()) {
-                        McBackupMod.LOGGER.info("Requested full client shutdown for deferred world restore");
-                        return;
-                    }
-                    helper.notifyOps("Restore is waiting for the Minecraft process to exit. If the client stays open, close it manually.");
                     return;
                 }
                 if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {
@@ -2781,43 +2789,13 @@ public class BackupProcess {
 
         private Thread buildWorldRestoreShutdownHelperHook() {
             try {
-                McBackupConfig cfg = McBackupConfig.load();
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                if (restoreSessionRoot == null) {
                     return null;
                 }
-
-                long pid = currentProcessId();
-                if (pid <= 0L || restoreSessionRoot == null) {
-                    return null;
-                }
-
-                final List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
-                command.add("complete-restore-swap");
-                command.add("--state-file");
-                command.add(getRestoreStatePath(server).toAbsolutePath().toString());
-                command.add("--wait-pid");
-                command.add(String.valueOf(pid));
-
-                final String pythonPath = helper.resolvePythonPath(cfg);
-                final File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
                 return new Thread(new Runnable() {
                     @Override
                     public void run() {
-                        try {
-                            ProcessBuilder pb = new ProcessBuilder(command);
-                            pb.redirectErrorStream(true);
-                            if (pythonPath != null && !pythonPath.isEmpty()) {
-                                pb.environment().put("PYTHONPATH", pythonPath);
-                            }
-                            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
-                            pb.start();
-                        } catch (Exception e) {
-                            McBackupMod.LOGGER.error("Failed to start deferred world restore helper during shutdown", e);
-                        }
+                        startDetachedWorldRestoreHelper(server, restoreSessionRoot, true);
                     }
                 }, "McBackup-WorldRestoreShutdownHook");
             } catch (Exception e) {
@@ -2855,14 +2833,7 @@ public class BackupProcess {
         }
 
         private long currentProcessId() {
-            try {
-                String runtimeName = ManagementFactory.getRuntimeMXBean().getName();
-                int atIndex = runtimeName.indexOf('@');
-                String pidText = atIndex >= 0 ? runtimeName.substring(0, atIndex) : runtimeName;
-                return Long.parseLong(pidText);
-            } catch (Exception ignored) {
-                return -1L;
-            }
+            return currentProcessIdStatic();
         }
 
         private boolean invokeShutdownMethod(Object target, String... methodNames) {
@@ -2950,7 +2921,7 @@ public class BackupProcess {
             try {
                 List<WorldBackupTarget> targets = collectWorldBackupTargets(server);
                 if (targets.isEmpty()) {
-                    helper.notifyOps("All-world backup aborted: no valid worlds were found.");
+                    helper.notifyOps("§cAll-world backup aborted: no valid worlds were found.");
                     return;
                 }
 
@@ -2959,7 +2930,7 @@ public class BackupProcess {
                 }
 
                 helper.notifyOps(
-                    "Starting all-world backup for " + targets.size() + " world" + (targets.size() == 1 ? "" : "s") + "."
+                    "§aStarting all-world backup for " + targets.size() + " world" + (targets.size() == 1 ? "" : "s") + "."
                 );
 
                 for (WorldBackupTarget target : targets) {
@@ -3020,11 +2991,11 @@ public class BackupProcess {
 
                 if (failures.isEmpty()) {
                     helper.notifyOps(
-                        "All-world backup complete. Backed up " + successCount + " world" + (successCount == 1 ? "" : "s") + "."
+                        "§aAll-world backup complete. Backed up " + successCount + " world" + (successCount == 1 ? "" : "s") + "."
                     );
                 } else {
                     helper.notifyOps(
-                        "All-world backup finished with " + successCount + " success"
+                        "§eAll-world backup finished with " + successCount + " success"
                             + (successCount == 1 ? "" : "es")
                             + " and " + failures.size() + " failure"
                             + (failures.size() == 1 ? "" : "s")
@@ -3033,7 +3004,7 @@ public class BackupProcess {
                 }
             } catch (Exception e) {
                 McBackupMod.LOGGER.error("All-world backup task failed", e);
-                helper.notifyOps("All-world backup failed: " + e.getMessage());
+                helper.notifyOps("§cAll-world backup failed: " + e.getMessage());
             } finally {
                 running = false;
                 currentAllWorldBackupTask = null;
@@ -3048,7 +3019,7 @@ public class BackupProcess {
             try {
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(backupName, false);
                 if (backupProcess == null) {
-                    helper.notifyOps("All-world backup aborted because the environment backup could not start.");
+                    helper.notifyOps("§cAll-world backup aborted because the environment backup could not start.");
                     return false;
                 }
 
@@ -3061,13 +3032,13 @@ public class BackupProcess {
 
                 String reason = readBackupFailureReason(helper);
                 if (exitCode == 2) {
-                    helper.notifyOps("All-world backup aborted because the environment backup validation failed" + (reason != null ? ": " + reason : "."));
+                    helper.notifyOps("§cAll-world backup aborted because the environment backup validation failed" + (reason != null ? ": " + reason : "."));
                 } else {
-                    helper.notifyOps("All-world backup aborted because the environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                    helper.notifyOps("§cAll-world backup aborted because the environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
                 }
                 return false;
             } catch (Exception e) {
-                helper.notifyOps("All-world backup aborted because the environment backup failed: " + e.getMessage());
+                helper.notifyOps("§cAll-world backup aborted because the environment backup failed: " + e.getMessage());
                 return false;
             } finally {
                 helper.activeBackupProcess = null;
@@ -3099,10 +3070,10 @@ public class BackupProcess {
             AbstractBackupTask helper = new AbstractBackupTask(server);
             try {
                 helper.startTime = System.currentTimeMillis();
-                helper.notifyOps("Starting environment backup...");
+                helper.notifyOps("§aStarting environment backup...");
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(snapshotName, false);
                 if (backupProcess == null) {
-                    helper.notifyOps("Environment backup failed: could not start backup process.");
+                    helper.notifyOps("§cEnvironment backup failed: could not start backup process.");
                     return;
                 }
 
@@ -3111,19 +3082,19 @@ public class BackupProcess {
                 helper.activeBackupProcess = null;
                 if (exitCode == 0) {
                     JsonObject notify = helper.readNotificationFile();
-                    helper.notifyOps(buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
+                    helper.notifyOps("§a" + buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
                     return;
                 }
 
                 String reason = readBackupFailureReason(helper);
                 if (exitCode == 2) {
-                    helper.notifyOps("Environment backup validation failed" + (reason != null ? ": " + reason : "."));
+                    helper.notifyOps("§cEnvironment backup validation failed" + (reason != null ? ": " + reason : "."));
                 } else {
-                    helper.notifyOps("Environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                    helper.notifyOps("§cEnvironment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
                 }
             } catch (Exception e) {
                 McBackupMod.LOGGER.error("Environment backup task failed", e);
-                helper.notifyOps("Environment backup failed: " + e.getMessage());
+                helper.notifyOps("§cEnvironment backup failed: " + e.getMessage());
             } finally {
                 running = false;
                 currentEnvironmentBackupTask = null;
@@ -3951,7 +3922,7 @@ public class BackupProcess {
 
         private void notifyOps(String message) {
             runServerTaskSafely(() -> {
-                String chatMessage = "§c[McBackup] ⚠ " + message;
+                String chatMessage = formatNotificationMessage(message);
                 broadcastMessage(chatMessage, McBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup warning");
         }
@@ -3972,6 +3943,26 @@ public class BackupProcess {
             runServerTaskSafely(() -> {
                 broadcastMessage("§a[McBackup] Starting backup...", McBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup start");
+        }
+
+        private String formatNotificationMessage(String message) {
+            if (message == null) {
+                return "§e[McBackup]";
+            }
+            if (message.startsWith("§")) {
+                return message.length() >= 2
+                    ? message.substring(0, 2) + "[McBackup] " + message.substring(2)
+                    : "§e[McBackup] " + message;
+            }
+
+            String normalized = message.toLowerCase(java.util.Locale.ROOT);
+            if (normalized.contains("failed") || normalized.contains("aborted") || normalized.contains("error")) {
+                return "§c[McBackup] ⚠ " + message;
+            }
+            if (normalized.startsWith("starting ") || normalized.contains(" complete") || normalized.startsWith("restore of ")) {
+                return "§a[McBackup] " + message;
+            }
+            return "§e[McBackup] " + message;
         }
 
         private void runServerTaskSafely(Runnable action, String description) {
