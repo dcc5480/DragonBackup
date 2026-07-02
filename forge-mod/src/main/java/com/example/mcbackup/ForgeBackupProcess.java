@@ -3041,9 +3041,13 @@ public class ForgeBackupProcess {
                 File tempBaseDir = cfg.getTempCopyBaseDir();
                 tempBaseDir.mkdirs();
 
-                File worldDir = getWorldDirectory();
+                File worldDir = liveWorldDir != null && liveWorldDir.isDirectory()
+                    ? liveWorldDir
+                    : getWorldDirectory();
                 liveWorldDir = worldDir;
-                backupWorldName = resolveWorldName(worldDir);
+                if (backupWorldName == null || backupWorldName.isEmpty()) {
+                    backupWorldName = resolveWorldName(worldDir);
+                }
 
                 File tempSessionDir = new File(
                     tempBaseDir,
