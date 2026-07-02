@@ -147,6 +147,16 @@ public class ForgeBackupProcess {
         return startRestoreInternal(server, null, Integer.valueOf(environmentSnapshotVersion));
     }
 
+    private static String buildPreRestoreBackupName(Integer snapshotVersion, Integer environmentSnapshotVersion, boolean currentWorld) {
+        if (environmentSnapshotVersion == null) {
+            return "Pre-restore world " + snapshotVersion;
+        }
+        if (snapshotVersion != null && currentWorld) {
+            return "Pre-restore both " + snapshotVersion + " " + environmentSnapshotVersion;
+        }
+        return "Pre-restore env " + environmentSnapshotVersion;
+    }
+
     private static synchronized boolean startRestoreInternal(MinecraftServer server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
         if (isOperationRunning()) return false;
         currentRestoreTask = new RestoreTask(server, snapshotVersion, environmentSnapshotVersion);
@@ -1789,9 +1799,9 @@ public class ForgeBackupProcess {
 
                 Process preRestoreBackup = helper.spawnPython(
                     cfg,
-                    buildPreRestoreBackupName(),
+                    buildCurrentWorldPreRestoreBackupName(),
                     true,
-                    environmentSnapshotVersion != null,
+                    true,
                     progressFilePath.toAbsolutePath().toString()
                 );
                 if (preRestoreBackup == null) {
@@ -1924,11 +1934,12 @@ public class ForgeBackupProcess {
             return startTime;
         }
 
-        private String buildPreRestoreBackupName() {
-            if (snapshotVersion != null) {
-                return "Pre-restore backup to " + snapshotVersion;
-            }
-            return "Pre-restore backup before environment restore to " + environmentSnapshotVersion;
+        private String buildCurrentWorldPreRestoreBackupName() {
+            return buildPreRestoreBackupName(snapshotVersion, environmentSnapshotVersion, true);
+        }
+
+        private String buildAdditionalWorldPreRestoreBackupName() {
+            return buildPreRestoreBackupName(snapshotVersion, environmentSnapshotVersion, false);
         }
 
         private void notifyPreRestoreBackupFailure(ForgeBackupConfig cfg, int exitCode) {
@@ -1966,7 +1977,7 @@ public class ForgeBackupProcess {
 
                 Process backupProcess = trackedHelper.spawnPython(
                     cfg,
-                    buildPreRestoreBackupName(),
+                    buildAdditionalWorldPreRestoreBackupName(),
                     true,
                     false,
                     progressFilePath.toAbsolutePath().toString()
@@ -2779,6 +2790,10 @@ public class ForgeBackupProcess {
                     return;
                 }
 
+                if (!runAllWorldEnvironmentBackup(notifier, cfg, snapshotName)) {
+                    return;
+                }
+
                 notifier.notifyOps("\u00a7aStarting all-world backup for " + targets.size() + " world" + (targets.size() == 1 ? "" : "s") + ".");
                 for (WorldBackupTarget target : targets) {
                     StandaloneBackupResult result;
@@ -2840,6 +2855,36 @@ public class ForgeBackupProcess {
 
         private boolean isRunning() {
             return running;
+        }
+
+        private boolean runAllWorldEnvironmentBackup(BackupTask notifier, ForgeBackupConfig cfg, String backupName) {
+            try {
+                Process backupProcess = notifier.spawnEnvironmentBackupProcess(cfg, backupName, false);
+                if (backupProcess == null) {
+                    notifier.notifyOps("\u00a7cAll-world backup aborted because the environment backup could not start.");
+                    return false;
+                }
+
+                notifier.activeBackupProcess = backupProcess;
+                int exitCode = notifier.wait(backupProcess, cfg);
+                notifier.activeBackupProcess = null;
+                if (exitCode == 0) {
+                    return true;
+                }
+
+                String reason = readBackupFailureReason(notifier, cfg);
+                if (exitCode == 2) {
+                    notifier.notifyOps("\u00a7cAll-world backup aborted because the environment backup validation failed" + (reason != null ? ": " + reason : "."));
+                } else {
+                    notifier.notifyOps("\u00a7cAll-world backup aborted because the environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                }
+                return false;
+            } catch (Exception e) {
+                notifier.notifyOps("\u00a7cAll-world backup aborted because the environment backup failed: " + e.getMessage());
+                return false;
+            } finally {
+                notifier.activeBackupProcess = null;
+            }
         }
 
         private long getStartTimeMillis() {

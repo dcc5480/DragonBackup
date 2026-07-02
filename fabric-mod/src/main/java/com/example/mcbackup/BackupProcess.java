@@ -180,6 +180,16 @@ public class BackupProcess {
         return startRestoreInternal(server, null, Integer.valueOf(environmentSnapshotVersion));
     }
 
+    private static String buildPreRestoreBackupName(Integer snapshotVersion, Integer environmentSnapshotVersion, boolean currentWorld) {
+        if (environmentSnapshotVersion == null) {
+            return "Pre-restore world " + snapshotVersion;
+        }
+        if (snapshotVersion != null && currentWorld) {
+            return "Pre-restore both " + snapshotVersion + " " + environmentSnapshotVersion;
+        }
+        return "Pre-restore env " + environmentSnapshotVersion;
+    }
+
     private static synchronized boolean startRestoreInternal(MinecraftServer server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
         if (isOperationRunning()) {
             return false;
@@ -1859,9 +1869,9 @@ public class BackupProcess {
                 }
 
                 Process preRestoreBackup = helper.spawnBackupProcess(
-                    buildPreRestoreBackupName(),
+                    buildCurrentWorldPreRestoreBackupName(),
                     true,
-                    environmentSnapshotVersion != null,
+                    true,
                     progressFilePath.toAbsolutePath().toString()
                 );
                 if (preRestoreBackup == null) {
@@ -1987,11 +1997,12 @@ public class BackupProcess {
             return startTime;
         }
 
-        private String buildPreRestoreBackupName() {
-            if (snapshotVersion != null) {
-                return "Pre-restore backup to " + snapshotVersion;
-            }
-            return "Pre-restore backup before environment restore to " + environmentSnapshotVersion;
+        private String buildCurrentWorldPreRestoreBackupName() {
+            return buildPreRestoreBackupName(snapshotVersion, environmentSnapshotVersion, true);
+        }
+
+        private String buildAdditionalWorldPreRestoreBackupName() {
+            return buildPreRestoreBackupName(snapshotVersion, environmentSnapshotVersion, false);
         }
 
         private void notifyPreRestoreBackupFailure(int exitCode) {
@@ -2038,7 +2049,7 @@ public class BackupProcess {
                 }
 
                 Process backupProcess = trackedHelper.spawnBackupProcess(
-                    buildPreRestoreBackupName(),
+                    buildAdditionalWorldPreRestoreBackupName(),
                     true,
                     false,
                     progressFilePath.toAbsolutePath().toString()
@@ -2876,6 +2887,10 @@ public class BackupProcess {
                     return;
                 }
 
+                if (!runAllWorldEnvironmentBackup(helper, snapshotName)) {
+                    return;
+                }
+
                 helper.notifyOps(
                     "Starting all-world backup for " + targets.size() + " world" + (targets.size() == 1 ? "" : "s") + "."
                 );
@@ -2960,6 +2975,36 @@ public class BackupProcess {
 
         private boolean isRunning() {
             return running;
+        }
+
+        private boolean runAllWorldEnvironmentBackup(AbstractBackupTask helper, String backupName) {
+            try {
+                Process backupProcess = helper.spawnEnvironmentBackupProcess(backupName, false);
+                if (backupProcess == null) {
+                    helper.notifyOps("All-world backup aborted because the environment backup could not start.");
+                    return false;
+                }
+
+                helper.activeBackupProcess = backupProcess;
+                int exitCode = helper.waitForBackupProcess(backupProcess);
+                helper.activeBackupProcess = null;
+                if (exitCode == 0) {
+                    return true;
+                }
+
+                String reason = readBackupFailureReason(helper);
+                if (exitCode == 2) {
+                    helper.notifyOps("All-world backup aborted because the environment backup validation failed" + (reason != null ? ": " + reason : "."));
+                } else {
+                    helper.notifyOps("All-world backup aborted because the environment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
+                }
+                return false;
+            } catch (Exception e) {
+                helper.notifyOps("All-world backup aborted because the environment backup failed: " + e.getMessage());
+                return false;
+            } finally {
+                helper.activeBackupProcess = null;
+            }
         }
 
         private long getStartTimeMillis() {

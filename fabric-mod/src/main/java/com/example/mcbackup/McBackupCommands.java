@@ -235,7 +235,7 @@ public class McBackupCommands {
         }
 
         startAllConfirmUntilMs = 0L;
-        if (!BackupProcess.startAllWorldBackups(server, "Manual all-world backup")) {
+        if (!BackupProcess.startAllWorldBackups(server, "Manual backup")) {
             sendSourceMessage(source, "§eCould not start the all-world backup because another operation is already in progress.");
             return 0;
         }
@@ -462,7 +462,7 @@ public class McBackupCommands {
         lines.add("/mcbackup restore environment <environment snapshot>");
         lines.add("/mcbackup restore confirm");
         lines.add("/mcbackup restore help <page>");
-        lines.add("A restore always runs a pre-restore backup of the current world first.");
+        lines.add("A restore always runs a pre-restore backup of the current world and environment first.");
         lines.add("Run /mcbackup restore confirm within 10m after requesting a restore.");
         lines.add("Environment restores can only finish after the current game process exits.");
         lines.add("If you restore only the environment, the current world stays selected and worlds under saves/ are preserved through the swap.");
@@ -474,10 +474,15 @@ public class McBackupCommands {
         lines.add("Temp copies created for restore are deleted during restore preparation.");
         lines.add("Anything you do after restore preparation starts may be discarded when shutdown happens for the swap.");
 
-        int pageSize = 6;
-        int totalPages = Math.max(1, (lines.size() + pageSize - 1) / pageSize);
+        int totalPages = Math.min(4, Math.max(1, lines.size()));
         int page = Math.max(1, Math.min(requestedPage, totalPages));
-        int startIndex = (page - 1) * pageSize;
+        int basePageSize = lines.size() / totalPages;
+        int remainder = lines.size() % totalPages;
+        int startIndex = 0;
+        for (int currentPage = 1; currentPage < page; currentPage++) {
+            startIndex += basePageSize + (currentPage <= remainder ? 1 : 0);
+        }
+        int pageSize = basePageSize + (page <= remainder ? 1 : 0);
         int endIndex = Math.min(lines.size(), startIndex + pageSize);
 
         sendSourceMessage(source, "§6[McBackup] Restore help page " + page + " of " + totalPages);

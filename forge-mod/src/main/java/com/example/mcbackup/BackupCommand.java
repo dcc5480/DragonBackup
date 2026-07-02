@@ -188,7 +188,7 @@ public class BackupCommand extends CommandBase {
         }
 
         startAllConfirmUntilMs = 0L;
-        if (!ForgeBackupProcess.startAllWorldBackups(server, "Manual all-world backup")) {
+        if (!ForgeBackupProcess.startAllWorldBackups(server, "Manual backup")) {
             sendChat(sender, "\u00a7e[McBackup] Could not start the all-world backup because another operation is already in progress.");
             return;
         }
@@ -564,7 +564,7 @@ public class BackupCommand extends CommandBase {
         lines.add("/mcbackup restore environment <environment snapshot>");
         lines.add("/mcbackup restore confirm");
         lines.add("/mcbackup restore help <page>");
-        lines.add("A restore always runs a pre-restore backup of the current world first.");
+        lines.add("A restore always runs a pre-restore backup of the current world and environment first.");
         lines.add("Run /mcbackup restore confirm within 10m after requesting a restore.");
         lines.add("Environment restores finish only after the current Minecraft process exits.");
         lines.add("Environment-only restores keep the current world selected and preserve worlds under saves/ through the swap.");
@@ -576,10 +576,15 @@ public class BackupCommand extends CommandBase {
         lines.add("Temp copies created for restore are deleted during restore preparation.");
         lines.add("Anything you do after restore preparation starts may be discarded when shutdown happens for the swap.");
 
-        int pageSize = 6;
-        int totalPages = Math.max(1, (lines.size() + pageSize - 1) / pageSize);
+        int totalPages = Math.min(4, Math.max(1, lines.size()));
         int page = Math.max(1, Math.min(requestedPage, totalPages));
-        int startIndex = (page - 1) * pageSize;
+        int basePageSize = lines.size() / totalPages;
+        int remainder = lines.size() % totalPages;
+        int startIndex = 0;
+        for (int currentPage = 1; currentPage < page; currentPage++) {
+            startIndex += basePageSize + (currentPage <= remainder ? 1 : 0);
+        }
+        int pageSize = basePageSize + (page <= remainder ? 1 : 0);
         int endIndex = Math.min(lines.size(), startIndex + pageSize);
 
         sendChat(sender, "\u00a76[McBackup] Restore help page " + page + " of " + totalPages);
