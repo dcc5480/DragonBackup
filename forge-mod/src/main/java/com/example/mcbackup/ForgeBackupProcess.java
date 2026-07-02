@@ -2921,7 +2921,7 @@ public class ForgeBackupProcess {
         private volatile boolean savePaused = false;
         private volatile Process activeBackupProcess;
         private String tempCopyPath;
-        private String backupWorldName = "default";
+        private String backupWorldName;
         private File liveWorldDir;
 
         BackupTask(MinecraftServer server) {

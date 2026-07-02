@@ -3102,7 +3102,7 @@ public class BackupProcess {
         private volatile Process activeBackupProcess = null;
         private String tempCopyPath = null;
         private String tempCopySessionPath = null;
-        private String backupWorldName = "default";
+        private String backupWorldName;
         private Path liveWorldRoot = null;
         private long startTime;
 
