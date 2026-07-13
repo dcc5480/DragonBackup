@@ -225,6 +225,86 @@ def _build_file_manifest_entry(ref: int | str, *, mode: Optional[int]) -> int | 
     }
 
 
+def _choose_chunk_manifest_ref(existing: Any, incoming: Any) -> Any:
+    existing_ver, existing_is_diff, existing_is_removed, existing_base, _ = parse_chunk_manifest_ref(existing)
+    incoming_ver, incoming_is_diff, incoming_is_removed, incoming_base, _ = parse_chunk_manifest_ref(incoming)
+
+    if existing_is_removed != incoming_is_removed:
+        return incoming if not incoming_is_removed else existing
+    if (existing_ver is None) != (incoming_ver is None):
+        return incoming if incoming_ver is not None else existing
+    if incoming_ver is not None and existing_ver is not None:
+        if incoming_ver != existing_ver:
+            return incoming if incoming_ver > existing_ver else existing
+        if existing_is_diff != incoming_is_diff:
+            return existing if existing_is_diff else incoming
+        if existing_base != incoming_base:
+            existing_base_rank = existing_base if existing_base is not None else existing_ver
+            incoming_base_rank = incoming_base if incoming_base is not None else incoming_ver
+            return incoming if incoming_base_rank >= existing_base_rank else existing
+    return existing
+
+
+def _choose_file_manifest_ref(existing: Any, incoming: Any) -> Any:
+    existing_ver, existing_is_diff, existing_is_removed, existing_base, _, existing_mode = parse_file_manifest_ref(existing)
+    incoming_ver, incoming_is_diff, incoming_is_removed, incoming_base, _, incoming_mode = parse_file_manifest_ref(incoming)
+
+    if existing_is_removed != incoming_is_removed:
+        chosen = incoming if not incoming_is_removed else existing
+    elif (existing_ver is None) != (incoming_ver is None):
+        chosen = incoming if incoming_ver is not None else existing
+    elif incoming_ver is not None and existing_ver is not None and incoming_ver != existing_ver:
+        chosen = incoming if incoming_ver > existing_ver else existing
+    elif incoming_ver is not None and existing_ver is not None and existing_is_diff != incoming_is_diff:
+        chosen = existing if existing_is_diff else incoming
+    elif incoming_ver is not None and existing_ver is not None and existing_base != incoming_base:
+        existing_base_rank = existing_base if existing_base is not None else existing_ver
+        incoming_base_rank = incoming_base if incoming_base is not None else incoming_ver
+        chosen = incoming if incoming_base_rank >= existing_base_rank else existing
+    else:
+        chosen = existing
+
+    chosen_mode = existing_mode if chosen is existing else incoming_mode
+    if chosen_mode is None:
+        chosen_mode = incoming_mode if chosen is existing else existing_mode
+
+    chosen_ref = chosen.get('ref') if isinstance(chosen, dict) else chosen
+    if chosen_mode is None or not isinstance(chosen_ref, (int, str)):
+        return chosen
+    return _build_file_manifest_entry(chosen_ref, mode=chosen_mode)
+
+
+def _normalize_snapshot_payload_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
+    normalized_regions: Dict[str, Any] = {}
+    for raw_region_key, chunk_versions in payload.get('regions', {}).items():
+        region_key = normalize_store_key(str(raw_region_key))
+        existing_entry = normalized_regions.get(region_key)
+        if not isinstance(chunk_versions, dict):
+            if existing_entry is None:
+                normalized_regions[region_key] = chunk_versions
+            continue
+
+        merged_entry = dict(existing_entry) if isinstance(existing_entry, dict) else {}
+        for coord, ver_info in chunk_versions.items():
+            if coord.startswith('_'):
+                if coord not in merged_entry:
+                    merged_entry[coord] = ver_info
+                continue
+            existing_ref = merged_entry.get(coord)
+            merged_entry[coord] = ver_info if existing_ref is None else _choose_chunk_manifest_ref(existing_ref, ver_info)
+        normalized_regions[region_key] = merged_entry
+
+    normalized_other_files: Dict[str, Any] = {}
+    for raw_path, ver_info in payload.get('other_files', {}).items():
+        file_key = normalize_store_key(str(raw_path))
+        existing_ref = normalized_other_files.get(file_key)
+        normalized_other_files[file_key] = ver_info if existing_ref is None else _choose_file_manifest_ref(existing_ref, ver_info)
+
+    payload['regions'] = normalized_regions
+    payload['other_files'] = normalized_other_files
+    return payload
+
+
 def _get_region_manifest_metadata(region_entry: Any) -> Tuple[Optional[str], Optional[int]]:
     """Extract persisted whole-region metadata from a manifest entry."""
     if not isinstance(region_entry, dict):
@@ -1544,6 +1624,7 @@ def load_snapshot_v2(store: BackupStoreV2, version: int, include_payload: bool =
     manifest = _load_snapshot_manifest(store, version)
     if include_payload:
         payload = _load_snapshot_payload(store, manifest)
+        payload = _normalize_snapshot_payload_keys(payload)
         manifest["regions"] = payload.get("regions", {})
         manifest["other_files"] = payload.get("other_files", {})
     return manifest

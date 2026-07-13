@@ -2465,6 +2465,8 @@ public class ForgeBackupProcess {
 
         private void recordPreparedRestoreState(Path liveWorldRoot, Path restoredRoot, Path rollbackWorldRoot) throws IOException {
             JsonObject state = new JsonObject();
+            String worldName = helper.resolveWorldName(liveWorldRoot.toFile());
+            Path worldStoreDir = new File(ForgeBackupConfig.load().getBackupStoreDir(), worldName).toPath().toAbsolutePath().normalize();
             state.addProperty("status", "prepared");
             state.addProperty("snapshot_version", snapshotVersion);
             if (environmentSnapshotVersion != null) {
@@ -2474,6 +2476,7 @@ public class ForgeBackupProcess {
             state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
             state.addProperty("restored_world_path", restoredRoot.toAbsolutePath().toString());
             state.addProperty("rollback_world_path", rollbackWorldRoot.toAbsolutePath().toString());
+            state.addProperty("store_path", worldStoreDir.toString());
             state.addProperty("world_backup_policy_file", ForgeBackupConfig.load().getWorldPolicyFile().getAbsolutePath());
             state.addProperty("world_restore_policy_file", ForgeBackupConfig.load().getWorldRestorePolicyFile().getAbsolutePath());
             if (restoreSessionRoot != null) {
@@ -2517,6 +2520,8 @@ public class ForgeBackupProcess {
             String worldName = helper.resolveWorldName(liveWorldRoot.toFile());
             Path worldStoreDir = new File(ForgeBackupConfig.load().getBackupStoreDir(), worldName).toPath().toAbsolutePath().normalize();
             Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot.toFile())).toAbsolutePath().normalize();
+            state.addProperty("store_path", worldStoreDir.toString());
+            state.addProperty("environment_store_path", environmentStoreDir.toString());
             Path tempBaseDir = ForgeBackupConfig.load().getTempCopyBaseDir().toPath().toAbsolutePath().normalize();
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, worldStoreDir);
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, environmentStoreDir);

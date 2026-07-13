@@ -178,6 +178,7 @@ def restore_snapshot_v2(
         
         try:
             writer = RegionFileWriter(region_path)
+            region_chunks_written = 0
             
             for coord, ver_info in chunk_versions.items():
                 if coord.startswith('_'):
@@ -205,8 +206,14 @@ def restore_snapshot_v2(
                     continue
                 
                 writer.add_chunk(x, z, compressed_blob)
+                region_chunks_written += 1
                 chunks_restored += 1
-            
+
+            if region_chunks_written == 0:
+                if verbose:
+                    print(" 0 live chunks (skipped file write)", file=sys.stderr)
+                continue
+
             writer.finalize()
             
             if verbose:

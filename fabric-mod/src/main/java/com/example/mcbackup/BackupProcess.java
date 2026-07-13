@@ -2618,6 +2618,8 @@ public class BackupProcess {
 
         private void recordPreparedRestoreState(Path liveWorldRoot, Path restoredRoot, Path rollbackWorldRoot) throws IOException {
             JsonObject state = new JsonObject();
+            String worldName = helper.resolveWorldName(liveWorldRoot);
+            Path worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName).toPath().toAbsolutePath().normalize();
             state.addProperty("status", "prepared");
             state.addProperty("snapshot_version", snapshotVersion);
             if (environmentSnapshotVersion != null) {
@@ -2627,6 +2629,7 @@ public class BackupProcess {
             state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
             state.addProperty("restored_world_path", restoredRoot.toAbsolutePath().toString());
             state.addProperty("rollback_world_path", rollbackWorldRoot.toAbsolutePath().toString());
+            state.addProperty("store_path", worldStoreDir.toString());
             state.addProperty("world_backup_policy_file", McBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
             state.addProperty("world_restore_policy_file", McBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
             if (restoreSessionRoot != null) {
@@ -2670,6 +2673,8 @@ public class BackupProcess {
             String worldName = helper.resolveWorldName(liveWorldRoot);
             Path worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName).toPath().toAbsolutePath().normalize();
             Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot)).toAbsolutePath().normalize();
+            state.addProperty("store_path", worldStoreDir.toString());
+            state.addProperty("environment_store_path", environmentStoreDir.toString());
             Path tempBaseDir = new File(McBackupConfig.getTempCopyBase()).toPath().toAbsolutePath().normalize();
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, worldStoreDir);
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, environmentStoreDir);
@@ -3280,6 +3285,7 @@ public class BackupProcess {
                 backupWorldName = resolveWorldName(worldRoot);
 
                 waitForSaveFlushToSettle();
+                logWorldFlushDiagnostics("before-temp-copy", worldRoot);
 
                 File tempSessionDir = new File(
                     McBackupConfig.getTempCopyBase(),
@@ -3343,6 +3349,7 @@ public class BackupProcess {
                     return false;
                 }
 
+                logWorldFlushDiagnostics("temp-copy-ready", tempCopyDir.toPath());
                 McBackupMod.LOGGER.info("Temp world copy created at: {}", tempCopyPath);
                 return true;
 
@@ -4779,6 +4786,78 @@ public class BackupProcess {
             }
         }
 
+        private String describePathState(Path path) {
+            if (path == null) {
+                return "<null>";
+            }
+
+            try {
+                if (!Files.exists(path)) {
+                    return path.toAbsolutePath() + " [missing]";
+                }
+
+                StringBuilder builder = new StringBuilder();
+                builder.append(path.toAbsolutePath());
+                builder.append(Files.isDirectory(path) ? " [dir" : " [file");
+                builder.append(", mtime=").append(getLastModifiedSafe(path).toMillis());
+                if (Files.isDirectory(path)) {
+                    try (java.util.stream.Stream<Path> children = Files.list(path)) {
+                        builder.append(", children=").append(children.count());
+                    }
+                } else {
+                    builder.append(", size=").append(Files.size(path));
+                }
+                builder.append(']');
+                return builder.toString();
+            } catch (Exception e) {
+                return path.toAbsolutePath() + " [error=" + e.getMessage() + "]";
+            }
+        }
+
+        private Path findNewestChild(Path directory, String suffix) {
+            if (directory == null || !Files.isDirectory(directory)) {
+                return null;
+            }
+
+            try (java.util.stream.Stream<Path> children = Files.list(directory)) {
+                return children
+                    .filter(Files::isRegularFile)
+                    .filter(path -> suffix == null || suffix.isEmpty() || path.getFileName().toString().endsWith(suffix))
+                    .max(Comparator.comparingLong(path -> getLastModifiedSafe(path).toMillis()))
+                    .orElse(null);
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+
+        private void logWorldFlushDiagnostics(String phase, Path worldRoot) {
+            if (worldRoot == null) {
+                return;
+            }
+
+            Path levelDat = worldRoot.resolve("level.dat");
+            Path levelDatOld = worldRoot.resolve("level.dat_old");
+            Path playerDataDir = worldRoot.resolve("playerdata");
+            Path regionDir = worldRoot.resolve("region");
+            Path netherRegionDir = worldRoot.resolve("DIM-1").resolve("region");
+            Path endRegionDir = worldRoot.resolve("DIM1").resolve("region");
+
+            McBackupMod.LOGGER.info(
+                "World flush diagnostics [{}]: level.dat={}, level.dat_old={}, playerdata={}, newest_player={}, region={}, newest_region={}, dim-1-region={}, newest_dim-1_region={}, dim1-region={}, newest_dim1_region={}",
+                phase,
+                describePathState(levelDat),
+                describePathState(levelDatOld),
+                describePathState(playerDataDir),
+                describePathState(findNewestChild(playerDataDir, ".dat")),
+                describePathState(regionDir),
+                describePathState(findNewestChild(regionDir, ".mca")),
+                describePathState(netherRegionDir),
+                describePathState(findNewestChild(netherRegionDir, ".mca")),
+                describePathState(endRegionDir),
+                describePathState(findNewestChild(endRegionDir, ".mca"))
+            );
+        }
+
         private Path resolveGameRoot() {
             Path cwd = Paths.get(System.getProperty("user.dir")).normalize();
             if (cwd.getFileName() != null && "bin".equals(cwd.getFileName().toString())) {
@@ -4815,20 +4894,26 @@ public class BackupProcess {
         }
 
         private void pauseWorldSaving() {
+            Path worldRoot = resolveWorldRoot();
+            logWorldFlushDiagnostics("before-save-off", worldRoot);
+
             invokeServerSaveCompat();
 
             Object playerManager = invokeNoArg(server, "getPlayerManager");
-            invokePlayerSaveCompat(playerManager);
+            String playerSaveMethod = invokePlayerSaveCompat(playerManager);
+            McBackupMod.LOGGER.info("Player save compatibility path for {}: {}", worldRoot.toAbsolutePath(), playerSaveMethod);
 
             for (Object world : getWorlds()) {
                 setBooleanFieldIfPresent(world, "savingDisabled", true);
                 invokeWorldSaveCompat(world);
             }
+
+            logWorldFlushDiagnostics("after-save-off", worldRoot);
         }
 
-        private void invokePlayerSaveCompat(Object playerManager) {
+        private String invokePlayerSaveCompat(Object playerManager) {
             if (playerManager == null) {
-                return;
+                return "player-manager-missing";
             }
 
             for (String methodName : new String[] {
@@ -4838,7 +4923,7 @@ public class BackupProcess {
             }) {
                 Object result = invokeNoArg(playerManager, methodName);
                 if (result != null || hasNoArgMethod(playerManager, methodName)) {
-                    return;
+                    return methodName + "()";
                 }
             }
 
@@ -4854,7 +4939,7 @@ public class BackupProcess {
                     method.setAccessible(true);
                     if (params.length == 0) {
                         method.invoke(playerManager);
-                        return;
+                        return method.getName() + "()";
                     }
                     if (params.length == 1 && !onlinePlayers.isEmpty()) {
                         boolean invoked = false;
@@ -4865,12 +4950,14 @@ public class BackupProcess {
                             }
                         }
                         if (invoked) {
-                            return;
+                            return method.getName() + "(player)";
                         }
                     }
                 } catch (Exception ignored) {
                 }
             }
+
+            return "no-compatible-player-save-method";
         }
 
         private void invokeServerSaveCompat() {

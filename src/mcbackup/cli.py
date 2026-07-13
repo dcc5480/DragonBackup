@@ -2935,6 +2935,47 @@ def _environment_policy_path(root: Path, file_name: str) -> Path:
     return root / 'config' / 'mcbackup' / file_name
 
 
+def _setup_restore_helper_logging(state: dict) -> None:
+    for key in ('store_path', 'environment_store_path'):
+        raw_value = state.get(key)
+        if not isinstance(raw_value, str) or not raw_value:
+            continue
+        try:
+            setup_logging(Path(raw_value).resolve(), 'world-restore-helper')
+            return
+        except Exception:
+            continue
+
+
+def _emit_restore_helper_diagnostic(message: str) -> None:
+    print(f"[restore-helper] {message}", file=sys.stderr, flush=True)
+    try:
+        log_info(message)
+    except Exception:
+        pass
+
+
+def _describe_restore_path(path: Path) -> str:
+    try:
+        if not path.exists():
+            return f'{path} [missing]'
+
+        stat = path.stat()
+        details = ['dir' if path.is_dir() else 'file']
+        details.append(f'mtime={int(stat.st_mtime)}')
+        if path.is_dir():
+            try:
+                child_count = sum(1 for _ in path.iterdir())
+                details.append(f'children={child_count}')
+            except OSError:
+                pass
+        else:
+            details.append(f'size={stat.st_size}')
+        return f"{path} [{' '.join(details)}]"
+    except OSError as exc:
+        return f'{path} [error={exc}]'
+
+
 def _world_restore_swap_entries(
     live_world_root: Path,
     restored_world_root: Path,
@@ -3014,11 +3055,24 @@ def _apply_world_restore_swap(state: dict) -> dict[str, object]:
         if rollback_root.exists():
             shutil.rmtree(rollback_root)
 
+        _emit_restore_helper_diagnostic(
+            'World swap starting: '
+            + f'live={_describe_restore_path(live_root)}; '
+            + f'restored={_describe_restore_path(restored_root)}; '
+            + f'rollback={_describe_restore_path(rollback_root)}'
+        )
+
         rollback_parent = rollback_root.parent
         if rollback_parent is not None:
             rollback_parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(live_root), str(rollback_root))
         shutil.move(str(restored_root), str(live_root))
+
+        _emit_restore_helper_diagnostic(
+            'World swap moved into place: '
+            + f'live={_describe_restore_path(live_root)}; '
+            + f'rollback={_describe_restore_path(rollback_root)}'
+        )
 
         preserve_stats = _preserve_from_state(
             source_root=rollback_root,
@@ -3029,6 +3083,10 @@ def _apply_world_restore_swap(state: dict) -> dict[str, object]:
         )
         for key, value in preserve_stats.items():
             world_preserve[key] = int(world_preserve.get(key, 0)) + int(value)
+
+        _emit_restore_helper_diagnostic(
+            f'World preserve complete for {live_root.name}: {preserve_stats}'
+        )
 
     return {'world_preserve': world_preserve}
 
@@ -3113,13 +3171,27 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
 def cmd_complete_restore_swap(args):
     state_file = args.state_file.resolve()
     try:
-        if args.wait_pid is not None:
-            _wait_for_process_exit(args.wait_pid)
-
         state = _load_restore_state_for_helper(state_file)
+        _setup_restore_helper_logging(state)
+        _emit_restore_helper_diagnostic(
+            f'Helper starting for state {state_file} with status={state.get("status")} wait_pid={args.wait_pid}'
+        )
+
+        if args.wait_pid is not None:
+            _emit_restore_helper_diagnostic(f'Waiting for process exit: pid={args.wait_pid}')
+            _wait_for_process_exit(args.wait_pid)
+            _emit_restore_helper_diagnostic(f'Observed process exit: pid={args.wait_pid}')
+
         status = state.get('status')
         if status == 'prepared':
-            _wait_for_world_unlock(_require_state_path(state, 'live_world_path'))
+            live_world_path = _require_state_path(state, 'live_world_path')
+            _emit_restore_helper_diagnostic(
+                f'Waiting for session lock release: {_describe_restore_path(live_world_path)}'
+            )
+            _wait_for_world_unlock(live_world_path)
+            _emit_restore_helper_diagnostic(
+                f'Session lock released: {_describe_restore_path(live_world_path)}'
+            )
 
         if status == 'prepared':
             preserve_stats = _apply_world_restore_swap(state)
@@ -3132,6 +3204,9 @@ def cmd_complete_restore_swap(args):
         state['swapped_at'] = _utc_now_iso()
         state['preserve_stats'] = preserve_stats
         _write_restore_state_for_helper(state_file, state)
+        _emit_restore_helper_diagnostic(
+            f'Helper completed swap with preserve_stats={preserve_stats}'
+        )
 
         if args.json:
             print(json.dumps({'status': 'swapped', 'preserve_stats': preserve_stats}, indent=2))
@@ -3155,6 +3230,7 @@ def cmd_complete_restore_swap(args):
                 state['swapped_at'] = _utc_now_iso()
                 state['ignored_preserve_error'] = str(e)
             _write_restore_state_for_helper(state_file, state)
+        _emit_restore_helper_diagnostic(f'Helper failed: {e}')
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
