@@ -2835,6 +2835,44 @@ def _wait_for_process_exit(pid: int) -> None:
         time.sleep(0.5)
 
 
+def _try_acquire_world_session_lock(lock_path: Path) -> bool:
+    if not lock_path.exists():
+        return True
+
+    try:
+        with lock_path.open('a+b') as handle:
+            if os.name == 'nt' and msvcrt is not None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                return True
+
+            if fcntl is not None:
+                fcntl.lockf(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+                fcntl.lockf(handle.fileno(), fcntl.LOCK_UN, 1)
+                return True
+    except OSError:
+        return False
+
+    return True
+
+
+def _wait_for_world_unlock(world_root: Path, timeout_seconds: float = 120.0) -> None:
+    session_lock = world_root / 'session.lock'
+    deadline = time.monotonic() + max(1.0, timeout_seconds)
+
+    while True:
+        if _try_acquire_world_session_lock(session_lock):
+            time.sleep(0.5)
+            if _try_acquire_world_session_lock(session_lock):
+                return
+
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'Timed out waiting for world session lock to release: {world_root}')
+        time.sleep(0.25)
+
+
 def _load_restore_state_for_helper(state_file: Path) -> dict:
     with state_file.open('r', encoding='utf-8') as handle:
         state = json.load(handle)
@@ -3080,6 +3118,9 @@ def cmd_complete_restore_swap(args):
 
         state = _load_restore_state_for_helper(state_file)
         status = state.get('status')
+        if status == 'prepared':
+            _wait_for_world_unlock(_require_state_path(state, 'live_world_path'))
+
         if status == 'prepared':
             preserve_stats = _apply_world_restore_swap(state)
         elif status in {'prepared_external_swap', 'prepared_environment_swap'}:
