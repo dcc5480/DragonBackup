@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -66,6 +67,8 @@ public class BackupProcess {
     private static final int SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD = 3;
     private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "§e[McBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
     private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
+    private static final Map<MinecraftServer, Path> cachedResolvedWorldRoots = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, Path>());
+    private static final Map<MinecraftServer, String> cachedResolvedWorldRootSources = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, String>());
 
     private static long currentProcessIdStatic() {
         try {
@@ -3276,6 +3279,8 @@ public class BackupProcess {
                 liveWorldRoot = worldRoot;
                 backupWorldName = resolveWorldName(worldRoot);
 
+                waitForSaveFlushToSettle();
+
                 File tempSessionDir = new File(
                     McBackupConfig.getTempCopyBase(),
                     "mcbackup_" + timestamp + "_" + System.nanoTime() % 10000
@@ -4514,38 +4519,57 @@ public class BackupProcess {
         }
 
         private Path resolveWorldRoot() {
+            Path cached = cachedResolvedWorldRoots.get(server);
+            if (isWorldRoot(cached)) {
+                return cached;
+            }
+
             Path candidate = tryResolveSavePathRoot();
             if (isWorldRoot(candidate)) {
-                McBackupMod.LOGGER.info("Resolved world root via getSavePath: {}", candidate.toAbsolutePath());
-                return candidate;
+                return rememberResolvedWorldRoot(candidate, "getSavePath");
             }
 
             candidate = resolveWorldRootFromSaveProperties();
             if (isWorldRoot(candidate)) {
-                McBackupMod.LOGGER.info("Resolved world root via save properties: {}", candidate.toAbsolutePath());
-                return candidate;
+                return rememberResolvedWorldRoot(candidate, "save properties");
             }
 
             candidate = resolveWorldRootFromServerFields();
             if (isWorldRoot(candidate)) {
-                McBackupMod.LOGGER.info("Resolved world root via server fields: {}", candidate.toAbsolutePath());
-                return candidate;
+                return rememberResolvedWorldRoot(candidate, "server fields");
             }
 
             candidate = resolveWorldRootFromSavesDirectory();
             if (isWorldRoot(candidate)) {
-                McBackupMod.LOGGER.info("Resolved world root via saves directory scan: {}", candidate.toAbsolutePath());
-                return candidate;
+                return rememberResolvedWorldRoot(candidate, "saves directory scan");
             }
 
             candidate = resolveGameRoot().resolve("world");
             if (isWorldRoot(candidate)) {
-                McBackupMod.LOGGER.info("Resolved world root via legacy fallback: {}", candidate.toAbsolutePath());
-                return candidate;
+                return rememberResolvedWorldRoot(candidate, "legacy fallback");
             }
 
             McBackupMod.LOGGER.warn("Falling back to non-validated world root path: {}", candidate.toAbsolutePath());
             return candidate;
+        }
+
+        private Path rememberResolvedWorldRoot(Path candidate, String source) {
+            Path normalized = candidate.toAbsolutePath().normalize();
+            cachedResolvedWorldRoots.put(server, normalized);
+            String newSourceKey = source + "|" + normalized.toString();
+            String previousSourceKey = cachedResolvedWorldRootSources.put(server, newSourceKey);
+            if (!newSourceKey.equals(previousSourceKey)) {
+                McBackupMod.LOGGER.info("Resolved world root via {}: {}", source, normalized);
+            }
+            return normalized;
+        }
+
+        private void waitForSaveFlushToSettle() {
+            try {
+                TimeUnit.MILLISECONDS.sleep(350L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
 
         private Path tryResolveSavePathRoot() {
@@ -4791,6 +4815,8 @@ public class BackupProcess {
         }
 
         private void pauseWorldSaving() {
+            invokeServerSaveCompat();
+
             Object playerManager = invokeNoArg(server, "getPlayerManager");
             if (playerManager != null) {
                 invokeNoArg(playerManager, "saveAllPlayerData");
@@ -4799,6 +4825,38 @@ public class BackupProcess {
             for (Object world : getWorlds()) {
                 setBooleanFieldIfPresent(world, "savingDisabled", true);
                 invokeWorldSaveCompat(world);
+            }
+        }
+
+        private void invokeServerSaveCompat() {
+            for (Method method : server.getClass().getMethods()) {
+                if (!method.getName().equals("save")) {
+                    continue;
+                }
+
+                Class<?>[] params = method.getParameterTypes();
+                Object[] args = new Object[params.length];
+                boolean supported = true;
+                for (int i = 0; i < params.length; i++) {
+                    if (params[i] == boolean.class) {
+                        args[i] = Boolean.TRUE;
+                    } else if (params[i] == int.class) {
+                        args[i] = 0;
+                    } else {
+                        supported = false;
+                        break;
+                    }
+                }
+
+                if (!supported) {
+                    continue;
+                }
+
+                try {
+                    method.invoke(server, args);
+                    return;
+                } catch (Exception ignored) {
+                }
             }
         }
 

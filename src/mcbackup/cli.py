@@ -15,6 +15,7 @@ Commands:
 import argparse
 import json
 import os
+import stat
 import subprocess
 import sys
 import shutil
@@ -320,7 +321,65 @@ def _stage_multi_root_world_bundle(
 def _cleanup_temp_path(path: Path | None) -> None:
     if path is None:
         return
-    shutil.rmtree(path, ignore_errors=True)
+    _remove_path_with_retries(path)
+
+
+def _rmtree_onerror(func, path, exc_info):
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+    except OSError:
+        pass
+    func(path)
+
+
+def _remove_path_with_retries(path: Path | None, attempts: int = 5) -> None:
+    if path is None:
+        return
+
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            if not path.exists():
+                return
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, onerror=_rmtree_onerror)
+            else:
+                path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except Exception as exc:
+            last_error = exc
+            _best_effort_remove_contents(path)
+            if attempt + 1 < attempts:
+                time.sleep(0.1 * (attempt + 1))
+
+    if last_error is not None:
+        raise last_error
+
+
+def _best_effort_remove_contents(path: Path) -> None:
+    if not path.exists() or path.is_symlink() or path.is_file():
+        return
+
+    try:
+        entries = sorted(path.rglob('*'), key=lambda p: len(p.parts), reverse=True)
+    except Exception:
+        return
+
+    for entry in entries:
+        try:
+            if entry.is_symlink() or entry.is_file():
+                entry.unlink()
+            elif entry.is_dir():
+                entry.rmdir()
+        except Exception:
+            continue
+
+    try:
+        path.rmdir()
+    except Exception:
+        pass
 
 
 def _resolve_validation_world_source(
@@ -974,7 +1033,7 @@ def _advance_tempcopy_queue(temp_base_dir: Path, manifest_path: Path | None = No
         temp_copy_root = Path(str(entry.get('path', '')))
         if entry.get('status') == _ORPHAN_STATUS_QUEUED:
             if temp_copy_root.exists():
-                shutil.rmtree(temp_copy_root)
+                _remove_path_with_retries(temp_copy_root)
                 _increment_tempcopy_summary(summary, 'deleted', entry, temp_copy_root)
             continue
 
@@ -1021,9 +1080,9 @@ def _prune_orphaned_artifacts(
 
         try:
             if artifact_path.is_dir():
-                shutil.rmtree(artifact_path)
+                _remove_path_with_retries(artifact_path)
             else:
-                artifact_path.unlink()
+                _remove_path_with_retries(artifact_path)
             removed += 1
             reclaimed_bytes += entry_size
         except Exception:
@@ -2360,7 +2419,7 @@ def cmd_mod_backup(args):
         try:
             if args.verbose:
                 print(f"[mod-backup] Cleaning up temp world copy: {cleanup_target}", file=sys.stderr)
-            shutil.rmtree(cleanup_target)
+            _remove_path_with_retries(cleanup_target)
             log_info(f"Cleaned up temp world copy: {cleanup_target}")
             _remove_orphan_entry(orphan_manifest_path, category=_ORPHAN_CATEGORY_TEMPCOPY, artifact_path=cleanup_target)
         except Exception as e:
