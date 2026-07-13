@@ -4818,13 +4818,58 @@ public class BackupProcess {
             invokeServerSaveCompat();
 
             Object playerManager = invokeNoArg(server, "getPlayerManager");
-            if (playerManager != null) {
-                invokeNoArg(playerManager, "saveAllPlayerData");
-            }
+            invokePlayerSaveCompat(playerManager);
 
             for (Object world : getWorlds()) {
                 setBooleanFieldIfPresent(world, "savingDisabled", true);
                 invokeWorldSaveCompat(world);
+            }
+        }
+
+        private void invokePlayerSaveCompat(Object playerManager) {
+            if (playerManager == null) {
+                return;
+            }
+
+            for (String methodName : new String[] {
+                "saveAllPlayerData",
+                "savePlayerData",
+                "saveAll"
+            }) {
+                Object result = invokeNoArg(playerManager, methodName);
+                if (result != null || hasNoArgMethod(playerManager, methodName)) {
+                    return;
+                }
+            }
+
+            List<Object> onlinePlayers = getOnlinePlayers();
+            for (Method method : playerManager.getClass().getMethods()) {
+                String methodName = method.getName().toLowerCase(java.util.Locale.ROOT);
+                if (!methodName.contains("save")) {
+                    continue;
+                }
+
+                Class<?>[] params = method.getParameterTypes();
+                try {
+                    method.setAccessible(true);
+                    if (params.length == 0) {
+                        method.invoke(playerManager);
+                        return;
+                    }
+                    if (params.length == 1 && !onlinePlayers.isEmpty()) {
+                        boolean invoked = false;
+                        for (Object player : onlinePlayers) {
+                            if (player != null && params[0].isAssignableFrom(player.getClass())) {
+                                method.invoke(playerManager, player);
+                                invoked = true;
+                            }
+                        }
+                        if (invoked) {
+                            return;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
             }
         }
 
@@ -4905,6 +4950,18 @@ public class BackupProcess {
                 return method.invoke(target);
             } catch (Exception ignored) {
                 return null;
+            }
+        }
+
+        private boolean hasNoArgMethod(Object target, String methodName) {
+            if (target == null) {
+                return false;
+            }
+            try {
+                target.getClass().getMethod(methodName);
+                return true;
+            } catch (Exception ignored) {
+                return false;
             }
         }
 

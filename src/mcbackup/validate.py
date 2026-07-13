@@ -10,7 +10,7 @@ import copy
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional, Any
+from typing import Callable, Dict, List, Tuple, Optional, Any
 
 from .store_v2 import BackupStoreV2, store_key_to_path
 from .snapshot_v2 import (
