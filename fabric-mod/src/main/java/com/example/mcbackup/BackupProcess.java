@@ -1167,6 +1167,31 @@ public class BackupProcess {
         }
     }
 
+    private static String singleplayerRestoreHelperLaunchKey(Path stateFile) {
+        return stateFile.toAbsolutePath().normalize().toString();
+    }
+
+    private static boolean isSingleplayerRestoreHelperLaunchPending(Path stateFile) {
+        String launchKey = singleplayerRestoreHelperLaunchKey(stateFile);
+        synchronized (pendingSingleplayerRestoreHelperLaunches) {
+            return pendingSingleplayerRestoreHelperLaunches.containsKey(launchKey);
+        }
+    }
+
+    private static void markSingleplayerRestoreHelperLaunchPending(Path stateFile) {
+        String launchKey = singleplayerRestoreHelperLaunchKey(stateFile);
+        synchronized (pendingSingleplayerRestoreHelperLaunches) {
+            pendingSingleplayerRestoreHelperLaunches.put(launchKey, Boolean.TRUE);
+        }
+    }
+
+    private static void clearSingleplayerRestoreHelperLaunchPending(Path stateFile) {
+        String launchKey = singleplayerRestoreHelperLaunchKey(stateFile);
+        synchronized (pendingSingleplayerRestoreHelperLaunches) {
+            pendingSingleplayerRestoreHelperLaunches.remove(launchKey);
+        }
+    }
+
     private static boolean maybeStartSingleplayerWorldRestoreHelper(MinecraftServer server) throws IOException {
         if (!McBackupWorldSettings.isSingleplayerServer(server)) {
             return false;
@@ -1181,113 +1206,16 @@ public class BackupProcess {
         }
 
         Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
-        return restoreSessionRoot != null && queueSingleplayerWorldRestoreHelper(server, restoreSessionRoot);
-    }
-
-    private static boolean queueSingleplayerWorldRestoreHelper(MinecraftServer server, Path restoreSessionRoot) {
-        try {
-            McBackupConfig cfg = McBackupConfig.load();
-            AbstractBackupTask helper = new AbstractBackupTask(server);
-            String pythonExecutable = helper.resolvePythonExecutable(cfg);
-            if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-                return false;
-            }
-
-            String pythonPath = helper.resolvePythonPath(cfg);
-            Path stateFile = getRestoreStatePath(server).toAbsolutePath().normalize();
-            String launchKey = stateFile.toString();
-
-            synchronized (pendingSingleplayerRestoreHelperLaunches) {
-                if (pendingSingleplayerRestoreHelperLaunches.containsKey(launchKey)) {
-                    McBackupMod.LOGGER.info("Singleplayer world restore helper launch already queued for {}", stateFile);
-                    return true;
-                }
-                pendingSingleplayerRestoreHelperLaunches.put(launchKey, Boolean.TRUE);
-            }
-
-            final File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
-            Thread launcher = new Thread(() -> {
-                try {
-                    boolean ready = waitForIntegratedServerBoundary(30000L);
-                    if (!ready) {
-                        McBackupMod.LOGGER.warn("Timed out waiting for integrated server teardown boundary before launching restore helper for {}", stateFile);
-                    }
-                    startDetachedWorldRestoreHelper(pythonExecutable, pythonPath, stateFile, helperLog, false);
-                } catch (Exception e) {
-                    McBackupMod.LOGGER.error("Failed to queue deferred world restore helper after server stop", e);
-                } finally {
-                    synchronized (pendingSingleplayerRestoreHelperLaunches) {
-                        pendingSingleplayerRestoreHelperLaunches.remove(launchKey);
-                    }
-                }
-            }, "McBackup-DelayedWorldRestoreHelper");
-            launcher.setDaemon(true);
-            launcher.start();
-            McBackupMod.LOGGER.info("Queued deferred world restore helper launch for {} after integrated server teardown", stateFile);
-            return true;
-        } catch (Exception e) {
-            McBackupMod.LOGGER.error("Failed to queue deferred world restore helper", e);
+        if (restoreSessionRoot == null) {
             return false;
         }
-    }
 
-    private static boolean waitForIntegratedServerBoundary(long timeoutMs) {
-        long deadline = System.currentTimeMillis() + Math.max(1000L, timeoutMs);
-        boolean sawServerGone = false;
-
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                Class<?> clientClass = Class.forName("net.minecraft.client.MinecraftClient");
-                Method getInstance = clientClass.getMethod("getInstance");
-                Object client = getInstance.invoke(null);
-                if (client == null) {
-                    return false;
-                }
-
-                Object integratedServer = null;
-                try {
-                    Method getServer = clientClass.getMethod("getServer");
-                    integratedServer = getServer.invoke(client);
-                } catch (NoSuchMethodException ignored) {
-                    for (String methodName : new String[] {"getServer", "method_1576", "method_1558"}) {
-                        try {
-                            Method method = client.getClass().getMethod(methodName);
-                            method.setAccessible(true);
-                            integratedServer = method.invoke(client);
-                            if (integratedServer != null) {
-                                break;
-                            }
-                        } catch (Exception ignoredAgain) {
-                        }
-                    }
-                }
-
-                if (integratedServer == null) {
-                    if (sawServerGone) {
-                        try {
-                            Thread.sleep(500L);
-                        } catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt();
-                            return true;
-                        }
-                        return true;
-                    }
-                    sawServerGone = true;
-                } else {
-                    sawServerGone = false;
-                }
-            } catch (Exception ignored) {
-            }
-
-            try {
-                Thread.sleep(250L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
+        Path stateFile = getRestoreStatePath(server).toAbsolutePath().normalize();
+        if (isSingleplayerRestoreHelperLaunchPending(stateFile)) {
+            McBackupMod.LOGGER.info("Singleplayer world restore helper launch already queued for {}", stateFile);
+            return true;
         }
-
-        return false;
+        return startDetachedWorldRestoreHelper(server, restoreSessionRoot, false);
     }
 
     private static boolean startDetachedWorldRestoreHelper(MinecraftServer server, Path restoreSessionRoot, boolean waitForProcessExit) {
@@ -2885,6 +2813,34 @@ public class BackupProcess {
                     helper.notifyOps("Restore failed: could not request shutdown for the environment restore.");
                     helper.enableWorldSaving();
                     return;
+                }
+                if (McBackupWorldSettings.isSingleplayerServer(server) && restoreSessionRoot != null) {
+                    Thread shutdownHelperHook = buildWorldRestoreShutdownHelperHook();
+                    Path stateFile = getRestoreStatePath(server).toAbsolutePath().normalize();
+                    if (shutdownHelperHook != null) {
+                        Runtime runtime = Runtime.getRuntime();
+                        boolean hookRegistered = false;
+                        boolean shutdownRequested = false;
+                        try {
+                            runtime.addShutdownHook(shutdownHelperHook);
+                            hookRegistered = true;
+                            markSingleplayerRestoreHelperLaunchPending(stateFile);
+                            if (invokeClientShutdown()) {
+                                shutdownRequested = true;
+                                McBackupMod.LOGGER.info("Requested full client shutdown for deferred restore swap");
+                                return;
+                            }
+                        } catch (IllegalStateException ignored) {
+                        } finally {
+                            if (hookRegistered && !shutdownRequested) {
+                                try {
+                                    runtime.removeShutdownHook(shutdownHelperHook);
+                                } catch (IllegalStateException ignored) {
+                                }
+                                clearSingleplayerRestoreHelperLaunchPending(stateFile);
+                            }
+                        }
+                    }
                 }
                 if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {
                     McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
@@ -5084,7 +5040,44 @@ public class BackupProcess {
                 }
             }
 
+            McBackupMod.LOGGER.warn(
+                "No compatible player save method found on {}. Save-like methods: {}",
+                playerManager.getClass().getName(),
+                describeSaveLikeMethods(playerManager)
+            );
             return "no-compatible-player-save-method";
+        }
+
+        private String describeSaveLikeMethods(Object target) {
+            if (target == null) {
+                return "<null>";
+            }
+
+            List<String> methods = new ArrayList<String>();
+            for (Method method : target.getClass().getMethods()) {
+                String methodName = method.getName().toLowerCase(java.util.Locale.ROOT);
+                if (!methodName.contains("save") && !methodName.contains("write")) {
+                    continue;
+                }
+
+                StringBuilder builder = new StringBuilder();
+                builder.append(method.getName()).append('(');
+                Class<?>[] params = method.getParameterTypes();
+                for (int i = 0; i < params.length; i++) {
+                    if (i > 0) {
+                        builder.append(',');
+                    }
+                    builder.append(params[i].getSimpleName());
+                }
+                builder.append(')');
+                methods.add(builder.toString());
+            }
+
+            if (methods.isEmpty()) {
+                return "<none>";
+            }
+            Collections.sort(methods);
+            return String.join(", ", methods);
         }
 
         private void invokeServerSaveCompat() {
