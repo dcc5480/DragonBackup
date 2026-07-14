@@ -69,6 +69,7 @@ public class BackupProcess {
     private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
     private static final Map<MinecraftServer, Path> cachedResolvedWorldRoots = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, Path>());
     private static final Map<MinecraftServer, String> cachedResolvedWorldRootSources = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, String>());
+    private static final Map<String, Boolean> pendingSingleplayerRestoreHelperLaunches = Collections.synchronizedMap(new HashMap<String, Boolean>());
 
     private static long currentProcessIdStatic() {
         try {
@@ -1180,7 +1181,113 @@ public class BackupProcess {
         }
 
         Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
-        return restoreSessionRoot != null && startDetachedWorldRestoreHelper(server, restoreSessionRoot, false);
+        return restoreSessionRoot != null && queueSingleplayerWorldRestoreHelper(server, restoreSessionRoot);
+    }
+
+    private static boolean queueSingleplayerWorldRestoreHelper(MinecraftServer server, Path restoreSessionRoot) {
+        try {
+            McBackupConfig cfg = McBackupConfig.load();
+            AbstractBackupTask helper = new AbstractBackupTask(server);
+            String pythonExecutable = helper.resolvePythonExecutable(cfg);
+            if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                return false;
+            }
+
+            String pythonPath = helper.resolvePythonPath(cfg);
+            Path stateFile = getRestoreStatePath(server).toAbsolutePath().normalize();
+            String launchKey = stateFile.toString();
+
+            synchronized (pendingSingleplayerRestoreHelperLaunches) {
+                if (pendingSingleplayerRestoreHelperLaunches.containsKey(launchKey)) {
+                    McBackupMod.LOGGER.info("Singleplayer world restore helper launch already queued for {}", stateFile);
+                    return true;
+                }
+                pendingSingleplayerRestoreHelperLaunches.put(launchKey, Boolean.TRUE);
+            }
+
+            final File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
+            Thread launcher = new Thread(() -> {
+                try {
+                    boolean ready = waitForIntegratedServerBoundary(30000L);
+                    if (!ready) {
+                        McBackupMod.LOGGER.warn("Timed out waiting for integrated server teardown boundary before launching restore helper for {}", stateFile);
+                    }
+                    startDetachedWorldRestoreHelper(pythonExecutable, pythonPath, stateFile, helperLog, false);
+                } catch (Exception e) {
+                    McBackupMod.LOGGER.error("Failed to queue deferred world restore helper after server stop", e);
+                } finally {
+                    synchronized (pendingSingleplayerRestoreHelperLaunches) {
+                        pendingSingleplayerRestoreHelperLaunches.remove(launchKey);
+                    }
+                }
+            }, "McBackup-DelayedWorldRestoreHelper");
+            launcher.setDaemon(true);
+            launcher.start();
+            McBackupMod.LOGGER.info("Queued deferred world restore helper launch for {} after integrated server teardown", stateFile);
+            return true;
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to queue deferred world restore helper", e);
+            return false;
+        }
+    }
+
+    private static boolean waitForIntegratedServerBoundary(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(1000L, timeoutMs);
+        boolean sawServerGone = false;
+
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                Class<?> clientClass = Class.forName("net.minecraft.client.MinecraftClient");
+                Method getInstance = clientClass.getMethod("getInstance");
+                Object client = getInstance.invoke(null);
+                if (client == null) {
+                    return false;
+                }
+
+                Object integratedServer = null;
+                try {
+                    Method getServer = clientClass.getMethod("getServer");
+                    integratedServer = getServer.invoke(client);
+                } catch (NoSuchMethodException ignored) {
+                    for (String methodName : new String[] {"getServer", "method_1576", "method_1558"}) {
+                        try {
+                            Method method = client.getClass().getMethod(methodName);
+                            method.setAccessible(true);
+                            integratedServer = method.invoke(client);
+                            if (integratedServer != null) {
+                                break;
+                            }
+                        } catch (Exception ignoredAgain) {
+                        }
+                    }
+                }
+
+                if (integratedServer == null) {
+                    if (sawServerGone) {
+                        try {
+                            Thread.sleep(500L);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            return true;
+                        }
+                        return true;
+                    }
+                    sawServerGone = true;
+                } else {
+                    sawServerGone = false;
+                }
+            } catch (Exception ignored) {
+            }
+
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private static boolean startDetachedWorldRestoreHelper(MinecraftServer server, Path restoreSessionRoot, boolean waitForProcessExit) {
@@ -1192,13 +1299,35 @@ public class BackupProcess {
                 return false;
             }
 
+            File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
+            return startDetachedWorldRestoreHelper(
+                pythonExecutable,
+                helper.resolvePythonPath(cfg),
+                getRestoreStatePath(server).toAbsolutePath().normalize(),
+                helperLog,
+                waitForProcessExit
+            );
+        } catch (Exception e) {
+            McBackupMod.LOGGER.error("Failed to start deferred world restore helper", e);
+            return false;
+        }
+    }
+
+    private static boolean startDetachedWorldRestoreHelper(
+        String pythonExecutable,
+        String pythonPath,
+        Path stateFile,
+        File helperLog,
+        boolean waitForProcessExit
+    ) {
+        try {
             List<String> command = new ArrayList<String>();
             command.add(pythonExecutable);
             command.add("-m");
             command.add("mcbackup");
             command.add("complete-restore-swap");
             command.add("--state-file");
-            command.add(getRestoreStatePath(server).toAbsolutePath().toString());
+            command.add(stateFile.toAbsolutePath().toString());
 
             if (waitForProcessExit) {
                 long pid = currentProcessIdStatic();
@@ -1211,12 +1340,10 @@ public class BackupProcess {
 
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
-            String pythonPath = helper.resolvePythonPath(cfg);
             if (pythonPath != null && !pythonPath.isEmpty()) {
                 pb.environment().put("PYTHONPATH", pythonPath);
             }
 
-            File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
             pb.start();
             McBackupMod.LOGGER.info("Spawned deferred world restore helper: {}", String.join(" ", command));
@@ -4899,7 +5026,7 @@ public class BackupProcess {
 
             invokeServerSaveCompat();
 
-            Object playerManager = invokeNoArg(server, "getPlayerManager");
+            Object playerManager = server.getPlayerManager();
             String playerSaveMethod = invokePlayerSaveCompat(playerManager);
             McBackupMod.LOGGER.info("Player save compatibility path for {}: {}", worldRoot.toAbsolutePath(), playerSaveMethod);
 

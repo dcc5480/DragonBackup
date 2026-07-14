@@ -3014,6 +3014,15 @@ public class ForgeBackupProcess {
         // ── Step 1 helpers ────────────────────────────────────────
 
         private void disableSaving() {
+            try {
+                if (server.getConfigurationManager() != null) {
+                    server.getConfigurationManager().saveAllPlayerData();
+                    McBackupMod.LOGGER.info("Player data flushed before save-off.");
+                }
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Failed to flush player data before save-off: {}", e.getMessage());
+            }
+
             // 1.7.10 MCP exposes saveAllChunks publicly on WorldServer; server.saveAllWorlds is protected.
             for (WorldServer world : server.worldServers) {
                 if (world != null) {
