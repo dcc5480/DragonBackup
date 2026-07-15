@@ -4980,15 +4980,28 @@ public class BackupProcess {
             Path worldRoot = resolveWorldRoot();
             logWorldFlushDiagnostics("before-save-off", worldRoot);
 
-            invokeServerSaveCompat();
+            String serverSaveMethod = invokeServerSaveCompat();
 
             Object playerManager = server.getPlayerManager();
             String playerSaveMethod = invokePlayerSaveCompat(playerManager);
             McBackupMod.LOGGER.info("Player save compatibility path for {}: {}", worldRoot.toAbsolutePath(), playerSaveMethod);
 
+            List<String> worldSaveMethods = new ArrayList<String>();
+            for (Object world : getWorlds()) {
+                worldSaveMethods.add(world.getClass().getName() + "=" + invokeWorldSaveCompat(world));
+            }
+
+            McBackupMod.LOGGER.info(
+                "World save compatibility path for {}: server={}, worlds={}",
+                worldRoot.toAbsolutePath(),
+                serverSaveMethod,
+                worldSaveMethods.isEmpty() ? "<none>" : String.join(", ", worldSaveMethods)
+            );
+
+            logWorldFlushDiagnostics("after-save-flush", worldRoot);
+
             for (Object world : getWorlds()) {
                 setBooleanFieldIfPresent(world, "savingDisabled", true);
-                invokeWorldSaveCompat(world);
             }
 
             logWorldFlushDiagnostics("after-save-off", worldRoot);
@@ -5080,7 +5093,7 @@ public class BackupProcess {
             return String.join(", ", methods);
         }
 
-        private void invokeServerSaveCompat() {
+        private String invokeServerSaveCompat() {
             for (Method method : server.getClass().getMethods()) {
                 if (!method.getName().equals("save")) {
                     continue;
@@ -5106,13 +5119,16 @@ public class BackupProcess {
 
                 try {
                     method.invoke(server, args);
-                    return;
+                    return method.getName() + describeMethodSignature(method);
                 } catch (Exception ignored) {
                 }
             }
+
+            McBackupMod.LOGGER.warn("No compatible server save method found on {}", server.getClass().getName());
+            return "no-compatible-server-save-method";
         }
 
-        private void invokeWorldSaveCompat(Object world) {
+        private String invokeWorldSaveCompat(Object world) {
             for (Method method : world.getClass().getMethods()) {
                 if (!method.getName().equals("save")) {
                     continue;
@@ -5132,10 +5148,27 @@ public class BackupProcess {
 
                 try {
                     method.invoke(world, args);
-                    return;
+                    return method.getName() + describeMethodSignature(method);
                 } catch (Exception ignored) {
                 }
             }
+
+            McBackupMod.LOGGER.warn("No compatible world save method found on {}", world.getClass().getName());
+            return "no-compatible-world-save-method";
+        }
+
+        private String describeMethodSignature(Method method) {
+            StringBuilder builder = new StringBuilder();
+            builder.append('(');
+            Class<?>[] params = method.getParameterTypes();
+            for (int i = 0; i < params.length; i++) {
+                if (i > 0) {
+                    builder.append(',');
+                }
+                builder.append(params[i].getSimpleName());
+            }
+            builder.append(')');
+            return builder.toString();
         }
 
         private void setBooleanFieldIfPresent(Object target, String fieldName, boolean value) {
