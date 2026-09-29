@@ -14,13 +14,16 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 import copy
+import struct
 import zlib
 
 import numpy as np
 
 from .nbt import (
-    parse_nbt, serialize_nbt, NBTValue, 
-    IntArray, LongArray, ByteArray
+    parse_nbt, serialize_nbt, NBTValue,
+    IntArray, LongArray, ByteArray,
+    EmptyList, RawString, SCALAR_TYPES, SCALAR_CLASSES, nbt_equals,
+    decompress_nbt_container, compress_nbt_container,
 )
 import xxhash
 
@@ -44,6 +47,47 @@ class DiffOperation(Enum):
     ARRAY_PATCH = "array_patch"  # Sparse array diff: [(index, value), ...]
     BLOCK_CHANGES = "block_changes"  # Compact block diff: {block_state_key: [indices...]}
     TRUNCATE = "truncate"  # Truncate list to specified length (for positional diffing)
+    ORDER = "order"        # Reorder compound keys ({'keys': [...]}) or sections ({'ys': [...]})
+
+
+# Keys this module adds to parsed NBT while working on it. Everything else, including
+# mod keys that happen to start with "_", is real data and must be diffed.
+_INTERNAL_KEYS = frozenset({
+    '_block_hash_collision', '_biome_hash_collision',
+    '_hash_to_block', '_hash_to_biome', '_biome_format',
+})
+
+# First data version (20w17a, 1.16) whose block-state storage never splits an entry
+# across two longs. Earlier palettes pack entries continuously across long boundaries.
+PADDED_PACKING_DATA_VERSION = 2529
+
+
+def _uses_padded_packing(nbt_data: Dict[str, Any]) -> bool:
+    """Whether section-level BlockStates in this chunk use padded packing (1.16-1.17).
+    The 1.18+ block_states/biomes compounds are always padded."""
+    data_version = nbt_data.get('DataVersion') if isinstance(nbt_data, dict) else None
+    try:
+        return data_version is not None and int(data_version) >= PADDED_PACKING_DATA_VERSION
+    except (TypeError, ValueError):
+        return False
+
+
+def _untyped(value: Any) -> Any:
+    """Strip the NBT tag type from a scalar whose type is unchanged. apply_nbt_diff
+    restores the type from the value being replaced, which keeps diffs small."""
+    cls = type(value)
+    if cls in SCALAR_TYPES:
+        return float(value) if issubclass(cls, float) else int(value)
+    return value
+
+
+def _coerce_like(existing: Any, value: Any) -> Any:
+    """Give an untyped scalar from a diff the tag type of the value it replaces."""
+    if type(value) in (int, float):
+        cls = type(existing)
+        if cls in SCALAR_TYPES:
+            return cls(value)
+    return value
 
 
 @dataclass
@@ -53,6 +97,7 @@ class ChunkDiff:
     operations: List[Tuple[str, DiffOperation, Any]]  # (path, op, value)
     compressed_size: int = 0          # Size when serialized and compressed
     serialized: Optional[bytes] = None  # Cached serialized form
+    file_meta: Optional[Dict[str, Any]] = None  # NBT files: root name and container of the result
     
     def is_efficient(self, full_chunk_size: int, threshold: float = 0.5) -> bool:
         """Check if using this diff is more efficient than storing full chunk."""
@@ -181,51 +226,45 @@ ORDERED_LIST_OF_LISTS_PATHS: Set[str] = {
 
 
 
-def _decode_palette_indices(data: Union[List[int], LongArray], bits_per_entry: int,
-                            entry_count: int, padded: bool = False) -> List[int]:
-    """Decode palette indices from a LongArray.
+def _decode_palette_indices_array(data: Union[List[int], LongArray], bits_per_entry: int,
+                                  entry_count: int, padded: bool = False) -> np.ndarray:
+    """Vectorized palette index decode; returns a uint64 array of up to entry_count values.
 
     When padded is True, each 64-bit long stores floor(64 / bits_per_entry)
-    values and the remaining high bits are unused. This matches the padded
-    PalettedContainer layout used by modern Minecraft chunk sections.
+    values and the remaining high bits are unused (Minecraft 1.16+). Otherwise
+    entries are packed continuously and may span two longs (1.13-1.15).
     """
     raw = data.data if hasattr(data, 'data') else data
-    if not raw or bits_per_entry <= 0 or entry_count <= 0:
-        return []
+    if raw is None or len(raw) == 0 or bits_per_entry <= 0 or entry_count <= 0:
+        return np.zeros(0, dtype=np.uint64)
 
-    arr = np.array(raw, dtype=np.int64).view(np.uint64)
+    arr = np.asarray(raw, dtype=np.int64).view(np.uint64)
     mask = np.uint64((1 << bits_per_entry) - 1)
-    indices: List[int] = []
 
     if padded:
         values_per_long = max(1, 64 // bits_per_entry)
-        for long_val in arr:
-            for offset_index in range(values_per_long):
-                if len(indices) >= entry_count:
-                    return indices
-                bit_offset = offset_index * bits_per_entry
-                indices.append(int((long_val >> np.uint64(bit_offset)) & mask))
-        return indices
+        shifts = (np.arange(values_per_long, dtype=np.uint64) * np.uint64(bits_per_entry))
+        values = ((arr[:, None] >> shifts[None, :]) & mask).reshape(-1)
+        return values[:entry_count]
 
-    bit_index = 0
-    for _ in range(entry_count):
-        long_index = bit_index // 64
-        if long_index >= len(arr):
-            break
+    count = min(entry_count, (len(arr) * 64) // bits_per_entry)
+    bit_pos = np.arange(count, dtype=np.uint64) * np.uint64(bits_per_entry)
+    long_idx = (bit_pos >> np.uint64(6)).astype(np.int64)
+    offset = bit_pos & np.uint64(63)
+    values = arr[long_idx] >> offset
+    spans = (offset + np.uint64(bits_per_entry)) > np.uint64(64)
+    if spans.any():
+        next_idx = np.minimum(long_idx + 1, len(arr) - 1)
+        high = arr[next_idx] << (np.uint64(64) - np.where(spans, offset, np.uint64(1)))
+        high = np.where(spans & (long_idx + 1 < len(arr)), high, np.uint64(0))
+        values = values | high
+    return values & mask
 
-        bit_offset = bit_index % 64
-        if bit_offset + bits_per_entry <= 64:
-            value = int((arr[long_index] >> np.uint64(bit_offset)) & mask)
-        else:
-            bits_in_first = 64 - bit_offset
-            bits_in_second = bits_per_entry - bits_in_first
-            value = int((arr[long_index] >> np.uint64(bit_offset)) & ((np.uint64(1) << np.uint64(bits_in_first)) - 1))
-            if long_index + 1 < len(arr):
-                value |= int(arr[long_index + 1] & ((np.uint64(1) << np.uint64(bits_in_second)) - 1)) << bits_in_first
-        indices.append(value)
-        bit_index += bits_per_entry
 
-    return indices
+def _decode_palette_indices(data: Union[List[int], LongArray], bits_per_entry: int,
+                            entry_count: int, padded: bool = False) -> List[int]:
+    """Decode palette indices from a LongArray (list form of _decode_palette_indices_array)."""
+    return _decode_palette_indices_array(data, bits_per_entry, entry_count, padded).tolist()
 
 
 def _pack_palette_indices(indices: List[int], bits_per_entry: int,
@@ -235,53 +274,33 @@ def _pack_palette_indices(indices: List[int], bits_per_entry: int,
     When padded is True, each 64-bit long stores floor(64 / bits_per_entry)
     values and the remaining high bits are left unused.
     """
-    if not indices:
+    if indices is None or len(indices) == 0:
         return LongArray([0])
 
-    def to_signed(val: int) -> int:
-        if val >= (1 << 63):
-            return val - (1 << 64)
-        return val
-
-    longs: List[int] = []
+    values = np.asarray(indices, dtype=np.uint64) & np.uint64((1 << bits_per_entry) - 1)
+    bits = np.uint64(bits_per_entry)
 
     if padded:
         values_per_long = max(1, 64 // bits_per_entry)
-        current_long = 0
-        values_used = 0
-        for index in indices:
-            current_long |= (int(index) << (values_used * bits_per_entry))
-            values_used += 1
-            if values_used == values_per_long:
-                longs.append(to_signed(current_long))
-                current_long = 0
-                values_used = 0
-        if values_used > 0:
-            longs.append(to_signed(current_long))
-        return LongArray(longs)
+        n_longs = -(-len(values) // values_per_long)
+        padded_values = np.zeros(n_longs * values_per_long, dtype=np.uint64)
+        padded_values[:len(values)] = values
+        shifts = np.arange(values_per_long, dtype=np.uint64) * bits
+        longs = np.bitwise_or.reduce(padded_values.reshape(n_longs, values_per_long) << shifts[None, :], axis=1)
+        return LongArray(longs.view(np.int64).tolist())
 
-    current_long = 0
-    bits_used = 0
-    for index in indices:
-        if bits_used + bits_per_entry <= 64:
-            current_long |= (int(index) << bits_used)
-            bits_used += bits_per_entry
-        else:
-            bits_in_first = 64 - bits_used
-            bits_in_second = bits_per_entry - bits_in_first
-            current_long |= (int(index) & ((1 << bits_in_first) - 1)) << bits_used
-            longs.append(to_signed(current_long))
-            current_long = int(index) >> bits_in_first
-            bits_used = bits_in_second
-
-        if bits_used == 64:
-            longs.append(to_signed(current_long))
-            current_long = 0
-            bits_used = 0
-
-    if bits_used > 0:
-        longs.append(to_signed(current_long))
-    return LongArray(longs)
+    total_bits = len(values) * bits_per_entry
+    n_longs = -(-total_bits // 64)
+    bit_pos = np.arange(len(values), dtype=np.uint64) * bits
+    long_idx = (bit_pos >> np.uint64(6)).astype(np.int64)
+    offset = bit_pos & np.uint64(63)
+    longs = np.zeros(n_longs, dtype=np.uint64)
+    np.bitwise_or.at(longs, long_idx, values << offset)
+    spans = (offset + bits) > np.uint64(64)
+    if spans.any():
+        high = values[spans] >> (np.uint64(64) - offset[spans])
+        np.bitwise_or.at(longs, long_idx[spans] + 1, high)
+    return LongArray(longs.view(np.int64).tolist())
 
 
 def decode_block_states(palette: List[Dict], block_states: LongArray,
@@ -629,7 +648,7 @@ def decode_block_states_hashed(palette: List[Dict], block_states: LongArray,
     
     palette_size = len(palette)
     bits_per_block = max(4, (palette_size - 1).bit_length())
-    indices = np.array(_decode_palette_indices(block_states, bits_per_block, 4096, padded=padded), dtype=np.int64)
+    indices = _decode_palette_indices_array(block_states, bits_per_block, 4096, padded=padded).astype(np.int64)
     if len(indices) < 4096:
         indices = np.pad(indices, (0, 4096 - len(indices)), constant_values=0)
     indices = np.where(indices < palette_size, indices, 0)
@@ -889,6 +908,7 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: Union
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
+    padded_legacy = _uses_padded_packing(nbt_data)
     
     # Process sections to decode BlockStates with ORIGINAL Palette order
     # (Palette is an index lookup table - sorting it would break BlockStates indices)
@@ -905,7 +925,7 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: Union
         if palette and block_states:
             is_new_format = 'block_states' in section and isinstance(section.get('block_states'), dict)
             # Replace with hash-based representation (no collision check needed for hashing)
-            hashed_blocks, _ = decode_block_states_hashed(palette, block_states, padded=is_new_format)
+            hashed_blocks, _ = decode_block_states_hashed(palette, block_states, padded=is_new_format or padded_legacy)
             section['decoded_blocks'] = hashed_blocks
             # Remove originals (not needed for hashing)
             for key in ['block_states', 'BlockStates', 'Palette', 'palette']:
@@ -961,6 +981,7 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
+    padded_legacy = _uses_padded_packing(nbt_data)
     
     for section in sections:
         # Try old format first: BlockStates/Palette at section level
@@ -980,19 +1001,20 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
             # Convert BlockStates to hashes for efficient comparison
             # Enable collision detection - if collision found, diff will use REPLACE
             hashed_blocks, has_block_collision = decode_block_states_hashed(
-                palette, block_states_data, check_collision=True, padded=is_new_format)
+                palette, block_states_data, check_collision=True, padded=is_new_format or padded_legacy)
             section['block_hashes'] = hashed_blocks
             if has_block_collision:
                 section['_block_hash_collision'] = True
             
-            # Keep Palette as-is (will be diffed positionally)
-            # Delete only the packed data array
+            # Keep Palette as-is (will be diffed positionally). Replace the packed array
+            # with an empty placeholder instead of deleting it so the key keeps its
+            # position; _reencode_blocks fills it back in.
             if is_new_format:
                 if 'data' in section['block_states']:
-                    del section['block_states']['data']
+                    section['block_states']['data'] = LongArray([])
             else:
                 if 'BlockStates' in section:
-                    del section['BlockStates']
+                    section['BlockStates'] = LongArray([])
         
         # Handle biome palettes (1.18+ only)
         biomes = section.get('biomes')
@@ -1008,8 +1030,8 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
                 if has_biome_collision:
                     section['_biome_hash_collision'] = True
                 
-                # Keep palette as-is, delete only the packed data
-                del section['biomes']['data']
+                # Keep palette as-is; placeholder keeps the data key's position
+                section['biomes']['data'] = LongArray([])
     
     return result
 
@@ -1308,13 +1330,15 @@ def _diff_list_positional(
     for i in range(min_len):
         old_item = old_list[i]
         new_item = new_list[i]
-        if old_item != new_item:
+        if old_item is not new_item and not nbt_equals(old_item, new_item):
             child_path = f"{path}[{i}]"
             if isinstance(old_item, dict) and isinstance(new_item, dict):
                 child_ops = compute_nbt_diff(old_item, new_item, child_path)
                 operations.extend(child_ops)
+            elif type(old_item) is type(new_item):
+                operations.append((child_path, DiffOperation.SET, _untyped(new_item)))
             else:
-                operations.append((child_path, DiffOperation.SET, new_item))
+                operations.append((child_path, DiffOperation.REPLACE, new_item))
     
     # Handle length differences
     if len(new_list) > len(old_list):
@@ -1373,25 +1397,45 @@ def _diff_sections(
     if new_sections_original:
         new_by_y_orig = {get_y(s): s for s in new_sections_original}
     
-    old_ys = set(old_by_y.keys())
-    new_ys = set(new_by_y.keys())
-    
+    old_order = [get_y(s) for s in old_sections]
+    new_order = [get_y(s) for s in new_sections]
+    if len(set(old_order)) != len(old_order) or len(set(new_order)) != len(new_order):
+        # Duplicate or missing Y values cannot be addressed by Y; replace the list.
+        return [(path, DiffOperation.REPLACE, new_sections_original or new_sections)]
+
     # Sections removed
-    for y in old_ys - new_ys:
-        operations.append((f"{path}[Y={y}]", DiffOperation.DELETE, None))
-    
+    for y in old_order:
+        if y not in new_by_y:
+            operations.append((f"{path}[Y={y}]", DiffOperation.DELETE, None))
+
     # Sections added - use original data if available
-    for y in new_ys - old_ys:
-        # Use original section data (without block_hashes) for whole section operations
-        section_data = new_by_y_orig[y] if new_by_y_orig else new_by_y[y]
-        operations.append((f"{path}[Y={y}]", DiffOperation.SET, section_data))
-    
+    for y in new_order:
+        if y not in old_by_y:
+            # Use original section data (without block_hashes) for whole section operations
+            section_data = new_by_y_orig[y] if new_by_y_orig else new_by_y[y]
+            operations.append((f"{path}[Y={y}]", DiffOperation.SET, section_data))
+
     # Sections that exist in both - diff them using canonicalized versions
-    for y in old_ys & new_ys:
-        section_path = f"{path}[Y={y}]"
-        child_ops = compute_nbt_diff(old_by_y[y], new_by_y[y], section_path)
-        operations.extend(child_ops)
-    
+    for y in new_order:
+        if y in old_by_y:
+            section_path = f"{path}[Y={y}]"
+            child_ops = compute_nbt_diff(old_by_y[y], new_by_y[y], section_path)
+            operations.extend(child_ops)
+
+    # apply_nbt_diff keeps surviving sections in place and inserts new ones in
+    # Y-sorted position; record the real order if that prediction is wrong.
+    predicted = [y for y in old_order if y in new_by_y]
+    for y in new_order:
+        if y not in old_by_y:
+            insert_pos = len(predicted)
+            for i, existing_y in enumerate(predicted):
+                if existing_y is not None and existing_y > y:
+                    insert_pos = i
+                    break
+            predicted.insert(insert_pos, y)
+    if predicted != new_order:
+        operations.append((path, DiffOperation.ORDER, {'ys': [int(y) for y in new_order]}))
+
     return operations
 
 
@@ -1423,22 +1467,10 @@ def _is_fixed_size_list(path: str, lst: list) -> Optional[int]:
 
 def _values_equal(a: Any, b: Any) -> bool:
     """
-    Type-agnostic value comparison.
-    Handles int/float/string comparisons gracefully.
+    Exact value comparison: tag type, float bit pattern (-0.0, NaN), and for
+    compounds key order must all match, since restores must be byte-identical.
     """
-    # Same type - direct comparison
-    if type(a) == type(b):
-        return a == b
-    
-    # Numeric comparison (int vs float)
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return a == b
-    
-    # String conversion fallback for mixed types
-    try:
-        return str(a) == str(b)
-    except:
-        return False
+    return nbt_equals(a, b)
 
 
 def _diff_array(
@@ -1517,7 +1549,8 @@ def _diff_fixed_list(
     
     for i, (old_val, new_val) in enumerate(zip(old_list, new_list)):
         if not _values_equal(old_val, new_val):
-            operations.append((f"{path}[{i}]", DiffOperation.SET, new_val))
+            value = _untyped(new_val) if type(old_val) is type(new_val) else new_val
+            operations.append((f"{path}[{i}]", DiffOperation.SET, value))
     
     return operations
 
@@ -1700,19 +1733,25 @@ def compute_nbt_diff(
         return operations
     
     if isinstance(old_nbt, dict):
-        old_keys = set(old_nbt.keys())
-        new_keys = set(new_nbt.keys())
-        
-        for key in old_keys - new_keys:
-            if not key.startswith('_'):
+        # Iterate in dict order (not set order) so apply reproduces key order.
+        for key in old_nbt:
+            if key not in new_nbt and key not in _INTERNAL_KEYS:
                 operations.append((_build_path(path, key), DiffOperation.DELETE, None))
-        
-        for key in new_keys - old_keys:
-            if not key.startswith('_'):
+
+        for key in new_nbt:
+            if key not in old_nbt and key not in _INTERNAL_KEYS:
                 operations.append((_build_path(path, key), DiffOperation.SET, new_nbt[key]))
-        
-        for key in old_keys & new_keys:
-            if key.startswith('_'):
+
+        # apply_nbt_diff keeps surviving keys in place and appends new ones; record the
+        # real order if the new compound differs from that.
+        predicted = [k for k in old_nbt if k in new_nbt and k not in _INTERNAL_KEYS]
+        predicted += [k for k in new_nbt if k not in old_nbt and k not in _INTERNAL_KEYS]
+        actual = [k for k in new_nbt if k not in _INTERNAL_KEYS]
+        if predicted != actual:
+            operations.append((path, DiffOperation.ORDER, {'keys': actual}))
+
+        for key in new_nbt:
+            if key not in old_nbt or key in _INTERNAL_KEYS:
                 continue
             
             child_path = _build_path(path, key)
@@ -1813,7 +1852,8 @@ def compute_nbt_diff(
                 pos_ops = _diff_list_positional(old_nbt, new_nbt, path)
                 operations.extend(pos_ops)
         elif not old_nbt and not new_nbt:
-            pass  # Both empty, no diff needed
+            if getattr(old_nbt, 'elem_type', 0) != getattr(new_nbt, 'elem_type', 0):
+                operations.append((path, DiffOperation.REPLACE, new_nbt))
         else:
             # One is empty - replace
             operations.append((path, DiffOperation.REPLACE, new_nbt))
@@ -1856,7 +1896,8 @@ def compute_nbt_diff(
                 operations.append((path, DiffOperation.REPLACE, new_nbt))
     
     elif not _values_equal(old_nbt, new_nbt):
-        operations.append((path, DiffOperation.SET, new_nbt))
+        # Types already match here (mismatches were REPLACEd above).
+        operations.append((path, DiffOperation.SET, _untyped(new_nbt)))
     
     return operations
 
@@ -1887,9 +1928,31 @@ def apply_nbt_diff(
     result = copy.deepcopy(base_nbt) if deepcopy else base_nbt
     
     for path, op, value in operations:
+        if not path:
+            if op == DiffOperation.ORDER:
+                _apply_order(result, value)
+            continue
         _apply_operation(result, path, op, value)
     
     return result
+
+
+def _apply_order(target: Any, value: Dict[str, Any]) -> None:
+    """Reorder a compound's keys or a sections list in place."""
+    if isinstance(target, dict) and 'keys' in value:
+        order = value['keys']
+        listed = set(order)
+        items = [(k, target[k]) for k in order if k in target]
+        items += [(k, v) for k, v in target.items() if k not in listed]
+        target.clear()
+        target.update(items)
+    elif isinstance(target, list) and 'ys' in value:
+        by_y = {}
+        for section in target:
+            by_y.setdefault(section.get('Y', section.get('y')), section)
+        ordered = [by_y.pop(y) for y in value['ys'] if y in by_y]
+        ordered += [s for s in target if any(s is v for v in by_y.values())]
+        target[:] = ordered
 
 
 def _find_section_by_y(sections_list: List[Dict], y: int) -> Tuple[int, Optional[Dict]]:
@@ -2007,9 +2070,25 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
                 else:
                     current.append(value)
         elif isinstance(final_key, int):
+            if op == DiffOperation.SET and final_key < len(current):
+                value = _coerce_like(current[final_key], value)
             current[final_key] = value
         else:
+            if op == DiffOperation.SET and final_key in current:
+                value = _coerce_like(current[final_key], value)
             current[final_key] = value
+    elif op == DiffOperation.ORDER:
+        if isinstance(final_key, YIndexedSection):
+            _, target = _find_section_by_y(current, final_key.y)
+        elif isinstance(final_key, IdentityIndexedItem):
+            if final_key.id_type == 'coords':
+                target = current[final_key.id_value]
+            else:
+                _, target = _find_item_by_identity(current, final_key)
+        else:
+            target = current[final_key]
+        if target is not None:
+            _apply_order(target, value)
     elif op == DiffOperation.DELETE:
         if isinstance(final_key, YIndexedSection):
             # Remove section by Y
@@ -2214,6 +2293,46 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
     return parts
 
 
+# Diff payload format. Version 2 adds msgpack extension types for NBT tag types
+# (see _pack_ext), ORDER operations, and NBT file container metadata.
+DIFF_FORMAT_VERSION = 2
+
+_EXT_RAW_STRING = 8
+_EXT_EMPTY_LIST = 9
+
+
+def _pack_ext(value: Any):
+    """msgpack default hook: encode typed NBT scalars, raw strings and typed empty lists."""
+    import msgpack
+    cls = type(value)
+    tag = SCALAR_TYPES.get(cls)
+    if tag is not None:
+        if tag == 5:
+            payload = struct.pack('>f', value)
+        elif tag == 6:
+            payload = struct.pack('>d', value)
+        else:
+            payload = msgpack.packb(int(value))
+        return msgpack.ExtType(int(tag), payload)
+    raise TypeError(f"Cannot serialize {cls!r}")
+
+
+def _unpack_ext(code: int, payload: bytes) -> Any:
+    import msgpack
+    if code == _EXT_RAW_STRING:
+        return RawString(payload)
+    if code == _EXT_EMPTY_LIST:
+        return EmptyList(payload[0])
+    cls = SCALAR_CLASSES.get(code)
+    if cls is None:
+        return msgpack.ExtType(code, payload)
+    if code == 5:
+        return cls(struct.unpack('>f', payload)[0])
+    if code == 6:
+        return cls(struct.unpack('>d', payload)[0])
+    return cls(msgpack.unpackb(payload))
+
+
 def serialize_diff(diff: ChunkDiff) -> bytes:
     """Serialize a ChunkDiff to bytes for storage using msgpack."""
     # Return cached serialized form if available
@@ -2231,12 +2350,15 @@ def serialize_diff(diff: ChunkDiff) -> bytes:
         })
     
     data = {
+        'fmt': DIFF_FORMAT_VERSION,
         'base': diff.base_hash,
         'ops': ops_serializable
     }
+    if diff.file_meta:
+        data['file'] = diff.file_meta
     
     # msgpack handles binary data efficiently and is faster than JSON
-    msgpack_bytes = msgpack.packb(data, use_bin_type=True)
+    msgpack_bytes = msgpack.packb(data, use_bin_type=True, default=_pack_ext)
     return zlib.compress(msgpack_bytes)
 
 
@@ -2245,7 +2367,7 @@ def deserialize_diff(data: bytes) -> ChunkDiff:
     import msgpack
     
     msgpack_bytes = zlib.decompress(data)
-    obj = msgpack.unpackb(msgpack_bytes, raw=False)
+    obj = msgpack.unpackb(msgpack_bytes, raw=False, ext_hook=_unpack_ext, strict_map_key=False)
     
     operations = []
     for op_data in obj['ops']:
@@ -2258,7 +2380,8 @@ def deserialize_diff(data: bytes) -> ChunkDiff:
         base_hash=obj['base'],
         operations=operations,
         compressed_size=len(data),
-        serialized=data  # Cache the serialized form
+        serialized=data,  # Cache the serialized form
+        file_meta=obj.get('file'),
     )
 
 
@@ -2266,8 +2389,11 @@ def _serialize_value(value: Any) -> Any:
     """Convert NBT values to msgpack-serializable format.
     
     msgpack handles binary data natively, so we can store bytes and arrays
-    more efficiently than JSON.
+    more efficiently than JSON. Typed scalars are left for _pack_ext.
     """
+    import msgpack
+    if type(value) in SCALAR_TYPES:
+        return _pack_ext(value)
     if isinstance(value, (IntArray, LongArray, ByteArray)):
         type_name = type(value).__name__
         # For msgpack, we can store arrays as binary data for efficiency
@@ -2283,8 +2409,12 @@ def _serialize_value(value: Any) -> Any:
         return {'_type': 'bytes', 'data': value}
     elif isinstance(value, dict):
         return {k: _serialize_value(v) for k, v in value.items()}
+    elif isinstance(value, EmptyList):
+        return msgpack.ExtType(_EXT_EMPTY_LIST, bytes((value.elem_type,)))
     elif isinstance(value, list):
         return [_serialize_value(v) for v in value]
+    elif isinstance(value, RawString):
+        return msgpack.ExtType(_EXT_RAW_STRING, value.raw)
     else:
         return value
 
@@ -2316,10 +2446,51 @@ def _deserialize_value(value: Any) -> Any:
                     data = [v & 0xFF for v in data]
                     return bytes(data)
         return {k: _deserialize_value(v) for k, v in value.items()}
-    elif isinstance(value, list):
+    elif isinstance(value, list) and not isinstance(value, EmptyList):
         return [_deserialize_value(v) for v in value]
     else:
         return value
+
+
+# Outcomes of verify-on-write, reported by snapshot creation. A 'mismatch' means the
+# diff engine could not reproduce a chunk/file exactly and the full version was stored.
+DIFF_VERIFY_STATS = {'verified': 0, 'mismatch': 0, 'error': 0, 'unsupported': 0}
+
+# Region chunk compression types that can be rebuilt byte-exactly.
+_REBUILDABLE_CHUNK_COMPRESSION = (1, 2, 3)
+
+
+def reset_diff_verify_stats() -> None:
+    for key in DIFF_VERIFY_STATS:
+        DIFF_VERIFY_STATS[key] = 0
+
+
+def compress_chunk_payload(raw: bytes, compression_type: int) -> Optional[bytes]:
+    """Build a region chunk blob (length + type + data) the way Minecraft writes it.
+
+    zlib level 6 is Java's Deflater default and reproduces Minecraft's bytes exactly.
+    Returns None for compression types that cannot be rebuilt (e.g. LZ4, custom).
+    """
+    from .nbt import java_gzip
+    if compression_type == 2:
+        compressed = zlib.compress(raw, 6)
+    elif compression_type == 1:
+        compressed = java_gzip(raw)
+    elif compression_type == 3:
+        compressed = raw
+    else:
+        return None
+    return struct.pack('>I', len(compressed) + 1) + bytes((compression_type,)) + compressed
+
+
+def rebuild_chunk_raw(base_raw: bytes, diffs: List['ChunkDiff']) -> bytes:
+    """Apply diffs (oldest first) to uncompressed base chunk NBT; returns uncompressed NBT."""
+    name, nbt_data = parse_nbt(base_raw, compressed=False)
+    nbt_data = canonicalize_chunk_level2(nbt_data)
+    for diff in diffs:
+        nbt_data = apply_nbt_diff(nbt_data, diff.operations)
+    nbt_data = _reencode_blocks(nbt_data)
+    return serialize_nbt(name, nbt_data, compress=False)
 
 
 def compute_chunk_diff(
@@ -2330,6 +2501,10 @@ def compute_chunk_diff(
 ) -> Optional[ChunkDiff]:
     """
     Compute a diff between two chunk blobs.
+
+    The diff is verified before it is returned: it is serialized, deserialized and
+    applied to the old chunk, and the result must equal the new chunk's uncompressed
+    bytes exactly. Otherwise None is returned and the caller stores the full chunk.
     
     Args:
         old_blob: Original chunk blob (compressed)
@@ -2338,15 +2513,21 @@ def compute_chunk_diff(
         use_level2: Whether to use Level 2 canonicalization for blocks
         
     Returns:
-        ChunkDiff if diff is computable, None on error
+        ChunkDiff if an exact diff is computable, None otherwise
     """
     from .hashing import get_cached_chunk_parse
     
+    if (len(old_blob) < 5 or len(new_blob) < 5 or new_blob[4] != old_blob[4]
+            or new_blob[4] not in _REBUILDABLE_CHUNK_COMPRESSION):
+        DIFF_VERIFY_STATS['unsupported'] += 1
+        return None
+
     try:
         old_raw, old_nbt_original = get_cached_chunk_parse(old_blob)
         new_raw, new_nbt_original = get_cached_chunk_parse(new_blob)
 
         if not old_raw or not new_raw or old_nbt_original is None or new_nbt_original is None:
+            DIFF_VERIFY_STATS['error'] += 1
             return None
         
         if use_level2:
@@ -2367,10 +2548,16 @@ def compute_chunk_diff(
         serialized = serialize_diff(diff)
         diff.compressed_size = len(serialized)
         diff.serialized = serialized  # Cache serialized form
-        
+
+        # Verify-on-write: replay exactly what a restore will do.
+        if rebuild_chunk_raw(old_raw, [deserialize_diff(serialized)]) != new_raw:
+            DIFF_VERIFY_STATS['mismatch'] += 1
+            return None
+        DIFF_VERIFY_STATS['verified'] += 1
         return diff
         
-    except Exception as e:
+    except Exception:
+        DIFF_VERIFY_STATS['error'] += 1
         return None
 
 
@@ -2391,47 +2578,13 @@ def apply_chunk_diff(
         New chunk blob, or None on error
     """
     from .hashing import decompress_chunk_blob
-    import gzip
     
     try:
         base_raw = decompress_chunk_blob(base_blob)
         if not base_raw:
             return None
-        
-        _, base_nbt = parse_nbt(base_raw, compressed=False)
-        
-        if use_level2:
-            base_nbt = canonicalize_chunk_level2(base_nbt)
-        
-        result_nbt = apply_nbt_diff(base_nbt, diff.operations)
-        
-        if use_level2:
-            result_nbt = _reencode_blocks(result_nbt)
-        
-        result_bytes = serialize_nbt('', result_nbt, compress=False)
-        
-        # Detect compression from blob header (byte 4 in region format)
-        # Blob format: 4-byte length + 1-byte compression type + compressed data
-        import struct
-        
-        if len(base_blob) > 5:
-            compression_type = base_blob[4]
-        else:
-            compression_type = 2  # Default to zlib
-        
-        if compression_type == 1:  # GZIP
-            compressed = gzip.compress(result_bytes)
-        elif compression_type == 2:  # ZLIB
-            compressed = zlib.compress(result_bytes)
-        else:
-            compressed = result_bytes
-            compression_type = 3  # Uncompressed
-        
-        # Build blob with header: length (includes compression byte) + compression + data
-        length = len(compressed) + 1
-        return struct.pack('>I', length) + bytes([compression_type]) + compressed
-            
-    except Exception as e:
+        return compress_chunk_payload(rebuild_chunk_raw(base_raw, [diff]), base_blob[4])
+    except Exception:
         return None
 
 
@@ -2456,8 +2609,13 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = Fals
     
     level = result.get('Level', result)
     sections = level.get('Sections', level.get('sections', []))
+    padded_legacy = _uses_padded_packing(nbt_data)
+    if not isinstance(sections, list):
+        return result  # e.g. POI chunks, whose Sections is a compound keyed by Y
     
     for section in sections:
+        if not isinstance(section, dict):
+            continue
         # Detect format from presence of block_states dict vs Palette
         is_new_format = 'block_states' in section and isinstance(section.get('block_states'), dict)
         
@@ -2495,7 +2653,7 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = Fals
             indices = indices.tolist()
             
             # Pack indices into BlockStates
-            block_states = _pack_block_indices(indices, len(palette), padded=is_new_format)
+            block_states = _pack_block_indices(indices, len(palette), padded=is_new_format or padded_legacy)
             
             if is_new_format:
                 section['block_states']['data'] = block_states
@@ -2532,7 +2690,7 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = Fals
             section['biomes']['data'] = biome_data
         
         # Final cleanup: remove any remaining internal keys that shouldn't be in output
-        for internal_key in ['_hash_to_block', '_hash_to_biome', '_biome_format']:
+        for internal_key in _INTERNAL_KEYS:
             section.pop(internal_key, None)
     
     return result
@@ -2603,30 +2761,41 @@ def compute_nbt_file_diff(
 ) -> Optional[ChunkDiff]:
     """
     Compute a diff between two NBT file contents.
+
+    Like compute_chunk_diff, the diff is verified: applying it to old_data must
+    reproduce new_data byte-for-byte (including compression), otherwise None.
     
     Args:
-        old_data: Original file bytes (gzip compressed NBT)
-        new_data: New file bytes (gzip compressed NBT)
+        old_data: Original file bytes (gzip, zlib or uncompressed NBT)
+        new_data: New file bytes (gzip, zlib or uncompressed NBT)
         old_ref: Reference string for the base (e.g. "path:version")
         
     Returns:
-        ChunkDiff if diff is computable, None on error
+        ChunkDiff if an exact diff is computable, None otherwise
     """
     try:
-        _, old_nbt = parse_nbt(old_data, compressed=True)
-        _, new_nbt = parse_nbt(new_data, compressed=True)
+        old_raw, _ = decompress_nbt_container(old_data)
+        new_raw, new_container = decompress_nbt_container(new_data)
+        _, old_nbt = parse_nbt(old_raw, compressed=False)
+        new_name, new_nbt = parse_nbt(new_raw, compressed=False)
         
         operations = compute_nbt_diff(old_nbt, new_nbt)
         
-        diff = ChunkDiff(base_hash=old_ref, operations=operations)
+        diff = ChunkDiff(base_hash=old_ref, operations=operations,
+                         file_meta={'root': new_name, 'container': new_container})
         
         serialized = serialize_diff(diff)
         diff.compressed_size = len(serialized)
         diff.serialized = serialized  # Cache serialized form
-        
+
+        if apply_nbt_file_diff(old_data, deserialize_diff(serialized)) != new_data:
+            DIFF_VERIFY_STATS['mismatch'] += 1
+            return None
+        DIFF_VERIFY_STATS['verified'] += 1
         return diff
         
     except Exception:
+        DIFF_VERIFY_STATS['error'] += 1
         return None
 
 
@@ -2636,24 +2805,26 @@ def apply_nbt_file_diff(
 ) -> Optional[bytes]:
     """
     Apply a diff to a base NBT file to produce the new file.
+
+    The result keeps the root tag name and compression container recorded in the
+    diff (falling back to the base file's for diffs that predate that metadata).
     
     Args:
-        base_data: Original file bytes (gzip compressed NBT)
+        base_data: Original file bytes
         diff: ChunkDiff to apply
         
     Returns:
-        New file bytes (gzip compressed), or None on error
+        New file bytes, or None on error
     """
-    import gzip
-    
     try:
-        _, base_nbt = parse_nbt(base_data, compressed=True)
+        base_raw, base_container = decompress_nbt_container(base_data)
+        base_name, base_nbt = parse_nbt(base_raw, compressed=False)
         
         result_nbt = apply_nbt_diff(base_nbt, diff.operations)
-        
-        result_bytes = serialize_nbt('', result_nbt, compress=False)
-        
-        return gzip.compress(result_bytes)
+
+        meta = diff.file_meta or {}
+        result_bytes = serialize_nbt(meta.get('root', base_name), result_nbt, compress=False)
+        return compress_nbt_container(result_bytes, meta.get('container', base_container))
             
     except Exception:
         return None

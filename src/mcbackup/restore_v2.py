@@ -7,6 +7,7 @@ Rebuilds complete, playable Minecraft worlds from V2 backup snapshots.
 """
 
 import os
+import struct
 import sys
 import fnmatch
 from pathlib import Path
@@ -179,6 +180,12 @@ def restore_snapshot_v2(
         try:
             writer = RegionFileWriter(region_path)
             region_chunks_written = 0
+            timestamps = None
+            timestamps_ref = chunk_versions.get('_ts')
+            if isinstance(timestamps_ref, int):
+                table = store.region_timestamps.get(region_key, timestamps_ref)
+                if table is not None:
+                    timestamps = struct.unpack('>1024I', table)
             
             for coord, ver_info in chunk_versions.items():
                 if coord.startswith('_'):
@@ -205,15 +212,36 @@ def restore_snapshot_v2(
                     chunks_failed += 1
                     continue
                 
-                writer.add_chunk(x, z, compressed_blob)
+                writer.add_chunk(
+                    x, z, compressed_blob,
+                    timestamp=timestamps[(x & 31) + (z & 31) * 32] if timestamps else 0,
+                )
                 region_chunks_written += 1
                 chunks_restored += 1
 
             if region_chunks_written == 0:
+                if chunk_versions.get('_empty'):
+                    # An empty region file existed in the world; recreate it exactly
+                    # (zero bytes, or a header with its timestamp table).
+                    region_path.parent.mkdir(parents=True, exist_ok=True)
+                    if chunk_versions.get('_file_size') == 0:
+                        region_path.write_bytes(b'')
+                    else:
+                        if timestamps:
+                            writer.timestamps = list(timestamps)
+                        writer.finalize()
+                    if verbose:
+                        print(" empty region file", file=sys.stderr)
+                    continue
+                # Only removed chunks remain (or path aliases from older manifests).
                 if verbose:
                     print(" 0 live chunks (skipped file write)", file=sys.stderr)
                 continue
 
+            if timestamps:
+                # Keep the whole table: Minecraft leaves timestamps behind for slots
+                # whose chunk data it deleted (e.g. empty entity chunks in 1.17+).
+                writer.timestamps = list(timestamps)
             writer.finalize()
             
             if verbose:
@@ -303,12 +331,25 @@ def restore_selected_files_v2(
 def verify_snapshot_v2(
     store: BackupStoreV2,
     version: int,
-    verbose: bool = False
+    verbose: bool = False,
+    deep: bool = False,
+    checked: Optional[set] = None,
 ) -> Dict[str, any]:
     """
     Verify that all data referenced by a V2 snapshot exists in the store.
+
+    With deep=True, every referenced chunk and file version is rebuilt (following
+    diff chains) and compared with the content hash recorded when it was backed up.
+    This needs no source world and detects corrupted or inconsistent store data.
+    Versions written before content hashes existed are counted as 'unhashed'.
+    Pass the same `checked` set across snapshots to rebuild each version only once.
     """
+    from .hashing import decompress_chunk_blob
+    from .snapshot_v2 import _get_chunk_blob_v2, _resolve_file_diff
+    from .store_v2 import content_hash_bytes
+
     manifest = load_snapshot_v2(store, version)
+    checked = checked if checked is not None else set()
     
     result = {
         "version": version,
@@ -318,8 +359,29 @@ def verify_snapshot_v2(
         "files_total": 0,
         "files_found": 0,
         "files_missing": [],
+        "deep": deep,
+        "hash_checked": 0,
+        "hash_unhashed": 0,
+        "hash_mismatches": [],
         "valid": True,
     }
+
+    def deep_check(kind, key, ver, rebuild, expected):
+        ident = (kind, key, ver)
+        if not deep or ident in checked:
+            return
+        checked.add(ident)
+        if expected is None:
+            result["hash_unhashed"] += 1
+            return
+        try:
+            data = rebuild()
+        except Exception:
+            data = None
+        result["hash_checked"] += 1
+        if data is None or content_hash_bytes(data) != expected:
+            result["hash_mismatches"].append(f"{key}:v{ver}")
+            result["valid"] = False
     
     # Check chunks
     for region_key, chunk_versions in manifest.get("regions", {}).items():
@@ -341,6 +403,11 @@ def verify_snapshot_v2(
                 x, z = map(int, coord.split(','))
                 if store.chunks.has(region_key, x, z, chunk_version):
                     result["chunks_found"] += 1
+                    deep_check(
+                        'chunk', f"{region_key}:{coord}", chunk_version,
+                        lambda: decompress_chunk_blob(_get_chunk_blob_v2(store, region_key, x, z, chunk_version)),
+                        store.chunks.get_content_hash(region_key, x, z, chunk_version) if deep else None,
+                    )
                 else:
                     result["chunks_missing"].append(f"{region_key}:{coord}:v{chunk_version}")
                     result["valid"] = False
@@ -351,7 +418,7 @@ def verify_snapshot_v2(
             continue
         
         result["files_total"] += 1
-        file_version, _, is_removed, _, _, _ = parse_file_manifest_ref(ver_info)
+        file_version, file_is_diff, is_removed, _, _, _ = parse_file_manifest_ref(ver_info)
         if is_removed:
             continue
         if file_version is None:
@@ -360,6 +427,12 @@ def verify_snapshot_v2(
             continue
         if store.files.has(file_key, file_version):
             result["files_found"] += 1
+            deep_check(
+                'file', file_key, file_version,
+                (lambda: _resolve_file_diff(store, file_key, file_version)) if file_is_diff
+                else (lambda: store.files.get(file_key, file_version)),
+                store.files.get_content_hash(file_key, file_version) if deep else None,
+            )
         else:
             result["files_missing"].append(f"{file_key}:v{file_version}")
             result["valid"] = False
@@ -368,11 +441,16 @@ def verify_snapshot_v2(
         print(f"Snapshot: version {version}", file=sys.stderr)
         print(f"  Chunks: {result['chunks_found']}/{result['chunks_total']}", file=sys.stderr)
         print(f"  Files: {result['files_found']}/{result['files_total']}", file=sys.stderr)
+        if deep:
+            print(f"  Content hashes: {result['hash_checked']} checked, "
+                  f"{len(result['hash_mismatches'])} mismatched, {result['hash_unhashed']} without hash", file=sys.stderr)
         print(f"  Valid: {result['valid']}", file=sys.stderr)
         
         if result["chunks_missing"]:
             print(f"  Missing chunks: {result['chunks_missing'][:5]}...", file=sys.stderr)
         if result["files_missing"]:
             print(f"  Missing files: {result['files_missing'][:5]}...", file=sys.stderr)
+        if result["hash_mismatches"]:
+            print(f"  Corrupted versions: {result['hash_mismatches'][:5]}...", file=sys.stderr)
     
     return result

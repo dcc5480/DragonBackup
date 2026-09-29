@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 from mcbackup.snapshot_v2 import create_snapshot_v2, load_snapshot_v2
+from mcbackup.snapshot_v2 import parse_file_manifest_ref
 from mcbackup.store_v2 import BackupStoreV2
 
 
@@ -23,11 +24,11 @@ class SnapshotEmptyFileTests(unittest.TestCase):
             try:
                 version0 = create_snapshot_v2(world_root, store, snapshot_kind='environment')
                 manifest0 = load_snapshot_v2(store, version0)
-                self.assertEqual(manifest0['other_files']['empty.txt'], version0)
+                self.assertEqual(parse_file_manifest_ref(manifest0['other_files']['empty.txt'])[0], version0)
 
                 version1 = create_snapshot_v2(world_root, store, snapshot_kind='environment')
                 manifest1 = load_snapshot_v2(store, version1)
-                self.assertEqual(manifest1['other_files']['empty.txt'], version0)
+                self.assertEqual(parse_file_manifest_ref(manifest1['other_files']['empty.txt'])[0], version0)
             finally:
                 store.close()
 

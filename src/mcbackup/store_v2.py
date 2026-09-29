@@ -10,6 +10,8 @@ Version numbers correspond to snapshot numbers (0-indexed).
 """
 
 import sqlite3
+
+import xxhash
 import gzip
 import re
 import zlib
@@ -39,6 +41,23 @@ def store_key_variants(path: str) -> List[str]:
     if legacy != normalized:
         variants.append(legacy)
     return variants
+
+
+# Store format history:
+#   1: original V2 store
+#   2: byte-exact restores (typed NBT, exact containers), verified diffs, content hashes
+STORE_FORMAT_VERSION = 2
+
+
+def content_hash_bytes(data: bytes) -> bytes:
+    """128-bit content hash recorded for stored chunk/file versions."""
+    return xxhash.xxh3_128(data).digest()
+
+
+def _ensure_content_hash_column(conn: sqlite3.Connection, table: str) -> None:
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if 'content_hash' not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN content_hash BLOB")
 
 
 class CommitBatcher:
@@ -240,6 +259,7 @@ class ChunkStoreV2:
                 PRIMARY KEY (region_id, cx, cz, version)
             )
         """)
+        _ensure_content_hash_column(self.conn, 'chunks')
         self.conn.commit()
     
     def has(self, region_path: str, cx: int, cz: int, version: int) -> bool:
@@ -255,8 +275,12 @@ class ChunkStoreV2:
         return cursor.fetchone() is not None
     
     def put(self, region_path: str, cx: int, cz: int, version: int, 
-            data: bytes, is_diff: bool = False) -> None:
-        """Store a chunk version."""
+            data: bytes, is_diff: bool = False, content_hash: Optional[bytes] = None) -> None:
+        """Store a chunk version.
+
+        content_hash is content_hash_bytes() of the chunk's uncompressed NBT, recorded so
+        any stored version can later be verified without the source world.
+        """
         region_id = self.regions.get_or_create(region_path)
         
         # Optionally decompress for storage (diffs are not decompressed)
@@ -266,11 +290,22 @@ class ChunkStoreV2:
         
         self.conn.execute(
             """INSERT OR REPLACE INTO chunks 
-               (region_id, cx, cz, version, is_diff, data) 
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (region_id, cx, cz, version, 1 if is_diff else 0, store_data)
+               (region_id, cx, cz, version, is_diff, data, content_hash) 
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (region_id, cx, cz, version, 1 if is_diff else 0, store_data, content_hash)
         )
         self.commit_batcher.after_write(self.conn)
+
+    def get_content_hash(self, region_path: str, cx: int, cz: int, version: int) -> Optional[bytes]:
+        """Recorded hash of a chunk version's uncompressed NBT (None for older stores)."""
+        region_id = self.regions.get_id(region_path)
+        if region_id is None:
+            return None
+        row = self.conn.execute(
+            "SELECT content_hash FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
+            (region_id, cx, cz, version)
+        ).fetchone()
+        return row[0] if row else None
     
     def get(self, region_path: str, cx: int, cz: int, version: int) -> Optional[bytes]:
         """Retrieve a specific chunk version."""
@@ -440,6 +475,7 @@ class FileStoreV2:
             self.conn.execute("ALTER TABLE files ADD COLUMN is_diff INTEGER NOT NULL DEFAULT 0")
         except sqlite3.OperationalError:
             pass  # Column already exists
+        _ensure_content_hash_column(self.conn, 'files')
         self.conn.commit()
     
     def has(self, path: str, version: int) -> bool:
@@ -453,8 +489,9 @@ class FileStoreV2:
                 return True
         return False
     
-    def put(self, path: str, version: int, data: bytes, is_diff: bool = False) -> None:
-        """Store a file version."""
+    def put(self, path: str, version: int, data: bytes, is_diff: bool = False,
+            content_hash: Optional[bytes] = None) -> None:
+        """Store a file version. content_hash is content_hash_bytes() of the full file."""
         target_path = None
         for variant in store_key_variants(path):
             cursor = self.conn.execute(
@@ -468,10 +505,21 @@ class FileStoreV2:
             target_path = normalize_store_key(path)
 
         self.conn.execute(
-            "INSERT OR REPLACE INTO files (path, version, is_diff, data) VALUES (?, ?, ?, ?)",
-            (target_path, version, 1 if is_diff else 0, data)
+            "INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash) VALUES (?, ?, ?, ?, ?)",
+            (target_path, version, 1 if is_diff else 0, data, content_hash)
         )
         self.commit_batcher.after_write(self.conn)
+
+    def get_content_hash(self, path: str, version: int) -> Optional[bytes]:
+        """Recorded hash of a file version's full bytes (None for older stores)."""
+        for variant in store_key_variants(path):
+            row = self.conn.execute(
+                "SELECT content_hash FROM files WHERE path = ? AND version = ?",
+                (variant, version)
+            ).fetchone()
+            if row:
+                return row[0]
+        return None
     
     def get(self, path: str, version: int) -> Optional[bytes]:
         """Retrieve a specific file version."""
@@ -575,6 +623,46 @@ class FileStoreV2:
         return cursor.fetchone()[0]
 
 
+class RegionTimestampStore:
+    """Region-file timestamp tables (the 4 KiB table after the location table).
+
+    A table is stored only when it changes; manifests reference the version holding it,
+    so restores can reproduce each chunk's last-save timestamp.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, regions: RegionStore, commit_batcher: CommitBatcher):
+        self.conn = conn
+        self.regions = regions
+        self.commit_batcher = commit_batcher
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS region_timestamps (
+                region_id INTEGER NOT NULL,
+                version INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                PRIMARY KEY (region_id, version)
+            )
+        """)
+        self.conn.commit()
+
+    def put(self, region_path: str, version: int, table: bytes) -> None:
+        region_id = self.regions.get_or_create(region_path)
+        self.conn.execute(
+            "INSERT OR REPLACE INTO region_timestamps (region_id, version, data) VALUES (?, ?, ?)",
+            (region_id, version, zlib.compress(table)),
+        )
+        self.commit_batcher.after_write(self.conn)
+
+    def get(self, region_path: str, version: int) -> Optional[bytes]:
+        region_id = self.regions.get_id(region_path)
+        if region_id is None:
+            return None
+        row = self.conn.execute(
+            "SELECT data FROM region_timestamps WHERE region_id = ? AND version = ?",
+            (region_id, version),
+        ).fetchone()
+        return zlib.decompress(row[0]) if row else None
+
+
 class BackupStoreV2:
     """
     Version-based backup store with hierarchical chunk indexing.
@@ -625,6 +713,8 @@ class BackupStoreV2:
             store_uncompressed=store_uncompressed,
         )
         self.files = FileStoreV2(self.conn, self.commit_batcher)
+        self.region_timestamps = RegionTimestampStore(self.conn, self.regions, self.commit_batcher)
+        self.format_version = self._ensure_format_version()
         
         self.snapshots_path = self.store_path / "snapshots"
         self.snapshots_path.mkdir(parents=True, exist_ok=True)
@@ -637,6 +727,25 @@ class BackupStoreV2:
             except OSError:
                 pass
     
+    def _ensure_format_version(self) -> int:
+        """Record the store format. Stores created before formats were tracked are 1."""
+        self.conn.execute("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = self.conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()
+        if row is None:
+            has_data = self.conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() or \
+                self.conn.execute("SELECT 1 FROM files LIMIT 1").fetchone()
+            created = 1 if has_data else STORE_FORMAT_VERSION
+            self.conn.execute("INSERT INTO store_meta (key, value) VALUES ('created_format_version', ?)", (str(created),))
+            current = created
+        else:
+            current = int(row[0])
+        if current < STORE_FORMAT_VERSION:
+            # Older data stays readable; new versions are written in the current format.
+            current = STORE_FORMAT_VERSION
+        self.conn.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', ?)", (str(current),))
+        self.conn.commit()
+        return current
+
     def get_snapshot_path(self, version: int) -> Path:
         """Get path for a snapshot manifest file by version number."""
         # Look for existing file with this version

@@ -24,8 +24,7 @@ from .snapshot_v2 import (
 )
 from .region import RegionFile
 from .nbt import parse_nbt, serialize_nbt_canonical
-from .hashing import decompress_chunk_blob, hash_chunk_canonical, hash_bytes, hash_file
-from .chunk_diff import canonicalize_chunk_level2, decode_block_states, decode_block_states_hashed
+from .hashing import decompress_chunk_blob, hash_bytes, hash_file
 
 
 # Cache for parsed chunk data during validation
@@ -102,8 +101,8 @@ def validate_file(
     """
     Validate that stored file data matches the original.
     
-    For NBT files: semantic comparison (parse and compare structure)
-    For non-NBT files: bit-exact comparison
+    All files must match byte for byte; NBT files get a structural diagnostic
+    when they do not.
     
     Uses content-based detection since some .dat files are not NBT format.
     
@@ -150,43 +149,18 @@ def _validate_nbt_file(
     orig_data: bytes,
     stored_data: bytes
 ) -> Tuple[bool, List[str]]:
-    """Validate NBT files with semantic comparison."""
-    issues = []
-
-    # Raw-identical file bytes are definitely equivalent and avoid parse/canonical work.
-    if hash_bytes(orig_data) == hash_bytes(stored_data):
+    """Validate NBT files byte for byte (restores reproduce compression exactly)."""
+    if orig_data == stored_data:
         return True, []
-    
-    # Try to parse original NBT (may be gzip compressed)
+    from .nbt import decompress_nbt_container
     try:
-        orig_nbt = _parse_nbt_file(orig_data)
+        orig_raw, orig_container = decompress_nbt_container(orig_data)
+        rest_raw, rest_container = decompress_nbt_container(stored_data)
     except Exception as e:
-        issues.append(f"Failed to parse original NBT: {e}")
-        return False, issues
-    
-    # Try to parse stored NBT
-    try:
-        stored_nbt = _parse_nbt_file(stored_data)
-    except Exception as e:
-        issues.append(f"Failed to parse stored NBT: {e}")
-        return False, issues
-    
-    # Compare by canonical serialization hash
-    try:
-        orig_canonical = serialize_nbt_canonical('', orig_nbt)
-        stored_canonical = serialize_nbt_canonical('', stored_nbt)
-        
-        if hash_bytes(orig_canonical) == hash_bytes(stored_canonical):
-            return True, []
-        
-        # Hashes differ - find differences
-        diff_issues = _find_nbt_differences(orig_nbt, stored_nbt, '')
-        issues.extend(diff_issues[:5])  # Limit to first 5 differences
-        
-    except Exception as e:
-        issues.append(f"Comparison error: {e}")
-    
-    return False, issues
+        return False, [f"Could not decompress: {e}"]
+    if orig_raw == rest_raw:
+        return False, [f"Same NBT but different compression ({orig_container} vs {rest_container})"]
+    return False, _describe_nbt_difference(orig_raw, rest_raw)
 
 
 def _parse_nbt_file(data: bytes) -> Dict:
@@ -238,73 +212,6 @@ def _find_nbt_differences(orig: Any, stored: Any, path: str) -> List[str]:
     return issues
 
 
-def compare_sections_semantic(orig_sections: List[Dict], rest_sections: List[Dict]) -> List[str]:
-    """Compare sections semantically, focusing on block content."""
-    issues = []
-    
-    # Build Y -> section maps
-    orig_by_y = {s.get('Y', s.get('y')): s for s in orig_sections}
-    rest_by_y = {s.get('Y', s.get('y')): s for s in rest_sections}
-    
-    all_ys = set(orig_by_y.keys()) | set(rest_by_y.keys())
-    
-    for y in sorted(all_ys):
-        if y not in orig_by_y:
-            issues.append(f"Section Y={y}: only in restored")
-            continue
-        if y not in rest_by_y:
-            issues.append(f"Section Y={y}: only in original")
-            continue
-        
-        orig_sect = orig_by_y[y]
-        rest_sect = rest_by_y[y]
-        
-        # Compare block content semantically
-        orig_blocks = _get_block_content(orig_sect)
-        rest_blocks = _get_block_content(rest_sect)
-        
-        if orig_blocks is not None and rest_blocks is not None:
-            if len(orig_blocks) != len(rest_blocks):
-                issues.append(f"Section Y={y}: block count {len(orig_blocks)} vs {len(rest_blocks)}")
-            else:
-                mismatches = 0
-                for i, (ob, rb) in enumerate(zip(orig_blocks, rest_blocks)):
-                    if ob != rb:
-                        mismatches += 1
-                if mismatches > 0:
-                    issues.append(f"Section Y={y}: {mismatches} block mismatches")
-    
-    return issues
-
-
-def _get_block_content(section: Dict) -> Optional[List[int]]:
-    """Extract decoded block content as hashes from a section.
-    
-    Uses decode_block_states_hashed for much faster comparison.
-    Returns list of 64-bit hash integers instead of full block dicts.
-    """
-    # Try old format
-    palette = section.get('Palette', section.get('palette', []))
-    block_states = section.get('BlockStates')
-    
-    # Try new format
-    if not block_states and 'block_states' in section:
-        bs = section['block_states']
-        if isinstance(bs, dict):
-            palette = bs.get('palette', [])
-            block_states = bs.get('data')
-    
-    if palette and block_states:
-        try:
-            # Use fast hashed version - returns LongArray of hashes
-            hashes, _ = decode_block_states_hashed(palette, block_states)
-            return hashes.data if hasattr(hashes, 'data') else list(hashes)
-        except:
-            return None
-    
-    return None
-
-
 def _get_or_parse_chunk(blob: bytes) -> Tuple[Optional[bytes], Optional[Dict]]:
     """
     Get decompressed and parsed chunk data, using cache if available.
@@ -330,79 +237,45 @@ def _get_or_parse_chunk(blob: bytes) -> Tuple[Optional[bytes], Optional[Dict]]:
         return raw, None
 
 
+def _describe_nbt_difference(orig_raw: bytes, rest_raw: bytes, limit: int = 3) -> List[str]:
+    """Human-readable summary of how two uncompressed NBT payloads differ."""
+    from .chunk_diff import compute_nbt_diff
+    try:
+        orig_name, orig_nbt = parse_nbt(orig_raw, compressed=False)
+        rest_name, rest_nbt = parse_nbt(rest_raw, compressed=False)
+    except Exception as e:
+        return [f"NBT differs and could not be parsed: {e}"]
+    issues = []
+    if orig_name != rest_name:
+        issues.append(f"root name {orig_name!r} vs {rest_name!r}")
+    for path, op, _ in compute_nbt_diff(orig_nbt, rest_nbt)[:limit]:
+        issues.append(f"{op.value} at {path or '<root>'}")
+    return issues or [f"NBT bytes differ ({len(orig_raw)} vs {len(rest_raw)} bytes)"]
+
+
 def validate_chunk(
     orig_blob: bytes,
     restored_blob: bytes
 ) -> Tuple[bool, List[str]]:
     """
-    Validate that a restored chunk is semantically equivalent to the original.
-    
-    Uses a two-stage approach:
-    1. Fast path: If blobs are bit-identical (via blake3), they are equivalent
-    2. Slow path: Compare level 2 canonical hashes if blobs differ
-    
-    Uses caching to avoid redundant decompression/parsing.
-    
+    Validate that a restored chunk is byte-identical to the original.
+
+    Restores are exact, so the only accepted difference is the compression layer:
+    the uncompressed NBT must match byte for byte (tag types, key order, float bits).
+
     Returns (is_valid, list_of_issues).
     """
-    issues = []
-    
-    try:
-        # Ultra-fast path: bit-identical blobs are definitely equivalent
-        # This avoids expensive level 2 canonicalization for unchanged chunks
-        if hash_bytes(orig_blob) == hash_bytes(restored_blob):
-            return True, []
-        
-        # Blobs differ - check if semantically equivalent via canonical hash
-        orig_hash = hash_chunk_canonical(orig_blob, use_level2=True)
-        rest_hash = hash_chunk_canonical(restored_blob, use_level2=True)
-        
-        if orig_hash == rest_hash:
-            return True, []
-        
-        # Hashes differ - do detailed comparison to find out why
-        # Use cached parsing to avoid redundant decompression
-        orig_raw, orig_nbt = _get_or_parse_chunk(orig_blob)
-        rest_raw, rest_nbt = _get_or_parse_chunk(restored_blob)
-        
-        if not orig_raw:
-            return False, ["Could not decompress original chunk"]
-        if not rest_raw:
-            return False, ["Could not decompress restored chunk"]
-        if not orig_nbt:
-            return False, ["Could not parse original chunk NBT"]
-        if not rest_nbt:
-            return False, ["Could not parse restored chunk NBT"]
-        
-        # Get Level compound
-        orig_level = orig_nbt.get('Level', orig_nbt)
-        rest_level = rest_nbt.get('Level', rest_nbt)
-        
-        # Compare sections
-        orig_sections = orig_level.get('Sections', orig_level.get('sections', []))
-        rest_sections = rest_level.get('Sections', rest_level.get('sections', []))
-        
-        section_issues = compare_sections_semantic(orig_sections, rest_sections)
-        issues.extend(section_issues)
-        
-        # Compare important non-block data
-        orig_entities = orig_level.get('Entities', [])
-        rest_entities = rest_level.get('Entities', [])
-        if len(orig_entities) != len(rest_entities):
-            issues.append(f"Entity count: {len(orig_entities)} vs {len(rest_entities)}")
-        
-        orig_tiles = orig_level.get('TileEntities', orig_level.get('block_entities', []))
-        rest_tiles = rest_level.get('TileEntities', rest_level.get('block_entities', []))
-        if len(orig_tiles) != len(rest_tiles):
-            issues.append(f"TileEntity count: {len(orig_tiles)} vs {len(rest_tiles)}")
-        
-        if not issues:
-            issues.append("Hash mismatch but no obvious differences found")
-        
-        return False, issues
-        
-    except Exception as e:
-        return False, [f"Validation error: {str(e)}"]
+    if orig_blob == restored_blob:
+        return True, []
+    orig_raw = decompress_chunk_blob(orig_blob)
+    rest_raw = decompress_chunk_blob(restored_blob)
+    if orig_raw is None:
+        return False, ["Could not decompress original chunk"]
+    if rest_raw is None:
+        return False, ["Could not decompress restored chunk"]
+    if orig_raw == rest_raw:
+        return True, []
+    return False, _describe_nbt_difference(orig_raw, rest_raw)
 
 
 def validate_snapshot_v2(
@@ -477,8 +350,13 @@ def validate_snapshot_v2(
             # Find the original region file
             region_path = original_world / store_key_to_path(region_key)
             if not region_path.exists():
-                if verbose:
-                    print(f"  Warning: Region file not found: {region_path}")
+                live = [c for c, v in chunk_versions.items()
+                        if not c.startswith('_') and not parse_chunk_manifest_ref(v)[2]]
+                if live or chunk_versions.get('_empty'):
+                    result["valid"] = False
+                    result["chunks_invalid"] += len(live)
+                    if len(result["chunk_errors"]) < max_errors:
+                        result["chunk_errors"].append(f"{region_key} - region file missing from source")
                 continue
 
             region_hash, region_size = _get_region_manifest_metadata(chunk_versions)
@@ -510,11 +388,31 @@ def validate_snapshot_v2(
 
             orig_rf = RegionFile(region_path)
 
-            # Skip empty region files
-            if orig_rf.is_empty:
-                if verbose:
-                    print(f"  Warning: Empty region file: {region_path}")
-                continue
+            # The region's timestamp table must match the stored one.
+            ts_ref = chunk_versions.get('_ts')
+            if isinstance(ts_ref, int):
+                stored_table = store.region_timestamps.get(region_key, ts_ref)
+                with open(region_path, 'rb') as fh:
+                    fh.seek(4096)
+                    source_table = fh.read(4096)
+                if stored_table != source_table:
+                    result["valid"] = False
+                    result["region_errors"] = result.get("region_errors", [])
+                    if len(result["region_errors"]) < max_errors:
+                        result["region_errors"].append(f"{region_key} - timestamp table differs")
+
+            # Every chunk in the source must be a live entry in the snapshot.
+            for sx in range(32):
+                for sz in range(32):
+                    if not orig_rf.has_chunk(sx, sz):
+                        continue
+                    ref = chunk_versions.get(f"{sx},{sz}")
+                    if (ref is None or parse_chunk_manifest_ref(ref)[2]) and orig_rf.get_chunk_raw(sx, sz):
+                        result["chunks_total"] += 1
+                        result["chunks_invalid"] += 1
+                        result["valid"] = False
+                        if len(result["chunk_errors"]) < max_errors:
+                            result["chunk_errors"].append(f"{region_key}:{sx},{sz} - in source but not in snapshot")
 
             for coord, ver_info in chunk_versions.items():
                 if coord.startswith('_'):
@@ -540,9 +438,10 @@ def validate_snapshot_v2(
                 # Get original chunk
                 orig_result = orig_rf.get_chunk_raw(x, z)
                 if not orig_result:
-                    # Chunk might have been deleted or not exist in original
-                    # This is valid - chunk could be new in this snapshot
-                    result["chunks_valid"] += 1
+                    result["chunks_invalid"] += 1
+                    result["valid"] = False
+                    if len(result["chunk_errors"]) < max_errors:
+                        result["chunk_errors"].append(f"{region_key}:{coord} - in snapshot but not in source")
                     continue
 
                 orig_blob, _ = orig_result

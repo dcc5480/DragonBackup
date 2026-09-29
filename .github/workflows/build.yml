@@ -18,6 +18,29 @@ on:
 # ─────────────────────────────────────────────────────────────────
 
 jobs:
+  # ─── Python backup engine ────────────────────────────────────────
+  python-tests:
+    name: "Python ${{ matrix.python }} (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.10" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.11" }
+          - { os: macos-latest, python: "3.14" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest -q
+
   # ─── Fabric mod ──────────────────────────────────────────────────
   build-fabric:
     name: "Fabric ${{ matrix.mc_version }}"

@@ -3409,18 +3409,24 @@ def cmd_list(args):
 def cmd_verify(args):
     """Verify snapshot integrity."""
     store = BackupStoreV2(args.store)
-    try:
-        version = int(args.snapshot)
-    except ValueError:
-        print(f"Error: Requires integer version number, got: {args.snapshot}", file=sys.stderr)
-        return 1
-    result = verify_snapshot_v2(store, version, verbose=not args.quiet)
+    if str(args.snapshot).lower() == 'all':
+        versions = store.list_snapshot_versions()
+    else:
+        try:
+            versions = [int(args.snapshot)]
+        except ValueError:
+            print(f"Error: Requires integer version number or 'all', got: {args.snapshot}", file=sys.stderr)
+            store.close()
+            return 1
+    checked = set()
+    results = [verify_snapshot_v2(store, version, verbose=not args.quiet, deep=args.deep, checked=checked)
+               for version in versions]
     store.close()
     
     if args.json:
-        print(json.dumps(result, indent=2))
+        print(json.dumps(results[0] if len(results) == 1 else results, indent=2))
     
-    return 0 if result['valid'] else 1
+    return 0 if all(result['valid'] for result in results) else 1
 
 
 def cmd_validate(args):
@@ -4171,7 +4177,10 @@ Examples:
     
     # verify command
     p_verify = subparsers.add_parser('verify', help='Verify snapshot integrity')
-    p_verify.add_argument('snapshot', help='Snapshot ID to verify')
+    p_verify.add_argument('snapshot', help="Snapshot ID to verify, or 'all'")
+    p_verify.add_argument('--deep', action='store_true',
+                          help='Rebuild every referenced chunk/file version and check its recorded content hash '
+                               '(no source world needed)')
     p_verify.set_defaults(func=cmd_verify)
     
     # validate command
