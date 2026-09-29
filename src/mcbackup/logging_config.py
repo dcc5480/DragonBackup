@@ -16,6 +16,15 @@ _logger: Optional[logging.Logger] = None
 _log_file: Optional[Path] = None
 
 
+class _ClosingFileHandler(logging.FileHandler):
+    """Appends each record and closes the file again, so the log is never held open
+    (open files cannot be deleted or moved on Windows)."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self.close()
+
+
 def setup_logging(store_path: Path, command: str = "mcbackup") -> logging.Logger:
     """
     Set up logging to a file in the store directory.
@@ -48,7 +57,7 @@ def setup_logging(store_path: Path, command: str = "mcbackup") -> logging.Logger
     close_logging()
     
     # File handler - all levels
-    file_handler = logging.FileHandler(_log_file, encoding='utf-8')
+    file_handler = _ClosingFileHandler(_log_file, mode='a', encoding='utf-8', delay=True)
     file_handler.setLevel(logging.DEBUG)
     file_format = logging.Formatter(
         '%(asctime)s [%(levelname)s] %(message)s',
