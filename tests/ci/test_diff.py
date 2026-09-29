@@ -79,7 +79,7 @@ def test_raw_strings_survive_diffs():
     expect_exact({'s': 'x'}, {'s': RawString(b'\xff\x00')})
 
 
-@pytest.mark.parametrize('container', ['gzip:0', 'gzip:255', 'zlib', 'raw'])
+@pytest.mark.parametrize('container', ['gzip:0', 'gzip:255', 'gziph:1f8b0800d2e0f96a02ff', 'zlib', 'raw'])
 def test_nbt_file_containers_are_exact(container):
     old = compress_nbt_container(serialize_nbt('Data', {'v': Int(1)}, compress=False), container)
     new = compress_nbt_container(serialize_nbt('Data', {'v': Int(2), 'w': Byte(1)}, compress=False), container)
@@ -102,3 +102,12 @@ def test_real_level_dat_versions_diff_exactly():
             diff = compute_nbt_file_diff(a.read_bytes(), b.read_bytes(), 'level.dat:0')
             assert diff is not None
             assert apply_nbt_file_diff(a.read_bytes(), diff) == b.read_bytes()
+
+
+def test_python_written_gzip_files_rebuild_exactly():
+    import gzip
+    old = gzip.compress(serialize_nbt('', {'v': Int(1)}, compress=False), mtime=1700000000)
+    new = gzip.compress(serialize_nbt('', {'v': Int(2)}, compress=False), mtime=1700000123)
+    diff = compute_nbt_file_diff(old, new, 'f:0')
+    assert diff is not None
+    assert apply_nbt_file_diff(old, deserialize_diff(diff.serialized)) == new

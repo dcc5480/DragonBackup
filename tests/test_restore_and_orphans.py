@@ -151,6 +151,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             self.assertEqual((restore_root / 'config' / 'settings.txt').read_text(encoding='utf-8'), 'settings')
             self.assertFalse((restore_root / 'notes' / 'todo.txt').exists())
 
+    @unittest.skipIf(os.name == 'nt', 'Windows has no POSIX permission bits')
     def test_restore_preserves_file_mode_bits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

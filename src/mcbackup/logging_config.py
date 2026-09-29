@@ -43,8 +43,9 @@ def setup_logging(store_path: Path, command: str = "mcbackup") -> logging.Logger
     _logger = logging.getLogger("mcbackup")
     _logger.setLevel(logging.DEBUG)
     
-    # Remove existing handlers
-    _logger.handlers.clear()
+    # Close and remove existing handlers (an open file handle blocks deleting the
+    # log on Windows)
+    close_logging()
     
     # File handler - all levels
     file_handler = logging.FileHandler(_log_file, encoding='utf-8')
@@ -57,6 +58,14 @@ def setup_logging(store_path: Path, command: str = "mcbackup") -> logging.Logger
     _logger.addHandler(file_handler)
     
     return _logger
+
+
+def close_logging() -> None:
+    """Close the log file handlers set up by setup_logging()."""
+    logger = logging.getLogger("mcbackup")
+    for handler in list(logger.handlers):
+        handler.close()
+        logger.removeHandler(handler)
 
 
 def get_logger() -> logging.Logger:

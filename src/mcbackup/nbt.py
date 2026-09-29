@@ -353,14 +353,17 @@ def decompress_nbt_container(data: bytes) -> Tuple[bytes, str]:
     """Return (uncompressed bytes, container) for an NBT file.
 
     Containers: 'gzip:<os>' for Java-style gzip (no flags, zero mtime; <os> is the header's
-    OS byte, 0 before Java 16 and 255 after), 'gzip' for any other gzip header, 'zlib', or
-    'raw'. compress_nbt_container reproduces Java's output byte-for-byte for 'gzip:<os>'
+    OS byte, 0 before Java 16 and 255 after), 'gziph:<header hex>' for other gzip files
+    with a plain 10-byte header, 'gzip' for anything else, 'zlib', or 'raw'. compress_nbt_container reproduces Java's output byte-for-byte for 'gzip:<os>'
     and 'zlib' (both use zlib level 6, Java's Deflater default).
     """
     if data[:2] == b'\x1f\x8b':
         raw = gzip.decompress(data)
         if len(data) >= 10 and data[3:9] == b'\x00' * 6:
             return raw, f'gzip:{data[9]}'
+        if len(data) >= 10 and data[3] == 0:
+            # Plain header from another tool (e.g. Python's gzip): keep it verbatim.
+            return raw, f'gziph:{data[:10].hex()}'
         return raw, 'gzip'
     if data[:1] == b'\x78':
         try:
@@ -561,6 +564,12 @@ def compress_nbt_container(data: bytes, container: str) -> bytes:
     Plain 'gzip' uses mtime=0 so identical content always produces identical files."""
     if container.startswith('gzip:'):
         return java_gzip(data, int(container[5:]))
+    if container.startswith('gziph:'):
+        header = bytes.fromhex(container[6:])
+        level = {2: 9, 4: 1}.get(header[8], 6)  # XFL: 2 = max compression, 4 = fastest
+        compressor = zlib.compressobj(level, zlib.DEFLATED, -15)
+        body = compressor.compress(data) + compressor.flush()
+        return header + body + struct.pack('<II', zlib.crc32(data), len(data) & 0xFFFFFFFF)
     if container == 'gzip':
         return gzip.compress(data, mtime=0)
     if container == 'zlib':

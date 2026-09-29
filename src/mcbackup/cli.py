@@ -4270,7 +4270,11 @@ Examples:
         parser.print_help()
         return 1
     
-    return args.func(args)
+    try:
+        return args.func(args)
+    finally:
+        from .logging_config import close_logging
+        close_logging()
 
 
 if __name__ == '__main__':
