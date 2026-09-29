@@ -14,12 +14,19 @@ apply plugin: 'maven-publish'
 
 def targetJavaRelease = (project.findProperty('java_release') ?: '17') as int
 
-// Version-specific API shims live in src/compat/<family>/java; exactly one family is
-// compiled for each target so every Minecraft call is a direct, Loom-remapped call.
+// Version-specific API shims live in src/compat/<feature>-<variant>/java. Exactly one
+// variant per feature is compiled for each target, so every Minecraft call is a direct,
+// Loom-remapped call (reflection by name never works in production: runtime names are
+// intermediary method_NNNN/field_NNNN). To support an API change, add a variant folder
+// and a version rule here.
 def mcVersionParts = project.minecraft_version.tokenize('.').collect { it.isInteger() ? it as int : 0 }
-def mcMinor = mcVersionParts.size() > 1 ? mcVersionParts[1] : 0
-def compatFamily = mcMinor < 16 ? 'pre116' : 'v116'
-sourceSets.main.java.srcDir "src/compat/${compatFamily}/java"
+while (mcVersionParts.size() < 3) { mcVersionParts << 0 }
+def mcAtLeast = { int minor, int patch -> mcVersionParts[1] > minor || (mcVersionParts[1] == minor && mcVersionParts[2] >= patch) }
+def compatVariants = [
+    'worldroot': mcAtLeast(16, 0) ? 'v116' : 'pre116',
+    'permission': mcAtLeast(21, 11) ? 'v12111' : 'legacy',
+]
+compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
 
 java {
     sourceCompatibility = JavaVersion.toVersion(targetJavaRelease)

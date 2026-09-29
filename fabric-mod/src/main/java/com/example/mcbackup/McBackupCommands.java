@@ -757,47 +757,8 @@ public class McBackupCommands {
             return McBackupWorldSettings.areBackupsAllowed(server);
         }
 
-        // 1.20.x: hasPermissionLevel(int)
-        // 1.21.x: hasPermissionLevel(int) renamed/removed in some mappings; fall back to hasPermissionLevel(?) lookup.
-        try {
-            Method m = source.getClass().getMethod("hasPermissionLevel", int.class);
-            Object result = m.invoke(source, 4);
-            return result instanceof Boolean && (Boolean) result;
-        } catch (Exception ignored) {
-        }
-
-        // Conservative fallback: allow console / server command source, deny unknown player sources.
-        try {
-            Method isExecutedByPlayer = source.getClass().getMethod("isExecutedByPlayer");
-            Object result = isExecutedByPlayer.invoke(source);
-            if (result instanceof Boolean) {
-                if (!((Boolean) result)) {
-                    return true;
-                }
-            }
-        } catch (Exception ignored) {
-        }
-
-        // Fallback: query player manager operator state directly.
-        try {
-            if (server != null) {
-                Method getPlayer = source.getClass().getMethod("getPlayer");
-                Object player = getPlayer.invoke(source);
-                if (player != null) {
-                    Method getProfile = player.getClass().getMethod("getGameProfile");
-                    Object profile = getProfile.invoke(player);
-                    Method isOperator = server.getPlayerManager().getClass().getMethod("isOperator", profile.getClass());
-                    Object op = isOperator.invoke(server.getPlayerManager(), profile);
-                    if (op instanceof Boolean) {
-                        return (Boolean) op;
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-
-        // Avoid hiding the command entirely if API/mappings differ.
-        return true;
+        // Dedicated servers: operators only (vanilla default op level 4). Fails closed.
+        return com.example.mcbackup.compat.PermissionCompat.hasPermissionLevel(source, 4);
     }
 
     private static void sendSourceMessage(ServerCommandSource source, String message) {

@@ -4191,39 +4191,16 @@ public class BackupProcess {
         }
 
         private boolean isOperatorPlayer(Object player) {
-            // Newer versions: player.hasPermissionLevel(int)
-            try {
-                Method m = player.getClass().getMethod("hasPermissionLevel", int.class);
-                Object r = m.invoke(player, 4);
-                if (r instanceof Boolean) return (Boolean) r;
-            } catch (Exception ignored) {
+            if (!(player instanceof ServerPlayerEntity)) {
+                return false;
             }
-
-            // Older versions: PlayerManager#isOperator(GameProfile)
             try {
-                Method getProfile = player.getClass().getMethod("getGameProfile");
-                Object profile = getProfile.invoke(player);
-
-                Method isOperator = server.getPlayerManager().getClass()
-                    .getMethod("isOperator", profile.getClass());
-                Object r = isOperator.invoke(server.getPlayerManager(), profile);
-                if (r instanceof Boolean) return (Boolean) r;
-            } catch (Exception ignored) {
+                return com.example.mcbackup.compat.PermissionCompat.hasPermissionLevel(
+                    ((ServerPlayerEntity) player).getCommandSource(), 4);
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not check operator status: {}", e.toString());
+                return false;
             }
-
-            // Fallback for API shapes that use op-list entries.
-            try {
-                Method getProfile = player.getClass().getMethod("getGameProfile");
-                Object profile = getProfile.invoke(player);
-
-                Method getOpList = server.getPlayerManager().getClass().getMethod("getOpList");
-                Object opList = getOpList.invoke(server.getPlayerManager());
-                Method get = opList.getClass().getMethod("get", profile.getClass());
-                return get.invoke(opList, profile) != null;
-            } catch (Exception ignored) {
-            }
-
-            return false;
         }
 
         private String trySendPlayerMessage(Object player, Object text) {
