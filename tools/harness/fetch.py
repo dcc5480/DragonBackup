@@ -3,7 +3,7 @@
 Cache location: $MCBACKUP_HARNESS_CACHE, default ~/.cache/mcbackup-harness.
 Nothing here needs credentials; all sources are public:
 - Mojang version manifest (vanilla server jars)
-- Fabric meta / Fabric Maven (server launcher, Fabric API)
+- Fabric meta (server launcher) and Modrinth (Fabric API)
 - Adoptium API (JDKs), used only when no suitable local JDK is found
 """
 from __future__ import annotations
@@ -99,10 +99,24 @@ def fabric_server_jar(mc_version: str, loader_version: Optional[str] = None) -> 
     return download(url, CACHE / 'fabric' / f'fabric-server-{mc_version}-{loader_version}-{installer}.jar')
 
 
+def modrinth_file(project: str, version_number: str) -> Path:
+    """Download the primary file of a Modrinth project version (sha1-verified)."""
+    import urllib.parse
+    url = f'https://api.modrinth.com/v2/project/{project}/version/{urllib.parse.quote(version_number, safe="")}'
+    try:
+        info = _get_json(url)
+    except Exception:
+        versions = _get_json(f'https://api.modrinth.com/v2/project/{project}/version')
+        info = next(v for v in versions if v['version_number'] == version_number)
+    primary = next((f for f in info['files'] if f.get('primary')), info['files'][0])
+    return download(primary['url'], CACHE / 'modrinth' / project / primary['filename'].replace('%2B', '+'),
+                    primary['hashes'].get('sha1'))
+
+
 def fabric_api_jar(version: str) -> Path:
-    """A Fabric API release from Fabric's Maven, e.g. '0.141.3+1.21.11'."""
-    url = f'{FABRIC_MAVEN}/net/fabricmc/fabric-api/fabric-api/{version}/fabric-api-{version}.jar'
-    return download(url, CACHE / 'fabric' / f'fabric-api-{version}.jar')
+    """A Fabric API release as players install it (the bundled jar from Modrinth).
+    Fabric's Maven only has stub jars for very old releases."""
+    return modrinth_file('fabric-api', version)
 
 
 # ---------------------------------------------------------------------------

@@ -15,9 +15,9 @@ from harness import fetch
 from harness.server import REPO, TestServer, built_fabric_mod_jar
 from harness.world import block_at, entities_in_chunk, level_data
 
-# Minecraft version -> Fabric API build used at runtime.
+# Minecraft version -> Fabric API build used at runtime (Modrinth version number).
 FABRIC_TARGETS = {
-    '1.14.1': '0.3.0-pre+build.157',   # the build used in the 1.14.1 test pack
+    '1.14.1': '0.3.0-pre+build.157a',  # the build used in the 1.14.1 test pack
     '1.21.11': '0.141.3+1.21.11',
 }
 
@@ -31,13 +31,15 @@ def mcbackup_cli(*args):
 
 def start_backup(server: TestServer) -> str:
     mark = server.line_count()
-    server.command('mcbackup start')
-    return server.wait_for_log(r'Backup (succeeded|failed)', timeout=900, start=mark)
+    response = server.command('mcbackup start')
+    assert 'nknown' not in response and 'ncorrect' not in response, f'/mcbackup not available: {response!r}'
+    return server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
 
 
 @pytest.mark.parametrize('mc_version', sorted(FABRIC_TARGETS))
 def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_version):
-    mod = built_fabric_mod_jar(mc_version)
+    # MCBACKUP_TEST_MOD_JAR tests a prebuilt jar instead (e.g. an older release; use -k to pick the version).
+    mod = os.environ.get('MCBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
     api = fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
                         mcbackup_config=TestServer.engine_config())

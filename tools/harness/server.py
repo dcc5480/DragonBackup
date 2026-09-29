@@ -55,6 +55,8 @@ def built_fabric_mod_jar(mc_version: str) -> Path:
 class TestServer:
     """A throwaway server directory plus the running server process."""
 
+    __test__ = False  # not a pytest test class
+
     def __init__(self, root: Path, mc_version: str, loader: str = 'fabric',
                  mods: Sequence[Path] = (), properties: Optional[Dict[str, str]] = None,
                  mcbackup_config: Optional[Dict] = None, memory: str = '2G',
@@ -90,12 +92,6 @@ class TestServer:
             shutil.copy2(fetch.fabric_server_jar(self.mc_version, self.fabric_loader_version),
                          self.root / 'fabric-server-launch.jar')
             (self.root / 'fabric-server-launcher.properties').write_text('serverJar=server.jar\n')
-            # Share downloaded loader libraries between test servers.
-            libraries = fetch.CACHE / 'fabric-libraries'
-            libraries.mkdir(parents=True, exist_ok=True)
-            link = self.root / 'libraries'
-            if not link.exists():
-                link.symlink_to(libraries, target_is_directory=True)
         if self.mods:
             (self.root / 'mods').mkdir(exist_ok=True)
             for mod in self.mods:
@@ -143,7 +139,7 @@ class TestServer:
             log.close()
 
         threading.Thread(target=pump, daemon=True).start()
-        self.wait_for_log(r'Done \(', timeout=timeout)
+        self.wait_for_log(r'RCON running on', timeout=timeout)  # logged just after "Done (...)" 
         self._rcon = RconClient('127.0.0.1', int(self.properties['rcon.port']), RCON_PASSWORD, timeout=120)
         self._rcon.connect()
 
