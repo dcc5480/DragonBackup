@@ -14,6 +14,13 @@ apply plugin: 'maven-publish'
 
 def targetJavaRelease = (project.findProperty('java_release') ?: '17') as int
 
+// Version-specific API shims live in src/compat/<family>/java; exactly one family is
+// compiled for each target so every Minecraft call is a direct, Loom-remapped call.
+def mcVersionParts = project.minecraft_version.tokenize('.').collect { it.isInteger() ? it as int : 0 }
+def mcMinor = mcVersionParts.size() > 1 ? mcVersionParts[1] : 0
+def compatFamily = mcMinor < 16 ? 'pre116' : 'v116'
+sourceSets.main.java.srcDir "src/compat/${compatFamily}/java"
+
 java {
     sourceCompatibility = JavaVersion.toVersion(targetJavaRelease)
     targetCompatibility = JavaVersion.toVersion(targetJavaRelease)

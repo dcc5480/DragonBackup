@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
 
 import java.io.File;
 import java.io.FileReader;
@@ -1989,6 +1990,7 @@ public class BackupProcess {
                         McBackupMod.LOGGER.info("World saving paused (save-off) for restore");
                     } catch (Exception e) {
                         McBackupMod.LOGGER.error("Error during restore save-off", e);
+                        saveOff.completeExceptionally(e);
                     } finally {
                         saveOff.complete(null);
                     }
@@ -2896,31 +2898,19 @@ public class BackupProcess {
         }
 
         private boolean invokeClientShutdown() {
-            try {
-                Class<?> clientClass = Class.forName("net.minecraft.client.MinecraftClient");
-                Method getInstance = clientClass.getMethod("getInstance");
-                Object client = getInstance.invoke(null);
-                if (client == null) {
-                    return false;
-                }
-                for (String methodName : new String[] {"scheduleStop", "stop", "close"}) {
-                    try {
-                        Method method = client.getClass().getMethod(methodName);
-                        method.setAccessible(true);
-                        method.invoke(client);
-                        return true;
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                }
-            } catch (Exception ignored) {
+            // Never call System.exit here: this runs on the integrated server thread, and
+            // System.exit blocks until shutdown hooks finish, which deadlocks any hook that
+            // waits for the server thread (the post-restore "stuck on saving" hang).
+            if (net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType()
+                    != net.fabricmc.api.EnvType.CLIENT) {
+                return false;
             }
-
             try {
-                System.exit(0);
-                return true;
-            } catch (SecurityException ignored) {
+                return ClientShutdownCompat.requestStop();
+            } catch (Throwable t) {
+                McBackupMod.LOGGER.error("Failed to request client shutdown", t);
+                return false;
             }
-            return false;
         }
 
         private long currentProcessId() {
@@ -3037,6 +3027,7 @@ public class BackupProcess {
                                 helper.savePaused = true;
                             } catch (Exception e) {
                                 McBackupMod.LOGGER.error("Error during all-world backup save-off", e);
+                                saveOff.completeExceptionally(e);
                             } finally {
                                 saveOff.complete(null);
                             }
@@ -3272,6 +3263,7 @@ public class BackupProcess {
                         McBackupMod.LOGGER.info("World saving paused (save-off)");
                     } catch (Exception e) {
                         McBackupMod.LOGGER.error("Error during save-off", e);
+                        saveOff.completeExceptionally(e);
                     } finally {
                         saveOff.complete(null);
                     }
@@ -3342,8 +3334,8 @@ public class BackupProcess {
             CompletableFuture<Void> saveOn = new CompletableFuture<>();
             server.execute(() -> {
                 try {
-                    for (Object world : getWorlds()) {
-                        setBooleanFieldIfPresent(world, "savingDisabled", false);
+                    for (ServerWorld world : getWorlds()) {
+                        world.savingDisabled = false;
                     }
                     savePaused = false;
                     McBackupMod.LOGGER.info("World saving resumed (save-on)");
@@ -4614,7 +4606,18 @@ public class BackupProcess {
                 return cached;
             }
 
-            Path candidate = tryResolveSavePathRoot();
+            Path candidate = null;
+            try {
+                candidate = com.example.mcbackup.compat.VersionCompat.worldRoot(server);
+            } catch (Exception e) {
+                McBackupMod.LOGGER.error("Direct world root lookup failed; falling back to heuristics", e);
+            }
+            if (isWorldRoot(candidate)) {
+                return rememberResolvedWorldRoot(candidate, "server save path");
+            }
+            McBackupMod.LOGGER.warn("Direct world root lookup returned {}; using heuristic fallbacks", candidate);
+
+            candidate = tryResolveSavePathRoot();
             if (isWorldRoot(candidate)) {
                 return rememberResolvedWorldRoot(candidate, "getSavePath");
             }
@@ -4962,223 +4965,33 @@ public class BackupProcess {
             return base;
         }
 
-        private Iterable<Object> getWorlds() {
-            try {
-                Method getWorlds = server.getClass().getMethod("getWorlds");
-                Object result = getWorlds.invoke(server);
-                if (result instanceof Iterable) {
-                    @SuppressWarnings("unchecked")
-                    Iterable<Object> worlds = (Iterable<Object>) result;
-                    return worlds;
-                }
-            } catch (Exception ignored) {
-            }
-            return Collections::emptyIterator;
+        private Iterable<ServerWorld> getWorlds() {
+            return server.getWorlds();
         }
 
+        /**
+         * Flush players, level data and all chunks to disk, then disable autosave.
+         *
+         * These are direct calls so Loom remaps them to intermediary names. Reflection by
+         * Yarn name never matches in production (every Minecraft member is method_NNNN /
+         * field_NNNN at runtime), which previously turned this flush into a silent no-op.
+         * Any exception propagates so the caller aborts instead of copying stale files.
+         */
         private void pauseWorldSaving() {
             Path worldRoot = resolveWorldRoot();
             logWorldFlushDiagnostics("before-save-off", worldRoot);
 
-            String serverSaveMethod = invokeServerSaveCompat();
-
-            Object playerManager = server.getPlayerManager();
-            String playerSaveMethod = invokePlayerSaveCompat(playerManager);
-            McBackupMod.LOGGER.info("Player save compatibility path for {}: {}", worldRoot.toAbsolutePath(), playerSaveMethod);
-
-            List<String> worldSaveMethods = new ArrayList<String>();
-            for (Object world : getWorlds()) {
-                worldSaveMethods.add(world.getClass().getName() + "=" + invokeWorldSaveCompat(world));
-            }
-
-            McBackupMod.LOGGER.info(
-                "World save compatibility path for {}: server={}, worlds={}",
-                worldRoot.toAbsolutePath(),
-                serverSaveMethod,
-                worldSaveMethods.isEmpty() ? "<none>" : String.join(", ", worldSaveMethods)
-            );
-
+            // Equivalent to /save-all flush: players first, then level data and chunks.
+            server.getPlayerManager().saveAllPlayerData();
+            boolean saved = server.save(true, true, true);
+            McBackupMod.LOGGER.info("Flushed player data and worlds for {} (save returned {})", worldRoot.toAbsolutePath(), saved);
             logWorldFlushDiagnostics("after-save-flush", worldRoot);
 
-            for (Object world : getWorlds()) {
-                setBooleanFieldIfPresent(world, "savingDisabled", true);
+            for (ServerWorld world : getWorlds()) {
+                world.savingDisabled = true;
             }
 
             logWorldFlushDiagnostics("after-save-off", worldRoot);
-        }
-
-        private String invokePlayerSaveCompat(Object playerManager) {
-            if (playerManager == null) {
-                return "player-manager-missing";
-            }
-
-            for (String methodName : new String[] {
-                "saveAllPlayerData",
-                "savePlayerData",
-                "saveAll"
-            }) {
-                Object result = invokeNoArg(playerManager, methodName);
-                if (result != null || hasNoArgMethod(playerManager, methodName)) {
-                    return methodName + "()";
-                }
-            }
-
-            List<Object> onlinePlayers = getOnlinePlayers();
-            for (Method method : playerManager.getClass().getMethods()) {
-                String methodName = method.getName().toLowerCase(java.util.Locale.ROOT);
-                if (!methodName.contains("save")) {
-                    continue;
-                }
-
-                Class<?>[] params = method.getParameterTypes();
-                try {
-                    method.setAccessible(true);
-                    if (params.length == 0) {
-                        method.invoke(playerManager);
-                        return method.getName() + "()";
-                    }
-                    if (params.length == 1 && !onlinePlayers.isEmpty()) {
-                        boolean invoked = false;
-                        for (Object player : onlinePlayers) {
-                            if (player != null && params[0].isAssignableFrom(player.getClass())) {
-                                method.invoke(playerManager, player);
-                                invoked = true;
-                            }
-                        }
-                        if (invoked) {
-                            return method.getName() + "(player)";
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-
-            McBackupMod.LOGGER.warn(
-                "No compatible player save method found on {}. Save-like methods: {}",
-                playerManager.getClass().getName(),
-                describeSaveLikeMethods(playerManager)
-            );
-            return "no-compatible-player-save-method";
-        }
-
-        private String describeSaveLikeMethods(Object target) {
-            if (target == null) {
-                return "<null>";
-            }
-
-            List<String> methods = new ArrayList<String>();
-            for (Method method : target.getClass().getMethods()) {
-                String methodName = method.getName().toLowerCase(java.util.Locale.ROOT);
-                if (!methodName.contains("save") && !methodName.contains("write")) {
-                    continue;
-                }
-
-                StringBuilder builder = new StringBuilder();
-                builder.append(method.getName()).append('(');
-                Class<?>[] params = method.getParameterTypes();
-                for (int i = 0; i < params.length; i++) {
-                    if (i > 0) {
-                        builder.append(',');
-                    }
-                    builder.append(params[i].getSimpleName());
-                }
-                builder.append(')');
-                methods.add(builder.toString());
-            }
-
-            if (methods.isEmpty()) {
-                return "<none>";
-            }
-            Collections.sort(methods);
-            return String.join(", ", methods);
-        }
-
-        private String invokeServerSaveCompat() {
-            for (Method method : server.getClass().getMethods()) {
-                if (!method.getName().equals("save")) {
-                    continue;
-                }
-
-                Class<?>[] params = method.getParameterTypes();
-                Object[] args = new Object[params.length];
-                boolean supported = true;
-                for (int i = 0; i < params.length; i++) {
-                    if (params[i] == boolean.class) {
-                        args[i] = Boolean.TRUE;
-                    } else if (params[i] == int.class) {
-                        args[i] = 0;
-                    } else {
-                        supported = false;
-                        break;
-                    }
-                }
-
-                if (!supported) {
-                    continue;
-                }
-
-                try {
-                    method.invoke(server, args);
-                    return method.getName() + describeMethodSignature(method);
-                } catch (Exception ignored) {
-                }
-            }
-
-            McBackupMod.LOGGER.warn("No compatible server save method found on {}", server.getClass().getName());
-            return "no-compatible-server-save-method";
-        }
-
-        private String invokeWorldSaveCompat(Object world) {
-            for (Method method : world.getClass().getMethods()) {
-                if (!method.getName().equals("save")) {
-                    continue;
-                }
-
-                Class<?>[] params = method.getParameterTypes();
-                Object[] args = new Object[params.length];
-                for (int i = 0; i < params.length; i++) {
-                    if (params[i] == boolean.class) {
-                        args[i] = Boolean.TRUE;
-                    } else if (params[i] == int.class) {
-                        args[i] = 0;
-                    } else {
-                        args[i] = null;
-                    }
-                }
-
-                try {
-                    method.invoke(world, args);
-                    return method.getName() + describeMethodSignature(method);
-                } catch (Exception ignored) {
-                }
-            }
-
-            McBackupMod.LOGGER.warn("No compatible world save method found on {}", world.getClass().getName());
-            return "no-compatible-world-save-method";
-        }
-
-        private String describeMethodSignature(Method method) {
-            StringBuilder builder = new StringBuilder();
-            builder.append('(');
-            Class<?>[] params = method.getParameterTypes();
-            for (int i = 0; i < params.length; i++) {
-                if (i > 0) {
-                    builder.append(',');
-                }
-                builder.append(params[i].getSimpleName());
-            }
-            builder.append(')');
-            return builder.toString();
-        }
-
-        private void setBooleanFieldIfPresent(Object target, String fieldName, boolean value) {
-            try {
-                Field field = target.getClass().getField(fieldName);
-                if (field.getType() == boolean.class) {
-                    field.setBoolean(target, value);
-                }
-            } catch (Exception ignored) {
-            }
         }
 
         private Object invokeNoArg(Object target, String methodName) {

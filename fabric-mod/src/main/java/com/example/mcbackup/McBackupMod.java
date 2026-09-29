@@ -82,11 +82,30 @@ public class McBackupMod implements ModInitializer {
             throw new IllegalStateException("No register(callback) method found for Fabric lifecycle event " + fieldName);
         }
 
-        Class<?> callbackType = registerMethod.getParameterTypes()[0];
+        // Event.register(T) erases to register(Object), so the callback interface has to come
+        // from the field's generic type (Event<ServerStarted>), not the method parameter.
+        Class<?> callbackType = null;
+        java.lang.reflect.Type genericType = lifecycleClass.getField(fieldName).getGenericType();
+        if (genericType instanceof java.lang.reflect.ParameterizedType) {
+            java.lang.reflect.Type[] typeArgs = ((java.lang.reflect.ParameterizedType) genericType).getActualTypeArguments();
+            if (typeArgs.length == 1 && typeArgs[0] instanceof Class) {
+                callbackType = (Class<?>) typeArgs[0];
+            }
+        }
+        if (callbackType == null || !callbackType.isInterface()) {
+            throw new IllegalStateException("Could not resolve callback interface for Fabric lifecycle event " + fieldName);
+        }
         Object callback = java.lang.reflect.Proxy.newProxyInstance(
             callbackType.getClassLoader(),
             new Class<?>[] { callbackType },
             (proxy, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                    switch (method.getName()) {
+                        case "equals": return proxy == args[0];
+                        case "hashCode": return System.identityHashCode(proxy);
+                        default: return "McBackupLifecycleCallback[" + fieldName + "]";
+                    }
+                }
                 if (args != null && args.length > 0 && args[0] instanceof net.minecraft.server.MinecraftServer) {
                     Method target = BackupProcess.class.getMethod(backupProcessMethodName, net.minecraft.server.MinecraftServer.class);
                     target.invoke(null, args[0]);
