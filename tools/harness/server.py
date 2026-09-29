@@ -1,0 +1,202 @@
+"""Run a headless Minecraft server with the McBackup mod installed and drive it over RCON."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+from . import fetch
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'src'))
+
+from mcbackup.rcon import RconClient  # noqa: E402
+
+RCON_PASSWORD = 'mcbackup-test'
+DEFAULT_PROPERTIES = {
+    'online-mode': 'false',
+    'enable-rcon': 'true',
+    'rcon.password': RCON_PASSWORD,
+    'level-name': 'world',
+    'level-seed': '20260929',
+    'spawn-protection': '0',
+    'view-distance': '4',
+    'max-tick-time': '-1',
+    'difficulty': 'peaceful',
+    'spawn-monsters': 'false',
+    'snooper-enabled': 'false',
+    'motd': 'mcbackup test server',
+}
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def built_fabric_mod_jar(mc_version: str) -> Path:
+    """Build (if needed) and return the Fabric mod jar for mc_version."""
+    jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-fabric.jar'
+    subprocess.run([sys.executable, str(REPO / 'tools' / 'build_fabric_matrix.py'), '--task', 'build', mc_version],
+                   check=True)
+    if not jar.exists():
+        raise FileNotFoundError(jar)
+    return jar
+
+
+class TestServer:
+    """A throwaway server directory plus the running server process."""
+
+    def __init__(self, root: Path, mc_version: str, loader: str = 'fabric',
+                 mods: Sequence[Path] = (), properties: Optional[Dict[str, str]] = None,
+                 mcbackup_config: Optional[Dict] = None, memory: str = '2G',
+                 fabric_loader_version: Optional[str] = None):
+        self.root = Path(root)
+        self.mc_version = mc_version
+        self.loader = loader
+        self.mods = [Path(m) for m in mods]
+        self.properties = dict(DEFAULT_PROPERTIES, **(properties or {}))
+        self.mcbackup_config = mcbackup_config
+        self.memory = memory
+        self.fabric_loader_version = fabric_loader_version
+        self.process: Optional[subprocess.Popen] = None
+        self.lines: List[str] = []
+        self._rcon: Optional[RconClient] = None
+        self._lock = threading.Lock()
+
+    # -- setup ---------------------------------------------------------------
+
+    @property
+    def world(self) -> Path:
+        return self.root / self.properties['level-name']
+
+    def prepare(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / 'eula.txt').write_text('eula=true\n')
+        self.properties.setdefault('server-port', str(free_port()))
+        self.properties.setdefault('rcon.port', str(free_port()))
+        (self.root / 'server.properties').write_text(
+            ''.join(f'{key}={value}\n' for key, value in self.properties.items()))
+        shutil.copy2(fetch.vanilla_server_jar(self.mc_version), self.root / 'server.jar')
+        if self.loader == 'fabric':
+            shutil.copy2(fetch.fabric_server_jar(self.mc_version, self.fabric_loader_version),
+                         self.root / 'fabric-server-launch.jar')
+            (self.root / 'fabric-server-launcher.properties').write_text('serverJar=server.jar\n')
+            # Share downloaded loader libraries between test servers.
+            libraries = fetch.CACHE / 'fabric-libraries'
+            libraries.mkdir(parents=True, exist_ok=True)
+            link = self.root / 'libraries'
+            if not link.exists():
+                link.symlink_to(libraries, target_is_directory=True)
+        if self.mods:
+            (self.root / 'mods').mkdir(exist_ok=True)
+            for mod in self.mods:
+                shutil.copy2(mod, self.root / 'mods' / mod.name)
+        if self.mcbackup_config is not None:
+            config_dir = self.root / 'config' / 'mcbackup'
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / 'mcbackup.json').write_text(json.dumps(self.mcbackup_config, indent=2))
+
+    @staticmethod
+    def engine_config(**overrides) -> Dict:
+        """mcbackup.json that runs this checkout's Python engine with the current interpreter."""
+        config = {
+            'pythonExecutable': sys.executable,
+            'pythonPath': str(REPO / 'src'),
+            'autoSetupVenv': False,
+            'autoCloneRepo': False,
+            'validate': True,
+            'verbose': True,
+            'backupStore': './mc_backups',
+        }
+        config.update(overrides)
+        return config
+
+    # -- lifecycle -------------------------------------------------------------
+
+    def java(self) -> Path:
+        major = fetch.required_java(self.mc_version)
+        # Old versions (and their loaders) only reliably run on exactly Java 8.
+        return fetch.java_for(major, exact=(major <= 8))
+
+    def start(self, timeout: float = 900) -> None:
+        jar = 'fabric-server-launch.jar' if self.loader == 'fabric' else 'server.jar'
+        cmd = [str(self.java()), f'-Xmx{self.memory}', '-jar', jar, 'nogui']
+        log = open(self.root / 'harness-server.log', 'w')
+        self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+        def pump():
+            for line in self.process.stdout:
+                log.write(line)
+                log.flush()
+                with self._lock:
+                    self.lines.append(line.rstrip('\n'))
+            log.close()
+
+        threading.Thread(target=pump, daemon=True).start()
+        self.wait_for_log(r'Done \(', timeout=timeout)
+        self._rcon = RconClient('127.0.0.1', int(self.properties['rcon.port']), RCON_PASSWORD, timeout=120)
+        self._rcon.connect()
+
+    def command(self, cmd: str) -> str:
+        return self._rcon.command(cmd)
+
+    def wait_for_log(self, pattern: str, timeout: float = 600, start: int = 0) -> str:
+        """Wait for a log line matching pattern at or after line index `start`."""
+        regex = re.compile(pattern)
+        deadline = time.monotonic() + timeout
+        index = start
+        while time.monotonic() < deadline:
+            with self._lock:
+                new = self.lines[index:]
+            for line in new:
+                index += 1
+                if regex.search(line):
+                    return line
+            if self.process is not None and self.process.poll() is not None:
+                raise RuntimeError(f'Server exited while waiting for {pattern!r}; see {self.root / "harness-server.log"}')
+            time.sleep(0.25)
+        raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-server.log"}')
+
+    def line_count(self) -> int:
+        with self._lock:
+            return len(self.lines)
+
+    def stop(self, timeout: float = 300) -> None:
+        if self.process is None or self.process.poll() is not None:
+            return
+        try:
+            if self._rcon is not None:
+                self._rcon.command('stop')
+        except Exception:
+            self.process.stdin.write('stop\n')
+            self.process.stdin.flush()
+        finally:
+            if self._rcon is not None:
+                try:
+                    self._rcon.disconnect()
+                except Exception:
+                    pass
+        try:
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+    def __enter__(self):
+        self.prepare()
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+        return False

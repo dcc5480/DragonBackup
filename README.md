@@ -7,12 +7,12 @@ A deduplicated backup system for Minecraft Java Edition worlds and game environm
 This project creates efficient backups by exploiting the fact that most chunks and many non-world files remain unchanged between sessions. Instead of storing complete copies every time, it stores unique content once and reuses prior data across snapshots.
 
 **Key features**:
-- Chunk-level deduplicated world snapshots
+- Block- and field-level diffs of changed chunks and NBT files, with byte-exact restores
 - Separate environment snapshots for mods, configs, logs, and other non-world files
 - Fabric and Forge mod integrations
 - Pre-restore safety backups, including optional all-world pre-backups before environment restores
 - Per-snapshot restore and validation
-- Content-addressable storage for automatic deduplication
+- Store integrity checks without the original world (`verify --deep`)
 
 ## Installation
 
@@ -126,28 +126,17 @@ Command notes:
 
 After a mod-triggered backup finishes, the completion message includes the snapshot number, the size of the backed-up source, the amount of data added by that snapshot, and the total store size. Environment-only backups report the same information for the environment store.
 
-### Region Files & Chunks
+### How backups are stored
 
-Minecraft stores world data in **region files** (`.mca`), each containing up to 1024 chunks. A chunk is a 16×16 column of blocks. This tool:
+Minecraft stores world data in **region files** (`.mca`), each containing up to 1024 chunks, plus NBT files such as `level.dat` and `playerdata/*.dat`. For each snapshot the backup engine:
 
-1. Parses each region file
-2. Extracts individual chunks
-3. Computes a hash of each chunk's canonical representation
-4. Stores unique chunks in a content-addressable store
-5. Records chunk hashes in a snapshot manifest
+1. Skips region files whose bytes are unchanged since the last snapshot.
+2. Compares each chunk of a changed region with its last stored version, byte for byte.
+3. Stores changed chunks as **NBT-aware diffs**: palettes are decoded so block changes are recorded per block, and every other change per NBT field. A diff is only kept if it is small and if replaying it reproduces the new chunk exactly (verify-on-write); otherwise the full chunk is stored.
+4. Diffs NBT files the same way, and stores other files whole when they change.
+5. Uses power-of-two "jump" diffs so restoring any snapshot applies only O(log n) diffs per chunk.
 
-When the same chunk exists in multiple backups (common for unexplored/unchanged areas), it's stored only once.
-
-### Deduplication Example
-
-```
-Backup 1: 10,000 chunks → 10,000 unique chunks stored (first backup)
-Backup 2: 10,000 chunks → 200 new chunks stored (only changes)
-Backup 3: 10,000 chunks → 150 new chunks stored (only changes)
-
-Traditional: 3 × 500MB = 1.5GB
-Deduplicated: 500MB + 10MB + 7MB = ~517MB
-```
+Restores are byte-exact; see `docs/validation.md` for what that covers and how to check it (`validate` against a world, `verify --deep` for the store alone).
 
 ## Project Structure
 

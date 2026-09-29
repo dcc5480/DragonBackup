@@ -1,202 +1,68 @@
-# Backup Validation Guide
+# Backup Validation and Verification
 
-This document explains how snapshot validation works in the Python backup engine, why it is a very strong confirmation that a snapshot represents the backed-up world, and where the current fast paths reduce validation time without weakening correctness.
+Restores are **byte-exact**: every chunk's NBT, every region timestamp table, and every other file comes back exactly as it was backed up. This document explains what that guarantee covers, how it is enforced while backing up, and the two ways to check it afterwards.
 
-## What Validation Proves
+## What "byte-exact" means
 
-Validation answers a very specific question:
+| Data | Guarantee |
+|------|-----------|
+| Region chunks (`.mca`) | Uncompressed NBT bytes are identical: tag types, compound key order, list element types, float bit patterns, and string bytes. In practice the compressed bytes match too, because chunks are recompressed the way Minecraft does it (zlib level 6). |
+| Region timestamp tables | Identical, including timestamps Minecraft leaves behind for deleted chunks. |
+| Empty region files | Recreated (zero-byte or header-only files). |
+| NBT files (`level.dat`, `playerdata/*.dat`, ...) | Identical file bytes, including the compression container (Java-style gzip with its original header, zlib, or uncompressed) and the root tag name. |
+| All other files | Identical file bytes. |
 
-> If the snapshot is restored from the backup store, does it reconstruct a world that is equivalent to the source world that was backed up?
+Region files are not byte-identical as whole files: a restore writes chunks into fresh sectors, so sector layout and leftover bytes in unused sectors differ. Minecraft only reads chunks through the location table, so this has no effect on the world.
 
-For this project, "equivalent" means:
+Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and anything matched by `.mcbackupignore`) are not restored.
 
-- Region chunks are either byte-identical or semantically identical after Minecraft-specific normalization.
-- Non-NBT files are bit-exact.
-- NBT files are compared by canonical serialized structure, not by incidental byte layout.
-- Removed chunks and removed files are respected according to the snapshot manifest.
+## How it is enforced during backup
 
-That is stronger than just checking that a backup command finished successfully. It verifies that the snapshot manifest, the stored data blobs, diff chains, and restore logic all line up with the source world.
+1. **Exact change detection.** A chunk or file is "unchanged" only when its bytes equal the previously stored version (compressed bytes first, then uncompressed NBT for chunks). Anything else is stored as a new version.
+2. **Verify-on-write.** Every diff is serialized, deserialized, and applied to its base exactly the way a restore will do it, and the result must equal the new bytes. If it does not, the full version is stored instead of the diff. The outcome counts are recorded in each snapshot manifest under `stats.diff_verify`:
+   - `verified`: diffs that reproduced the new version exactly
+   - `mismatch`: diffs rejected because they did not (the full version was stored)
+   - `unsupported`: chunks whose compression cannot be rebuilt exactly (for example LZ4), always stored in full
+   - `error`: diffs that raised an error (the full version was stored)
 
-## High-Level Flow
+   A non-zero `mismatch` count is not data loss, but it points at a case the diff engine does not handle yet and is worth reporting.
+3. **Content hashes.** Each stored chunk version records a 128-bit hash of its uncompressed NBT, and each stored file version a hash of its bytes (column `content_hash` in `store.db`). Hashes are stored once per stored version, not per snapshot, so they add 16 bytes per changed chunk or file.
 
-Validation is implemented in `src/mcbackup/validate.py`, centered on `validate_snapshot_v2(...)`.
+## Checking a snapshot against the world: `validate`
 
-At a high level it does this:
+```bash
+python -m mcbackup --store <store> validate <snapshot> <world>
+```
 
-1. Load the snapshot manifest.
-2. Walk every region entry in the manifest.
-3. For each region, either take a whole-region fast path or validate chunk-by-chunk.
-4. Walk every non-region file in the manifest.
-5. For each file, either take a raw-byte fast path or do semantic file validation.
-6. Report whether every referenced chunk and file could be reconstructed correctly.
+`validate` answers: *does this snapshot reproduce this world?* It is what the mod runs after each backup, against the temporary world copy.
 
-## Chunk Validation
+- **Region fast path.** If a region file's size and full-file hash equal those recorded in the manifest, the region is identical to what was backed up and is accepted without rebuilding chunks.
+- **Chunk path.** Otherwise every chunk is rebuilt from the store and compared byte for byte with the world's chunk. It also reports chunks that exist on only one side, a missing region file, and timestamp table differences.
+- **Files.** Every file is compared byte for byte. When an NBT file differs, the report says whether only the compression differs or which NBT paths differ.
 
-### Normal Path
+The fast path proves the *world* still matches what was backed up; it does not re-read the store. To check the store itself, use `verify --deep`.
 
-For each non-removed chunk entry in a region manifest:
+## Checking the store on its own: `verify --deep`
 
-1. Read the original chunk blob from the source region file.
-2. Reconstruct the stored chunk from the backup store using `_get_chunk_blob_v2(...)`.
-   This may require following a diff chain and rebuilding the full chunk blob.
-3. Run `validate_chunk(orig_blob, restored_blob)`.
+```bash
+python -m mcbackup --store <store> verify <snapshot> --deep
+python -m mcbackup --store <store> verify all --deep
+```
 
-`validate_chunk(...)` uses a layered comparison strategy:
+`verify --deep` needs no source world. It rebuilds every chunk and file version a snapshot references (following diff chains) and compares each with the content hash recorded when it was backed up. It detects corrupted store data, broken diff chains, and restore bugs. With `all`, each stored version is rebuilt once even if many snapshots reference it.
 
-1. Raw blob equality fast path.
-   If the compressed chunk blobs are byte-identical, the chunk is immediately valid.
-2. Canonical semantic hash comparison.
-   If the raw blobs differ, both blobs are hashed with `hash_chunk_canonical(..., use_level2=True)`.
-3. Detailed semantic inspection on mismatch.
-   If the canonical hashes still differ, validation parses the NBT and compares important semantic content such as:
-   - decoded block content by section
-   - entity counts
-   - tile entity counts
+Without `--deep`, `verify` only checks that every referenced version exists in the store.
 
-This is why validation is highly reliable even when different palette layouts or other non-semantic encoding differences exist.
+Stores written before content hashes existed report those versions as "without hash" rather than failing.
 
-### Region Fast Path
+## Checking a restored world by hand
 
-Whole-region validation can now short-circuit chunk-by-chunk work when the snapshot manifest contains:
+`tools/compare_worlds.py` compares two directories at the same level the guarantee covers (chunk NBT, timestamp tables, file bytes):
 
-- `_file_hash`
-- `_file_size`
+```bash
+python3 tools/compare_worlds.py <original world> <restored world>
+```
 
-If the current source region file has the same size and the same full-file hash as the manifest metadata, validation marks the entire region as valid without restoring each chunk individually.
+## Why exact instead of semantic
 
-This is safe because:
-
-- The manifest metadata was recorded from the source region file during backup.
-- If the source region file still hashes identically, the exact region file content that produced the snapshot is present.
-- Therefore every chunk represented by that region entry is already known to match the source.
-
-This fast path does not weaken validation. It is effectively a stronger byte-level proof for the entire region.
-
-## File Validation
-
-Validation treats files in two categories.
-
-### Binary Files
-
-Binary files are validated with bit-exact comparison.
-
-If the stored bytes differ from the original bytes, validation reports:
-
-- size mismatch, or
-- the first differing byte offset
-
-### NBT Files
-
-NBT files are validated semantically.
-
-The validator first determines whether the file should be treated as NBT by checking both:
-
-- the file extension
-- whether the content actually looks like NBT
-
-For NBT files the comparison is:
-
-1. Raw byte equality fast path.
-   If the original bytes and stored bytes are identical, the file is immediately valid.
-2. Parse both sides as NBT.
-3. Serialize both into canonical form with `serialize_nbt_canonical(...)`.
-4. Compare canonical hashes.
-5. If needed, produce a bounded structural diff for diagnostics.
-
-This avoids false failures caused by equivalent NBT with different binary layout.
-
-## Why Validation Is Slower Than Backup
-
-Validation and backup sound similar at first glance, but the work is very different.
-
-### Backup Does Less Work On Unchanged Data
-
-Modern backup performance is dominated by fast reuse paths:
-
-- Whole-region reuse when the region file hash and size match the previous snapshot.
-- File reuse when file content matches the previous stored version.
-- Diff generation only for changed chunks or changed NBT files.
-
-That means a mostly unchanged world can back up very quickly.
-
-### Validation Still Has To Confirm The Snapshot
-
-Validation is not building a new snapshot. It is proving that an existing snapshot can reconstruct the world. That requires:
-
-- reading the source world again
-- reconstructing stored chunks or files from the backup store
-- comparing restored data to source data
-- performing semantic canonicalization when raw bytes differ
-
-Even with the new region fast path and raw file fast paths, validation is still often slower than backup because it reconstructs and compares existing data rather than just deciding whether to reuse prior references.
-
-### Why Restore Can Also Be Slower Than Backup
-
-Restore has to actually materialize every referenced chunk and file into a destination tree. Backup can skip large unchanged areas by reusing prior manifest references. Restore cannot.
-
-That makes this ordering plausible on large worlds with high unchanged ratios:
-
-- backup fastest
-- restore slower
-- validation slowest
-
-## Why The Result Is Trustworthy
-
-Validation is trustworthy because it verifies the entire chain, not just one layer.
-
-It checks:
-
-- the manifest points at the right stored versions
-- the store can return those versions
-- diff chains can be resolved into full blobs or files
-- the reconstructed result matches the original source world
-- semantic equivalence is preserved even when byte layout differs
-
-A successful validation therefore means all of the following worked together correctly:
-
-- snapshot manifest generation
-- chunk/file storage
-- diff serialization
-- diff reconstruction
-- restore logic
-- semantic normalization and comparison
-
-In practical terms, if validation passes, the snapshot is an extremely strong representation of the source world at backup time.
-
-## What Fast Paths Do Not Skip
-
-The current fast paths deliberately do not claim more than they can prove.
-
-### Region Fast Path Does Skip Per-Chunk Semantic Checks
-
-That is acceptable because identical full-region bytes are stronger evidence than per-chunk semantic equivalence. If the whole region file matches exactly, each chunk inside it necessarily matches the source file content.
-
-### Validation Still Does Semantic Chunk Comparison When Needed
-
-If the region fast path does not apply, the validator still restores individual chunks and compares semantic canonical hashes.
-
-### Validation Still Does Semantic NBT Comparison When Needed
-
-If an NBT file is not byte-identical, validation still parses and compares canonical structure instead of trusting raw bytes alone.
-
-## Current Limitations
-
-A few intentional limitations remain:
-
-- The region fast path is disabled when tag tracking is active, because tag tracking needs chunk-level parsing of the original source.
-- Validation does not yet try to infer semantic equivalence from higher-level history knowledge such as "this chunk version was reused from a prior snapshot". It always validates the current source against the current snapshot result.
-- Detailed chunk mismatch diagnostics are still much slower than the fast path and are only reached when simpler checks fail.
-
-## Summary
-
-Validation is reliable because it is restore-aware and semantics-aware.
-
-It does not just ask whether data exists in the store. It asks whether the snapshot can reconstruct the source world correctly.
-
-The current fast paths improve performance without weakening that guarantee:
-
-- identical region file -> whole-region validation success
-- identical file bytes -> immediate file validation success
-- otherwise -> semantic comparison
-
-That makes validation both practical on large worlds and strong enough to trust as confirmation that a backup accurately represents the world that was backed up.
+Earlier versions compared worlds "semantically" by decoding both sides with the same canonicalization code and comparing the results. Because both sides went through the same code, any bug in that code was invisible to validation. Two real examples passed validation while producing broken worlds: restored 1.21.11 chunks with block arrays of the wrong length, and restored 1.14 chunks whose integer and float tags had changed type. Byte comparison does not depend on any of the code it is checking, and it is also faster.

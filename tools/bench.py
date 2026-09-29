@@ -27,7 +27,7 @@ SERIES = {
     'flat-1.14.1': ['vanilla-1.14.1-flat/Flat-1_14_1-0', 'vanilla-1.14.1-flat/Flat-1_14_1-1', 'vanilla-1.14.1-flat/Flat-1_14_1-2'],
     'vanilla-1.21.11': ['vanilla-1.21.11/ENT-0', 'vanilla-1.21.11/ENT-1'],
     'flat-1.21.11': ['vanilla-1.21.11-flat/Flat-1_21_11-0', 'vanilla-1.21.11-flat/Flat-1_21_11-1', 'vanilla-1.21.11-flat/Flat-1_21_11-2'],
-    'lotr-1710': ['lotr-1710/2026RestartForFun-1', 'lotr-1710/2026RestartForFun-2', 'lotr-1710/2026RestartForFun-3'],
+    'lotr-1710': ['lotr-1710/2026RestartForFun-1', 'lotr-1710/2026RestartForFun-2'],
 }
 DEFAULT_SERIES = ['vanilla-1.14.1', 'flat-1.14.1', 'vanilla-1.21.11', 'flat-1.21.11']
 

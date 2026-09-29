@@ -1748,7 +1748,9 @@ def compute_nbt_diff(
         predicted += [k for k in new_nbt if k not in old_nbt and k not in _INTERNAL_KEYS]
         actual = [k for k in new_nbt if k not in _INTERNAL_KEYS]
         if predicted != actual:
-            operations.append((path, DiffOperation.ORDER, {'keys': actual}))
+            # Store a permutation of the predicted order (small ints), not key names.
+            position = {k: i for i, k in enumerate(predicted)}
+            operations.append((path, DiffOperation.ORDER, _encode_permutation([position[k] for k in actual])))
 
         for key in new_nbt:
             if key not in old_nbt or key in _INTERNAL_KEYS:
@@ -1937,8 +1939,40 @@ def apply_nbt_diff(
     return result
 
 
+def _encode_permutation(perm: List[int]) -> Dict[str, List[int]]:
+    """Encode a permutation compactly: as runs of consecutive indices
+    ([start, length, start, length, ...]) when that is shorter, else as a plain list.
+    A key inserted mid-compound is then just three runs."""
+    runs: List[int] = []
+    for index in perm:
+        if runs and runs[-2] + runs[-1] == index:
+            runs[-1] += 1
+        else:
+            runs += [index, 1]
+    return {'runs': runs} if len(runs) < len(perm) else {'perm': perm}
+
+
+def _decode_permutation(value: Dict[str, List[int]]) -> List[int]:
+    if 'perm' in value:
+        return value['perm']
+    runs = value['runs']
+    return [start + offset for start, length in zip(runs[::2], runs[1::2]) for offset in range(length)]
+
+
 def _apply_order(target: Any, value: Dict[str, Any]) -> None:
-    """Reorder a compound's keys or a sections list in place."""
+    """Reorder a compound's keys or a sections list in place.
+
+    {'perm': [...]} lists, for each final position, the index of the key in the
+    compound's current order (excluding internal keys). When the ORDER op runs, the
+    compound's own DELETE/SET ops have already been applied, so its current order is
+    exactly the order compute_nbt_diff predicted.
+    """
+    if isinstance(target, dict) and ('perm' in value or 'runs' in value):
+        current = [k for k in target if k not in _INTERNAL_KEYS]
+        perm = _decode_permutation(value)
+        if len(perm) != len(current):
+            return  # inconsistent with the base; verify-on-write rejects such diffs
+        value = {'keys': [current[i] for i in perm]}
     if isinstance(target, dict) and 'keys' in value:
         order = value['keys']
         listed = set(order)
@@ -2349,8 +2383,8 @@ def serialize_diff(diff: ChunkDiff) -> bytes:
             'v': _serialize_value(value)
         })
     
+    # The format version is recorded once per store (store_meta), not per diff.
     data = {
-        'fmt': DIFF_FORMAT_VERSION,
         'base': diff.base_hash,
         'ops': ops_serializable
     }

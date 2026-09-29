@@ -1,5 +1,7 @@
 # Developer Guide: Minecraft Chunk Backup System
 
+> Parts of this guide predate byte-exact restores (September 2026). Where it disagrees with `docs/validation.md` or `docs/testing.md`, those are current.
+
 This guide provides a comprehensive overview of the Minecraft world backup system, including its architecture, key algorithms, and guidance for conducting analysis and extending the system.
 
 ## Table of Contents
@@ -29,8 +31,9 @@ This system implements **chunk-level deduplicated, NBT-diff-based backups** for 
 - **Level 2 canonicalization**: Palette-based block/biome data is decoded to canonical global IDs before diffing, ensuring diffs are palette-ordering-independent
 - **Strict (no-field-removal) operation**: No volatile fields are stripped; the backup is a semantically exact record of the world state at each snapshot
 - **Cross-version support**: Works with Minecraft 1.7.10–1.21+ and modded worlds (Forge, Fabric, NeoForge)
-- **Semantic validation**: Post-backup validation confirms block-level equivalence between source and stored data
-- **BLAKE3 fast path**: Bit-identical chunks are detected cheaply, skipping expensive canonicalization
+- **Byte-exact restores**: typed NBT model, exact compression containers, and verify-on-write for every diff (see `docs/validation.md`)
+- **Exact validation and store verification**: `validate` compares bytes against the world; `verify --deep` checks stored content hashes without it
+- **Automated tests**: `docs/testing.md` (pytest suite in CI, headless server tests)
 
 ### Storage Efficiency
 
