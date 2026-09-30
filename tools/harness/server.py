@@ -42,6 +42,13 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
+def built_forge_1710_mod_jar() -> Path:
+    """Build (if needed) and return the Forge 1.7.10 mod jar."""
+    project = REPO / 'forge-mod'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
+
+
 def built_fabric_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Fabric mod jar for mc_version."""
     jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-fabric.jar'
@@ -60,7 +67,7 @@ class TestServer:
     def __init__(self, root: Path, mc_version: str, loader: str = 'fabric',
                  mods: Sequence[Path] = (), properties: Optional[Dict[str, str]] = None,
                  mcbackup_config: Optional[Dict] = None, memory: str = '2G',
-                 fabric_loader_version: Optional[str] = None):
+                 fabric_loader_version: Optional[str] = None, forge_version: Optional[str] = None):
         self.root = Path(root)
         self.mc_version = mc_version
         self.loader = loader
@@ -69,6 +76,7 @@ class TestServer:
         self.mcbackup_config = mcbackup_config
         self.memory = memory
         self.fabric_loader_version = fabric_loader_version
+        self.forge_version = forge_version
         self.process: Optional[subprocess.Popen] = None
         self.lines: List[str] = []
         self._rcon: Optional[RconClient] = None
@@ -88,6 +96,10 @@ class TestServer:
         (self.root / 'server.properties').write_text(
             ''.join(f'{key}={value}\n' for key, value in self.properties.items()))
         shutil.copy2(fetch.vanilla_server_jar(self.mc_version), self.root / 'server.jar')
+        if self.loader == 'forge':
+            install = fetch.forge_server_dir(self.forge_version)
+            subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
+            self._launch_jar = fetch.forge_server_jar(install)
         if self.loader == 'fabric':
             shutil.copy2(fetch.fabric_server_jar(self.mc_version, self.fabric_loader_version),
                          self.root / 'fabric-server-launch.jar')
@@ -122,7 +134,7 @@ class TestServer:
         return fetch.java_for(fetch.required_java(self.mc_version))
 
     def start(self, timeout: float = 900) -> None:
-        jar = 'fabric-server-launch.jar' if self.loader == 'fabric' else 'server.jar'
+        jar = {'fabric': 'fabric-server-launch.jar', 'forge': getattr(self, '_launch_jar', None)}.get(self.loader) or 'server.jar'
         cmd = [str(self.java()), f'-Xmx{self.memory}', '-jar', jar, 'nogui']
         log = open(self.root / 'harness-server.log', 'w')
         self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,

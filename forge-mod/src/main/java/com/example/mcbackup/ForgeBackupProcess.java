@@ -3024,15 +3024,25 @@ public class ForgeBackupProcess {
             }
 
             // 1.7.10 MCP exposes saveAllChunks publicly on WorldServer; server.saveAllWorlds is protected.
+            // saveAllChunks only queues chunk writes for Minecraft's background file IO thread,
+            // so also write the queue out (saveChunkData, what shutdown does) and wait for
+            // the IO thread; otherwise the temp copy can miss recent changes.
             for (WorldServer world : server.worldServers) {
                 if (world != null) {
                     try {
                         world.saveAllChunks(true, null);
+                        world.saveChunkData();
                     } catch (Exception e) {
                         McBackupMod.LOGGER.warn("Failed to flush world before save-off: {}", e.getMessage());
                     }
                 }
             }
+            try {
+                net.minecraft.world.storage.ThreadedFileIOBase.threadedIOInstance.waitForFinish();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            McBackupMod.LOGGER.info("World chunks written to disk before save-off.");
 
             for (WorldServer world : server.worldServers) {
                 if (world != null) {
@@ -3170,7 +3180,10 @@ public class ForgeBackupProcess {
             if (os.contains("win")) {
                 return new ProcessBuilder("xcopy", src, dest, "/I", "/E", "/Y");
             } else {
-                return new ProcessBuilder("cp", "-rp", src, dest);
+                // Copy the directory's contents: dest already exists, and "cp -rp src dest"
+                // would nest src inside it (dest/world/...), which made snapshot paths
+                // start with the world folder name on macOS/Linux but not on Windows.
+                return new ProcessBuilder("cp", "-Rp", src + File.separator + ".", dest);
             }
         }
 

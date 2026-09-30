@@ -120,6 +120,46 @@ def fabric_api_jar(version: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
+# Forge
+# ---------------------------------------------------------------------------
+
+FORGE_MAVEN = 'https://maven.minecraftforge.net/net/minecraftforge/forge'
+
+
+def forge_server_dir(forge_version: str) -> Path:
+    """A Forge server installed with the official installer (cached per version).
+
+    forge_version is the full Maven version, e.g. '1.7.10-10.13.4.1614-1.7.10'.
+    Returns the install directory (libraries/, the vanilla jar and the Forge jar).
+    """
+    target = CACHE / 'forge' / forge_version
+    marker = target / '.installed'
+    if marker.exists():
+        return target
+    installer = download(f'{FORGE_MAVEN}/{forge_version}/forge-{forge_version}-installer.jar',
+                         CACHE / 'forge' / f'forge-{forge_version}-installer.jar')
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    mc_version = forge_version.split('-')[0]
+    java = java_for(required_java(mc_version))
+    result = subprocess.run([str(java), '-jar', str(installer), '--installServer'], cwd=target,
+                            capture_output=True, text=True, timeout=1800)
+    if result.returncode != 0:
+        raise RuntimeError(f'Forge installer failed:\n{result.stdout[-2000:]}{result.stderr[-2000:]}')
+    marker.write_text('ok\n')
+    return target
+
+
+def forge_server_jar(install_dir: Path) -> str:
+    """Name of the jar that starts an installed Forge server."""
+    candidates = sorted(p.name for p in install_dir.glob('forge-*.jar') if 'installer' not in p.name)
+    if not candidates:
+        raise FileNotFoundError(f'No Forge server jar in {install_dir}')
+    return candidates[0]
+
+
+# ---------------------------------------------------------------------------
 # Java
 # ---------------------------------------------------------------------------
 

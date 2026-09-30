@@ -22,7 +22,7 @@ def read_chunk(world: Path, cx: int, cz: int, folder: str = 'region') -> Optiona
 
 
 def block_at(world: Path, x: int, y: int, z: int) -> Optional[str]:
-    """Block name at world coordinates (1.13+ palette formats)."""
+    """Block at world coordinates: a name for 1.13+ worlds, '#<numeric id>' before 1.13."""
     chunk = read_chunk(world, x >> 4, z >> 4)
     if chunk is None:
         return None
@@ -30,6 +30,12 @@ def block_at(world: Path, x: int, y: int, z: int) -> Optional[str]:
     for section in level.get('Sections', level.get('sections', [])):
         if section.get('Y') != y >> 4:
             continue
+        if 'Blocks' in section:  # pre-1.13: byte ids plus optional 'Add' high nibbles
+            index = (y & 15) * 256 + (z & 15) * 16 + (x & 15)
+            block_id = section['Blocks'].data[index]
+            if 'Add' in section:
+                block_id |= ((section['Add'].data[index >> 1] >> ((index & 1) * 4)) & 15) << 8
+            return f'#{block_id}'
         if 'block_states' in section:
             palette = section['block_states'].get('palette', [])
             data = section['block_states'].get('data')

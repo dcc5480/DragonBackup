@@ -52,6 +52,8 @@ MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 
 Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API build).
 
+`tests/server/test_forge_server.py` runs the same scenario on a Forge 1.7.10 server (installed with the official Forge installer, cached per version). Blocks in pre-1.13 worlds are checked by numeric id.
+
 Before 1.15, Minecraft runs RCON commands on the RCON thread instead of the server thread (this corrupts saves and can crash the server), so the harness types commands into the server console for those versions.
 
 ## 3. Singleplayer client tests (on demand, opens a game window)
