@@ -36,8 +36,8 @@ public final class EmbeddedEngine {
     /**
      * The command prefix that runs the engine CLI: [java, ..., -jar, engine.jar, options].
      *
-     * @param threads worker threads (config {@code backupThreads}); 0 or less lets the engine
-     *                choose (the core count, at most 8)
+     * @param threads worker threads (config {@code backupThreads}); 0 or less means half the
+     *                CPU cores, at most 8 (the game keeps the rest)
      */
     public static synchronized List<String> command(Path configDir, int threads) throws IOException {
         Path jar = extract(configDir);
@@ -49,11 +49,18 @@ public final class EmbeddedEngine {
         }
         cmd.add("-jar");
         cmd.add(jar.toAbsolutePath().toString());
-        if (threads > 0) {
-            cmd.add("--threads");
-            cmd.add(Integer.toString(threads));
-        }
+        cmd.add("--threads");
+        cmd.add(Integer.toString(threads > 0 ? threads : defaultThreads()));
         return cmd;
+    }
+
+    /**
+     * Half the CPU cores, at most 8. On a 5.5 GB world, incremental backups took 37 s in
+     * total with 4 threads, 32 s with 6 and 30 s with 8, so the other half is better left
+     * to the game.
+     */
+    static int defaultThreads() {
+        return Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
     }
 
     static String javaExecutable() {

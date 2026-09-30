@@ -79,15 +79,31 @@ Mixing engines on one store works, but there is no reason to do it.
 
 ## Speed
 
-Measured on the LOTR series (7 snapshots of a 5.5 GB modded 1.7.10 world, 1.18 million
-chunks) with 8 worker threads. Both engines store exactly the same data.
+Measured on the LOTR series: 7 snapshots of a 5.5 GB modded 1.7.10 world with 1.18
+million chunks, on a 12-core Apple M-series Mac. Every engine and thread count stores
+exactly the same data.
 
-| | Python | Java |
-|---|---|---|
-| First (full) backup | 73 s | 32 s |
-| Incremental backups | 17–49 s | 3–8 s |
-| `verify all --deep` | 198 s | 52 s |
-| Restore | 107 s | 15 s |
+| | Python | Java, 1 thread | 2 | 4 | 6 | 8 | 12 |
+|---|---|---|---|---|---|---|---|
+| First (full) backup | 60 s | 125 s | 68 s | 39 s | 29 s | 32 s | 23 s |
+| 6 incremental backups (total) | 141 s | 65 s | 44 s | 37 s | 32 s | 30 s | 28 s |
+| Slowest incremental | 44 s | 20 s | 13 s | 10 s | 8 s | 7 s | 7 s |
+| `verify all --deep` | 172 s | 215 s | 128 s\* | 77 s\* | 57 s\* | 46 s | 50 s\* |
+| Restore | 81 s | 57 s | 31 s | 16 s | 16 s | 13 s | 12 s |
+
+\* Measured before a change that made deep verification about 10% faster. Times vary by
+about ±3 s between runs.
+
+- **Incremental backups** are 2.2× faster than Python even on one thread. Beyond about
+  4 threads the fixed per-backup work dominates: reading and hashing every region file,
+  and the single writer. That is why the mods default to half the CPU cores.
+- **The first backup, and deep verification,** inflate every stored chunk. On this Mac,
+  Python uses Apple's system zlib, which inflates about 4.5× faster than the zlib bundled
+  with Java 17/21 (about 2,300 vs 500 MB/s). JDK 26 as built by Homebrew reaches
+  1,400 MB/s. Java wins from two threads on. On Linux, Python and Java use the same
+  plain zlib.
+- **Validation** after a mod backup takes 2–4 s per incremental at 8 threads (4–14 s at
+  one thread). The first snapshot takes 6 s (20 s at one thread).
 
 The work is split by region file. Each worker reads the store through its own SQLite
 connection, and a single writer thread records results in a fixed order. Snapshots
@@ -106,8 +122,15 @@ and leave them part-empty.
 | 64 KiB | 4.36 GB |
 
 Backup speed was the same with every page size, and restores were a little faster with
-larger pages. A store's page size is fixed when it is created, so existing stores keep
-theirs. Small stores pay about 0.75 MB once; after that they grow in 64 KiB steps.
+larger pages.
+
+Stores made mostly of small diffs gain too. The 12 generated series (small worlds, 7
+incremental snapshots each, mostly diffs) grew 16% less with 64 KiB pages: 3.08 MB
+against 3.67 MB in total, smaller in 11 of 12 series. Chunk rows are appended to the table
+in rowid order, so large pages pack them densely. Only the small primary-key index takes
+scattered inserts. The cost is about 0.5 MB once per store.
+
+A store's page size is fixed when it is created, so existing stores keep theirs.
 Override the page size with `-Dmcbackup.pageSize=N`.
 
 ## Validation after mod backups

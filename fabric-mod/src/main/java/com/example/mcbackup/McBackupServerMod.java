@@ -78,7 +78,7 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
                 @SuppressWarnings("unchecked")
                 com.mojang.brigadier.CommandDispatcher<net.minecraft.server.command.ServerCommandSource> dispatcher =
                     (com.mojang.brigadier.CommandDispatcher<net.minecraft.server.command.ServerCommandSource>) args[0];
-                McBackupCommands.register(dispatcher);
+                FabricCommands.register(dispatcher);
             }
             return null;
         };
@@ -108,7 +108,7 @@ public class McBackupServerMod implements DedicatedServerModInitializer {
         registerMethod.setAccessible(true);
 
         Consumer<com.mojang.brigadier.CommandDispatcher<net.minecraft.server.command.ServerCommandSource>> consumer =
-            McBackupCommands::register;
+            FabricCommands::register;
 
         // Register for both dedicated and integrated environments; the v0 API filters by the boolean at runtime.
         registerMethod.invoke(registry, false, consumer);

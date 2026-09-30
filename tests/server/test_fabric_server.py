@@ -94,8 +94,10 @@ def wait_for_restore_state(root, statuses, timeout=600):
 def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     mod = os.environ.get('MCBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
     api = fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])
+    # A custom level-name: the mod must use the server's real world folder, both to back it
+    # up and to keep it out of environment snapshots.
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
-                        mcbackup_config=TestServer.engine_config())
+                        properties={'level-name': 'survival'}, mcbackup_config=TestServer.engine_config())
     server.prepare()
     root = server.root
     (root / 'config' / 'marker_a.txt').write_text('v1\n')
@@ -109,6 +111,12 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
         server.command('mcbackup start env')
         result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
+        env_store = next((root / 'mc_backups' / '_environments').iterdir())
+        env_contents = tmp_path / 'env-snapshot-0'
+        proc = mcbackup_cli('--store', str(env_store), 'restore', '0', str(env_contents))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (env_contents / 'config' / 'marker_a.txt').exists()
+        assert not (env_contents / 'survival').exists(), 'the world folder leaked into the environment snapshot'
 
         # Change the environment after the snapshot; the world keeps its block.
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
@@ -131,7 +139,7 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
     assert any((root / 'mc_backups').glob('*/store.db'))
     # Both stores survived the swap intact, including the pre-restore backups.
-    world_store = root / 'mc_backups' / 'world'
+    world_store = root / 'mc_backups' / 'survival'
     env_store = next((root / 'mc_backups' / '_environments').iterdir())
     for store in (world_store, env_store):
         proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')

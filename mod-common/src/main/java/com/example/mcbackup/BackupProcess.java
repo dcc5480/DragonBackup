@@ -4,14 +4,11 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.server.world.ServerWorld;
+import com.example.mcbackup.platform.ServerPlatform;
 
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
@@ -36,13 +33,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Handles the backup lifecycle:
- * 1. /save-off (pause chunk writes)
- * 2. Create temp world copy
- * 3. /save-on (resume chunk writes)
- * 4. Spawn Python backup process
- * 5. Wait for completion
- * 6. Notify players/ops
+ * Backups and restores for every loader (through {@link ServerPlatform}):
+ * 1. /save-all flush, then /save-off (pause chunk writes)
+ * 2. Copy the world to a temporary folder
+ * 3. /save-on (the world is live again)
+ * 4. Run the backup engine on the copy in a separate process
+ * 5. Wait for it and notify players/operators
  */
 public class BackupProcess {
     enum ScheduledBackupStartResult {
@@ -68,8 +64,6 @@ public class BackupProcess {
     private static final int SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD = 3;
     private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "§e[McBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
     private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
-    private static final Map<MinecraftServer, Path> cachedResolvedWorldRoots = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, Path>());
-    private static final Map<MinecraftServer, String> cachedResolvedWorldRootSources = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, String>());
 
     private static long currentProcessIdStatic() {
         try {
@@ -95,11 +89,11 @@ public class BackupProcess {
      * Start a backup operation.
      * Runs asynchronously to avoid blocking the server.
      */
-    public static void startBackup(MinecraftServer server) {
+    public static void startBackup(ServerPlatform server) {
         startBackup(server, null);
     }
 
-    public static synchronized void startBackup(MinecraftServer server, String snapshotName) {
+    public static synchronized void startBackup(ServerPlatform server, String snapshotName) {
         if (currentRestoreTask != null && currentRestoreTask.isRunning()) {
             return;
         }
@@ -118,7 +112,7 @@ public class BackupProcess {
         currentBackupTask.start();
     }
 
-    static synchronized ScheduledBackupStartResult startScheduledBackup(MinecraftServer server) {
+    static synchronized ScheduledBackupStartResult startScheduledBackup(ServerPlatform server) {
         if (currentBackupTask != null && currentBackupTask.isRunning()) {
             broadcastScheduledBackupSkip(server);
             return ScheduledBackupStartResult.SKIPPED_ALREADY_RUNNING;
@@ -140,12 +134,12 @@ public class BackupProcess {
         return ScheduledBackupStartResult.STARTED;
     }
 
-    private static void broadcastScheduledBackupSkip(MinecraftServer server) {
+    private static void broadcastScheduledBackupSkip(ServerPlatform server) {
         queueBroadcastMessage(server, SCHEDULED_BACKUP_SKIP_MESSAGE);
-        McBackupMod.LOGGER.warn("Scheduled backup skipped because another backup is already running.");
+        Log.warn("Scheduled backup skipped because another backup is already running.");
     }
 
-    private static void queueBroadcastMessage(MinecraftServer server, String message) {
+    private static void queueBroadcastMessage(ServerPlatform server, String message) {
         if (server == null || message == null || message.isEmpty()) {
             return;
         }
@@ -156,17 +150,17 @@ public class BackupProcess {
                     new AbstractBackupTask(server, null, false)
                         .broadcastMessage(message, McBackupWorldSettings.shouldNotifyOpsOnly(server));
                 } catch (Exception e) {
-                    McBackupMod.LOGGER.error("Failed to broadcast scheduler message", e);
+                    Log.error("Failed to broadcast scheduler message", e);
                 }
             });
         } catch (IllegalStateException e) {
-            McBackupMod.LOGGER.warn("Server closed before it could broadcast scheduler message: {}", e.getMessage());
+            Log.warn("Server closed before it could broadcast scheduler message: {}", e.getMessage());
         } catch (Exception e) {
-            McBackupMod.LOGGER.error("Failed to queue scheduler message broadcast", e);
+            Log.error("Failed to queue scheduler message broadcast", e);
         }
     }
 
-    public static synchronized boolean startEnvironmentBackup(MinecraftServer server, String snapshotName) {
+    public static synchronized boolean startEnvironmentBackup(ServerPlatform server, String snapshotName) {
         if (isOperationRunning()) {
             return false;
         }
@@ -176,7 +170,7 @@ public class BackupProcess {
         return true;
     }
 
-    public static synchronized boolean startAllWorldBackups(MinecraftServer server, String snapshotName) {
+    public static synchronized boolean startAllWorldBackups(ServerPlatform server, String snapshotName) {
         if (isOperationRunning()) {
             return false;
         }
@@ -187,11 +181,11 @@ public class BackupProcess {
         return true;
     }
 
-    public static synchronized boolean startRestore(MinecraftServer server, int snapshotVersion, Integer environmentSnapshotVersion) {
+    public static synchronized boolean startRestore(ServerPlatform server, int snapshotVersion, Integer environmentSnapshotVersion) {
         return startRestoreInternal(server, Integer.valueOf(snapshotVersion), environmentSnapshotVersion);
     }
 
-    public static synchronized boolean startEnvironmentRestore(MinecraftServer server, int environmentSnapshotVersion) {
+    public static synchronized boolean startEnvironmentRestore(ServerPlatform server, int environmentSnapshotVersion) {
         return startRestoreInternal(server, null, Integer.valueOf(environmentSnapshotVersion));
     }
 
@@ -205,7 +199,7 @@ public class BackupProcess {
         return "Pre-restore env " + environmentSnapshotVersion;
     }
 
-    private static synchronized boolean startRestoreInternal(MinecraftServer server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
+    private static synchronized boolean startRestoreInternal(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
         if (isOperationRunning()) {
             return false;
         }
@@ -215,7 +209,7 @@ public class BackupProcess {
         return true;
     }
 
-    public static void announceBackupStart(MinecraftServer server) {
+    public static void announceBackupStart(ServerPlatform server) {
         AbstractBackupTask task = currentBackupTask;
         if (task == null || !task.isRunning()) {
             return;
@@ -240,40 +234,36 @@ public class BackupProcess {
         return isBackupRunning() || isRestoreRunning();
     }
 
-    public static void onServerStarted(MinecraftServer server) {
+    public static void onServerStarted(ServerPlatform server) {
         try {
             finalizeDeferredRestoreCleanup(server);
         } catch (Exception e) {
-            McBackupMod.LOGGER.error("Failed to finalize deferred restore cleanup", e);
+            Log.error("Failed to finalize deferred restore cleanup", e);
         }
     }
 
-    public static void onServerTick(MinecraftServer server) {
+    public static void onServerTick(ServerPlatform server) {
         flushPendingStartupNotifications(server);
     }
 
     /**
-     * End of {@code MinecraftServer.shutdown()} (see MinecraftServerMixin): the worlds are
+     * End of {@code ServerPlatform.shutdown()} (see ServerPlatformMixin): the worlds are
      * saved and closed, so a prepared world restore can be swapped into place. In
      * singleplayer this runs while the client shows the saving screen, and the client
      * then reopens the restored world (SingleplayerRestoreFlow).
      */
-    public static void onServerShutdownComplete(MinecraftServer server) {
+    public static void onServerShutdownComplete(ServerPlatform server) {
         boolean singleplayer = McBackupWorldSettings.isSingleplayerServer(server);
         boolean swapped = false;
         try {
             swapped = applyDeferredRestoreSwap(server);
         } catch (Exception e) {
-            McBackupMod.LOGGER.error("Failed to apply deferred restore swap", e);
+            Log.error("Failed to apply deferred restore swap", e);
         } finally {
-            if (singleplayer && isClientEnvironment()) {
+            if (singleplayer && server.isClient()) {
                 SingleplayerRestoreFlow.swapFinished(swapped);
             }
         }
-    }
-
-    static boolean isClientEnvironment() {
-        return net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType() == net.fabricmc.api.EnvType.CLIENT;
     }
 
     public static String getRunningOperationLabel() {
@@ -335,20 +325,20 @@ public class BackupProcess {
         return Math.max(0L, System.currentTimeMillis() - completedAt);
     }
 
-    public static long getTimeSinceLastSuccessfulBackupTicks(MinecraftServer server) {
+    public static long getTimeSinceLastSuccessfulBackupTicks(ServerPlatform server) {
         long completedTick = McBackupWorldSettings.resolve(server).lastSuccessfulBackupWorldTick;
         if (completedTick < 0L) {
             return -1L;
         }
 
-        long currentTick = FabricBackupScheduler.resolveCurrentWorldTick(server);
+        long currentTick = server.worldTime();
         if (currentTick < completedTick) {
             return -1L;
         }
         return Math.max(0L, currentTick - completedTick);
     }
 
-    public static String getCurrentWorldKey(MinecraftServer server) {
+    public static String getCurrentWorldKey(ServerPlatform server) {
         if (server == null) {
             return null;
         }
@@ -365,7 +355,7 @@ public class BackupProcess {
         }
     }
 
-    public static List<String> getBackupSpaceWarnings(MinecraftServer server) {
+    public static List<String> getBackupSpaceWarnings(ServerPlatform server) {
         List<String> warnings = new ArrayList<String>();
         if (server == null) {
             return warnings;
@@ -443,13 +433,13 @@ public class BackupProcess {
                 }
             }
         } catch (Exception e) {
-            McBackupMod.LOGGER.warn("Failed to estimate backup disk space: {}", e.getMessage());
+            Log.warn("Failed to estimate backup disk space: {}", e.getMessage());
         }
 
         return warnings;
     }
 
-    public static List<String> getAllWorldBackupSpaceWarnings(MinecraftServer server) {
+    public static List<String> getAllWorldBackupSpaceWarnings(ServerPlatform server) {
         List<String> warnings = new ArrayList<String>();
         if (server == null) {
             return warnings;
@@ -500,13 +490,13 @@ public class BackupProcess {
             requirements.add(0, new SpaceRequirement(tempBase, totalWorldSize, "temporary world copies"));
             warnings.addAll(buildGroupedSpaceWarnings(requirements));
         } catch (Exception e) {
-            McBackupMod.LOGGER.warn("Failed to estimate all-world backup disk space: {}", e.getMessage());
+            Log.warn("Failed to estimate all-world backup disk space: {}", e.getMessage());
         }
 
         return warnings;
     }
 
-    public static List<String> getEnvironmentBackupSpaceWarnings(MinecraftServer server) {
+    public static List<String> getEnvironmentBackupSpaceWarnings(ServerPlatform server) {
         List<String> warnings = new ArrayList<String>();
         if (server == null) {
             return warnings;
@@ -547,13 +537,13 @@ public class BackupProcess {
             requirements.add(new SpaceRequirement(environmentStoreDir, storeRequired, "environment backup store"));
             warnings.addAll(buildGroupedSpaceWarnings(requirements));
         } catch (Exception e) {
-            McBackupMod.LOGGER.warn("Failed to estimate environment backup disk space: {}", e.getMessage());
+            Log.warn("Failed to estimate environment backup disk space: {}", e.getMessage());
         }
 
         return warnings;
     }
 
-    private static List<WorldBackupTarget> collectWorldBackupTargets(MinecraftServer server) {
+    private static List<WorldBackupTarget> collectWorldBackupTargets(ServerPlatform server) {
         List<WorldBackupTarget> targets = new ArrayList<WorldBackupTarget>();
         if (server == null) {
             return targets;
@@ -584,7 +574,7 @@ public class BackupProcess {
                     }
                 }
             } catch (IOException e) {
-                McBackupMod.LOGGER.warn("Failed to enumerate saves under {}: {}", savesDir, e.getMessage());
+                Log.warn("Failed to enumerate saves under {}: {}", savesDir, e.getMessage());
             }
         }
 
@@ -592,7 +582,7 @@ public class BackupProcess {
         return targets;
     }
 
-    private static List<WorldBackupTarget> collectAdditionalWorldBackupTargets(MinecraftServer server, Path currentWorldRoot) {
+    private static List<WorldBackupTarget> collectAdditionalWorldBackupTargets(ServerPlatform server, Path currentWorldRoot) {
         List<WorldBackupTarget> allTargets = collectWorldBackupTargets(server);
         if (currentWorldRoot == null) {
             return allTargets;
@@ -701,7 +691,7 @@ public class BackupProcess {
             boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
             return finished && copyProcess.exitValue() == 0;
         } catch (Exception e) {
-            McBackupMod.LOGGER.error("Failed to create temp copy for {}", worldRoot, e);
+            Log.error("Failed to create temp copy for {}", worldRoot, e);
             return false;
         }
     }
@@ -792,7 +782,7 @@ public class BackupProcess {
         task.engineCommand(cfg);
     }
 
-    public static List<SnapshotListEntry> listSnapshots(MinecraftServer server, boolean environment) throws IOException, InterruptedException {
+    public static List<SnapshotListEntry> listSnapshots(ServerPlatform server, boolean environment) throws IOException, InterruptedException {
         if (server == null) {
             throw new IOException("Failed to resolve server instance");
         }
@@ -827,7 +817,7 @@ public class BackupProcess {
         return parseSnapshotList(output, environment ? "environment" : "world");
     }
 
-    public static List<String> pruneOrphanedArtifacts(MinecraftServer server, boolean includeAll) throws IOException, InterruptedException {
+    public static List<String> pruneOrphanedArtifacts(ServerPlatform server, boolean includeAll) throws IOException, InterruptedException {
         if (server == null) {
             throw new IOException("Failed to resolve server instance");
         }
@@ -956,7 +946,7 @@ public class BackupProcess {
                 entries.add(new SnapshotListEntry(version, createdAt, name));
             }
         } catch (Exception e) {
-            McBackupMod.LOGGER.warn("Failed to parse snapshot list JSON", e);
+            Log.warn("Failed to parse snapshot list JSON", e);
             return Collections.emptyList();
         }
 
@@ -1061,7 +1051,7 @@ public class BackupProcess {
         }
     }
 
-    private static void finalizeDeferredRestoreCleanup(MinecraftServer server) throws IOException {
+    private static void finalizeDeferredRestoreCleanup(ServerPlatform server) throws IOException {
         JsonObject state = readRestoreState(server);
         if (state == null) {
             return;
@@ -1075,7 +1065,7 @@ public class BackupProcess {
             return;
         }
         if ("swapped_preserve_failed".equals(status)) {
-            McBackupMod.LOGGER.warn(
+            Log.warn(
                 "Deferred restore cleanup is paused because ignored-path preservation failed: {}",
                 jsonString(state, "ignored_preserve_error")
             );
@@ -1091,7 +1081,7 @@ public class BackupProcess {
         Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
 
         if (liveWorldRoot == null || !Files.exists(liveWorldRoot)) {
-            McBackupMod.LOGGER.warn("Deferred restore cleanup skipped because live world path is missing: {}", liveWorldRoot);
+            Log.warn("Deferred restore cleanup skipped because live world path is missing: {}", liveWorldRoot);
             return;
         }
 
@@ -1109,11 +1099,11 @@ public class BackupProcess {
         cleanupLegacyRestoreDirectoriesInSaves(liveWorldRoot.getParent());
 
         deleteRestoreState(server);
-        McBackupMod.LOGGER.info("Deferred restore cleanup completed for {}", liveWorldRoot);
+        Log.info("Deferred restore cleanup completed for {}", liveWorldRoot);
     }
 
     /** Swaps a prepared world restore into place; true if it did. */
-    private static boolean applyDeferredRestoreSwap(MinecraftServer server) throws IOException {
+    private static boolean applyDeferredRestoreSwap(ServerPlatform server) throws IOException {
         JsonObject state = readRestoreState(server);
         if (state == null) {
             return false;
@@ -1175,7 +1165,7 @@ public class BackupProcess {
             state.addProperty("status", "swapped");
             state.addProperty("swapped_at", Instant.now().toString());
             writeRestoreState(server, state);
-            McBackupMod.LOGGER.info("Deferred restore swap completed: {} -> {}", rollbackWorldRoot, liveWorldRoot);
+            Log.info("Deferred restore swap completed: {} -> {}", rollbackWorldRoot, liveWorldRoot);
             return true;
         } catch (IOException e) {
             markDeferredRestoreSwapFailed(server, state, e.getMessage());
@@ -1183,7 +1173,7 @@ public class BackupProcess {
         }
     }
 
-    private static boolean startDetachedWorldRestoreHelper(MinecraftServer server, Path restoreSessionRoot, boolean waitForProcessExit) {
+    private static boolean startDetachedWorldRestoreHelper(ServerPlatform server, Path restoreSessionRoot, boolean waitForProcessExit) {
         try {
             McBackupConfig cfg = McBackupConfig.load();
             AbstractBackupTask helper = new AbstractBackupTask(server);
@@ -1201,7 +1191,7 @@ public class BackupProcess {
                 waitForProcessExit
             );
         } catch (Exception e) {
-            McBackupMod.LOGGER.error("Failed to start deferred world restore helper", e);
+            Log.error("Failed to start deferred world restore helper", e);
             return false;
         }
     }
@@ -1237,15 +1227,15 @@ public class BackupProcess {
 
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
             pb.start();
-            McBackupMod.LOGGER.info("Spawned deferred world restore helper: {}", String.join(" ", command));
+            Log.info("Spawned deferred world restore helper: {}", String.join(" ", command));
             return true;
         } catch (Exception e) {
-            McBackupMod.LOGGER.error("Failed to start deferred world restore helper", e);
+            Log.error("Failed to start deferred world restore helper", e);
             return false;
         }
     }
 
-    private static void markDeferredRestoreSwapFailed(MinecraftServer server, JsonObject state, String message) {
+    private static void markDeferredRestoreSwapFailed(ServerPlatform server, JsonObject state, String message) {
         if (state == null) {
             return;
         }
@@ -1255,11 +1245,11 @@ public class BackupProcess {
         try {
             writeRestoreState(server, state);
         } catch (IOException writeError) {
-            McBackupMod.LOGGER.error("Failed to persist deferred restore failure state", writeError);
+            Log.error("Failed to persist deferred restore failure state", writeError);
         }
     }
 
-    private static void notifyDeferredRestoreFailure(MinecraftServer server, JsonObject state) {
+    private static void notifyDeferredRestoreFailure(ServerPlatform server, JsonObject state) {
         String reason = jsonString(state, "swap_failure_reason");
         enqueueStartupNotification("McBackup could not finish the previous restore swap: " + (reason != null ? reason : "unknown error."));
 
@@ -1282,14 +1272,14 @@ public class BackupProcess {
         enqueueStartupNotification("The failed restore session has been queued for deletion at the start of a future backup. Copy it somewhere safe first if you want to keep it.");
     }
 
-    private static void queueFailedDeferredRestore(MinecraftServer server, JsonObject state) throws IOException {
+    private static void queueFailedDeferredRestore(ServerPlatform server, JsonObject state) throws IOException {
         Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
         Path restoredEnvironmentRoot = pathFromJson(state, "restored_environment_path");
         queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Deferred restore swap failed");
     }
 
-    private static void cleanupRestoreSessionDirectories(MinecraftServer server) throws IOException {
+    private static void cleanupRestoreSessionDirectories(ServerPlatform server) throws IOException {
         AbstractBackupTask helper = new AbstractBackupTask(server);
         cleanupRestoreDirectories(helper.resolveRestoreSessionBase());
     }
@@ -1317,7 +1307,7 @@ public class BackupProcess {
         }
     }
 
-    private static void preserveIgnoredWorldPaths(MinecraftServer server, Path sourceRoot, Path destRoot) throws IOException, InterruptedException {
+    private static void preserveIgnoredWorldPaths(ServerPlatform server, Path sourceRoot, Path destRoot) throws IOException, InterruptedException {
         McBackupConfig cfg = McBackupConfig.load();
         AbstractBackupTask helper = new AbstractBackupTask(server);
         List<String> enginePrefix = helper.engineCommand(cfg);
@@ -1346,7 +1336,7 @@ public class BackupProcess {
             "preserve ignored world paths during restore"
         );
         for (String line : outputLines) {
-            McBackupMod.LOGGER.info("Restore ignored-path preservation: {}", line);
+            Log.info("Restore ignored-path preservation: {}", line);
         }
     }
 
@@ -1412,7 +1402,7 @@ public class BackupProcess {
         return Collections.singletonList(new WorldSwapEntry(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot));
     }
 
-    private static JsonObject readRestoreState(MinecraftServer server) throws IOException {
+    private static JsonObject readRestoreState(ServerPlatform server) throws IOException {
         Path path = getRestoreStatePath(server);
         if (!Files.exists(path)) {
             return null;
@@ -1427,7 +1417,7 @@ public class BackupProcess {
         return null;
     }
 
-    private static void writeRestoreState(MinecraftServer server, JsonObject state) throws IOException {
+    private static void writeRestoreState(ServerPlatform server, JsonObject state) throws IOException {
         Path path = getRestoreStatePath(server);
         Files.createDirectories(path.getParent());
         try (java.io.Writer writer = Files.newBufferedWriter(path)) {
@@ -1435,7 +1425,7 @@ public class BackupProcess {
         }
     }
 
-    private static void deleteRestoreState(MinecraftServer server) throws IOException {
+    private static void deleteRestoreState(ServerPlatform server) throws IOException {
         Files.deleteIfExists(getRestoreStatePath(server));
     }
 
@@ -1445,24 +1435,14 @@ public class BackupProcess {
         }
     }
 
-    private static void flushPendingStartupNotifications(MinecraftServer server) {
+    private static void flushPendingStartupNotifications(ServerPlatform server) {
         List<String> messages;
         synchronized (pendingStartupNotifications) {
             if (pendingStartupNotifications.isEmpty()) {
                 return;
             }
 
-            AbstractBackupTask helper = new AbstractBackupTask(server);
-            List<Object> onlinePlayers = helper.getOnlinePlayers();
-            boolean opsOnly = McBackupWorldSettings.shouldNotifyOpsOnly(server);
-            boolean hasEligiblePlayers = false;
-            for (Object player : onlinePlayers) {
-                if (!opsOnly || helper.isOperatorPlayer(player)) {
-                    hasEligiblePlayers = true;
-                    break;
-                }
-            }
-            if (!hasEligiblePlayers) {
+            if (!server.hasRecipients(McBackupWorldSettings.shouldNotifyOpsOnly(server))) {
                 return;
             }
 
@@ -1477,7 +1457,7 @@ public class BackupProcess {
     }
 
     private static boolean queueRestoreArtifactsForDeletion(
-        MinecraftServer server,
+        ServerPlatform server,
         Path liveWorldRoot,
         Path restoreSessionRoot,
         Path restoredEnvironmentRoot,
@@ -1570,7 +1550,7 @@ public class BackupProcess {
         return manifest;
     }
 
-    private static Path getRestoreStatePath(MinecraftServer server) {
+    private static Path getRestoreStatePath(ServerPlatform server) {
         AbstractBackupTask helper = new AbstractBackupTask(server);
         Path gameRoot = helper.resolveGameRoot();
         Path parent = gameRoot.getParent();
@@ -1884,7 +1864,7 @@ public class BackupProcess {
      * Background task for running the backup.
      */
     static class RestoreTask extends Thread {
-        private final MinecraftServer server;
+        private final ServerPlatform server;
         private final Integer snapshotVersion;
         private final Integer environmentSnapshotVersion;
         private final AbstractBackupTask helper;
@@ -1895,7 +1875,7 @@ public class BackupProcess {
         private Path restoredEnvironmentRoot;
         private Path progressFilePath;
 
-        RestoreTask(MinecraftServer server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
+        RestoreTask(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
             super("McBackup-RestoreTask");
             this.server = server;
             this.snapshotVersion = snapshotVersion;
@@ -1945,9 +1925,9 @@ public class BackupProcess {
                     try {
                         helper.pauseWorldSaving();
                         helper.savePaused = true;
-                        McBackupMod.LOGGER.info("World saving paused (save-off) for restore");
+                        Log.info("World saving paused (save-off) for restore");
                     } catch (Exception e) {
-                        McBackupMod.LOGGER.error("Error during restore save-off", e);
+                        Log.error("Error during restore save-off", e);
                         saveOff.completeExceptionally(e);
                     } finally {
                         saveOff.complete(null);
@@ -2071,7 +2051,7 @@ public class BackupProcess {
                 notifyRestorePrepared();
                 requestServerShutdown();
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Restore task failed with exception", e);
+                Log.error("Restore task failed with exception", e);
                 helper.enableWorldSaving();
                 helper.notifyOps("Restore failed: " + e.getMessage());
                 cleanupRestoreArtifacts();
@@ -2208,7 +2188,7 @@ public class BackupProcess {
                     pb.environment().put("PYTHONPATH", pythonPath);
                 }
 
-                McBackupMod.LOGGER.info("Spawning restore process: {}", String.join(" ", command));
+                Log.info("Spawning restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess, progressFilePath);
                 if (exitCode != 0) {
@@ -2218,7 +2198,7 @@ public class BackupProcess {
 
                 return true;
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to run restore process", e);
+                Log.error("Failed to run restore process", e);
                 helper.notifyOps("Restore failed: " + e.getMessage());
                 return false;
             }
@@ -2254,7 +2234,7 @@ public class BackupProcess {
                     pb.environment().put("PYTHONPATH", pythonPath);
                 }
 
-                McBackupMod.LOGGER.info("Spawning environment restore process: {}", String.join(" ", command));
+                Log.info("Spawning environment restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess, progressFilePath);
                 if (exitCode != 0) {
@@ -2268,7 +2248,7 @@ public class BackupProcess {
 
                 return true;
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to run environment restore process", e);
+                Log.error("Failed to run environment restore process", e);
                 helper.notifyOps("Environment restore failed: " + e.getMessage());
                 return false;
             }
@@ -2281,7 +2261,7 @@ public class BackupProcess {
                         while (scanner.hasNextLine()) {
                             String line = scanner.nextLine();
                             if (McBackupConfig.isVerbose()) {
-                                McBackupMod.LOGGER.info("[backup] {}", line);
+                                Log.info("[backup] {}", line);
                             }
                         }
                     }
@@ -2300,7 +2280,7 @@ public class BackupProcess {
                     }
                 }
             } catch (InterruptedException e) {
-                McBackupMod.LOGGER.error("Restore process interrupted", e);
+                Log.error("Restore process interrupted", e);
                 process.destroyForcibly();
                 return -1;
             }
@@ -2493,7 +2473,7 @@ public class BackupProcess {
                     return new JsonParser().parse(reader).getAsJsonObject();
                 }
             } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Could not read progress file {}: {}", progressPath, e.getMessage());
+                Log.warn("Could not read progress file {}: {}", progressPath, e.getMessage());
                 return null;
             }
         }
@@ -2567,7 +2547,7 @@ public class BackupProcess {
                 return preparedRoot;
             }
 
-            McBackupMod.LOGGER.warn("Prepared restore world was nested one level too deep; collapsing {} into {}", nestedRoot, preparedRoot);
+            Log.warn("Prepared restore world was nested one level too deep; collapsing {} into {}", nestedRoot, preparedRoot);
             try (java.util.stream.Stream<Path> nestedChildren = Files.list(nestedRoot)) {
                 for (Path child : nestedChildren.toArray(Path[]::new)) {
                     Files.move(child, preparedRoot.resolve(child.getFileName()), StandardCopyOption.REPLACE_EXISTING);
@@ -2597,7 +2577,7 @@ public class BackupProcess {
                 helper.notifyOps("They have been queued for deletion at the start of the next backup. Copy them somewhere safe first if you want to inspect them.");
                 helper.notifyOps("Do not swap this incomplete restore into place manually.");
             } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Failed to queue restore temp directory {} for later cleanup: {}", restoreSessionRoot, e.getMessage());
+                Log.warn("Failed to queue restore temp directory {} for later cleanup: {}", restoreSessionRoot, e.getMessage());
             }
         }
 
@@ -2615,7 +2595,7 @@ public class BackupProcess {
             if (environmentSnapshotVersion != null) {
                 message.append("\nMcBackup must wait for the current game process to exit before swapping the restored environment into place safely.");
                 message.append("\nIf this is singleplayer, Minecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
-            } else if (McBackupWorldSettings.isSingleplayerServer(server) && isClientEnvironment()) {
+            } else if (McBackupWorldSettings.isSingleplayerServer(server) && server.isClient()) {
                 message.append("\nThe world will now close so McBackup can swap the restored world into place"
                     + (McBackupConfig.load().reopenWorldAfterRestore ? ", then open again." : "."));
             } else {
@@ -2680,7 +2660,7 @@ public class BackupProcess {
             }
 
             JsonArray excludePaths = new JsonArray();
-            excludePaths.add(worldRelativePath.toString().replace(File.separatorChar, '/'));
+            excludePaths.add(new com.google.gson.JsonPrimitive(worldRelativePath.toString().replace(File.separatorChar, '/')));
 
             String worldName = helper.resolveWorldName(liveWorldRoot);
             Path worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName).toPath().toAbsolutePath().normalize();
@@ -2701,7 +2681,7 @@ public class BackupProcess {
                 if (!relative.toString().startsWith("..")) {
                     String value = relative.toString().replace(File.separatorChar, '/');
                     if (!value.isEmpty()) {
-                        values.add(value);
+                        values.add(new com.google.gson.JsonPrimitive(value));
                     }
                 }
             } catch (Exception ignored) {
@@ -2741,10 +2721,10 @@ public class BackupProcess {
                 File helperLog = restoreSessionRoot.resolve("environment-restore-helper.log").toFile();
                 pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
                 pb.start();
-                McBackupMod.LOGGER.info("Spawned deferred environment restore helper: {}", String.join(" ", command));
+                Log.info("Spawned deferred environment restore helper: {}", String.join(" ", command));
                 return true;
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to start deferred environment restore helper", e);
+                Log.error("Failed to start deferred environment restore helper", e);
                 helper.notifyOps("Restore failed: could not start the deferred environment restore helper.");
                 return false;
             }
@@ -2754,31 +2734,32 @@ public class BackupProcess {
             helper.runServerTaskSafely(() -> {
                 if (environmentSnapshotVersion != null) {
                     if (McBackupWorldSettings.isSingleplayerServer(server) && invokeClientShutdown()) {
-                        McBackupMod.LOGGER.info("Requested full client shutdown for deferred environment restore");
+                        Log.info("Requested full client shutdown for deferred environment restore");
                         return;
                     }
                     if (requestServerStop()) {
-                        McBackupMod.LOGGER.info("Requested process shutdown for deferred environment restore");
+                        Log.info("Requested process shutdown for deferred environment restore");
                         if (McBackupWorldSettings.isSingleplayerServer(server)) {
                             helper.notifyOps("Environment restore is waiting for the Minecraft process to exit. If the client stays open, close it manually.");
                         }
                         return;
                     }
-                    McBackupMod.LOGGER.error("Could not find a compatible shutdown method for deferred environment restore");
+                    Log.error("Could not find a compatible shutdown method for deferred environment restore");
                     helper.notifyOps("Restore failed: could not request shutdown for the environment restore.");
                     helper.enableWorldSaving();
                     return;
                 }
-                if (McBackupWorldSettings.isSingleplayerServer(server) && restoreSessionRoot != null && isClientEnvironment()) {
+                if (McBackupWorldSettings.isSingleplayerServer(server) && restoreSessionRoot != null && server.isClient()) {
                     // World-only restore: back to the title screen; the swap runs when the
                     // integrated server has finished shutting down, and the world reopens.
                     String worldFolder = liveWorldFolderName();
-                    SingleplayerRestoreFlow.requestLeave(worldFolder, McBackupConfig.load().reopenWorldAfterRestore);
-                    McBackupMod.LOGGER.info("Requested leaving world {} to the title screen for the restore swap", worldFolder);
-                    return;
+                    if (server.requestLeaveToTitle(worldFolder, McBackupConfig.load().reopenWorldAfterRestore)) {
+                        Log.info("Requested leaving world {} to the title screen for the restore swap", worldFolder);
+                        return;
+                    }
                 }
                 if (requestServerStop()) {
-                    McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
+                    Log.info("Requested server shutdown for deferred restore swap");
                     return;
                 }
                 if (McBackupWorldSettings.isSingleplayerServer(server)) {
@@ -2792,7 +2773,7 @@ public class BackupProcess {
                             hookRegistered = true;
                             if (invokeClientShutdown()) {
                                 shutdownRequested = true;
-                                McBackupMod.LOGGER.info("Requested full client shutdown fallback for deferred restore swap");
+                                Log.info("Requested full client shutdown fallback for deferred restore swap");
                                 return;
                             }
                         } catch (IllegalStateException ignored) {
@@ -2806,7 +2787,7 @@ public class BackupProcess {
                         }
                     }
                 }
-                McBackupMod.LOGGER.warn("Could not find a compatible server shutdown method for deferred restore; waiting for manual shutdown");
+                Log.warn("Could not find a compatible server shutdown method for deferred restore; waiting for manual shutdown");
                 helper.notifyOps("Restore is still prepared, but McBackup could not close the server automatically.");
                 helper.notifyOps("Close the world/server manually without making further changes if possible, and the swap will run during shutdown.");
                 helper.enableWorldSaving();
@@ -2825,7 +2806,7 @@ public class BackupProcess {
                     }
                 }, "McBackup-WorldRestoreShutdownHook");
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to prepare deferred world restore helper", e);
+                Log.error("Failed to prepare deferred world restore helper", e);
                 return null;
             }
         }
@@ -2837,23 +2818,16 @@ public class BackupProcess {
                 Path live = state == null ? null : pathFromJson(state, "live_world_path");
                 return live == null || live.getFileName() == null ? null : live.getFileName().toString();
             } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Could not read the restore state for the world folder name", e);
+                Log.warn("Could not read the restore state for the world folder name", e);
                 return null;
             }
         }
 
         private boolean invokeClientShutdown() {
-            // Never call System.exit here: this runs on the integrated server thread, and
-            // System.exit blocks until shutdown hooks finish, which deadlocks any hook that
-            // waits for the server thread (the post-restore "stuck on saving" hang).
-            if (net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType()
-                    != net.fabricmc.api.EnvType.CLIENT) {
-                return false;
-            }
             try {
-                return ClientShutdownCompat.requestStop();
+                return server.isClient() && server.requestClientExit();
             } catch (Throwable t) {
-                McBackupMod.LOGGER.error("Failed to request client shutdown", t);
+                Log.error("Failed to request client shutdown", t);
                 return false;
             }
         }
@@ -2862,16 +2836,13 @@ public class BackupProcess {
             return currentProcessIdStatic();
         }
 
-        /**
-         * Ask the server loop to exit; it then saves and shuts down on its own thread.
-         * (MinecraftServer.shutdown() must not be called directly from a server task: it
-         * saves and closes the worlds but leaves the loop running, so the process never
-         * exits and a deferred restore never swaps. The old name-based lookup also tried
-         * method_3748, which is tick().)
-         */
         private boolean requestServerStop() {
-            server.stop(false);
-            return true;
+            try {
+                return server.requestServerStop();
+            } catch (Throwable t) {
+                Log.error("Failed to request server stop", t);
+                return false;
+            }
         }
     }
 
@@ -2912,12 +2883,12 @@ public class BackupProcess {
     }
 
     private static final class AllWorldBackupTask extends Thread {
-        private final MinecraftServer server;
+        private final ServerPlatform server;
         private final String snapshotName;
         private final long startTimeMillis;
         private volatile boolean running = false;
 
-        private AllWorldBackupTask(MinecraftServer server, String snapshotName) {
+        private AllWorldBackupTask(ServerPlatform server, String snapshotName) {
             super("McBackup-AllWorldBackupTask");
             this.server = server;
             this.snapshotName = snapshotName;
@@ -2959,7 +2930,7 @@ public class BackupProcess {
                                 helper.pauseWorldSaving();
                                 helper.savePaused = true;
                             } catch (Exception e) {
-                                McBackupMod.LOGGER.error("Error during all-world backup save-off", e);
+                                Log.error("Error during all-world backup save-off", e);
                                 saveOff.completeExceptionally(e);
                             } finally {
                                 saveOff.complete(null);
@@ -3018,7 +2989,7 @@ public class BackupProcess {
                     );
                 }
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("All-world backup task failed", e);
+                Log.error("All-world backup task failed", e);
                 helper.notifyOps("§cAll-world backup failed: " + e.getMessage());
             } finally {
                 running = false;
@@ -3066,12 +3037,12 @@ public class BackupProcess {
     }
 
     private static final class EnvironmentBackupTask extends Thread {
-        private final MinecraftServer server;
+        private final ServerPlatform server;
         private final String snapshotName;
         private final long startTimeMillis;
         private volatile boolean running = false;
 
-        private EnvironmentBackupTask(MinecraftServer server, String snapshotName) {
+        private EnvironmentBackupTask(ServerPlatform server, String snapshotName) {
             super("McBackup-EnvironmentBackupTask");
             this.server = server;
             this.snapshotName = snapshotName;
@@ -3108,7 +3079,7 @@ public class BackupProcess {
                     helper.notifyOps("§cEnvironment backup failed" + (reason != null ? ": " + reason : " (exit code " + exitCode + ")."));
                 }
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Environment backup task failed", e);
+                Log.error("Environment backup task failed", e);
                 helper.notifyOps("§cEnvironment backup failed: " + e.getMessage());
             } finally {
                 running = false;
@@ -3146,7 +3117,7 @@ public class BackupProcess {
     }
 
     static class AbstractBackupTask extends Thread {
-        private final MinecraftServer server;
+        private final ServerPlatform server;
         private final String defaultSnapshotName;
         private final boolean scheduledBackup;
         private volatile boolean running = false;
@@ -3159,15 +3130,15 @@ public class BackupProcess {
         private Path liveWorldRoot = null;
         private long startTime;
 
-        public AbstractBackupTask(MinecraftServer server) {
+        public AbstractBackupTask(ServerPlatform server) {
             this(server, null);
         }
 
-        public AbstractBackupTask(MinecraftServer server, String defaultSnapshotName) {
+        public AbstractBackupTask(ServerPlatform server, String defaultSnapshotName) {
             this(server, defaultSnapshotName, false);
         }
 
-        public AbstractBackupTask(MinecraftServer server, String defaultSnapshotName, boolean scheduledBackup) {
+        public AbstractBackupTask(ServerPlatform server, String defaultSnapshotName, boolean scheduledBackup) {
             super("McBackup-BackupTask");
             this.server = server;
             this.defaultSnapshotName = defaultSnapshotName;
@@ -3193,9 +3164,9 @@ public class BackupProcess {
                     try {
                         pauseWorldSaving();
                         savePaused = true;
-                        McBackupMod.LOGGER.info("World saving paused (save-off)");
+                        Log.info("World saving paused (save-off)");
                     } catch (Exception e) {
-                        McBackupMod.LOGGER.error("Error during save-off", e);
+                        Log.error("Error during save-off", e);
                         saveOff.completeExceptionally(e);
                     } finally {
                         saveOff.complete(null);
@@ -3215,7 +3186,7 @@ public class BackupProcess {
                 // Step 3: Save-on (resume writes) - world is live again
                 enableWorldSaving();
 
-                // Step 4: Spawn Python backup process on the temp copy
+                // Step 4: Run the backup engine on the temp copy
                 Process backupProcess = spawnBackupProcess(defaultSnapshotName);
                 if (backupProcess == null) {
                     notifyFailure("Failed to spawn backup process");
@@ -3230,7 +3201,7 @@ public class BackupProcess {
                 handleBackupResult(exitCode);
 
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Backup task failed with exception", e);
+                Log.error("Backup task failed with exception", e);
                 // Ensure saving is re-enabled on error
                 enableWorldSaving();
                 notifyFailure("Backup error: " + e.getMessage());
@@ -3258,7 +3229,7 @@ public class BackupProcess {
                 try {
                     enableWorldSaving();
                 } catch (Exception e) {
-                    McBackupMod.LOGGER.warn("Failed to resume world saving during shutdown: {}", e.getMessage());
+                    Log.warn("Failed to resume world saving during shutdown: {}", e.getMessage());
                 }
             }
         }
@@ -3267,13 +3238,11 @@ public class BackupProcess {
             CompletableFuture<Void> saveOn = new CompletableFuture<>();
             server.execute(() -> {
                 try {
-                    for (ServerWorld world : getWorlds()) {
-                        world.savingDisabled = false;
-                    }
+                    server.resumeSaving();
                     savePaused = false;
-                    McBackupMod.LOGGER.info("World saving resumed (save-on)");
+                    Log.info("World saving resumed (save-on)");
                 } catch (Exception e) {
-                    McBackupMod.LOGGER.error("Error during save-on", e);
+                    Log.error("Error during save-on", e);
                 } finally {
                     saveOn.complete(null);
                 }
@@ -3281,7 +3250,7 @@ public class BackupProcess {
             try {
                 saveOn.get(10, TimeUnit.SECONDS);
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Timeout waiting for save-on to complete", e);
+                Log.error("Timeout waiting for save-on to complete", e);
             }
         }
 
@@ -3306,7 +3275,7 @@ public class BackupProcess {
                 tempSessionDir.mkdirs();
                 tempCopyDir.mkdirs();
 
-                McBackupMod.LOGGER.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
+                Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
 
                 // Copy world using system command (cp on Unix, xcopy on Windows)
                 ProcessBuilder pb = new ProcessBuilder();
@@ -3347,22 +3316,22 @@ public class BackupProcess {
 
                 boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
                 if (!finished || copyProcess.exitValue() != 0) {
-                    McBackupMod.LOGGER.error("World copy failed (finished={}, exitCode={})",
+                    Log.error("World copy failed (finished={}, exitCode={})",
                         finished, finished ? copyProcess.exitValue() : "timeout");
                     synchronized (copyOutput) {
                         if (copyOutput.length() > 0) {
-                            McBackupMod.LOGGER.error("World copy output: {}", copyOutput.toString().trim());
+                            Log.error("World copy output: {}", copyOutput.toString().trim());
                         }
                     }
                     return false;
                 }
 
                 logWorldFlushDiagnostics("temp-copy-ready", tempCopyDir.toPath());
-                McBackupMod.LOGGER.info("Temp world copy created at: {}", tempCopyPath);
+                Log.info("Temp world copy created at: {}", tempCopyPath);
                 return true;
 
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to create temp world copy", e);
+                Log.error("Failed to create temp world copy", e);
                 return false;
             }
         }
@@ -3386,7 +3355,7 @@ public class BackupProcess {
                 McBackupConfig cfg = McBackupConfig.load();
                 List<String> enginePrefix = engineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    McBackupMod.LOGGER.error("The backup engine is unavailable");
+                    Log.error("The backup engine is unavailable");
                     return null;
                 }
 
@@ -3403,14 +3372,20 @@ public class BackupProcess {
                 command.add(environmentName);
                 command.add("--environment-policy-file");
                 command.add(McBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
+                // The server's own world folders (whatever level-name says), and McBackup's
+                // store and temporary copies wherever they are configured.
+                for (Path excluded : environmentExcludePaths(worldRoot)) {
+                    command.add("--exclude-path");
+                    command.add(excluded.toString());
+                }
                 command.add("--project-root");
                 command.add(resolveProjectRoot(cfg).toAbsolutePath().toString());
                 command.add("--mod-loader");
-                command.add("fabric");
+                command.add(server.loaderName());
                 command.add("--mod-version");
-                command.add(McBackupMod.getModVersion());
+                command.add(server.modVersion());
                 command.add("--mod-minecraft-version");
-                command.add(McBackupMod.getMinecraftVersion());
+                command.add(server.minecraftVersion());
                 if (snapshotName != null && !snapshotName.isEmpty()) {
                     command.add("--name");
                     command.add(snapshotName);
@@ -3431,12 +3406,29 @@ public class BackupProcess {
                     pb.environment().put("PYTHONPATH", pythonPath);
                 }
 
-                McBackupMod.LOGGER.info("Spawning environment backup process: {}", String.join(" ", command));
+                Log.info("Spawning environment backup process: {}", String.join(" ", command));
                 return pb.start();
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to spawn environment backup process", e);
+                Log.error("Failed to spawn environment backup process", e);
                 return null;
             }
+        }
+
+        /** Directories environment backups leave out: world folders, the backup store, temporary copies. */
+        private List<Path> environmentExcludePaths(Path worldRoot) {
+            java.util.LinkedHashSet<Path> paths = new java.util.LinkedHashSet<Path>();
+            if (worldRoot != null) {
+                paths.add(worldRoot.toAbsolutePath().normalize());
+            }
+            for (Path root : server.additionalWorldRoots()) {
+                paths.add(root.toAbsolutePath().normalize());
+            }
+            for (Path root : server.worldFoldersToExcludeFromEnvironment()) {
+                paths.add(root.toAbsolutePath().normalize());
+            }
+            paths.add(new File(McBackupConfig.getBackupStore()).toPath().toAbsolutePath().normalize());
+            paths.add(new File(McBackupConfig.getTempCopyBase()).toPath().toAbsolutePath().normalize());
+            return new ArrayList<Path>(paths);
         }
 
         private Process spawnBackupProcess(String snapshotName, boolean forceValidate) {
@@ -3463,7 +3455,7 @@ public class BackupProcess {
                 McBackupConfig cfg = McBackupConfig.load();
                 List<String> enginePrefix = engineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    McBackupMod.LOGGER.error("The backup engine is unavailable");
+                    Log.error("The backup engine is unavailable");
                     return null;
                 }
 
@@ -3489,11 +3481,11 @@ public class BackupProcess {
                 command.add("--project-root");
                 command.add(resolveProjectRoot(cfg).toAbsolutePath().toString());
                 command.add("--mod-loader");
-                command.add("fabric");
+                command.add(server.loaderName());
                 command.add("--mod-version");
-                command.add(McBackupMod.getModVersion());
+                command.add(server.modVersion());
                 command.add("--mod-minecraft-version");
-                command.add(McBackupMod.getMinecraftVersion());
+                command.add(server.minecraftVersion());
                 if (includeEnvironment) {
                     command.add("--environment-path");
                     command.add(gameRoot.toAbsolutePath().toString());
@@ -3530,11 +3522,11 @@ public class BackupProcess {
                     pb.environment().put("PYTHONPATH", pythonPath);
                 }
 
-                McBackupMod.LOGGER.info("Spawning backup process: {}", String.join(" ", command));
+                Log.info("Spawning backup process: {}", String.join(" ", command));
                 return pb.start();
 
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to spawn backup process", e);
+                Log.error("Failed to spawn backup process", e);
                 return null;
             }
         }
@@ -3589,7 +3581,7 @@ public class BackupProcess {
             Path venvDir = resolveVenvDirectory(cfg);
             Path venvPython = resolveVenvPython(venvDir);
             if (!Files.exists(venvPython)) {
-                McBackupMod.LOGGER.info("Bootstrapping McBackup virtual environment at {}", venvDir);
+                Log.info("Bootstrapping McBackup virtual environment at {}", venvDir);
                 bootstrapVenv(cfg, venvDir, venvPython);
             }
             return venvPython.toAbsolutePath().toString();
@@ -3729,7 +3721,7 @@ public class BackupProcess {
             new Thread(() -> {
                 try (Scanner scanner = new Scanner(process.getInputStream())) {
                     while (scanner.hasNextLine()) {
-                        McBackupMod.LOGGER.info("[venv:{}] {}", description, scanner.nextLine());
+                        Log.info("[venv:{}] {}", description, scanner.nextLine());
                     }
                 }
             }, "McBackup-Venv-" + description.replace(' ', '-')).start();
@@ -3750,7 +3742,7 @@ public class BackupProcess {
                         while (scanner.hasNextLine()) {
                             String line = scanner.nextLine();
                             if (McBackupConfig.isVerbose()) {
-                                McBackupMod.LOGGER.info("[backup] {}", line);
+                                Log.info("[backup] {}", line);
                             }
                         }
                     }
@@ -3759,7 +3751,7 @@ public class BackupProcess {
                 return process.waitFor();
 
             } catch (InterruptedException e) {
-                McBackupMod.LOGGER.error("Backup process interrupted", e);
+                Log.error("Backup process interrupted", e);
                 process.destroyForcibly();
                 Thread.currentThread().interrupt();
                 return -1;
@@ -3794,12 +3786,12 @@ public class BackupProcess {
                 broadcastMultilineMessage("§a[McBackup] ✓ ", message, McBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup success");
 
-            McBackupMod.LOGGER.info("Backup succeeded in {} seconds", durationSeconds);
+            Log.info("Backup succeeded in {} seconds", durationSeconds);
         }
 
         private void recordSuccessfulBackup() {
             long completedAt = System.currentTimeMillis();
-            long worldTick = FabricBackupScheduler.resolveCurrentWorldTick(server);
+            long worldTick = server.worldTime();
 
             lastSuccessfulBackupCompletedAtMs = completedAt;
             lastSuccessfulBackupWorldTick = worldTick;
@@ -3828,7 +3820,7 @@ public class BackupProcess {
                     copyPath = notify.get("temp_copy_path").getAsString();
                 }
             } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Could not read failure notification file: {}", e.getMessage());
+                Log.warn("Could not read failure notification file: {}", e.getMessage());
             }
 
             String message = "Backup validation FAILED";
@@ -3839,7 +3831,7 @@ public class BackupProcess {
 
             if (copyPath != null) {
                 final String path = copyPath;
-                McBackupMod.LOGGER.error("Backup copy preserved for troubleshooting at: {}", path);
+                Log.error("Backup copy preserved for troubleshooting at: {}", path);
                 notifyOps("Temp copy preserved at: " + path);
             }
 
@@ -3849,7 +3841,7 @@ public class BackupProcess {
         private void notifyFailure(String reason) {
             notifyOps("Backup failed: " + reason);
             //Keep temp copy for analysis
-            McBackupMod.LOGGER.error("Backup failed: {}", reason);
+            Log.error("Backup failed: {}", reason);
             recordScheduledBackupFailureIfNeeded();
         }
 
@@ -3888,7 +3880,7 @@ public class BackupProcess {
             try (FileReader reader = new FileReader(notifyPath)) {
                 return new JsonParser().parse(reader).getAsJsonObject();
             } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Could not read notification file {}: {}", notifyPath, e.getMessage());
+                Log.warn("Could not read notification file {}: {}", notifyPath, e.getMessage());
                 return null;
             }
         }
@@ -4002,580 +3994,24 @@ public class BackupProcess {
                     try {
                         action.run();
                     } catch (Exception e) {
-                        McBackupMod.LOGGER.error("Failed to {}", description, e);
+                        Log.error("Failed to {}", description, e);
                     }
                 });
             } catch (IllegalStateException e) {
-                McBackupMod.LOGGER.warn("Server closed before it could {}: {}", description, e.getMessage());
+                Log.warn("Server closed before it could {}: {}", description, e.getMessage());
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to queue task to {}", description, e);
+                Log.error("Failed to queue task to {}", description, e);
             }
         }
 
         private void broadcastMessage(String message, boolean opsOnly) {
-            Object text = createTextObject(message);
-            if (text == null) {
-                McBackupMod.LOGGER.warn("Could not create text object for backup notification: {}", message);
-                return;
-            }
-
-            List<Object> onlinePlayers = getOnlinePlayers();
-            boolean delivered = false;
-            for (Object player : onlinePlayers) {
-                if (opsOnly && !isOperatorPlayer(player)) {
-                    continue;
-                }
-                String directMethod = trySendPlayerMessage(player, text);
-                if (directMethod != null) {
-                    McBackupMod.LOGGER.info(
-                        "Backup notification delivered directly via {} to {}",
-                        directMethod,
-                        player.getClass().getName()
-                    );
-                    delivered = true;
-                }
-            }
-
-            if (!delivered) {
-                String broadcastMethod = tryBroadcastViaPlayerManager(text);
-                if (broadcastMethod != null) {
-                    McBackupMod.LOGGER.info("Backup notification delivered via player manager method {}", broadcastMethod);
-                    delivered = true;
-                }
-            }
-
-            if (!delivered) {
-                McBackupMod.LOGGER.warn("No compatible backup notification delivery path found: {}", message);
-            }
+            server.broadcast(message, opsOnly);
         }
 
-        private List<Object> getOnlinePlayers() {
-            try {
-                Object playerManager = server.getPlayerManager();
-                for (String methodName : new String[] {
-                    "getPlayers",
-                    "getPlayerList",
-                    "method_14571",
-                    "method_73766",
-                    "method_1204",
-                    "method_18456"
-                }) {
-                    List<Object> players = extractPlayersFromAccessor(playerManager, methodName);
-                    if (!players.isEmpty()) {
-                        return players;
-                    }
-                }
-
-                for (Field field : playerManager.getClass().getDeclaredFields()) {
-                    try {
-                        field.setAccessible(true);
-                        List<Object> players = extractPlayers(field.get(playerManager));
-                        if (!players.isEmpty()) {
-                            return players;
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-            return Collections.emptyList();
-        }
-
-        private List<Object> extractPlayersFromAccessor(Object playerManager, String methodName) {
-            try {
-                Method method = playerManager.getClass().getMethod(methodName);
-                method.setAccessible(true);
-                return extractPlayers(method.invoke(playerManager));
-            } catch (Exception ignored) {
-                return Collections.emptyList();
-            }
-        }
-
-        private List<Object> extractPlayers(Object result) {
-            if (!(result instanceof java.util.Collection)) {
-                return Collections.emptyList();
-            }
-
-            java.util.Collection<?> collection = (java.util.Collection<?>) result;
-            if (collection.isEmpty()) {
-                return Collections.emptyList();
-            }
-
-            List<Object> players = new ArrayList<Object>();
-            for (Object player : collection) {
-                if (!looksLikeServerPlayer(player)) {
-                    return Collections.emptyList();
-                }
-                players.add(player);
-            }
-            return players;
-        }
-
-        private boolean looksLikeServerPlayer(Object player) {
-            if (player == null) {
-                return false;
-            }
-            if (player instanceof ServerPlayerEntity) {
-                return true;
-            }
-            if (hasMethod(player.getClass(), "getGameProfile") || hasMethod(player.getClass(), "hasPermissionLevel", int.class)) {
-                return true;
-            }
-            String className = player.getClass().getName();
-            return className.contains("ServerPlayer") || className.contains("class_3222");
-        }
-
-        private boolean hasMethod(Class<?> type, String methodName, Class<?>... parameterTypes) {
-            try {
-                type.getMethod(methodName, parameterTypes);
-                return true;
-            } catch (Exception ignored) {
-                return false;
-            }
-        }
-
-        private boolean isOperatorPlayer(Object player) {
-            if (!(player instanceof ServerPlayerEntity)) {
-                return false;
-            }
-            try {
-                return com.example.mcbackup.compat.PermissionCompat.hasPermissionLevel(
-                    ((ServerPlayerEntity) player).getCommandSource(), 4);
-            } catch (Exception e) {
-                McBackupMod.LOGGER.warn("Could not check operator status: {}", e.toString());
-                return false;
-            }
-        }
-
-        private String trySendPlayerMessage(Object player, Object text) {
-            String namedMethod = invokeNamedTextMethod(player, text, "sendMessage", "sendSystemMessage", "addMessage", "sendMessageToClient");
-            if (namedMethod != null) {
-                return namedMethod;
-            }
-
-            Class<?> textClass = text.getClass();
-
-            // Newer versions: sendMessage(Text, boolean)
-            for (Method m : player.getClass().getMethods()) {
-                if (m.getParameterCount() == 2 && m.getReturnType() == void.class) {
-                    Class<?>[] p = m.getParameterTypes();
-                    if (p[1] == boolean.class && p[0].isAssignableFrom(textClass)) {
-                        try {
-                            m.setAccessible(true);
-                            m.invoke(player, text, false);
-                            return m.getName();
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-            }
-
-            // Older versions: addMessage(Text) / sendMessage(Text)
-            for (Method m : player.getClass().getMethods()) {
-                if (m.getParameterCount() == 1 && m.getReturnType() == void.class
-                    && m.getParameterTypes()[0].isAssignableFrom(textClass)) {
-                    try {
-                        m.setAccessible(true);
-                        m.invoke(player, text);
-                        return m.getName();
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-
-            return null;
-        }
-
-        private String invokeNamedTextMethod(Object target, Object text, String... methodNames) {
-            Class<?> textClass = text.getClass();
-
-            for (String methodName : methodNames) {
-                for (Method method : target.getClass().getMethods()) {
-                    if (!methodName.equals(method.getName()) || method.getReturnType() != void.class) {
-                        continue;
-                    }
-
-                    Class<?>[] params = method.getParameterTypes();
-                    try {
-                        method.setAccessible(true);
-                        if (params.length == 2 && params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
-                            method.invoke(target, text, false);
-                            return method.getName();
-                        }
-                        if (params.length == 1 && params[0].isAssignableFrom(textClass)) {
-                            method.invoke(target, text);
-                            return method.getName();
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-
-            return null;
-        }
-
-        private String tryBroadcastViaPlayerManager(Object text) {
-            try {
-                Object playerManager = server.getPlayerManager();
-                Class<?> textClass = text.getClass();
-
-                for (Method method : playerManager.getClass().getMethods()) {
-                    if (method.getParameterCount() == 2 && method.getReturnType() == void.class) {
-                        Class<?>[] params = method.getParameterTypes();
-                        if (params[1] == boolean.class && params[0].isAssignableFrom(textClass)) {
-                            try {
-                                method.setAccessible(true);
-                                method.invoke(playerManager, text, false);
-                                return method.getName();
-                            } catch (Exception ignored) {
-                            }
-                        }
-                    }
-                }
-
-                for (Method method : playerManager.getClass().getMethods()) {
-                    if (method.getParameterCount() == 1
-                        && method.getReturnType() == void.class
-                        && method.getParameterTypes()[0].isAssignableFrom(textClass)) {
-                        try {
-                            method.setAccessible(true);
-                            method.invoke(playerManager, text);
-                            return method.getName();
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-
-            return null;
-        }
-
-        private Object createTextObject(String message) {
-            Object legacyText = tryCreateLegacyTextObject(message, "net.minecraft.class_2561", "net.minecraft.class_2561$Serializer");
-            if (legacyText != null) {
-                return legacyText;
-            }
-
-            legacyText = tryCreateLegacyTextObject(message, "net.minecraft.text.Text", "net.minecraft.text.Text$Serializer");
-            if (legacyText != null) {
-                return legacyText;
-            }
-
-            legacyText = tryCreateLegacyTextObject(message, "net.minecraft.text.Text", "net.minecraft.text.Text$Serialization");
-            if (legacyText != null) {
-                return legacyText;
-            }
-
-            Object text = tryCreateTextObject(message, "net.minecraft.class_2561", "net.minecraft.class_2585");
-            if (text != null) {
-                return text;
-            }
-
-            text = tryCreateTextObject(message, "net.minecraft.text.Text", "net.minecraft.text.LiteralText");
-            if (text != null) {
-                return text;
-            }
-
-            return tryCreateTextObject(message, "net.minecraft.network.chat.Component", "net.minecraft.network.chat.TextComponent");
-        }
-
-        private Object tryCreateLegacyTextObject(String message, String textClassName, String serializerClassName) {
-            if (message == null || message.indexOf('§') < 0) {
-                return null;
-            }
-
-            try {
-                Class<?> textClass = Class.forName(textClassName);
-                Class<?> serializerClass = Class.forName(serializerClassName);
-                String json = buildLegacyTextJson(message);
-                for (Method method : serializerClass.getMethods()) {
-                    if (!java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
-                        continue;
-                    }
-                    if (method.getParameterCount() != 1 || method.getParameterTypes()[0] != String.class) {
-                        continue;
-                    }
-                    if (!textClass.isAssignableFrom(method.getReturnType())) {
-                        continue;
-                    }
-                    try {
-                        method.setAccessible(true);
-                        return method.invoke(null, json);
-                    } catch (Exception ignored) {
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-
-            return null;
-        }
-
-        private String buildLegacyTextJson(String message) {
-            StringBuilder json = new StringBuilder();
-            json.append("{\"text\":\"\",\"extra\":[");
-
-            StringBuilder segment = new StringBuilder();
-            String color = null;
-            boolean bold = false;
-            boolean italic = false;
-            boolean underlined = false;
-            boolean strikethrough = false;
-            boolean obfuscated = false;
-            boolean appended = false;
-
-            for (int i = 0; i < message.length(); i++) {
-                char ch = message.charAt(i);
-                if (ch == '§' && i + 1 < message.length()) {
-                    char code = Character.toLowerCase(message.charAt(i + 1));
-                    if (isLegacyFormatCode(code)) {
-                        appended = appendLegacySegmentJson(
-                            json,
-                            segment,
-                            color,
-                            bold,
-                            italic,
-                            underlined,
-                            strikethrough,
-                            obfuscated,
-                            appended
-                        );
-                        segment.setLength(0);
-
-                        String nextColor = legacyCodeToColor(code);
-                        if (nextColor != null) {
-                            color = nextColor;
-                            bold = false;
-                            italic = false;
-                            underlined = false;
-                            strikethrough = false;
-                            obfuscated = false;
-                        } else if (code == 'l') {
-                            bold = true;
-                        } else if (code == 'o') {
-                            italic = true;
-                        } else if (code == 'n') {
-                            underlined = true;
-                        } else if (code == 'm') {
-                            strikethrough = true;
-                        } else if (code == 'k') {
-                            obfuscated = true;
-                        } else if (code == 'r') {
-                            color = null;
-                            bold = false;
-                            italic = false;
-                            underlined = false;
-                            strikethrough = false;
-                            obfuscated = false;
-                        }
-
-                        i += 1;
-                        continue;
-                    }
-                }
-
-                segment.append(ch);
-            }
-
-            appendLegacySegmentJson(json, segment, color, bold, italic, underlined, strikethrough, obfuscated, appended);
-            json.append("]}");
-            return json.toString();
-        }
-
-        private boolean appendLegacySegmentJson(
-            StringBuilder json,
-            StringBuilder segment,
-            String color,
-            boolean bold,
-            boolean italic,
-            boolean underlined,
-            boolean strikethrough,
-            boolean obfuscated,
-            boolean appended
-        ) {
-            if (segment.length() == 0) {
-                return appended;
-            }
-
-            if (appended) {
-                json.append(',');
-            }
-
-            json.append("{\"text\":\"").append(escapeJson(segment.toString())).append('"');
-            if (color != null) {
-                json.append(",\"color\":\"").append(color).append('"');
-            }
-            if (bold) {
-                json.append(",\"bold\":true");
-            }
-            if (italic) {
-                json.append(",\"italic\":true");
-            }
-            if (underlined) {
-                json.append(",\"underlined\":true");
-            }
-            if (strikethrough) {
-                json.append(",\"strikethrough\":true");
-            }
-            if (obfuscated) {
-                json.append(",\"obfuscated\":true");
-            }
-            json.append('}');
-            return true;
-        }
-
-        private boolean isLegacyFormatCode(char code) {
-            return legacyCodeToColor(code) != null || code == 'k' || code == 'l' || code == 'm'
-                || code == 'n' || code == 'o' || code == 'r';
-        }
-
-        private String legacyCodeToColor(char code) {
-            switch (code) {
-                case '0': return "black";
-                case '1': return "dark_blue";
-                case '2': return "dark_green";
-                case '3': return "dark_aqua";
-                case '4': return "dark_red";
-                case '5': return "dark_purple";
-                case '6': return "gold";
-                case '7': return "gray";
-                case '8': return "dark_gray";
-                case '9': return "blue";
-                case 'a': return "green";
-                case 'b': return "aqua";
-                case 'c': return "red";
-                case 'd': return "light_purple";
-                case 'e': return "yellow";
-                case 'f': return "white";
-                default: return null;
-            }
-        }
-
-        private String escapeJson(String value) {
-            StringBuilder escaped = new StringBuilder();
-            for (int i = 0; i < value.length(); i++) {
-                char ch = value.charAt(i);
-                switch (ch) {
-                    case '\\':
-                        escaped.append("\\\\");
-                        break;
-                    case '"':
-                        escaped.append("\\\"");
-                        break;
-                    case '\n':
-                        escaped.append("\\n");
-                        break;
-                    case '\r':
-                        escaped.append("\\r");
-                        break;
-                    case '\t':
-                        escaped.append("\\t");
-                        break;
-                    default:
-                        escaped.append(ch);
-                        break;
-                }
-            }
-            return escaped.toString();
-        }
-
-        private Object tryCreateTextObject(String message, String textClassName, String literalClassName) {
-            try {
-                Class<?> textClass = Class.forName(textClassName);
-                try {
-                    Method literal = textClass.getMethod("literal", String.class);
-                    return literal.invoke(null, message);
-                } catch (NoSuchMethodException ignored) {
-                }
-                try {
-                    Method of = textClass.getMethod("of", String.class);
-                    return of.invoke(null, message);
-                } catch (NoSuchMethodException ignored) {
-                }
-                for (Method method : textClass.getMethods()) {
-                    if (!java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
-                        continue;
-                    }
-                    if (method.getParameterCount() != 1 || method.getParameterTypes()[0] != String.class) {
-                        continue;
-                    }
-                    if (!textClass.isAssignableFrom(method.getReturnType())) {
-                        continue;
-                    }
-                    try {
-                        method.setAccessible(true);
-                        return method.invoke(null, message);
-                    } catch (Exception ignored) {
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-
-            try {
-                Class<?> literalTextClass = Class.forName(literalClassName);
-                Constructor<?> ctor = literalTextClass.getConstructor(String.class);
-                return ctor.newInstance(message);
-            } catch (Exception ignored) {
-            }
-
-            return null;
-        }
-
+        /** The world folder the server reports; never guessed from folder names. */
         private Path resolveWorldRoot() {
-            Path cached = cachedResolvedWorldRoots.get(server);
-            if (isWorldRoot(cached)) {
-                return cached;
-            }
-
-            Path candidate = null;
-            try {
-                candidate = com.example.mcbackup.compat.VersionCompat.worldRoot(server);
-            } catch (Exception e) {
-                McBackupMod.LOGGER.error("Direct world root lookup failed; falling back to heuristics", e);
-            }
-            if (isWorldRoot(candidate)) {
-                return rememberResolvedWorldRoot(candidate, "server save path");
-            }
-            McBackupMod.LOGGER.warn("Direct world root lookup returned {}; using heuristic fallbacks", candidate);
-
-            candidate = tryResolveSavePathRoot();
-            if (isWorldRoot(candidate)) {
-                return rememberResolvedWorldRoot(candidate, "getSavePath");
-            }
-
-            candidate = resolveWorldRootFromSaveProperties();
-            if (isWorldRoot(candidate)) {
-                return rememberResolvedWorldRoot(candidate, "save properties");
-            }
-
-            candidate = resolveWorldRootFromServerFields();
-            if (isWorldRoot(candidate)) {
-                return rememberResolvedWorldRoot(candidate, "server fields");
-            }
-
-            candidate = resolveWorldRootFromSavesDirectory();
-            if (isWorldRoot(candidate)) {
-                return rememberResolvedWorldRoot(candidate, "saves directory scan");
-            }
-
-            candidate = resolveGameRoot().resolve("world");
-            if (isWorldRoot(candidate)) {
-                return rememberResolvedWorldRoot(candidate, "legacy fallback");
-            }
-
-            McBackupMod.LOGGER.warn("Falling back to non-validated world root path: {}", candidate.toAbsolutePath());
-            return candidate;
-        }
-
-        private Path rememberResolvedWorldRoot(Path candidate, String source) {
-            Path normalized = candidate.toAbsolutePath().normalize();
-            cachedResolvedWorldRoots.put(server, normalized);
-            String newSourceKey = source + "|" + normalized.toString();
-            String previousSourceKey = cachedResolvedWorldRootSources.put(server, newSourceKey);
-            if (!newSourceKey.equals(previousSourceKey)) {
-                McBackupMod.LOGGER.info("Resolved world root via {}: {}", source, normalized);
-            }
-            return normalized;
+            Path root = server.worldRoot();
+            return root == null ? null : root.toAbsolutePath().normalize();
         }
 
         private void waitForSaveFlushToSettle() {
@@ -4584,174 +4020,6 @@ public class BackupProcess {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-        }
-
-        private Path tryResolveSavePathRoot() {
-            try {
-                Class<?> wspClass = Class.forName("net.minecraft.util.WorldSavePath");
-                Object root = wspClass.getField("ROOT").get(null);
-                Method getSavePath = server.getClass().getMethod("getSavePath", wspClass);
-                Object pathObj = getSavePath.invoke(server, root);
-                return toPath(pathObj);
-            } catch (Exception ignored) {
-            }
-            return null;
-        }
-
-        private Path resolveWorldRootFromServerFields() {
-            for (Class<?> type = server.getClass(); type != null; type = type.getSuperclass()) {
-                for (Field field : type.getDeclaredFields()) {
-                    try {
-                        field.setAccessible(true);
-                        Object value = field.get(server);
-                        Path candidate = resolvePathFromSaveHandle(value);
-                        if (isWorldRoot(candidate)) {
-                            return candidate;
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-            return null;
-        }
-
-        private Path resolveWorldRootFromSaveProperties() {
-            try {
-                Method getSaveProperties = server.getClass().getMethod("getSaveProperties");
-                Object saveProps = getSaveProperties.invoke(server);
-                if (saveProps == null) {
-                    return null;
-                }
-                Object levelName = invokeStringNoArg(saveProps, "getLevelName", "getLevelName", "method_27424");
-                if (!(levelName instanceof String)) {
-                    return null;
-                }
-
-                Path gameRoot = resolveGameRoot();
-                Path savesCandidate = gameRoot.resolve("saves").resolve((String) levelName);
-                if (isWorldRoot(savesCandidate)) {
-                    return savesCandidate;
-                }
-
-                Path directCandidate = gameRoot.resolve((String) levelName);
-                if (isWorldRoot(directCandidate)) {
-                    return directCandidate;
-                }
-            } catch (Exception ignored) {
-            }
-            return null;
-        }
-
-        private Path resolveWorldRootFromSavesDirectory() {
-            Path savesDir = resolveGameRoot().resolve("saves");
-            if (!Files.isDirectory(savesDir)) {
-                return null;
-            }
-
-            try {
-                List<Path> candidates = new ArrayList<Path>();
-                try (java.util.stream.Stream<Path> stream = Files.list(savesDir)) {
-                    stream.filter(Files::isDirectory)
-                        .filter(this::isWorldRoot)
-                        .forEach(candidates::add);
-                }
-
-                if (candidates.isEmpty()) {
-                    return null;
-                }
-
-                if (candidates.size() == 1) {
-                    return candidates.get(0);
-                }
-
-                Collections.sort(candidates, new Comparator<Path>() {
-                    @Override
-                    public int compare(Path a, Path b) {
-                        return getLastModifiedSafe(b).compareTo(getLastModifiedSafe(a));
-                    }
-                });
-                return candidates.get(0);
-            } catch (Exception ignored) {
-            }
-
-            return null;
-        }
-
-        private Path resolvePathFromSaveHandle(Object value) {
-            if (value == null) {
-                return null;
-            }
-
-            Path direct = toPath(value);
-            if (isWorldRoot(direct)) {
-                return direct;
-            }
-
-            try {
-                Class<?> wspClass = Class.forName("net.minecraft.util.WorldSavePath");
-                Object root = wspClass.getField("ROOT").get(null);
-                for (Method method : value.getClass().getMethods()) {
-                    if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == wspClass) {
-                        try {
-                            method.setAccessible(true);
-                            Path candidate = toPath(method.invoke(value, root));
-                            if (isWorldRoot(candidate)) {
-                                return candidate;
-                            }
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-
-            Path fromFields = resolvePathFromFields(value);
-            if (isWorldRoot(fromFields)) {
-                return fromFields;
-            }
-
-            return null;
-        }
-
-        private Path resolvePathFromFields(Object value) {
-            if (value == null || value instanceof Iterable || value.getClass().isArray()) {
-                return null;
-            }
-
-            for (Class<?> type = value.getClass(); type != null; type = type.getSuperclass()) {
-                for (Field field : type.getDeclaredFields()) {
-                    try {
-                        field.setAccessible(true);
-                        Path candidate = toPath(field.get(value));
-                        if (isWorldRoot(candidate)) {
-                            return candidate;
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-
-            return null;
-        }
-
-        private Path toPath(Object value) {
-            if (value instanceof Path) {
-                return ((Path) value).toAbsolutePath().normalize();
-            }
-            if (value instanceof File) {
-                return ((File) value).toPath().toAbsolutePath().normalize();
-            }
-            if (value instanceof String) {
-                String text = ((String) value).trim();
-                if (!text.isEmpty()) {
-                    Path candidate = Paths.get(text);
-                    if (!candidate.isAbsolute()) {
-                        candidate = resolveGameRoot().resolve(candidate);
-                    }
-                    return candidate.normalize();
-                }
-            }
-            return null;
         }
 
         private boolean isWorldRoot(Path candidate) {
@@ -4764,25 +4032,6 @@ public class BackupProcess {
             return Files.isDirectory(candidate.resolve("region"))
                 || Files.isDirectory(candidate.resolve("DIM-1"))
                 || Files.isDirectory(candidate.resolve("DIM1"));
-        }
-
-        private Object invokeStringNoArg(Object target, String... methodNames) {
-            if (target == null) {
-                return null;
-            }
-
-            for (String methodName : methodNames) {
-                try {
-                    Method method = target.getClass().getMethod(methodName);
-                    Object result = method.invoke(target);
-                    if (result instanceof String) {
-                        return result;
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-
-            return null;
         }
 
         private FileTime getLastModifiedSafe(Path path) {
@@ -4849,7 +4098,7 @@ public class BackupProcess {
             Path netherRegionDir = worldRoot.resolve("DIM-1").resolve("region");
             Path endRegionDir = worldRoot.resolve("DIM1").resolve("region");
 
-            McBackupMod.LOGGER.info(
+            Log.info(
                 "World flush diagnostics [{}]: level.dat={}, level.dat_old={}, playerdata={}, newest_player={}, region={}, newest_region={}, dim-1-region={}, newest_dim-1_region={}, dim1-region={}, newest_dim1_region={}",
                 phase,
                 describePathState(levelDat),
@@ -4866,14 +4115,7 @@ public class BackupProcess {
         }
 
         private Path resolveGameRoot() {
-            Path cwd = Paths.get(System.getProperty("user.dir")).normalize();
-            if (cwd.getFileName() != null && "bin".equals(cwd.getFileName().toString())) {
-                Path parent = cwd.getParent();
-                if (parent != null) {
-                    return parent;
-                }
-            }
-            return cwd;
+            return server.gameRoot().toAbsolutePath().normalize();
         }
 
         private Path resolveRestoreSessionBase() {
@@ -4881,62 +4123,17 @@ public class BackupProcess {
             try {
                 Files.createDirectories(base);
             } catch (IOException e) {
-                McBackupMod.LOGGER.warn("Failed to create restore session base {}: {}", base, e.getMessage());
+                Log.warn("Failed to create restore session base {}: {}", base, e.getMessage());
             }
             return base;
         }
 
-        private Iterable<ServerWorld> getWorlds() {
-            return server.getWorlds();
-        }
-
-        /**
-         * Flush players, level data and all chunks to disk, then disable autosave.
-         *
-         * These are direct calls so Loom remaps them to intermediary names. Reflection by
-         * Yarn name never matches in production (every Minecraft member is method_NNNN /
-         * field_NNNN at runtime), which previously turned this flush into a silent no-op.
-         * Any exception propagates so the caller aborts instead of copying stale files.
-         */
-        private void pauseWorldSaving() {
+        /** Flush players, level data and all chunks to disk, then disable autosave (server thread). */
+        private void pauseWorldSaving() throws Exception {
             Path worldRoot = resolveWorldRoot();
             logWorldFlushDiagnostics("before-save-off", worldRoot);
-
-            // Equivalent to /save-all flush: players first, then level data and chunks.
-            server.getPlayerManager().saveAllPlayerData();
-            boolean saved = server.save(true, true, true);
-            McBackupMod.LOGGER.info("Flushed player data and worlds for {} (save returned {})", worldRoot.toAbsolutePath(), saved);
-            logWorldFlushDiagnostics("after-save-flush", worldRoot);
-
-            for (ServerWorld world : getWorlds()) {
-                world.savingDisabled = true;
-            }
-
+            server.flushAndPauseSaving();
             logWorldFlushDiagnostics("after-save-off", worldRoot);
-        }
-
-        private Object invokeNoArg(Object target, String methodName) {
-            if (target == null) {
-                return null;
-            }
-            try {
-                Method method = target.getClass().getMethod(methodName);
-                return method.invoke(target);
-            } catch (Exception ignored) {
-                return null;
-            }
-        }
-
-        private boolean hasNoArgMethod(Object target, String methodName) {
-            if (target == null) {
-                return false;
-            }
-            try {
-                target.getClass().getMethod(methodName);
-                return true;
-            } catch (Exception ignored) {
-                return false;
-            }
         }
 
 

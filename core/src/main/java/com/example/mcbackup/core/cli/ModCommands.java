@@ -779,6 +779,9 @@ final class ModCommands {
         try (BackupStore store = BackupStore.open(storePath)) {
             List<Path> excludes = new ArrayList<>();
             excludes.add(storePath);
+            for (String e : a.all("--exclude-path")) {
+                excludes.add(real(path(e)));
+            }
             ScanPolicy policy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, storePath, null, null, policyFile, excludes);
             if (environmentRestorePath == null) {
                 Path tempParent = storePath.resolve(".temp-environment-copies").resolve("mcbackup_env_" + (System.currentTimeMillis() / 1000) + "_" + pid());

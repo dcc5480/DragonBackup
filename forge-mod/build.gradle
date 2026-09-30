@@ -52,6 +52,9 @@ repositories {
     mavenCentral()
 }
 
+// Loader-independent mod code (backups, restores, commands), shared with the other loaders.
+sourceSets.main.java.srcDir '../mod-common/src/main/java'
+
 dependencies {
     // Gson is bundled in MC 1.7.10, but declaring it explicitly avoids IDE errors.
     // 'deobf' scope is available only at compile-time; Gson is present at runtime

@@ -1,6 +1,6 @@
 package com.example.mcbackup.mixin;
 
-import com.example.mcbackup.SingleplayerRestoreFlow;
+import com.example.mcbackup.FabricClientHooks;
 import net.minecraft.client.MinecraftClient;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -12,6 +12,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class MinecraftClientMixin {
     @Inject(method = "tick", at = @At("TAIL"))
     private void mcbackupClientTick(CallbackInfo info) {
-        SingleplayerRestoreFlow.clientTick((MinecraftClient) (Object) this);
+        FabricClientHooks.clientTick((MinecraftClient) (Object) this);
     }
 }

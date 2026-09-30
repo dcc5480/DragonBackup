@@ -25,11 +25,16 @@ def mcAtLeast = { int minor, int patch -> mcVersionParts[1] > minor || (mcVersio
 def compatVariants = [
     'worldroot': mcAtLeast(16, 0) ? 'v116' : 'pre116',
     'permission': mcAtLeast(21, 11) ? 'v12111' : 'legacy',
+    // Chat messages and the command source's server.
+    'chat': mcAtLeast(20, 0) ? 'v120' : mcAtLeast(19, 0) ? 'v119' : mcAtLeast(18, 0) ? 'v118'
+        : mcAtLeast(16, 0) ? 'v116' : mcAtLeast(14, 4) ? 'v1144' : 'v1141',
     // Leaving a singleplayer world to the title screen and opening one again.
     'singleplayer': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(19, 0) ? 'v119'
         : mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114',
 ]
 compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
+// Loader-independent mod code (backups, restores, commands), shared with the other loaders.
+sourceSets.main.java.srcDir '../mod-common/src/main/java'
 
 java {
     sourceCompatibility = JavaVersion.toVersion(targetJavaRelease)

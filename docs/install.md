@@ -98,7 +98,7 @@ relative to the server directory, or in singleplayer to the game directory.
 | `validate` | `true` | After each backup, check that the snapshot reproduces the copied world (see [validation](validation.md)). |
 | `diffChain` | `"jump"` | How diffs chain across snapshots: `"jump"` keeps restore time bounded as snapshots accumulate; `"linear"` diffs against the previous snapshot. |
 | `diffThreshold` | `0.5` | Store a diff only when it is smaller than this fraction of the full chunk. |
-| `backupThreads` | `0` | Worker threads for the backup engine. `0` = the number of CPU cores, at most 8. Use `1` to keep the load on the machine low, or more than 8 on large machines. |
+| `backupThreads` | `0` | Worker threads for the backup engine. `0` = half the CPU cores, at most 8, so the game keeps the rest. Use `1` to keep the load on the machine lowest, or more on machines with many cores. |
 | `reopenWorldAfterRestore` | `true` | Singleplayer: open the world again after a world restore. |
 | `notifyOpsOnly` | `true` | Send backup messages to operators only (dedicated servers). |
 | `verbose` | `true` | Log the engine's output to the game log. |

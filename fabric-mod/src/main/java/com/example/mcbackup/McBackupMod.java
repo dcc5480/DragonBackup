@@ -38,10 +38,27 @@ public class McBackupMod implements ModInitializer {
     @Override
     public void onInitialize() {
         LOGGER.info("McBackup mod initializing...");
+        Log.setSink((level, message, error) -> {
+            switch (level) {
+                case ERROR:
+                    LOGGER.error(message, error);
+                    break;
+                case WARN:
+                    LOGGER.warn(message, error);
+                    break;
+                default:
+                    LOGGER.info(message, error);
+            }
+        });
+        McBackupConfig.setConfigDirectory(FabricLoader.getInstance().getConfigDir());
         McBackupConfig.load();
-        FabricBackupScheduler.register();
+        FabricTicks.register();
         McBackupServerMod.registerCommandsCompat();
         registerServerLifecycleCallbacksCompat();
+    }
+
+    public static void onServerStarted(net.minecraft.server.MinecraftServer server) {
+        BackupProcess.onServerStarted(FabricServerPlatform.of(server));
     }
 
     private void registerServerLifecycleCallbacksCompat() {
@@ -105,7 +122,7 @@ public class McBackupMod implements ModInitializer {
                     }
                 }
                 if (args != null && args.length > 0 && args[0] instanceof net.minecraft.server.MinecraftServer) {
-                    Method target = BackupProcess.class.getMethod(backupProcessMethodName, net.minecraft.server.MinecraftServer.class);
+                    Method target = McBackupMod.class.getMethod(backupProcessMethodName, net.minecraft.server.MinecraftServer.class);
                     target.invoke(null, args[0]);
                 }
                 return null;
@@ -138,7 +155,7 @@ public class McBackupMod implements ModInitializer {
                     && args != null
                     && args.length > 0
                     && args[0] instanceof net.minecraft.server.MinecraftServer) {
-                    Method target = BackupProcess.class.getMethod(backupProcessMethodName, net.minecraft.server.MinecraftServer.class);
+                    Method target = McBackupMod.class.getMethod(backupProcessMethodName, net.minecraft.server.MinecraftServer.class);
                     target.invoke(null, args[0]);
                 }
                 return null;

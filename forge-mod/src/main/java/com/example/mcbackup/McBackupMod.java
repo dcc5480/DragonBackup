@@ -23,7 +23,7 @@ import net.minecraft.util.IChatComponent;
  * Forge 1.7.10 entry point for McBackup.
  *
  * Registers the /mcbackup command when the server starts.
- * The actual backup lifecycle lives in ForgeBackupProcess.
+ * The backup lifecycle is the shared BackupProcess (mod-common), through ForgeServerPlatform.
  */
 @Mod(
     modid      = McBackupMod.MODID,
@@ -190,10 +190,24 @@ public class McBackupMod {
 
     @EventHandler
     public void preInit(FMLPreInitializationEvent event) {
-        ForgeBackupConfig.load();
-        FMLCommonHandler.instance().bus().register(new ForgeBackupScheduler());
+        Log.setSink((level, message, error) -> {
+            switch (level) {
+                case ERROR:
+                    LOGGER.error(message, error);
+                    break;
+                case WARN:
+                    LOGGER.warn(message, error);
+                    break;
+                default:
+                    LOGGER.info(message, error);
+            }
+        });
+        McBackupConfig.setConfigDirectory(new java.io.File("config").toPath());
+        McBackupConfig.load();
+        FMLCommonHandler.instance().bus().register(new ForgeTicks());
+        BackupScheduler.setTickAvailable(true);
         if (event.getSide().isClient()) {
-            FMLCommonHandler.instance().bus().register(new SingleplayerRestoreFlow());
+            FMLCommonHandler.instance().bus().register(new ForgeClientHooks());
         }
     }
 
@@ -205,11 +219,16 @@ public class McBackupMod {
 
     @EventHandler
     public void serverStarted(FMLServerStartedEvent event) {
-        ForgeBackupProcess.onServerStarted(net.minecraft.server.MinecraftServer.getServer());
+        BackupProcess.onServerStarted(ForgeServerPlatform.of(net.minecraft.server.MinecraftServer.getServer()));
     }
 
     @EventHandler
     public void serverStopped(FMLServerStoppedEvent event) {
-        ForgeBackupProcess.onServerStopped(net.minecraft.server.MinecraftServer.getServer());
+        // After stopServer(): the worlds are saved and closed, so a prepared restore can be swapped in.
+        ForgeServerPlatform platform = ForgeServerPlatform.of(net.minecraft.server.MinecraftServer.getServer());
+        if (platform != null) {
+            platform.tasks.close();
+            BackupProcess.onServerShutdownComplete(platform);
+        }
     }
 }

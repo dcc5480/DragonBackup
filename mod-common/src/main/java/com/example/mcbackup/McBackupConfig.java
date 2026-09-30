@@ -2,7 +2,6 @@ package com.example.mcbackup;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.File;
 import java.io.FileReader;
@@ -17,7 +16,8 @@ import java.nio.file.StandardCopyOption;
 /**
  * Configuration for the McBackup mod.
  *
- * Loads from config/mcbackup/mcbackup.json in the server directory.
+ * Loads from mcbackup/mcbackup.json in the loader's config directory (config/ on modded
+ * servers and clients; the plugin's data folder on Bukkit), set by the platform at startup.
  */
 public class McBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -89,6 +89,7 @@ public class McBackupConfig {
     );
     private static McBackupConfig instance;
     private static Path configFilePath;
+    private static volatile Path configDirectory = java.nio.file.Paths.get("config");
 
     // Backup configuration
     public boolean backupEnabled = true;
@@ -109,7 +110,7 @@ public class McBackupConfig {
     // Backup engine: "java" (built into the mod, default) or "python" (external Python
     // engine from the Minecraft-Compression repository; uses the Python settings below).
     public String backupEngine = "java";
-    // Worker threads for the Java engine: 0 = automatic (the core count, at most 8).
+    // Worker threads for the Java engine: 0 = automatic (half the CPU cores, at most 8).
     public int backupThreads = 0;
 
     // Python process configuration (only used when backupEngine is "python")
@@ -140,7 +141,7 @@ public class McBackupConfig {
             return instance;
         }
 
-        Path configDir = FabricLoader.getInstance().getConfigDir();
+        Path configDir = configDirectory;
         Path legacyConfigFile = configDir.resolve("mcbackup.json");
         Path configFile = getConfigFilePath(configDir);
         migrateLegacyConfigIfNeeded(legacyConfigFile, configFile);
@@ -155,11 +156,11 @@ public class McBackupConfig {
                 if (instance == null) {
                     instance = new McBackupConfig();
                 }
-                McBackupMod.LOGGER.info("Loaded McBackup config from: {}", configFile);
+                Log.info("Loaded McBackup config from: {}", configFile);
                 ensureDefaultPolicyFiles();
                 instance.save();
             } catch (IOException e) {
-                McBackupMod.LOGGER.error("Failed to load McBackup config from {}: {}", configFile, e.getMessage());
+                Log.error("Failed to load McBackup config from {}: {}", configFile, e.getMessage());
                 instance = new McBackupConfig();
                 ensureDefaultPolicyFiles();
             }
@@ -179,11 +180,11 @@ public class McBackupConfig {
             Files.createDirectories(configFile.getParent());
             try (FileWriter writer = new FileWriter(configFile.toFile())) {
                 GSON.toJson(instance, writer);
-                McBackupMod.LOGGER.info("Created default McBackup config at: {}", configFile);
+                Log.info("Created default McBackup config at: {}", configFile);
             }
             ensureDefaultPolicyFiles();
         } catch (IOException e) {
-            McBackupMod.LOGGER.error("Failed to save default McBackup config: {}", e.getMessage());
+            Log.error("Failed to save default McBackup config: {}", e.getMessage());
         }
     }
 
@@ -194,7 +195,7 @@ public class McBackupConfig {
             writePolicyFileIfMissing(getWorldRestorePolicyFile(), WORLD_RESTORE_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getEnvironmentRestorePolicyFile(), ENVIRONMENT_RESTORE_POLICY_TEMPLATE);
         } catch (IOException e) {
-            McBackupMod.LOGGER.error("Failed to create default McBackup policy files: {}", e.getMessage());
+            Log.error("Failed to create default McBackup policy files: {}", e.getMessage());
         }
     }
 
@@ -224,9 +225,9 @@ public class McBackupConfig {
         try {
             Files.createDirectories(newConfigFile.getParent());
             Files.move(legacyConfigFile, newConfigFile, StandardCopyOption.REPLACE_EXISTING);
-            McBackupMod.LOGGER.info("Moved legacy McBackup config from {} to {}", legacyConfigFile, newConfigFile);
+            Log.info("Moved legacy McBackup config from {} to {}", legacyConfigFile, newConfigFile);
         } catch (IOException e) {
-            McBackupMod.LOGGER.warn("Failed to move legacy McBackup config from {} to {}: {}", legacyConfigFile, newConfigFile, e.getMessage());
+            Log.warn("Failed to move legacy McBackup config from {} to {}: {}", legacyConfigFile, newConfigFile, e.getMessage());
         }
     }
 
@@ -236,13 +237,13 @@ public class McBackupConfig {
         }
         Files.createDirectories(path.getParent());
         Files.write(path, content.getBytes(StandardCharsets.UTF_8));
-        McBackupMod.LOGGER.info("Created default McBackup policy file at: {}", path);
+        Log.info("Created default McBackup policy file at: {}", path);
     }
 
     public synchronized void save() {
         Path configFile = configFilePath;
         if (configFile == null) {
-            Path configDir = FabricLoader.getInstance().getConfigDir();
+            Path configDir = configDirectory;
             configFile = getConfigFilePath(configDir);
             configFilePath = configFile;
         }
@@ -253,7 +254,7 @@ public class McBackupConfig {
                 GSON.toJson(this, writer);
             }
         } catch (IOException e) {
-            McBackupMod.LOGGER.error("Failed to save McBackup config to {}: {}", configFile, e.getMessage());
+            Log.error("Failed to save McBackup config to {}: {}", configFile, e.getMessage());
         }
     }
 
@@ -366,8 +367,18 @@ public class McBackupConfig {
         return load().repositoryUrl;
     }
 
+    /** The loader's config directory; the mod's files go in its mcbackup/ subfolder. */
+    public static synchronized void setConfigDirectory(Path directory) {
+        configDirectory = directory;
+        instance = null;
+    }
+
+    public static Path getConfigDirectory() {
+        return configDirectory;
+    }
+
     public static Path getPolicyDirectory() {
-        return FabricLoader.getInstance().getConfigDir().resolve("mcbackup");
+        return configDirectory.resolve("mcbackup");
     }
 
     public static Path getWorldPolicyFile() {

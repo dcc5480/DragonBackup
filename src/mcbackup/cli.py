@@ -1428,6 +1428,7 @@ def _build_environment_only_scan_policy(
     environment_path: Path,
     environment_store_path: Path,
     environment_policy_file: Path | None = None,
+    exclude_paths: list[Path] | None = None,
 ) -> BackupScanPolicy:
     return _build_scan_policy(
         root_path=environment_path,
@@ -1436,7 +1437,7 @@ def _build_environment_only_scan_policy(
         exclude=None,
         include=None,
         policy_file=environment_policy_file,
-        exclude_paths=[environment_store_path],
+        exclude_paths=[environment_store_path, *(exclude_paths or [])],
     )
 
 
@@ -2504,6 +2505,7 @@ def cmd_mod_backup_environment(args):
             environment_path=args.environment_path,
             environment_store_path=environment_store_path,
             environment_policy_file=args.environment_policy_file,
+            exclude_paths=[path.resolve() for path in args.exclude_path],
         )
 
         if args.environment_restore_path is None:
@@ -4121,6 +4123,8 @@ Examples:
                                           help='Diff chain mode (default: jump)')
     p_mod_backup_environment.add_argument('--diff-threshold', type=float, default=0.5,
                                           help='Diff efficiency threshold (default: 0.5)')
+    p_mod_backup_environment.add_argument('--exclude-path', type=Path, action='append', default=[],
+                                          help='Directory to leave out, such as the server\'s world folders (repeatable)')
     p_mod_backup_environment.add_argument('--environment-policy-file', type=Path, default=None,
                                           help='Additional gitignore-style policy file for environment backup')
     p_mod_backup_environment.add_argument('--project-root', type=Path, default=None,

@@ -1,6 +1,6 @@
 package com.example.mcbackup.mixin;
 
-import com.example.mcbackup.BackupProcess;
+import com.example.mcbackup.FabricHooks;
 import net.minecraft.server.MinecraftServer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -17,6 +17,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class MinecraftServerMixin {
     @Inject(method = "shutdown", at = @At("TAIL"))
     private void mcbackupShutdownComplete(CallbackInfo info) {
-        BackupProcess.onServerShutdownComplete((MinecraftServer) (Object) this);
+        FabricHooks.onServerShutdownComplete((MinecraftServer) (Object) this);
     }
 }

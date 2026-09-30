@@ -1,34 +1,28 @@
 package com.example.mcbackup;
 
+import com.example.mcbackup.platform.ServerPlatform;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.server.MinecraftServer;
 
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 
+/** Per-world settings (schedule, last backup) in mcbackup/mcbackup-worlds.json. */
 final class McBackupWorldSettings {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String FILE_NAME = "mcbackup-worlds.json";
-    private static final String[] SERVER_WORLD_METHOD_NAMES = new String[] {"getWorlds", "method_3738", "method_28304"};
-    private static final String[] SERVER_OVERWORLD_METHOD_NAMES = new String[] {"getOverworld", "method_30002"};
-    private static final String[] WORLD_PROPERTIES_METHOD_NAMES = new String[] {"getLevelProperties", "method_8401", "method_9003", "getSaveProperties"};
     private static McBackupWorldSettings instance;
     private static Path filePath;
 
     private Map<String, StoredWorldSettings> worlds = new LinkedHashMap<String, StoredWorldSettings>();
 
-    static synchronized ResolvedWorldSettings resolve(MinecraftServer server) {
+    static synchronized ResolvedWorldSettings resolve(ServerPlatform server) {
         McBackupConfig defaults = McBackupConfig.load();
         String worldKey = BackupProcess.getCurrentWorldKey(server);
         if (worldKey == null) {
@@ -37,7 +31,7 @@ final class McBackupWorldSettings {
         return loadStore().resolveForWorld(worldKey, defaults);
     }
 
-    static synchronized void update(MinecraftServer server, Consumer<StoredWorldSettings> updater) {
+    static synchronized void update(ServerPlatform server, Consumer<StoredWorldSettings> updater) {
         McBackupConfig defaults = McBackupConfig.load();
         String worldKey = BackupProcess.getCurrentWorldKey(server);
         if (worldKey == null) {
@@ -49,75 +43,15 @@ final class McBackupWorldSettings {
         store.save();
     }
 
-    static boolean isSingleplayerServer(MinecraftServer server) {
-        if (server == null) {
-            return false;
-        }
-
-        Boolean dedicated = invokeBooleanMethod(server, "isDedicated", "isDedicatedServer", "method_3816");
-        if (dedicated != null) {
-            return !dedicated.booleanValue();
-        }
-
-        Boolean singleplayer = invokeBooleanMethod(server, "isSingleplayer", "isIntegratedServerRunning", "isHost");
-        if (singleplayer != null) {
-            return singleplayer.booleanValue();
-        }
-
-        String className = server.getClass().getName().toLowerCase();
-        if (className.contains("integrated")) {
-            return true;
-        }
-        if (className.contains("dedicated")) {
-            return false;
-        }
-        return false;
+    static boolean isSingleplayerServer(ServerPlatform server) {
+        return server != null && server.isSingleplayer();
     }
 
-    static boolean isHardcoreWorld(MinecraftServer server) {
-        Object properties = resolveWorldProperties(server);
-        if (properties == null) {
-            return false;
-        }
-
-        Boolean hardcore = invokeBooleanMethod(properties, "isHardcore", "isHardcoreMode", "isHardcoreEnabled");
-        if (hardcore != null) {
-            return hardcore.booleanValue();
-        }
-
-        for (Method method : properties.getClass().getMethods()) {
-            if (method.getParameterCount() != 0 || method.getReturnType() != boolean.class) {
-                continue;
-            }
-            if (!method.getName().toLowerCase().contains("hardcore")) {
-                continue;
-            }
-            try {
-                method.setAccessible(true);
-                return ((Boolean) method.invoke(properties)).booleanValue();
-            } catch (Exception ignored) {
-            }
-        }
-
-        for (Field field : properties.getClass().getDeclaredFields()) {
-            if (field.getType() != boolean.class || !field.getName().toLowerCase().contains("hardcore")) {
-                continue;
-            }
-            try {
-                field.setAccessible(true);
-                return field.getBoolean(properties);
-            } catch (Exception ignored) {
-            }
-        }
-
-        return false;
+    static boolean areBackupsAllowed(ServerPlatform server) {
+        return !server.isHardcore() || McBackupConfig.load().allowBackupsInHardcore;
     }
 
-    static boolean areBackupsAllowed(MinecraftServer server) {
-        return !isHardcoreWorld(server) || McBackupConfig.load().allowBackupsInHardcore;
-    }
-
-    static boolean shouldNotifyOpsOnly(MinecraftServer server) {
+    static boolean shouldNotifyOpsOnly(ServerPlatform server) {
         return McBackupConfig.load().notifyOpsOnly && !isSingleplayerServer(server);
     }
 
@@ -126,7 +60,7 @@ final class McBackupWorldSettings {
             return instance;
         }
 
-        Path configDir = FabricLoader.getInstance().getConfigDir();
+        Path configDir = McBackupConfig.getConfigDirectory();
         Path legacyPath = configDir.resolve(FILE_NAME);
         filePath = configDir.resolve("mcbackup").resolve(FILE_NAME);
         migrateLegacyStoreIfNeeded(legacyPath, filePath);
@@ -137,7 +71,7 @@ final class McBackupWorldSettings {
             try (FileReader reader = new FileReader(filePath.toFile())) {
                 instance = GSON.fromJson(reader, McBackupWorldSettings.class);
             } catch (IOException e) {
-                McBackupMod.LOGGER.error("Failed to load world settings from {}: {}", filePath, e.getMessage());
+                Log.error("Failed to load world settings from {}: {}", filePath, e.getMessage());
                 instance = new McBackupWorldSettings();
             }
         } else {
@@ -172,14 +106,14 @@ final class McBackupWorldSettings {
     private synchronized void save() {
         try {
             if (filePath == null) {
-                filePath = FabricLoader.getInstance().getConfigDir().resolve("mcbackup").resolve(FILE_NAME);
+                filePath = McBackupConfig.getConfigDirectory().resolve("mcbackup").resolve(FILE_NAME);
             }
             Files.createDirectories(filePath.getParent());
             try (FileWriter writer = new FileWriter(filePath.toFile())) {
                 GSON.toJson(this, writer);
             }
         } catch (IOException e) {
-            McBackupMod.LOGGER.error("Failed to save world settings to {}: {}", filePath, e.getMessage());
+            Log.error("Failed to save world settings to {}: {}", filePath, e.getMessage());
         }
     }
 
@@ -191,111 +125,10 @@ final class McBackupWorldSettings {
         try {
             Files.createDirectories(newPath.getParent());
             Files.move(legacyPath, newPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            McBackupMod.LOGGER.info("Moved legacy world settings from {} to {}", legacyPath, newPath);
+            Log.info("Moved legacy world settings from {} to {}", legacyPath, newPath);
         } catch (IOException e) {
-            McBackupMod.LOGGER.warn("Failed to move legacy world settings from {} to {}: {}", legacyPath, newPath, e.getMessage());
+            Log.warn("Failed to move legacy world settings from {} to {}: {}", legacyPath, newPath, e.getMessage());
         }
-    }
-
-    private static Object resolveWorldProperties(MinecraftServer server) {
-        if (server == null) {
-            return null;
-        }
-
-        for (String methodName : WORLD_PROPERTIES_METHOD_NAMES) {
-            try {
-                Method method = server.getClass().getMethod(methodName);
-                method.setAccessible(true);
-                Object result = method.invoke(server);
-                if (result != null) {
-                    return result;
-                }
-            } catch (Exception ignored) {
-            }
-        }
-
-        Object world = resolvePrimaryWorld(server);
-        if (world == null) {
-            return null;
-        }
-
-        for (String methodName : WORLD_PROPERTIES_METHOD_NAMES) {
-            try {
-                Method method = world.getClass().getMethod(methodName);
-                method.setAccessible(true);
-                Object result = method.invoke(world);
-                if (result != null) {
-                    return result;
-                }
-            } catch (Exception ignored) {
-            }
-        }
-
-        return null;
-    }
-
-    private static Object resolvePrimaryWorld(MinecraftServer server) {
-        for (String methodName : SERVER_OVERWORLD_METHOD_NAMES) {
-            try {
-                Method method = server.getClass().getMethod(methodName);
-                method.setAccessible(true);
-                Object result = method.invoke(server);
-                if (result != null) {
-                    return result;
-                }
-            } catch (Exception ignored) {
-            }
-        }
-
-        for (String methodName : SERVER_WORLD_METHOD_NAMES) {
-            try {
-                Method method = server.getClass().getMethod(methodName);
-                method.setAccessible(true);
-                Object result = method.invoke(server);
-                if (result instanceof Collection<?>) {
-                    Collection<?> worlds = (Collection<?>) result;
-                    if (!worlds.isEmpty()) {
-                        return worlds.iterator().next();
-                    }
-                }
-                if (result instanceof Iterable<?>) {
-                    for (Object world : (Iterable<?>) result) {
-                        return world;
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-
-        for (Field field : server.getClass().getDeclaredFields()) {
-            try {
-                field.setAccessible(true);
-                Object result = field.get(server);
-                if (result instanceof Iterable<?>) {
-                    for (Object world : (Iterable<?>) result) {
-                        return world;
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-
-        return null;
-    }
-
-    private static Boolean invokeBooleanMethod(Object target, String... methodNames) {
-        for (String methodName : methodNames) {
-            try {
-                Method method = target.getClass().getMethod(methodName);
-                if (method.getParameterCount() != 0 || method.getReturnType() != boolean.class) {
-                    continue;
-                }
-                method.setAccessible(true);
-                return (Boolean) method.invoke(target);
-            } catch (Exception ignored) {
-            }
-        }
-        return null;
     }
 
     static final class ResolvedWorldSettings {

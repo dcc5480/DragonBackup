@@ -1,0 +1,13 @@
+package com.example.mcbackup;
+
+import net.minecraft.server.MinecraftServer;
+
+/** Entry points for the mixins (they may only reference public members). */
+public final class FabricHooks {
+    private FabricHooks() {
+    }
+
+    public static void onServerShutdownComplete(MinecraftServer server) {
+        BackupProcess.onServerShutdownComplete(FabricServerPlatform.of(server));
+    }
+}
