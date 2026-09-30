@@ -1,0 +1,370 @@
+package com.example.mcbackup.core.cli;
+
+import com.example.mcbackup.core.util.FileOps;
+
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The orphaned-data manifest ({@code <backup root>/orphaned-data.json}): temp copies and
+ * snapshot temp files left behind by interrupted backups, queued for deletion at the next
+ * backup start (same format and rules as the Python engine).
+ */
+final class Orphans {
+    static final String MANIFEST_FILENAME = "orphaned-data.json";
+    static final String TEMPCOPY = "tempcopy";
+    static final String SNAPSHOT_TEMP = "snapshot-temp-file";
+    static final String STATUS_ORPHANED = "orphaned";
+    static final String STATUS_QUEUED = "queued";
+
+    private Orphans() {
+    }
+
+    static String now() {
+        return ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+    }
+
+    /** The shared backup root: the store's parent (or the parent of _environments). */
+    static Path sharedBackupRoot(Path storePath) {
+        Path resolved = storePath.toAbsolutePath().normalize();
+        Path parent = resolved.getParent();
+        if (parent != null && parent.getFileName() != null && parent.getFileName().toString().equals("_environments")
+                && parent.getParent() != null) {
+            return parent.getParent();
+        }
+        return parent;
+    }
+
+    static Path manifestPath(Path tempCopyRoot, Path storePath) {
+        if (storePath != null) {
+            return sharedBackupRoot(storePath).resolve(MANIFEST_FILENAME);
+        }
+        if (tempCopyRoot == null) {
+            return null;
+        }
+        return tempCopyRoot.getParent().resolve(MANIFEST_FILENAME);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> load(Path path) throws IOException {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("version", 1L);
+        List<Object> entries = new ArrayList<>();
+        if (Files.exists(path)) {
+            Map<String, Object> data = FileOps.readJsonObject(path);
+            out.put("updated_at", data.containsKey("updated_at") ? data.get("updated_at") : now());
+            Object raw = data.get("entries");
+            if (raw instanceof List) {
+                for (Object e : (List<Object>) raw) {
+                    if (e instanceof Map) {
+                        entries.add(e);
+                    }
+                }
+            }
+        } else {
+            out.put("updated_at", now());
+        }
+        out.put("entries", entries);
+        return out;
+    }
+
+    static void save(Path path, Map<String, Object> manifest) throws IOException {
+        manifest.put("updated_at", now());
+        FileOps.writeJsonAtomic(path, manifest);
+    }
+
+    private static Path resolve(String p) {
+        try {
+            return Paths.get(p).toAbsolutePath().normalize();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static boolean samePath(Object a, Object b) {
+        if (!(a instanceof String) || !(b instanceof String)) {
+            return a == null ? b == null : a.equals(b);
+        }
+        Path pa = resolve((String) a);
+        Path pb = resolve((String) b);
+        return pa != null && pa.equals(pb);
+    }
+
+    @SuppressWarnings("unchecked")
+    static void upsert(Path manifestPath, Map<String, Object> entry) throws IOException {
+        Map<String, Object> manifest = load(manifestPath);
+        List<Object> entries = (List<Object>) manifest.get("entries");
+        entry = new LinkedHashMap<>(entry);
+        Object entryPath = entry.get("path");
+        if (!entry.containsKey("size_bytes") && entryPath instanceof String) {
+            Path normalized = resolve((String) entryPath);
+            entry.put("path", normalized.toString());
+            entry.put("size_bytes", FileOps.treeSize(normalized));
+            entryPath = entry.get("path");
+        }
+        entry.put("last_seen_at", now());
+        int existing = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            Map<String, Object> e = (Map<String, Object>) entries.get(i);
+            if (!java.util.Objects.equals(e.get("category"), entry.get("category"))) {
+                continue;
+            }
+            if (samePath(e.get("path"), entryPath)) {
+                existing = i;
+                break;
+            }
+        }
+        if (existing >= 0) {
+            Map<String, Object> merged = new LinkedHashMap<>((Map<String, Object>) entries.get(existing));
+            if (!entry.containsKey("first_seen_at") && merged.get("first_seen_at") != null) {
+                entry.put("first_seen_at", merged.get("first_seen_at"));
+            }
+            merged.putAll(entry);
+            entries.set(existing, merged);
+        } else {
+            entry.putIfAbsent("first_seen_at", entry.get("last_seen_at"));
+            entries.add(entry);
+        }
+        save(manifestPath, manifest);
+    }
+
+    @SuppressWarnings("unchecked")
+    static void remove(Path manifestPath, String category, Path artifact) throws IOException {
+        if (manifestPath == null || !Files.exists(manifestPath)) {
+            return;
+        }
+        Map<String, Object> manifest = load(manifestPath);
+        List<Object> kept = new ArrayList<>();
+        Path target = artifact.toAbsolutePath().normalize();
+        for (Object o : (List<Object>) manifest.get("entries")) {
+            Map<String, Object> e = (Map<String, Object>) o;
+            if (category.equals(e.get("category")) && e.get("path") instanceof String && target.equals(resolve((String) e.get("path")))) {
+                continue;
+            }
+            kept.add(e);
+        }
+        manifest.put("entries", kept);
+        save(manifestPath, manifest);
+    }
+
+    static void updateTempCopy(Path manifestPath, Path tempCopyRoot, String status, String reason, String worldName, Path storePath,
+                               Path environmentStorePath, Integer snapshotVersion, Integer environmentSnapshotVersion,
+                               Path tempEnvironmentCopyPath) throws IOException {
+        if (manifestPath == null || tempCopyRoot == null) {
+            return;
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("category", TEMPCOPY);
+        entry.put("path", tempCopyRoot.toAbsolutePath().normalize().toString());
+        entry.put("status", status);
+        if (reason != null) {
+            entry.put("reason", reason);
+        }
+        if (worldName != null) {
+            entry.put("world_name", worldName);
+        }
+        if (storePath != null) {
+            entry.put("store_path", storePath.toAbsolutePath().normalize().toString());
+        }
+        if (environmentStorePath != null) {
+            entry.put("environment_store_path", environmentStorePath.toAbsolutePath().normalize().toString());
+        }
+        if (snapshotVersion != null) {
+            entry.put("snapshot_version", (long) snapshotVersion);
+        }
+        if (environmentSnapshotVersion != null) {
+            entry.put("environment_snapshot_version", (long) environmentSnapshotVersion);
+        }
+        if (tempEnvironmentCopyPath != null) {
+            entry.put("temp_environment_copy_path", tempEnvironmentCopyPath.toAbsolutePath().normalize().toString());
+        }
+        upsert(manifestPath, entry);
+    }
+
+    @SuppressWarnings("unchecked")
+    static void sweep(Path manifestPath, Path tempBaseDir, List<Path> storePaths, Set<Path> activeTempRoots) throws IOException {
+        if (manifestPath == null) {
+            return;
+        }
+        Set<Path> active = new HashSet<>();
+        for (Path p : activeTempRoots) {
+            active.add(p.toAbsolutePath().normalize());
+        }
+        Map<String, Object> manifest = load(manifestPath);
+        Set<Path> queuedTempCopies = new HashSet<>();
+        Set<Path> trackedSnapshotTemps = new HashSet<>();
+        for (Object o : (List<Object>) manifest.get("entries")) {
+            Map<String, Object> e = (Map<String, Object>) o;
+            if (!(e.get("path") instanceof String)) {
+                continue;
+            }
+            Path p = resolve((String) e.get("path"));
+            if (TEMPCOPY.equals(e.get("category")) && STATUS_QUEUED.equals(e.get("status"))) {
+                queuedTempCopies.add(p);
+            }
+            if (SNAPSHOT_TEMP.equals(e.get("category"))) {
+                trackedSnapshotTemps.add(p);
+            }
+        }
+        if (tempBaseDir != null && Files.isDirectory(tempBaseDir)) {
+            for (Path child : FileOps.children(tempBaseDir)) {
+                if (!Files.isDirectory(child) || !child.getFileName().toString().startsWith("mcbackup_")) {
+                    continue;
+                }
+                Path resolved = child.toAbsolutePath().normalize();
+                if (active.contains(resolved) || queuedTempCopies.contains(resolved)) {
+                    continue;
+                }
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("category", TEMPCOPY);
+                entry.put("path", child.toString());
+                entry.put("status", STATUS_ORPHANED);
+                entry.put("reason", "Detected at backup start");
+                upsert(manifestPath, entry);
+            }
+        }
+        for (Path store : storePaths) {
+            Path snapshots = store.resolve("snapshots");
+            if (!Files.isDirectory(snapshots)) {
+                continue;
+            }
+            List<Path> temps = new ArrayList<>();
+            Files.walkFileTree(snapshots, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (file.getFileName().toString().endsWith(".tmp")) {
+                        temps.add(file);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+            for (Path temp : temps) {
+                if (trackedSnapshotTemps.contains(temp.toAbsolutePath().normalize())) {
+                    continue;
+                }
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("category", SNAPSHOT_TEMP);
+                entry.put("path", temp.toString());
+                entry.put("status", STATUS_ORPHANED);
+                entry.put("reason", "Detected at backup start");
+                entry.put("store_path", store.toString());
+                upsert(manifestPath, entry);
+            }
+        }
+        manifest = load(manifestPath);
+        List<Object> kept = new ArrayList<>();
+        for (Object o : (List<Object>) manifest.get("entries")) {
+            Object p = ((Map<String, Object>) o).get("path");
+            if (p != null && Files.exists(Paths.get(String.valueOf(p)))) {
+                kept.add(o);
+            }
+        }
+        manifest.put("entries", kept);
+        save(manifestPath, manifest);
+    }
+
+    private static boolean hasEnvironment(Map<String, Object> entry, Path root) {
+        Object env = entry.get("temp_environment_copy_path");
+        if (env instanceof String && !((String) env).isEmpty()) {
+            return true;
+        }
+        return root != null && Files.exists(root.resolve("__environment__"));
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> advanceQueue(Path tempBaseDir, Path manifestPath) throws IOException {
+        tempBaseDir = tempBaseDir.toAbsolutePath().normalize();
+        if (manifestPath == null) {
+            manifestPath = tempBaseDir.resolve(MANIFEST_FILENAME);
+        }
+        sweep(manifestPath, tempBaseDir, new ArrayList<>(), new HashSet<>());
+        Map<String, Object> manifest = load(manifestPath);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("deleted_world", 0L);
+        summary.put("deleted_environment", 0L);
+        summary.put("queued_world", 0L);
+        summary.put("queued_environment", 0L);
+        List<Object> retained = new ArrayList<>();
+        for (Object o : (List<Object>) manifest.get("entries")) {
+            Map<String, Object> e = (Map<String, Object>) o;
+            if (!TEMPCOPY.equals(e.get("category"))) {
+                retained.add(e);
+                continue;
+            }
+            Path root = Paths.get(String.valueOf(e.getOrDefault("path", "")));
+            if (STATUS_QUEUED.equals(e.get("status"))) {
+                if (Files.exists(root)) {
+                    FileOps.deleteWithRetries(root);
+                    bump(summary, "deleted", e, root);
+                }
+                continue;
+            }
+            if (Files.exists(root)) {
+                Map<String, Object> updated = new LinkedHashMap<>(e);
+                updated.put("status", STATUS_QUEUED);
+                updated.put("reason", "Queued for deletion at next backup start");
+                retained.add(updated);
+                bump(summary, "queued", updated, root);
+            }
+        }
+        manifest.put("entries", retained);
+        save(manifestPath, manifest);
+        return summary;
+    }
+
+    private static void bump(Map<String, Object> summary, String prefix, Map<String, Object> entry, Path root) {
+        summary.put(prefix + "_world", (Long) summary.get(prefix + "_world") + 1);
+        if (hasEnvironment(entry, root)) {
+            summary.put(prefix + "_environment", (Long) summary.get(prefix + "_environment") + 1);
+        }
+    }
+
+    /** Deletes tracked artifacts of the given categories: [removed, failed, reclaimed bytes]. */
+    @SuppressWarnings("unchecked")
+    static long[] prune(Path manifestPath, Set<String> categories) throws IOException {
+        Map<String, Object> manifest = load(manifestPath);
+        List<Object> kept = new ArrayList<>();
+        long removed = 0;
+        long failed = 0;
+        long reclaimed = 0;
+        for (Object o : (List<Object>) manifest.get("entries")) {
+            Map<String, Object> e = (Map<String, Object>) o;
+            Path artifact = Paths.get(String.valueOf(e.getOrDefault("path", "")));
+            if (!categories.contains(e.get("category"))) {
+                kept.add(e);
+                continue;
+            }
+            long size = e.get("size_bytes") instanceof Long ? (Long) e.get("size_bytes") : FileOps.treeSize(artifact);
+            if (!Files.exists(artifact)) {
+                removed++;
+                reclaimed += size;
+                continue;
+            }
+            try {
+                FileOps.deleteWithRetries(artifact);
+                removed++;
+                reclaimed += size;
+            } catch (IOException ex) {
+                failed++;
+                kept.add(e);
+            }
+        }
+        manifest.put("entries", kept);
+        save(manifestPath, manifest);
+        return new long[]{removed, failed, reclaimed};
+    }
+}

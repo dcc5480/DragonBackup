@@ -1,0 +1,409 @@
+package com.example.mcbackup.core.snapshot;
+
+import com.example.mcbackup.core.diff.ChunkDiffs;
+import com.example.mcbackup.core.hash.XXHash;
+import com.example.mcbackup.core.io.Compression;
+import com.example.mcbackup.core.io.RegionFile;
+import com.example.mcbackup.core.store.BackupStore;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Validates a snapshot against its source directory (port of validate_snapshot_v2):
+ * every chunk and file in the source must be referenced by the snapshot and restore to
+ * the same bytes (chunks: the same uncompressed NBT), and region timestamp tables must
+ * match.
+ *
+ * <p>In quick mode (the default), versions written by this snapshot are rebuilt and
+ * compared byte for byte, while versions carried over from earlier snapshots are checked
+ * through their recorded content hash (they were validated when written; {@code verify
+ * --deep} re-checks stored data). Full mode rebuilds everything, like the Python engine.
+ */
+public final class Validator {
+    /** Validation result, with the same keys as the Python engine's result dict. */
+    public static final class Result {
+        public final AtomicLong chunksTotal = new AtomicLong();
+        public final AtomicLong chunksManifestTotal = new AtomicLong();
+        public final AtomicLong chunksRemoved = new AtomicLong();
+        public final AtomicLong chunksValid = new AtomicLong();
+        public final AtomicLong chunksInvalid = new AtomicLong();
+        public final List<String> chunkErrors = Collections.synchronizedList(new ArrayList<>());
+        public final List<String> regionErrors = Collections.synchronizedList(new ArrayList<>());
+        public final AtomicLong filesTotal = new AtomicLong();
+        public final AtomicLong filesValid = new AtomicLong();
+        public final AtomicLong filesInvalid = new AtomicLong();
+        public final List<String> fileErrors = Collections.synchronizedList(new ArrayList<>());
+        public final AtomicLong nbtTotal = new AtomicLong();
+        public final AtomicLong nbtValid = new AtomicLong();
+        public final AtomicLong nbtInvalid = new AtomicLong();
+        public final List<String> nbtErrors = Collections.synchronizedList(new ArrayList<>());
+        public final AtomicLong binTotal = new AtomicLong();
+        public final AtomicLong binValid = new AtomicLong();
+        public final AtomicLong binInvalid = new AtomicLong();
+        public final List<String> binErrors = Collections.synchronizedList(new ArrayList<>());
+        public final List<String> filesMissingInOriginal = Collections.synchronizedList(new ArrayList<>());
+        public final AtomicBoolean valid = new AtomicBoolean(true);
+        final int maxErrors;
+
+        Result(int maxErrors) {
+            this.maxErrors = maxErrors;
+        }
+
+        void error(List<String> list, String message) {
+            valid.set(false);
+            synchronized (list) {
+                if (list.size() < maxErrors) {
+                    list.add(message);
+                }
+            }
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("chunks_total", chunksTotal.get());
+            m.put("chunks_manifest_total", chunksManifestTotal.get());
+            m.put("chunks_removed", chunksRemoved.get());
+            m.put("chunks_valid", chunksValid.get());
+            m.put("chunks_invalid", chunksInvalid.get());
+            m.put("chunk_errors", new ArrayList<>(chunkErrors));
+            m.put("files_total", filesTotal.get());
+            m.put("files_valid", filesValid.get());
+            m.put("files_invalid", filesInvalid.get());
+            m.put("file_errors", new ArrayList<>(fileErrors));
+            m.put("nbt_files_total", nbtTotal.get());
+            m.put("nbt_files_valid", nbtValid.get());
+            m.put("nbt_files_invalid", nbtInvalid.get());
+            m.put("nbt_file_errors", new ArrayList<>(nbtErrors));
+            m.put("binary_files_total", binTotal.get());
+            m.put("binary_files_valid", binValid.get());
+            m.put("binary_files_invalid", binInvalid.get());
+            m.put("binary_file_errors", new ArrayList<>(binErrors));
+            if (!regionErrors.isEmpty()) {
+                m.put("region_errors", new ArrayList<>(regionErrors));
+            }
+            if (!filesMissingInOriginal.isEmpty()) {
+                m.put("files_missing_in_original", new ArrayList<>(filesMissingInOriginal));
+            }
+            m.put("valid", valid.get());
+            return m;
+        }
+    }
+
+    private final BackupStore store;
+    private final int threads;
+    private final boolean full;
+    private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
+    private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
+    public Runnable onRegionProcessed;
+    public Runnable onFileProcessed;
+
+    public Validator(BackupStore store, int threads, boolean full) {
+        this.store = store;
+        this.threads = Math.max(1, threads);
+        this.full = full;
+    }
+
+    private BackupStore reader() throws IOException {
+        BackupStore r = reader.get();
+        if (r == null) {
+            r = store.openReader();
+            reader.set(r);
+            readers.add(r);
+        }
+        return r;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Result validate(int version, Path source, int maxErrors) throws IOException {
+        Map<String, Object> manifest = Manifests.load(store, version);
+        Result result = new Result(maxErrors);
+        ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, "mcbackup-validate");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
+                if (!(e.getValue() instanceof Map)) {
+                    continue;
+                }
+                futures.add(pool.submit(() -> {
+                    try {
+                        validateRegion(version, e.getKey(), (Map<String, Object>) e.getValue(), source, result);
+                    } finally {
+                        if (onRegionProcessed != null) {
+                            onRegionProcessed.run();
+                        }
+                    }
+                    return null;
+                }));
+            }
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("other_files")).entrySet()) {
+                futures.add(pool.submit(() -> {
+                    try {
+                        validateFile(version, e.getKey(), e.getValue(), source, result);
+                    } finally {
+                        if (onFileProcessed != null) {
+                            onFileProcessed.run();
+                        }
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> f : futures) {
+                f.get();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Validation interrupted", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new IOException("Validation failed: " + e.getCause(), e.getCause());
+        } finally {
+            pool.shutdownNow();
+            synchronized (readers) {
+                for (BackupStore r : readers) {
+                    try {
+                        r.close();
+                    } catch (RuntimeException ignored) {
+                        // read-only
+                    }
+                }
+                readers.clear();
+            }
+        }
+        return result;
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) {
+            sb.append(Character.forDigit((x >> 4) & 0xF, 16)).append(Character.forDigit(x & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    private void validateRegion(int snapshotVersion, String key, Map<String, Object> entry, Path source, Result result) throws IOException {
+        Path regionPath = source.resolve(key);
+        if (!Files.exists(regionPath)) {
+            int live = 0;
+            for (Map.Entry<String, Object> c : entry.entrySet()) {
+                if (!c.getKey().startsWith("_") && !Manifests.parseChunkRef(c.getValue()).removed) {
+                    live++;
+                }
+            }
+            if (live > 0 || Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY))) {
+                result.chunksInvalid.addAndGet(live);
+                result.error(result.chunkErrors, key + " - region file missing from source");
+            }
+            return;
+        }
+        byte[] bytes = Files.readAllBytes(regionPath);
+        Object recordedHash = entry.get(Manifests.FILE_XXH3_KEY);
+        Object recordedSize = entry.get(Manifests.FILE_SIZE_KEY);
+        if (!full && recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
+                && recordedHash.equals(hex(XXHash.xxh3Digest(bytes))) && !createdHere(entry, snapshotVersion)) {
+            long total = 0;
+            long removed = 0;
+            for (Map.Entry<String, Object> c : entry.entrySet()) {
+                if (c.getKey().startsWith("_")) {
+                    continue;
+                }
+                total++;
+                if (Manifests.parseChunkRef(c.getValue()).removed) {
+                    removed++;
+                }
+            }
+            result.chunksManifestTotal.addAndGet(total);
+            result.chunksRemoved.addAndGet(removed);
+            result.chunksTotal.addAndGet(total - removed);
+            result.chunksValid.addAndGet(total - removed);
+            return;
+        }
+        RegionFile region = new RegionFile(regionPath, bytes);
+        BackupStore reader = reader();
+        Object tsRef = entry.get(Manifests.TIMESTAMPS_KEY);
+        if (tsRef instanceof Long) {
+            byte[] stored = reader.getTimestamps(key, (int) (long) (Long) tsRef);
+            byte[] sourceTable = bytes.length >= 8192 ? Arrays.copyOfRange(bytes, 4096, 8192) : Arrays.copyOfRange(bytes, Math.min(4096, bytes.length), bytes.length);
+            if (!Arrays.equals(stored, sourceTable)) {
+                result.error(result.regionErrors, key + " - timestamp table differs");
+            }
+        }
+        for (RegionFile.Chunk chunk : region.chunks()) {
+            Object ref = entry.get(chunk.x + "," + chunk.z);
+            if (ref == null || Manifests.parseChunkRef(ref).removed) {
+                result.chunksTotal.incrementAndGet();
+                result.chunksInvalid.incrementAndGet();
+                result.error(result.chunkErrors, key + ":" + chunk.x + "," + chunk.z + " - in source but not in snapshot");
+            }
+        }
+        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(key);
+        for (Map.Entry<String, Object> c : entry.entrySet()) {
+            String coord = c.getKey();
+            if (coord.startsWith("_")) {
+                continue;
+            }
+            result.chunksManifestTotal.incrementAndGet();
+            Manifests.Ref ref = Manifests.parseChunkRef(c.getValue());
+            if (ref.removed) {
+                result.chunksRemoved.incrementAndGet();
+                continue;
+            }
+            result.chunksTotal.incrementAndGet();
+            if (ref.version == null) {
+                result.chunksInvalid.incrementAndGet();
+                result.error(result.chunkErrors, key + ":" + coord + " - Invalid version info: " + c.getValue());
+                continue;
+            }
+            int comma = coord.indexOf(',');
+            int x = Integer.parseInt(coord.substring(0, comma).trim());
+            int z = Integer.parseInt(coord.substring(comma + 1).trim());
+            byte[] orig = region.chunkBlob(x, z);
+            if (orig == null) {
+                result.chunksInvalid.incrementAndGet();
+                result.error(result.chunkErrors, key + ":" + coord + " - in snapshot but not in source");
+                continue;
+            }
+            byte[] origRaw = Compression.decompressChunk(orig);
+            BackupStore.VersionInfo info = null;
+            for (BackupStore.VersionInfo v : index.getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
+                if (v.version == ref.version) {
+                    info = v;
+                }
+            }
+            if (!full && ref.version != snapshotVersion && info != null && info.contentHash != null && origRaw != null) {
+                if (Arrays.equals(XXHash.xxh3Digest(origRaw), info.contentHash)) {
+                    result.chunksValid.incrementAndGet();
+                } else {
+                    result.chunksInvalid.incrementAndGet();
+                    result.error(result.chunkErrors, key + ":" + coord + " - content differs from snapshot");
+                }
+                continue;
+            }
+            byte[] restored;
+            try {
+                restored = Chains.chunkBlob(reader, key, x, z, ref.version);
+            } catch (Exception | StackOverflowError e) {
+                restored = null;
+            }
+            if (restored == null) {
+                result.chunksInvalid.incrementAndGet();
+                result.error(result.chunkErrors, key + ":" + coord + " - Could not restore from store");
+                continue;
+            }
+            boolean ok = Arrays.equals(orig, restored);
+            if (!ok) {
+                byte[] restRaw = Compression.decompressChunk(restored);
+                ok = origRaw != null && restRaw != null && Arrays.equals(origRaw, restRaw);
+            }
+            if (ok) {
+                result.chunksValid.incrementAndGet();
+            } else {
+                result.chunksInvalid.incrementAndGet();
+                result.error(result.chunkErrors, key + ":" + coord + " - restored chunk differs");
+            }
+        }
+    }
+
+    /** Whether the region entry references any version created by this snapshot. */
+    private static boolean createdHere(Map<String, Object> entry, int version) {
+        for (Map.Entry<String, Object> c : entry.entrySet()) {
+            if (c.getKey().startsWith("_")) {
+                continue;
+            }
+            Manifests.Ref ref = Manifests.parseChunkRef(c.getValue());
+            if (ref.version != null && ref.version == version) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void validateFile(int snapshotVersion, String key, Object info, Path source, Result result) throws IOException {
+        if (info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY)) {
+            return;
+        }
+        Path orig = source.resolve(key);
+        if (!Files.exists(orig)) {
+            result.filesMissingInOriginal.add(key);
+            return;
+        }
+        Manifests.Ref ref = Manifests.parseFileRef(info);
+        if (ref.removed) {
+            result.filesTotal.incrementAndGet();
+            return;
+        }
+        if (ref.version == null) {
+            return;
+        }
+        result.filesTotal.incrementAndGet();
+        boolean nbtExt = ChunkDiffs.isNbtFile(key);
+        byte[] origData;
+        try {
+            origData = Files.readAllBytes(orig);
+        } catch (IOException e) {
+            countFile(result, nbtExt, false, key + " - Error reading original: " + e.getMessage());
+            return;
+        }
+        boolean isNbt = nbtExt && ChunkDiffs.isNbtData(origData);
+        BackupStore reader = reader();
+        BackupStore.Row row = reader.getFile(key, ref.version);
+        if (row == null) {
+            countFile(result, nbtExt, false, key + " - Not found in store");
+            return;
+        }
+        if (!full && ref.version != snapshotVersion && row.contentHash != null) {
+            boolean ok = Arrays.equals(XXHash.xxh3Digest(origData), row.contentHash);
+            countFile(result, isNbt, ok, key + " - content differs from snapshot");
+            return;
+        }
+        byte[] stored;
+        try {
+            stored = ref.isDiff ? Chains.fileData(reader, key, ref.version) : row.data;
+        } catch (Exception | StackOverflowError e) {
+            countFile(result, nbtExt, false, key + " - Error loading from store: " + e);
+            return;
+        }
+        if (stored == null) {
+            countFile(result, nbtExt, false, key + " - Not found in store");
+            return;
+        }
+        boolean ok = Arrays.equals(origData, stored);
+        countFile(result, isNbt, ok, key + " - " + (ok ? "" : (origData.length != stored.length
+                ? "Size mismatch: " + origData.length + " vs " + stored.length : "content differs")));
+    }
+
+    private static void countFile(Result r, boolean nbt, boolean ok, String error) {
+        if (nbt) {
+            r.nbtTotal.incrementAndGet();
+            (ok ? r.nbtValid : r.nbtInvalid).incrementAndGet();
+            if (!ok) {
+                r.error(r.nbtErrors, error);
+            }
+        } else {
+            r.binTotal.incrementAndGet();
+            (ok ? r.binValid : r.binInvalid).incrementAndGet();
+            if (!ok) {
+                r.error(r.binErrors, error);
+            }
+        }
+        (ok ? r.filesValid : r.filesInvalid).incrementAndGet();
+        if (!ok) {
+            r.error(r.fileErrors, error);
+        }
+    }
+}

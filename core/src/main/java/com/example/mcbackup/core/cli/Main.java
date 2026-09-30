@@ -1,0 +1,567 @@
+package com.example.mcbackup.core.cli;
+
+import com.example.mcbackup.core.snapshot.ChunkRestorer;
+import com.example.mcbackup.core.snapshot.Manifests;
+import com.example.mcbackup.core.snapshot.ScanPolicy;
+import com.example.mcbackup.core.snapshot.SnapshotCreator;
+import com.example.mcbackup.core.snapshot.Verifier;
+import com.example.mcbackup.core.store.BackupStore;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Command-line interface: {@code java -jar mcbackup.jar --store STORE <command> ...}.
+ * Works on stores without running Minecraft; same commands and store format as the
+ * Python CLI.
+ */
+public final class Main {
+    private final PrintStream out;
+    private final PrintStream err;
+    private boolean quiet;
+    private Path storePath;
+    private int threads = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
+
+    private Main(PrintStream out, PrintStream err) {
+        this.out = out;
+        this.err = err;
+    }
+
+    public static void main(String[] args) {
+        System.exit(run(args, System.out, System.err));
+    }
+
+    public static int run(String[] args, PrintStream out, PrintStream err) {
+        Main m = new Main(out, err);
+        try {
+            return m.dispatch(args);
+        } catch (UsageException e) {
+            err.println("Error: " + e.getMessage());
+            err.println();
+            m.usage();
+            return 2;
+        } catch (ChunkRestorer.RefusedException e) {
+            err.println("Error: " + e.getMessage());
+            return 1;
+        } catch (IOException | RuntimeException e) {
+            err.println("Error: " + e.getMessage());
+            if (System.getenv("MCBACKUP_DEBUG") != null) {
+                e.printStackTrace(err);
+            }
+            return 1;
+        }
+    }
+
+    static final class UsageException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        UsageException(String message) {
+            super(message);
+        }
+    }
+
+    private void usage() {
+        err.println("Usage: mcbackup [-q] [--threads N] --store STORE <command> [options]");
+        err.println();
+        err.println("Commands:");
+        err.println("  backup WORLD (--environment DIR | --no-environment) [--name N] [--disable-diffs]");
+        err.println("         [--diff-chain jump|linear] [--diff-threshold F] [--exclude P]... [--include P]...");
+        err.println("         [--policy-file F] [--environment-store DIR] [--environment-name N]");
+        err.println("  restore SNAPSHOT OUTPUT [--region KEY]...");
+        err.println("  restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [--blocks] [--dimension DIR]");
+        err.println("         [--no-related] [--dry-run] [--force]");
+        err.println("  verify SNAPSHOT|all [--deep]");
+        err.println("  mod-backup, mod-backup-environment, snapshot-counts, restore-files, restore-preserve-ignored,");
+        err.println("  complete-restore-swap, prune, advance-tempcopy-queue (used by the mods; same options as the Python CLI)");
+        err.println("  list");
+        err.println("  info SNAPSHOT");
+        err.println("  stats");
+    }
+
+    /** Read access to parsed arguments. */
+    interface ArgsView {
+        String one(String name);
+
+        List<String> all(String name);
+
+        boolean flag(String name);
+
+        List<String> positional();
+    }
+
+    /** Parsed arguments: positionals, flags and repeatable options. */
+    private static final class Args implements ArgsView {
+        final List<String> positional = new ArrayList<>();
+        final Map<String, List<String>> options = new HashMap<>();
+
+        public String one(String name) {
+            List<String> v = options.get(name);
+            return v == null ? null : v.get(v.size() - 1);
+        }
+
+        public List<String> all(String name) {
+            List<String> v = options.get(name);
+            return v == null ? new ArrayList<>() : v;
+        }
+
+        public boolean flag(String name) {
+            return options.containsKey(name);
+        }
+
+        public List<String> positional() {
+            return positional;
+        }
+    }
+
+    private static final List<String> VALUE_OPTIONS = Arrays.asList(
+            "--store", "--threads", "--name", "-n", "--diff-chain", "--diff-threshold", "--exclude", "--include",
+            "--policy-file", "--environment", "--environment-store", "--environment-name", "--environment-exclude",
+            "--environment-include", "--environment-policy-file", "--region", "-r", "--from", "--to", "--dimension",
+            "--world-path", "--additional-world-path", "--store-path", "--restore-path", "--world-name", "--notify-failure-path",
+            "--environment-path", "--environment-store-path", "--environment-restore-path", "--project-root", "--mod-loader",
+            "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
+            "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
+            "--state-file", "--wait-pid", "--temp-base", "--path");
+
+    private static Args parse(List<String> argv) {
+        Args a = new Args();
+        for (int i = 0; i < argv.size(); i++) {
+            String s = argv.get(i);
+            String name = s;
+            String value = null;
+            if (s.startsWith("--") && s.contains("=")) {
+                name = s.substring(0, s.indexOf('='));
+                value = s.substring(s.indexOf('=') + 1);
+            }
+            if (VALUE_OPTIONS.contains(name)) {
+                if (value == null) {
+                    if (i + 1 >= argv.size()) {
+                        throw new UsageException(name + " needs a value");
+                    }
+                    value = argv.get(++i);
+                }
+                a.options.computeIfAbsent(name, k -> new ArrayList<>()).add(value);
+            } else if (s.startsWith("-") && s.length() > 1 && !isNumber(s)) {
+                a.options.computeIfAbsent(s, k -> new ArrayList<>());
+            } else {
+                a.positional.add(s);
+            }
+        }
+        return a;
+    }
+
+    private static boolean isNumber(String s) {
+        try {
+            Long.parseLong(s);
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private int dispatch(String[] argv) throws IOException {
+        List<String> list = new ArrayList<>(Arrays.asList(argv));
+        String command = null;
+        int commandIndex = -1;
+        for (int i = 0; i < list.size(); i++) {
+            String s = list.get(i);
+            if (VALUE_OPTIONS.contains(s)) {
+                i++;
+                continue;
+            }
+            if (!s.startsWith("-")) {
+                command = s;
+                commandIndex = i;
+                break;
+            }
+        }
+        if (command == null) {
+            throw new UsageException("no command given");
+        }
+        List<String> rest = new ArrayList<>(list.subList(0, commandIndex));
+        rest.addAll(list.subList(commandIndex + 1, list.size()));
+        Args a = parse(rest);
+        quiet = a.flag("-q") || a.flag("--quiet");
+        if (a.one("--threads") != null) {
+            threads = Math.max(1, Integer.parseInt(a.one("--threads")));
+        }
+        storePath = Paths.get(a.one("--store") != null ? a.one("--store") : "mc_backups").toAbsolutePath().normalize();
+        ModCommands mod = new ModCommands(out, err, quiet, threads);
+        switch (command) {
+            case "mod-backup":
+                return mod.modBackup(a);
+            case "mod-backup-environment":
+                return mod.modBackupEnvironment(a);
+            case "snapshot-counts":
+                return mod.snapshotCounts(a, storePath);
+            case "restore-files":
+                return mod.restoreFiles(a, storePath);
+            case "restore-preserve-ignored":
+                return mod.restorePreserveIgnored(a);
+            case "complete-restore-swap":
+                return mod.completeRestoreSwap(a);
+            case "prune":
+                return mod.prune(a, storePath);
+            case "advance-tempcopy-queue":
+                return mod.advanceTempcopyQueue(a, storePath);
+            case "estimate-size":
+                return mod.estimateSize(a);
+            case "backup":
+                return backup(a);
+            case "restore":
+                return mod.restore(a, storePath);
+            case "restore-chunks":
+                return restoreChunks(a);
+            case "verify":
+                return verify(a);
+            case "list":
+                return a.flag("--json") ? listJson() : list();
+            case "info":
+                return info(a);
+            case "stats":
+                return stats();
+            default:
+                throw new UsageException("unknown command " + command);
+        }
+    }
+
+    private void log(String s) {
+        if (!quiet) {
+            err.println(s);
+        }
+    }
+
+    private int snapshotArg(Args a, int index, BackupStore store) {
+        if (a.positional.size() <= index) {
+            throw new UsageException("missing snapshot version");
+        }
+        String s = a.positional.get(index);
+        if (s.equals("latest")) {
+            List<Integer> versions = store.snapshotVersions();
+            if (versions.isEmpty()) {
+                throw new UsageException("the store has no snapshots");
+            }
+            return versions.get(versions.size() - 1);
+        }
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            throw new UsageException("invalid snapshot version " + s);
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // backup
+    // ------------------------------------------------------------------------------
+
+    private static String sanitizeStoreName(String name) {
+        StringBuilder sb = new StringBuilder();
+        for (char c : name.trim().toCharArray()) {
+            sb.append(Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : '_');
+        }
+        return sb.length() == 0 ? "environment" : sb.toString();
+    }
+
+    private int backup(Args a) throws IOException {
+        if (a.positional.isEmpty()) {
+            throw new UsageException("backup needs a world directory");
+        }
+        Path world = Paths.get(a.positional.get(0)).toRealPath();
+        boolean noEnvironment = a.flag("--no-environment");
+        Path environment = a.one("--environment") == null ? null : Paths.get(a.one("--environment"));
+        if (!noEnvironment && environment == null) {
+            throw new UsageException("--environment is required unless --no-environment is set");
+        }
+        if (environment != null) {
+            if (!Files.exists(environment)) {
+                throw new IOException("environment path does not exist: " + environment);
+            }
+            environment = environment.toRealPath();
+            if (environment.equals(world)) {
+                throw new IOException("environment path must be separate from the world path");
+            }
+        }
+        SnapshotCreator.Options base = new SnapshotCreator.Options();
+        base.enableDiffs = !a.flag("--disable-diffs");
+        if (a.one("--diff-chain") != null) {
+            base.diffChainMode = a.one("--diff-chain");
+        }
+        if (a.one("--diff-threshold") != null) {
+            base.diffThreshold = Double.parseDouble(a.one("--diff-threshold"));
+        }
+        String name = a.one("--name") != null ? a.one("--name") : a.one("-n");
+        Files.createDirectories(storePath);
+        Path storeReal = storePath.toRealPath();
+
+        Integer environmentVersion = null;
+        Path environmentStorePath = null;
+        String environmentName = null;
+        BackupStore environmentStore = null;
+        try (BackupStore store = BackupStore.open(storeReal)) {
+            if (environment != null) {
+                environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environment.getFileName().toString();
+                environmentStorePath = a.one("--environment-store") != null
+                        ? Paths.get(a.one("--environment-store")).toAbsolutePath().normalize()
+                        : storeReal.getParent().resolve("_environments").resolve(sanitizeStoreName(environmentName));
+                if (environmentStorePath.equals(storeReal)) {
+                    throw new IOException("environment store must be separate from the world store");
+                }
+                environmentStore = BackupStore.open(environmentStorePath);
+                List<Path> excludes = new ArrayList<>();
+                excludes.add(world);
+                excludes.add(storeReal);
+                ScanPolicy envPolicy = ScanPolicy.build(environment, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS,
+                        environmentStorePath, a.all("--environment-exclude"), a.all("--environment-include"),
+                        a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")), excludes);
+                SnapshotCreator.Options env = copy(base);
+                env.snapshotKind = "environment";
+                env.name = name;
+                env.worldName = environmentName;
+                env.policy = envPolicy;
+                Map<String, Object> meta = new LinkedHashMap<>();
+                meta.put("environment_root", environment.toString());
+                meta.put("environment_store", environmentStorePath.toString());
+                meta.put("linked_environment_name", environmentName);
+                meta.put("policy_files", pathStrings(envPolicy.policyFiles));
+                meta.put("policy_patterns", new ArrayList<>(envPolicy.patterns));
+                meta.put("linked_world_store", storeReal.toString());
+                meta.put("linked_world_root", world.toString());
+                env.metadata = meta;
+                environmentVersion = new SnapshotCreator(environmentStore, env).create(environment);
+                log("Environment snapshot version " + environmentVersion + " (" + environmentStorePath + ")");
+            }
+            ScanPolicy worldPolicy = ScanPolicy.build(world, ScanPolicy.DEFAULT_WORLD_PATTERNS, storeReal,
+                    a.all("--exclude"), a.all("--include"),
+                    a.one("--policy-file") == null ? null : Paths.get(a.one("--policy-file")), null);
+            SnapshotCreator.Options opt = copy(base);
+            opt.name = name;
+            opt.policy = worldPolicy;
+            opt.minecraftInfoPath = world;
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("linked_environment_snapshot_version", environmentVersion == null ? null : (long) (int) environmentVersion);
+            meta.put("linked_environment_store", environmentStorePath == null ? null : environmentStorePath.toString());
+            meta.put("linked_environment_root", environment == null ? null : environment.toString());
+            meta.put("linked_environment_name", environmentName);
+            meta.put("policy_files", pathStrings(worldPolicy.policyFiles));
+            meta.put("policy_patterns", new ArrayList<>(worldPolicy.patterns));
+            opt.metadata = meta;
+            opt.log = this::log;
+            int version = new SnapshotCreator(store, opt).create(world);
+            if (environmentStore != null) {
+                Map<String, Object> updates = new LinkedHashMap<>();
+                updates.put("linked_world_snapshot_version", (long) version);
+                updates.put("linked_world_name", world.getFileName().toString());
+                updateMetadata(environmentStore, environmentVersion, updates);
+            }
+            printSummary(store, version);
+            if (!quiet) {
+                out.println("Snapshot version: " + version);
+            }
+            return 0;
+        } finally {
+            if (environmentStore != null) {
+                environmentStore.close();
+            }
+        }
+    }
+
+    private static List<Object> pathStrings(List<Path> paths) {
+        List<Object> out = new ArrayList<>();
+        for (Path p : paths) {
+            out.add(p.toString());
+        }
+        return out;
+    }
+
+    private SnapshotCreator.Options copy(SnapshotCreator.Options base) {
+        SnapshotCreator.Options o = new SnapshotCreator.Options();
+        o.enableDiffs = base.enableDiffs;
+        o.diffChainMode = base.diffChainMode;
+        o.diffThreshold = base.diffThreshold;
+        o.threads = threads;
+        o.log = this::log;
+        return o;
+    }
+
+    @SuppressWarnings("unchecked")
+    static void updateMetadata(BackupStore store, int version, Map<String, Object> updates) throws IOException {
+        Path path = store.manifestPath(version);
+        Map<String, Object> manifest = Manifests.loadMain(store, version);
+        Object meta = manifest.get("metadata");
+        Map<String, Object> metadata = meta instanceof Map ? (Map<String, Object>) meta : new LinkedHashMap<>();
+        metadata.putAll(updates);
+        manifest.put("metadata", metadata);
+        Manifests.writeJson(path, manifest);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void printSummary(BackupStore store, int version) throws IOException {
+        if (quiet) {
+            return;
+        }
+        Map<String, Object> m = Manifests.loadMain(store, version);
+        Map<String, Object> s = (Map<String, Object>) m.get("stats");
+        err.println(String.format("Snapshot %d: %s chunks (%s added, %s updated, %s diff, %s unchanged), %s files (%s added, %s updated, %s diff, %s unchanged), %.2fs",
+                version, s.get("total_chunks"), s.get("added_chunks"), s.get("updated_chunks"), s.get("diff_chunks"), s.get("unchanged_chunks"),
+                s.get("total_files"), s.get("added_files"), s.get("updated_files"), s.get("diff_files"), s.get("unchanged_files"),
+                ((Number) s.get("snapshot_total_time_sec")).doubleValue()));
+    }
+
+    // ------------------------------------------------------------------------------
+    // restore / restore-chunks
+    // ------------------------------------------------------------------------------
+
+    private static int[] corner(String s) {
+        String[] parts = s.split(",");
+        if (parts.length != 2) {
+            throw new UsageException("corner must be X,Z: " + s);
+        }
+        return new int[]{Integer.parseInt(parts[0].trim()), Integer.parseInt(parts[1].trim())};
+    }
+
+    private int restoreChunks(Args a) throws IOException {
+        try (BackupStore store = BackupStore.open(storePath)) {
+            int version = snapshotArg(a, 0, store);
+            if (a.positional.size() < 2) {
+                throw new UsageException("restore-chunks needs a world directory");
+            }
+            if (a.one("--from") == null || a.one("--to") == null) {
+                throw new UsageException("--from and --to are required");
+            }
+            Path world = Paths.get(a.positional.get(1)).toAbsolutePath().normalize();
+            int[] c1 = corner(a.one("--from"));
+            int[] c2 = corner(a.one("--to"));
+            if (a.flag("--blocks")) {
+                c1 = new int[]{c1[0] >> 4, c1[1] >> 4};
+                c2 = new int[]{c2[0] >> 4, c2[1] >> 4};
+            }
+            String dimension = a.one("--dimension") != null ? a.one("--dimension") : "region";
+            ChunkRestorer.Report report = ChunkRestorer.restore(store, version, world, c1[0], c1[1], c2[0], c2[1], dimension,
+                    !a.flag("--no-related"), a.flag("--force"), a.flag("--dry-run"), null);
+            for (String w : report.warnings) {
+                err.println("Warning: " + w);
+            }
+            String verb = a.flag("--dry-run") ? "Would restore" : "Restored";
+            out.println(verb + " " + report.chunksRestored + " chunk(s) and remove " + report.chunksRemoved + " chunk(s)"
+                    + (report.backupDir != null ? "; original region files saved in " + report.backupDir : ""));
+            return 0;
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // verify / list / info / stats
+    // ------------------------------------------------------------------------------
+
+    private int verify(Args a) throws IOException {
+        boolean deep = a.flag("--deep");
+        try (BackupStore store = BackupStore.open(storePath)) {
+            List<Integer> versions;
+            if (a.positional.isEmpty() || a.positional.get(0).equals("all")) {
+                versions = store.snapshotVersions();
+            } else {
+                versions = Collections.singletonList(snapshotArg(a, 0, store));
+            }
+            Verifier verifier = new Verifier(store, threads);
+            boolean ok = true;
+            try {
+                for (int v : versions) {
+                    Verifier.Result r = verifier.verify(v, deep);
+                    ok &= r.valid();
+                    if (!quiet || !r.valid()) {
+                        out.println(String.format("Snapshot %d: chunks %d/%d, files %d/%d%s: %s", v, r.chunksFound.get(), r.chunksTotal.get(),
+                                r.filesFound.get(), r.filesTotal.get(),
+                                deep ? String.format(", hashes %d checked, %d mismatched, %d without hash", r.hashChecked.get(),
+                                        r.mismatches.size(), r.hashUnhashed.get()) : "",
+                                r.valid() ? "OK" : "INVALID"));
+                        for (String s : r.missing.subList(0, Math.min(5, r.missing.size()))) {
+                            out.println("  missing: " + s);
+                        }
+                        for (String s : r.mismatches.subList(0, Math.min(5, r.mismatches.size()))) {
+                            out.println("  corrupted: " + s);
+                        }
+                    }
+                }
+            } finally {
+                verifier.close();
+            }
+            return ok ? 0 : 1;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private int list() throws IOException {
+        try (BackupStore store = BackupStore.open(storePath)) {
+            for (int v : store.snapshotVersions()) {
+                try {
+                    Map<String, Object> m = Manifests.loadMain(store, v);
+                    Map<String, Object> s = (Map<String, Object>) m.getOrDefault("stats", new HashMap<>());
+                    long added = num(s, "added_chunks_size") + num(s, "updated_chunks_size") + num(s, "diff_chunks_size")
+                            + num(s, "added_files_size") + num(s, "updated_files_size") + num(s, "diff_files_size") + num(s, "manifest_size");
+                    out.println(String.format("%4d  %s  %-12s %8d chunks %6d files  +%s%s", v, m.get("created_at"),
+                            m.get("minecraft_version") == null ? "" : m.get("minecraft_version"), num(s, "total_chunks"), num(s, "total_files"),
+                            human(added), m.get("name") == null ? "" : "  " + m.get("name")));
+                } catch (IOException e) {
+                    out.println(String.format("%4d  ERROR: %s", v, e.getMessage()));
+                }
+            }
+            return 0;
+        }
+    }
+
+    private int listJson() throws IOException {
+        try (BackupStore store = BackupStore.open(storePath)) {
+            out.println(com.example.mcbackup.core.util.Json.write(ModCommands.listSnapshots(store), true));
+            return 0;
+        }
+    }
+
+    private static long num(Map<String, Object> s, String key) {
+        Object v = s.get(key);
+        return v instanceof Number ? ((Number) v).longValue() : 0;
+    }
+
+    static String human(long bytes) {
+        if (bytes < 1024) {
+            return bytes + "B";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format("%.1fKB", bytes / 1024.0);
+        }
+        if (bytes < 1024L * 1024 * 1024) {
+            return String.format("%.2fMB", bytes / 1024.0 / 1024);
+        }
+        return String.format("%.2fGB", bytes / 1024.0 / 1024 / 1024);
+    }
+
+    private int info(Args a) throws IOException {
+        try (BackupStore store = BackupStore.open(storePath)) {
+            int version = snapshotArg(a, 0, store);
+            out.println(com.example.mcbackup.core.util.Json.write(Manifests.loadMain(store, version), true));
+            return 0;
+        }
+    }
+
+    private int stats() throws IOException {
+        try (BackupStore store = BackupStore.open(storePath)) {
+            long[] chunks = store.countAndSize("chunks");
+            long[] files = store.countAndSize("files");
+            long dbSize = Files.size(store.root.resolve(BackupStore.DB_FILENAME));
+            out.println("Snapshots:      " + store.snapshotVersions().size());
+            out.println("Regions:        " + store.regionCount());
+            out.println("Chunk versions: " + chunks[0] + " (" + human(chunks[1]) + ")");
+            out.println("File versions:  " + files[0] + " (" + human(files[1]) + ")");
+            out.println("Database size:  " + human(dbSize));
+            return 0;
+        }
+    }
+}

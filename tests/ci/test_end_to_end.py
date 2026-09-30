@@ -155,9 +155,21 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
 
 
-def test_environment_backup_and_restore_via_cli(tmp_path):
+def _java_cli(*args):
+    from java_parity import java_command, java_env
+    return subprocess.run([*java_command(), '-q', *args], env=java_env(), capture_output=True, text=True)
+
+
+def _engine_params():
+    from java_parity import CLI_JAR
+    return ['python', pytest.param('java', marks=pytest.mark.skipif(not CLI_JAR.exists(), reason='Java CLI not built'))]
+
+
+@pytest.mark.parametrize('engine', _engine_params())
+def test_environment_backup_and_restore_via_cli(tmp_path, engine):
     """Environment snapshots: game files are backed up (worlds and backup stores are not)
-    and restore byte-exactly."""
+    and restore byte-exactly (with each engine)."""
+    mcbackup = globals()['mcbackup'] if engine == 'python' else _java_cli
     env = tmp_path / 'game'
     (env / 'mods').mkdir(parents=True)
     (env / 'mods' / 'somemod-1.0.jar').write_bytes(bytes(range(256)) * 40)

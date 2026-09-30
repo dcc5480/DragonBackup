@@ -1,0 +1,212 @@
+package com.example.mcbackup.core.snapshot;
+
+import com.example.mcbackup.core.hash.XXHash;
+import com.example.mcbackup.core.io.Compression;
+import com.example.mcbackup.core.store.BackupStore;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Checks that every version a snapshot references exists; with deep=true also rebuilds
+ * each one through its diff chain and compares it with the content hash recorded at
+ * backup time (port of verify_snapshot_v2). Needs no source world.
+ */
+public final class Verifier {
+    /** Verification result of one snapshot. */
+    public static final class Result {
+        public final int version;
+        public final AtomicLong chunksTotal = new AtomicLong();
+        public final AtomicLong chunksFound = new AtomicLong();
+        public final AtomicLong filesTotal = new AtomicLong();
+        public final AtomicLong filesFound = new AtomicLong();
+        public final AtomicLong hashChecked = new AtomicLong();
+        public final AtomicLong hashUnhashed = new AtomicLong();
+        public final List<String> missing = Collections.synchronizedList(new ArrayList<>());
+        public final List<String> mismatches = Collections.synchronizedList(new ArrayList<>());
+
+        Result(int version) {
+            this.version = version;
+        }
+
+        public boolean valid() {
+            return missing.isEmpty() && mismatches.isEmpty();
+        }
+    }
+
+    private final BackupStore store;
+    private final int threads;
+    private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
+    private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
+    /** Versions already rebuilt (shared across snapshots so each is checked once). */
+    private final Set<String> checked = ConcurrentHashMap.newKeySet();
+
+    public Verifier(BackupStore store, int threads) {
+        this.store = store;
+        this.threads = Math.max(1, threads);
+    }
+
+    private BackupStore reader() throws IOException {
+        BackupStore r = reader.get();
+        if (r == null) {
+            r = store.openReader();
+            reader.set(r);
+            readers.add(r);
+        }
+        return r;
+    }
+
+    public void close() {
+        synchronized (readers) {
+            for (BackupStore r : readers) {
+                try {
+                    r.close();
+                } catch (RuntimeException ignored) {
+                    // read-only
+                }
+            }
+            readers.clear();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public Result verify(int version, boolean deep) throws IOException {
+        Map<String, Object> manifest = Manifests.load(store, version);
+        Result result = new Result(version);
+        ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, "mcbackup-verify");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
+                if (!(e.getValue() instanceof Map)) {
+                    continue;
+                }
+                futures.add(pool.submit(() -> {
+                    verifyRegion(e.getKey(), (Map<String, Object>) e.getValue(), deep, result);
+                    return null;
+                }));
+            }
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("other_files")).entrySet()) {
+                futures.add(pool.submit(() -> {
+                    verifyFile(e.getKey(), e.getValue(), deep, result);
+                    return null;
+                }));
+            }
+            for (Future<?> f : futures) {
+                f.get();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Verification interrupted", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new IOException("Verification failed: " + e.getCause(), e.getCause());
+        } finally {
+            pool.shutdownNow();
+        }
+        return result;
+    }
+
+    private void verifyRegion(String key, Map<String, Object> entry, boolean deep, Result result) throws IOException {
+        BackupStore reader = reader();
+        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(key);
+        for (Map.Entry<String, Object> c : entry.entrySet()) {
+            String coord = c.getKey();
+            if (coord.startsWith("_")) {
+                continue;
+            }
+            result.chunksTotal.incrementAndGet();
+            Manifests.Ref ref = Manifests.parseChunkRef(c.getValue());
+            if (ref.removed) {
+                continue;
+            }
+            if (ref.version == null) {
+                result.missing.add(key + ":" + coord);
+                continue;
+            }
+            int comma = coord.indexOf(',');
+            int x = Integer.parseInt(coord.substring(0, comma).trim());
+            int z = Integer.parseInt(coord.substring(comma + 1).trim());
+            BackupStore.VersionInfo info = null;
+            for (BackupStore.VersionInfo v : index.getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
+                if (v.version == ref.version) {
+                    info = v;
+                }
+            }
+            if (info == null) {
+                result.missing.add(key + ":" + coord + ":v" + ref.version);
+                continue;
+            }
+            result.chunksFound.incrementAndGet();
+            if (!deep || !checked.add("chunk\0" + key + ":" + coord + "\0" + ref.version)) {
+                continue;
+            }
+            if (info.contentHash == null) {
+                result.hashUnhashed.incrementAndGet();
+                continue;
+            }
+            byte[] raw = null;
+            try {
+                byte[] blob = Chains.chunkBlob(reader, key, x, z, ref.version);
+                raw = blob == null ? null : Compression.decompressChunk(blob);
+            } catch (Exception | StackOverflowError e) {
+                raw = null;
+            }
+            result.hashChecked.incrementAndGet();
+            if (raw == null || !Arrays.equals(XXHash.xxh3Digest(raw), info.contentHash)) {
+                result.mismatches.add(key + ":" + coord + ":v" + ref.version);
+            }
+        }
+    }
+
+    private void verifyFile(String key, Object info, boolean deep, Result result) throws IOException {
+        if (info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY)) {
+            return;
+        }
+        result.filesTotal.incrementAndGet();
+        Manifests.Ref ref = Manifests.parseFileRef(info);
+        if (ref.removed) {
+            return;
+        }
+        if (ref.version == null) {
+            result.missing.add(key);
+            return;
+        }
+        BackupStore reader = reader();
+        BackupStore.Row row = reader.getFile(key, ref.version);
+        if (row == null) {
+            result.missing.add(key + ":v" + ref.version);
+            return;
+        }
+        result.filesFound.incrementAndGet();
+        if (!deep || !checked.add("file\0" + key + "\0" + ref.version)) {
+            return;
+        }
+        if (row.contentHash == null) {
+            result.hashUnhashed.incrementAndGet();
+            return;
+        }
+        byte[] data;
+        try {
+            data = ref.isDiff ? Chains.fileData(reader, key, ref.version) : row.data;
+        } catch (Exception | StackOverflowError e) {
+            data = null;
+        }
+        result.hashChecked.incrementAndGet();
+        if (data == null || !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
+            result.mismatches.add(key + ":v" + ref.version);
+        }
+    }
+}

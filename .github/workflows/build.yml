@@ -36,10 +36,47 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build the Java engine (for the Java/Python parity tests)
+        working-directory: core
+        run: ./gradlew --no-daemon -q cliJar
+        shell: bash
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Run tests
         run: python -m pytest -q
+
+  # ─── Java engine (core/) ─────────────────────────────────────────
+  core-tests:
+    name: "Java engine (Java ${{ matrix.java }}, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, java: "17" }
+          - { os: windows-latest, java: "21" }
+          - { os: macos-latest, java: "21" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Unit tests
+        working-directory: core
+        run: ./gradlew --no-daemon test cliJar
+        shell: bash
+      - name: CLI runs on Java 8
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          JAVA8=$(ls -d /usr/lib/jvm/temurin-8-jdk-amd64 2>/dev/null || true)
+          if [ -z "$JAVA8" ]; then echo "no preinstalled Java 8; skipping"; exit 0; fi
+          "$JAVA8/bin/java" -jar core/build/libs/mcbackup-cli.jar --store "$RUNNER_TEMP/store" stats
 
   # ─── Fabric mod ──────────────────────────────────────────────────
   build-fabric:

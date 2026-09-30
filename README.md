@@ -16,6 +16,16 @@ This project creates efficient backups by exploiting the fact that most chunks a
 
 ## Installation
 
+The mods include the backup engine (Java, runs with the game's own Java) and need no
+other software. For command-line use without Minecraft, either build the Java CLI:
+
+```bash
+cd core && ./gradlew cliJar      # then: core/mcbackup --store STORE <command> ...
+```
+
+or use the Python engine, which has the same commands and store format
+(see `docs/java-engine.md`):
+
 ```bash
 # Clone the repository
 git clone https://github.com/dcc5480/Minecraft-Compression.git
@@ -30,6 +40,8 @@ pip install -r requirements.txt
 ```
 
 ## Quick Start
+
+The examples use the Python CLI; `core/mcbackup` accepts the same arguments.
 
 ```bash
 # Create a world snapshot
@@ -157,16 +169,13 @@ Restores are byte-exact; see `docs/validation.md` for what that covers and how t
 
 ```
 minecraft-compression/
-├── src/
-│   └── mcbackup/
-│       ├── nbt.py          # NBT parser/serializer
-│       ├── region.py       # Region file handling
-│       ├── canonical.py    # Canonical representation
-│       ├── store.py        # Content-addressable storage
-│       └── ...
-├── tests/
-├── PROJECT_OUTLINE.md      # Detailed implementation plan
-└── README.md
+├── core/                   # Java engine and CLI (embedded in the mods)
+├── fabric-mod/             # Fabric mod (1.14+)
+├── forge-mod/              # Forge 1.7.10 mod
+├── src/mcbackup/           # Python engine and CLI (reference implementation)
+├── tests/                  # unit, end-to-end (real servers/clients) tests
+├── tools/                  # test harness, benchmarks, parity checks
+└── docs/
 ```
 
 ## Documentation
@@ -174,16 +183,17 @@ minecraft-compression/
 Additional documentation lives under `docs/`:
 
 - `docs/install.md` for setup and mod installation
-- `docs/mod-interface.md` for the Python subprocess contract used by the mods
+- `docs/java-engine.md` for the Java engine (used by the mods), its CLI and how it is kept identical to the Python engine
+- `docs/mod-interface.md` for the engine subprocess contract used by the mods
 - `docs/validation.md` for validation semantics and guarantees
 - `PROJECT_OUTLINE.md` for broader implementation notes
 
 ## Requirements
 
-- Python 3.10+
-- See `requirements.txt` for Python dependencies
-- Java 21+ for modern Fabric builds
-- Java 8 at runtime for Forge 1.7.10
+- Mods: nothing beyond Minecraft (the engine runs on the game's Java 8+)
+- Java CLI: Java 8+ to run, JDK 17+ to build
+- Python CLI: Python 3.10+ and `requirements.txt`
+- Building the mods: JDK 21 (Fabric/Loom, Forge 1.7.10 via RetroFuturaGradle)
 
 ## License
 

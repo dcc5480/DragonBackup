@@ -104,7 +104,11 @@ public class McBackupConfig {
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;
 
-    // Python process configuration
+    // Backup engine: "java" (built into the mod, default) or "python" (external Python
+    // engine from the Minecraft-Compression repository; uses the Python settings below).
+    public String backupEngine = "java";
+
+    // Python process configuration (only used when backupEngine is "python")
     public String pythonExecutable = "python3";  // python executable (or full path)
     public String pythonPath = null;             // PYTHONPATH env var, if needed
     public boolean autoSetupVenv = false;        // create/use venv automatically on first backup

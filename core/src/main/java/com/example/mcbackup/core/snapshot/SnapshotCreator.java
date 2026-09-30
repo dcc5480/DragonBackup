@@ -1,0 +1,939 @@
+package com.example.mcbackup.core.snapshot;
+
+import com.example.mcbackup.core.diff.ChunkDiffs;
+import com.example.mcbackup.core.diff.Diff;
+import com.example.mcbackup.core.hash.XXHash;
+import com.example.mcbackup.core.io.Compression;
+import com.example.mcbackup.core.io.RegionFile;
+import com.example.mcbackup.core.nbt.Nbt;
+import com.example.mcbackup.core.store.BackupStore;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.DosFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.Consumer;
+
+/**
+ * Creates snapshots (port of the Python engine's create_snapshot_v2).
+ *
+ * <p>Region files and other files are processed by worker threads, each with its own
+ * read connection to the store; the calling thread is the only writer and assembles
+ * results in a fixed order, so snapshots are identical whatever the thread count.
+ * Unchanged chunks are recognised by the content hash stored for their previous
+ * version; changed chunks are stored as diffs verified through the exact restore chain.
+ */
+public final class SnapshotCreator {
+    /** Snapshot options. */
+    public static final class Options {
+        public boolean enableDiffs = true;
+        /** "jump" (O(log n) restore chains) or "linear". */
+        public String diffChainMode = "jump";
+        /** A diff is stored only if smaller than this fraction of the full version. */
+        public double diffThreshold = 0.5;
+        /** "world" or "environment" (environment snapshots do not treat .mca specially). */
+        public String snapshotKind = "world";
+        public String name;
+        public String worldName;
+        public Map<String, Object> metadata = new LinkedHashMap<>();
+        public ScanPolicy policy;
+        /** Where to read level.dat for version info (defaults to the source). */
+        public Path minecraftInfoPath;
+        public int threads = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
+        public Consumer<String> log = s -> { };
+        public Runnable onRegionProcessed;
+        public Runnable onFileProcessed;
+        /** Precomputed scan (else the source is scanned with the policy). */
+        public SourceScan scan;
+    }
+
+    private final BackupStore store;
+    private final Options opt;
+    private int version;
+    private Map<String, Object> prevRegions = new LinkedHashMap<>();
+    private Map<String, Object> prevFiles = new LinkedHashMap<>();
+    private final ChunkDiffs.VerifyStats verifyStats = new ChunkDiffs.VerifyStats();
+    private final Stats stats = new Stats();
+
+    private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
+    private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
+
+    public SnapshotCreator(BackupStore store, Options options) {
+        this.store = store;
+        this.opt = options;
+    }
+
+    /** Counters written to the manifest "stats". */
+    static final class Stats {
+        long totalChunks, addedChunks, addedChunksSize, updatedChunks, updatedChunksSize, diffChunks, diffChunksSize, unchangedChunks;
+        double chunksTime, addedChunksTime, updatedChunksTime, diffChunksTime, unchangedChunksTime;
+        long totalFiles, addedFiles, addedFilesSize, updatedFiles, updatedFilesSize, diffFiles, diffFilesSize, unchangedFiles;
+        double filesTime, addedFilesTime, updatedFilesTime, diffFilesTime, unchangedFilesTime;
+        long nbtTotal, nbtAdded, nbtAddedSize, nbtUpdated, nbtUpdatedSize, nbtDiff, nbtDiffSize, nbtUnchanged;
+        double nbtTime, nbtAddedTime, nbtUpdatedTime, nbtDiffTime, nbtUnchangedTime;
+        long binTotal, binAdded, binAddedSize, binUpdated, binUpdatedSize, binDiff, binDiffSize, binUnchanged;
+        double binTime, binAddedTime, binUpdatedTime, binDiffTime, binUnchangedTime;
+    }
+
+    private BackupStore reader() throws IOException {
+        BackupStore r = reader.get();
+        if (r == null) {
+            r = store.openReader();
+            reader.set(r);
+            readers.add(r);
+        }
+        return r;
+    }
+
+    // ------------------------------------------------------------------------------
+    // Entry point
+    // ------------------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    public int create(Path source) throws IOException {
+        long start = System.nanoTime();
+        source = source.toAbsolutePath().normalize();
+        if (!Files.exists(source)) {
+            throw new IOException("World path does not exist: " + source);
+        }
+        if (!opt.diffChainMode.equals("jump") && !opt.diffChainMode.equals("linear")) {
+            throw new IllegalArgumentException("Invalid diff chain mode: " + opt.diffChainMode);
+        }
+        boolean world = opt.snapshotKind.equals("world");
+        version = store.nextVersion();
+        String mcVersion = null;
+        Long dataVersion = null;
+        if (world) {
+            Object[] info = minecraftVersion(opt.minecraftInfoPath != null ? opt.minecraftInfoPath : source);
+            mcVersion = (String) info[0];
+            dataVersion = (Long) info[1];
+        }
+        SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, world, opt.policy);
+        if (version > 0) {
+            try {
+                Map<String, Object> prev = Manifests.load(store, version - 1);
+                prevRegions = (Map<String, Object>) prev.get("regions");
+                prevFiles = (Map<String, Object>) prev.get("other_files");
+            } catch (IOException e) {
+                opt.log.accept("Previous snapshot unreadable, storing a full snapshot: " + e.getMessage());
+            }
+        }
+
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("version", (long) version);
+        manifest.put("name", opt.name);
+        manifest.put("snapshot_kind", opt.snapshotKind);
+        manifest.put("minecraft_version", mcVersion);
+        manifest.put("data_version", dataVersion);
+        manifest.put("world_name", opt.worldName != null ? opt.worldName : source.getFileName().toString());
+        manifest.put("created_at", ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+        manifest.put("normalize_profile", "strict");
+        manifest.put("enable_diffs", opt.enableDiffs);
+        manifest.put("diff_chain_mode", opt.diffChainMode);
+        manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
+        manifest.put("engine", "java");
+
+        Map<String, Object> regions = new LinkedHashMap<>();
+        Map<String, Object> otherFiles = new LinkedHashMap<>();
+        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, opt.threads), r -> {
+            Thread t = new Thread(r, "mcbackup-worker");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            final Path src = source;
+            runOrdered(pool, scan.regionFiles, path -> processRegion(src, path), result -> {
+                RegionResult rr = (RegionResult) result;
+                writeRegion(rr);
+                regions.put(rr.key, rr.entry);
+                if (opt.onRegionProcessed != null) {
+                    opt.onRegionProcessed.run();
+                }
+            });
+            addRemovedChunks(regions);
+            runOrdered(pool, scan.otherFiles, path -> processFile(src, path), result -> {
+                FileResult fr = (FileResult) result;
+                writeFile(fr);
+                otherFiles.put(fr.key, fr.entry);
+                if (opt.onFileProcessed != null) {
+                    opt.onFileProcessed.run();
+                }
+            });
+            addRemovedFiles(otherFiles);
+        } finally {
+            pool.shutdownNow();
+            synchronized (readers) {
+                for (BackupStore r : readers) {
+                    try {
+                        r.close();
+                    } catch (RuntimeException ignored) {
+                        // closing a reader cannot lose data
+                    }
+                }
+                readers.clear();
+            }
+        }
+        store.flush();
+
+        Map<String, Object> statsMap = statsMap();
+        manifest.put("stats", statsMap);
+        Path manifestPath = store.newManifestPath(version);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("regions", regions);
+        payload.put("other_files", otherFiles);
+        long payloadSize = Manifests.writeGzipJson(store.payloadPath(manifestPath), payload);
+        manifest.put("payload_file", store.snapshotsDir.relativize(store.payloadPath(manifestPath)).toString().replace('\\', '/'));
+        manifest.put("payload_format", "json.gz");
+        manifest.put("regions_count", (long) regions.size());
+        manifest.put("other_files_count", (long) otherFiles.size());
+        long writeStart = System.nanoTime();
+        long previous = -1;
+        for (int i = 0; i < 6; i++) {
+            statsMap.put("manifest_payload_size", payloadSize);
+            statsMap.put("manifest_write_time_sec", (System.nanoTime() - writeStart) / 1e9);
+            statsMap.put("snapshot_total_time_sec", (System.nanoTime() - start) / 1e9);
+            long mainSize = Manifests.writeJson(manifestPath, manifest);
+            statsMap.put("manifest_main_size", mainSize);
+            statsMap.put("manifest_size", mainSize + payloadSize);
+            if (mainSize == previous) {
+                break;
+            }
+            previous = mainSize;
+        }
+        int errors = 0;
+        for (Object entry : regions.values()) {
+            if (entry instanceof Map && ((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY)) {
+                errors++;
+            }
+        }
+        if (errors > 0) {
+            opt.log.accept("WARNING: Backup has " + errors + " region(s) with errors; snapshot " + version + " is incomplete.");
+        }
+        return version;
+    }
+
+    /** Runs tasks on the pool with a bounded window, handing results to the consumer in order. */
+    private interface Task {
+        Object run(Path path) throws Exception;
+    }
+
+    private void runOrdered(ExecutorService pool, List<Path> items, Task task, Consumer<Object> consumer) throws IOException {
+        int window = Math.max(2, opt.threads * 3);
+        Deque<Future<Object>> pending = new ArrayDeque<>();
+        int next = 0;
+        try {
+            while (next < items.size() || !pending.isEmpty()) {
+                while (next < items.size() && pending.size() < window) {
+                    final Path item = items.get(next++);
+                    pending.add(pool.submit(() -> task.run(item)));
+                }
+                Future<Object> f = pending.poll();
+                consumer.accept(f.get());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Backup interrupted", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            throw new IOException("Backup failed: " + cause, cause);
+        } finally {
+            for (Future<Object> f : pending) {
+                f.cancel(true);
+            }
+        }
+    }
+
+    static Object[] minecraftVersion(Path worldPath) {
+        Path levelDat = worldPath.resolve("level.dat");
+        if (!Files.exists(levelDat)) {
+            return new Object[]{null, null};
+        }
+        try {
+            Compression.Container c = Compression.decompressNbtContainer(Files.readAllBytes(levelDat));
+            Map<String, Object> root = Nbt.parse(c.raw).value;
+            Object dataObj = root.containsKey("Data") ? root.get("Data") : root;
+            if (!(dataObj instanceof Map)) {
+                return new Object[]{null, null};
+            }
+            Map<?, ?> data = (Map<?, ?>) dataObj;
+            String name = null;
+            Object ver = data.get("Version");
+            if (ver instanceof Map && ((Map<?, ?>) ver).get("Name") instanceof String) {
+                name = (String) ((Map<?, ?>) ver).get("Name");
+            }
+            Object dv = data.get("DataVersion");
+            Long dataVersion = dv instanceof Number ? ((Number) dv).longValue() : null;
+            return new Object[]{name, dataVersion};
+        } catch (Exception e) {
+            return new Object[]{null, null};
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // Regions
+    // ------------------------------------------------------------------------------
+
+    static final class ChunkRow {
+        final int x;
+        final int z;
+        final byte[] data;
+        final boolean isDiff;
+        final byte[] hash;
+
+        ChunkRow(int x, int z, byte[] data, boolean isDiff, byte[] hash) {
+            this.x = x;
+            this.z = z;
+            this.data = data;
+            this.isDiff = isDiff;
+            this.hash = hash;
+        }
+    }
+
+    static final class RegionResult {
+        String key;
+        Map<String, Object> entry = new LinkedHashMap<>();
+        List<ChunkRow> rows = new ArrayList<>();
+        byte[] timestamps;
+        long total, added, addedSize, updated, updatedSize, diff, diffSize, unchanged;
+        double time, addedTime, updatedTime, diffTime, unchangedTime;
+        ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
+    }
+
+    private void writeRegion(RegionResult rr) {
+        if (rr.timestamps != null) {
+            store.putTimestamps(rr.key, version, rr.timestamps);
+        }
+        for (ChunkRow row : rr.rows) {
+            store.putChunk(rr.key, row.x, row.z, version, row.data, row.isDiff, row.hash);
+        }
+        stats.totalChunks += rr.total;
+        stats.addedChunks += rr.added;
+        stats.addedChunksSize += rr.addedSize;
+        stats.updatedChunks += rr.updated;
+        stats.updatedChunksSize += rr.updatedSize;
+        stats.diffChunks += rr.diff;
+        stats.diffChunksSize += rr.diffSize;
+        stats.unchangedChunks += rr.unchanged;
+        stats.chunksTime += rr.time;
+        stats.addedChunksTime += rr.addedTime;
+        stats.updatedChunksTime += rr.updatedTime;
+        stats.diffChunksTime += rr.diffTime;
+        stats.unchangedChunksTime += rr.unchangedTime;
+        verifyStats.add(rr.verify);
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) {
+            sb.append(Character.forDigit((x >> 4) & 0xF, 16)).append(Character.forDigit(x & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    private static int countChunkRefs(Map<?, ?> entry) {
+        int n = 0;
+        for (Object k : entry.keySet()) {
+            if (!((String) k).startsWith("_")) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    @SuppressWarnings("unchecked")
+    private RegionResult processRegion(Path source, Path path) {
+        long regionStart = System.nanoTime();
+        RegionResult rr = new RegionResult();
+        rr.key = SourceScan.relative(source, path);
+        try {
+            byte[] bytes = Files.readAllBytes(path);
+            long size = bytes.length;
+            String fileHash = hex(XXHash.xxh3Digest(bytes));
+            Object prevEntryObj = prevRegions.get(rr.key);
+            Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
+            if (prevEntry != null && !prevEntry.containsKey(Manifests.ERROR_KEY)
+                    && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
+                    && Long.valueOf(size).equals(prevEntry.get(Manifests.FILE_SIZE_KEY))) {
+                rr.entry = new LinkedHashMap<>(prevEntry);
+                int n = countChunkRefs(prevEntry);
+                double t = (System.nanoTime() - regionStart) / 1e9;
+                rr.total = n;
+                rr.unchanged = n;
+                rr.time = t;
+                rr.unchangedTime = t;
+                return rr;
+            }
+            RegionFile region = new RegionFile(path, bytes);
+            BackupStore reader = reader();
+            Long timestampsRef = null;
+            byte[] table = region.timestampTable();
+            if (table != null) {
+                Object prevTs = prevEntry != null ? prevEntry.get(Manifests.TIMESTAMPS_KEY) : null;
+                if (prevTs instanceof Long && Arrays.equals(reader.getTimestamps(rr.key, (int) (long) (Long) prevTs), table)) {
+                    timestampsRef = (Long) prevTs;
+                } else {
+                    rr.timestamps = table;
+                    timestampsRef = (long) version;
+                }
+            }
+            if (region.isEmpty) {
+                rr.entry.put(Manifests.EMPTY_KEY, Boolean.TRUE);
+                rr.entry.put(Manifests.FILE_XXH3_KEY, fileHash);
+                rr.entry.put(Manifests.FILE_SIZE_KEY, size);
+                if (timestampsRef != null) {
+                    rr.entry.put(Manifests.TIMESTAMPS_KEY, timestampsRef);
+                }
+                return rr;
+            }
+            Map<String, Manifests.Ref> prevRefs = new LinkedHashMap<>();
+            if (prevEntry != null) {
+                for (Map.Entry<String, Object> e : prevEntry.entrySet()) {
+                    if (e.getKey().startsWith("_")) {
+                        continue;
+                    }
+                    Manifests.Ref ref = Manifests.parseChunkRef(e.getValue());
+                    if (ref.version != null) {
+                        prevRefs.put(e.getKey(), ref);
+                    }
+                }
+            }
+            Map<Integer, List<BackupStore.VersionInfo>> index = prevRefs.isEmpty()
+                    ? Collections.emptyMap() : reader.regionIndex(rr.key);
+            for (RegionFile.Chunk chunk : region.chunks()) {
+                processChunk(rr, reader, index, prevRefs, chunk);
+            }
+            if (rr.entry.isEmpty()) {
+                rr.entry.put(Manifests.EMPTY_KEY, Boolean.TRUE);
+            }
+            rr.entry.put(Manifests.FILE_XXH3_KEY, fileHash);
+            rr.entry.put(Manifests.FILE_SIZE_KEY, size);
+            if (timestampsRef != null) {
+                rr.entry.put(Manifests.TIMESTAMPS_KEY, timestampsRef);
+            }
+            return rr;
+        } catch (Exception | StackOverflowError e) {
+            RegionResult failed = new RegionResult();
+            failed.key = rr.key;
+            failed.entry.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
+            return failed;
+        }
+    }
+
+    private static BackupStore.VersionInfo findVersion(List<BackupStore.VersionInfo> versions, int version) {
+        if (versions == null) {
+            return null;
+        }
+        for (BackupStore.VersionInfo v : versions) {
+            if (v.version == version) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private void processChunk(RegionResult rr, BackupStore reader, Map<Integer, List<BackupStore.VersionInfo>> index,
+                              Map<String, Manifests.Ref> prevRefs, RegionFile.Chunk chunk) throws IOException {
+        long t0 = System.nanoTime();
+        int x = chunk.x;
+        int z = chunk.z;
+        String coord = x + "," + z;
+        byte[] blob = chunk.blob;
+        byte[] raw = Compression.decompressChunk(blob);
+        byte[] hash = raw != null ? XXHash.xxh3Digest(raw) : null;
+        Manifests.Ref prev = prevRefs.get(coord);
+        String result;
+        if (prev != null) {
+            List<BackupStore.VersionInfo> versions = index.get(BackupStore.chunkKey(x, z));
+            BackupStore.VersionInfo prevInfo = findVersion(versions, prev.version);
+            boolean identical;
+            if (prevInfo != null && prevInfo.contentHash != null) {
+                identical = hash != null && Arrays.equals(hash, prevInfo.contentHash);
+            } else {
+                // Versions stored before content hashes existed: compare contents.
+                byte[] prevBlob = Chains.chunkBlob(reader, rr.key, x, z, prev.version);
+                identical = prevBlob != null && (Arrays.equals(prevBlob, blob)
+                        || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
+            }
+            if (identical) {
+                rr.entry.put(coord, Manifests.sameVersionRef(prev));
+                rr.unchanged++;
+                result = "unchanged";
+            } else if (opt.enableDiffs) {
+                Diff diff = null;
+                int base = prev.version;
+                if (raw != null) {
+                    List<BackupStore.VersionInfo> upToPrev = new ArrayList<>();
+                    if (versions != null) {
+                        for (BackupStore.VersionInfo v : versions) {
+                            if (v.version <= prev.version) {
+                                upToPrev.add(v);
+                            }
+                        }
+                    }
+                    base = opt.diffChainMode.equals("linear") ? prev.version : Chains.jumpBase(upToPrev, prev.version);
+                    Replayed replayed = replayOrNull(reader, rr.key, x, z, base);
+                    if (replayed == null && base != prev.version) {
+                        base = prev.version;
+                        replayed = replayOrNull(reader, rr.key, x, z, base);
+                    }
+                    if (replayed != null) {
+                        diff = ChunkDiffs.computeChunkDiff(replayed.state, replayed.chain.baseBlob, blob, raw,
+                                rr.key + ":" + coord + ":" + base, rr.verify);
+                    }
+                }
+                if (diff != null && diff.serialized.length < blob.length * opt.diffThreshold) {
+                    rr.rows.add(new ChunkRow(x, z, diff.serialized, true, hash));
+                    rr.entry.put(coord, opt.diffChainMode.equals("jump") ? "D:" + version + ":" + base : "D:" + version);
+                    rr.diff++;
+                    rr.diffSize += diff.serialized.length;
+                    result = "diff";
+                } else {
+                    rr.rows.add(new ChunkRow(x, z, blob, false, hash));
+                    rr.entry.put(coord, (long) version);
+                    rr.updated++;
+                    rr.updatedSize += blob.length;
+                    result = "updated";
+                }
+            } else {
+                rr.rows.add(new ChunkRow(x, z, blob, false, hash));
+                rr.entry.put(coord, (long) version);
+                rr.updated++;
+                rr.updatedSize += blob.length;
+                result = "updated";
+            }
+        } else {
+            rr.rows.add(new ChunkRow(x, z, blob, false, hash));
+            rr.entry.put(coord, (long) version);
+            rr.added++;
+            rr.addedSize += blob.length;
+            result = "added";
+        }
+        rr.total++;
+        double t = (System.nanoTime() - t0) / 1e9;
+        rr.time += t;
+        switch (result) {
+            case "added":
+                rr.addedTime += t;
+                break;
+            case "updated":
+                rr.updatedTime += t;
+                break;
+            case "diff":
+                rr.diffTime += t;
+                break;
+            default:
+                rr.unchangedTime += t;
+        }
+    }
+
+    /** A chunk version's chain and its replayed (canonicalized) state. */
+    private static final class Replayed {
+        final Chains.Chain chain;
+        final ChunkDiffs.ChainState state;
+
+        Replayed(Chains.Chain chain, ChunkDiffs.ChainState state) {
+            this.chain = chain;
+            this.state = state;
+        }
+    }
+
+    private static Replayed replayOrNull(BackupStore reader, String region, int x, int z, int version) {
+        try {
+            Chains.Chain chain = Chains.chunkChain(reader, region, x, z, version);
+            if (chain == null) {
+                return null;
+            }
+            return new Replayed(chain, ChunkDiffs.replay(chain.baseBlob, chain.diffs));
+        } catch (Exception | StackOverflowError e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void addRemovedChunks(Map<String, Object> regions) {
+        for (Map.Entry<String, Object> e : prevRegions.entrySet()) {
+            if (!(e.getValue() instanceof Map)) {
+                continue;
+            }
+            Map<String, Object> prevChunks = (Map<String, Object>) e.getValue();
+            Object currentObj = regions.get(e.getKey());
+            Map<String, Object> current = currentObj instanceof Map ? (Map<String, Object>) currentObj : new LinkedHashMap<>();
+            if (current.containsKey(Manifests.ERROR_KEY)) {
+                continue;
+            }
+            if (currentObj != null && !(currentObj instanceof Map)) {
+                continue;
+            }
+            for (Map.Entry<String, Object> c : prevChunks.entrySet()) {
+                if (c.getKey().startsWith("_") || current.containsKey(c.getKey())) {
+                    continue;
+                }
+                Object marker = Manifests.removedRef(c.getValue());
+                if (marker != null) {
+                    current.put(c.getKey(), marker);
+                }
+            }
+            if (!current.isEmpty()) {
+                regions.put(e.getKey(), current);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // Other files
+    // ------------------------------------------------------------------------------
+
+    static final class FileResult {
+        String key;
+        Object entry;
+        byte[] data;
+        boolean isDiff;
+        byte[] hash;
+        String result = "";
+        boolean nbt;
+        long storedSize;
+        double time;
+        ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
+    }
+
+    private void writeFile(FileResult fr) {
+        if (fr.data != null) {
+            store.putFile(fr.key, version, fr.data, fr.isDiff, fr.hash);
+        }
+        verifyStats.add(fr.verify);
+        if (fr.result.isEmpty()) {
+            return;
+        }
+        Stats s = stats;
+        s.totalFiles++;
+        s.filesTime += fr.time;
+        switch (fr.result) {
+            case "added":
+                s.addedFiles++;
+                s.addedFilesSize += fr.storedSize;
+                s.addedFilesTime += fr.time;
+                break;
+            case "updated":
+                s.updatedFiles++;
+                s.updatedFilesSize += fr.storedSize;
+                s.updatedFilesTime += fr.time;
+                break;
+            case "diff":
+                s.diffFiles++;
+                s.diffFilesSize += fr.storedSize;
+                s.diffFilesTime += fr.time;
+                break;
+            default:
+                s.unchangedFiles++;
+                s.unchangedFilesTime += fr.time;
+        }
+        if (fr.nbt) {
+            s.nbtTotal++;
+            s.nbtTime += fr.time;
+            switch (fr.result) {
+                case "added":
+                    s.nbtAdded++;
+                    s.nbtAddedSize += fr.storedSize;
+                    s.nbtAddedTime += fr.time;
+                    break;
+                case "updated":
+                    s.nbtUpdated++;
+                    s.nbtUpdatedSize += fr.storedSize;
+                    s.nbtUpdatedTime += fr.time;
+                    break;
+                case "diff":
+                    s.nbtDiff++;
+                    s.nbtDiffSize += fr.storedSize;
+                    s.nbtDiffTime += fr.time;
+                    break;
+                default:
+                    s.nbtUnchanged++;
+                    s.nbtUnchangedTime += fr.time;
+            }
+        } else {
+            s.binTotal++;
+            s.binTime += fr.time;
+            switch (fr.result) {
+                case "added":
+                    s.binAdded++;
+                    s.binAddedSize += fr.storedSize;
+                    s.binAddedTime += fr.time;
+                    break;
+                case "updated":
+                    s.binUpdated++;
+                    s.binUpdatedSize += fr.storedSize;
+                    s.binUpdatedTime += fr.time;
+                    break;
+                case "diff":
+                    s.binDiff++;
+                    s.binDiffSize += fr.storedSize;
+                    s.binDiffTime += fr.time;
+                    break;
+                default:
+                    s.binUnchanged++;
+                    s.binUnchangedTime += fr.time;
+            }
+        }
+    }
+
+    /** Permission bits as Python's st_mode & 0o7777 reports them. */
+    static Integer fileMode(Path path) {
+        try {
+            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(path);
+            int mode = 0;
+            for (PosixFilePermission p : perms) {
+                switch (p) {
+                    case OWNER_READ:
+                        mode |= 0400;
+                        break;
+                    case OWNER_WRITE:
+                        mode |= 0200;
+                        break;
+                    case OWNER_EXECUTE:
+                        mode |= 0100;
+                        break;
+                    case GROUP_READ:
+                        mode |= 040;
+                        break;
+                    case GROUP_WRITE:
+                        mode |= 020;
+                        break;
+                    case GROUP_EXECUTE:
+                        mode |= 010;
+                        break;
+                    case OTHERS_READ:
+                        mode |= 04;
+                        break;
+                    case OTHERS_WRITE:
+                        mode |= 02;
+                        break;
+                    case OTHERS_EXECUTE:
+                        mode |= 01;
+                        break;
+                    default:
+                        break;
+                }
+            }
+            return mode;
+        } catch (UnsupportedOperationException e) {
+            try {
+                DosFileAttributes dos = Files.readAttributes(path, DosFileAttributes.class);
+                return dos.isReadOnly() ? 0444 : 0666;
+            } catch (IOException | UnsupportedOperationException e2) {
+                return null;
+            }
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private FileResult processFile(Path source, Path path) {
+        long t0 = System.nanoTime();
+        FileResult fr = new FileResult();
+        fr.key = SourceScan.relative(source, path);
+        try {
+            Integer mode = fileMode(path);
+            byte[] data = Files.readAllBytes(path);
+            byte[] hash = XXHash.xxh3Digest(data);
+            Object prevInfo = prevFiles.get(fr.key);
+            Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
+            if (prev != null && prev.version == null) {
+                prev = null;
+            }
+            BackupStore reader = reader();
+            boolean identical = false;
+            byte[] prevData = null;
+            boolean prevResolved = false;
+            if (prev != null) {
+                byte[] storedHash = reader.getFileHash(fr.key, prev.version);
+                if (storedHash != null) {
+                    identical = Arrays.equals(storedHash, hash);
+                } else {
+                    prevData = resolveOrNull(reader, fr.key, prev.version);
+                    prevResolved = true;
+                    identical = prevData != null && Arrays.equals(prevData, data);
+                }
+            }
+            boolean nbtFile = ChunkDiffs.isNbtFile(fr.key) && ChunkDiffs.isNbtData(data);
+            fr.nbt = nbtFile;
+            fr.hash = hash;
+            if (identical) {
+                fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), mode);
+                fr.result = "unchanged";
+            } else if (prev != null && opt.enableDiffs && nbtFile) {
+                if (!prevResolved) {
+                    prevData = resolveOrNull(reader, fr.key, prev.version);
+                }
+                Diff diff = null;
+                int base = prev.version;
+                if (prevData != null) {
+                    base = opt.diffChainMode.equals("linear") ? prev.version
+                            : Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
+                    byte[] baseData;
+                    if (base == prev.version) {
+                        baseData = prevData;
+                    } else {
+                        baseData = resolveOrNull(reader, fr.key, base);
+                        if (baseData == null) {
+                            baseData = prevData;
+                            base = prev.version;
+                        }
+                    }
+                    diff = ChunkDiffs.computeFileDiff(baseData, data, fr.key + ":" + base, fr.verify);
+                    if (diff != null && diff.serialized.length < data.length * opt.diffThreshold) {
+                        fr.data = diff.serialized;
+                        fr.isDiff = true;
+                        fr.entry = Manifests.fileEntry(opt.diffChainMode.equals("jump") ? "D:" + version + ":" + base : "D:" + version, mode);
+                        fr.result = "diff";
+                        fr.storedSize = diff.serialized.length;
+                    }
+                }
+                if (fr.data == null) {
+                    fr.data = data;
+                    fr.entry = Manifests.fileEntry((long) version, mode);
+                    fr.result = "updated";
+                    fr.storedSize = data.length;
+                }
+            } else if (prev != null) {
+                fr.data = data;
+                fr.entry = Manifests.fileEntry((long) version, mode);
+                fr.result = "updated";
+                fr.storedSize = data.length;
+            } else {
+                fr.data = data;
+                fr.entry = Manifests.fileEntry((long) version, mode);
+                fr.result = "added";
+                fr.storedSize = data.length;
+            }
+        } catch (Exception | StackOverflowError e) {
+            fr.data = null;
+            fr.result = "";
+            Map<String, Object> err = new LinkedHashMap<>();
+            err.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
+            fr.entry = err;
+        }
+        fr.time = (System.nanoTime() - t0) / 1e9;
+        return fr;
+    }
+
+    private static byte[] resolveOrNull(BackupStore reader, String key, int version) {
+        try {
+            return Chains.fileData(reader, key, version);
+        } catch (Exception | StackOverflowError e) {
+            return null;
+        }
+    }
+
+    private void addRemovedFiles(Map<String, Object> otherFiles) {
+        for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
+            Object info = e.getValue();
+            if (info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY)) {
+                continue;
+            }
+            if (otherFiles.containsKey(e.getKey())) {
+                continue;
+            }
+            Manifests.Ref ref = Manifests.parseFileRef(info);
+            if (ref.version == null) {
+                continue;
+            }
+            String marker;
+            if (ref.isDiff) {
+                marker = "RD:" + (ref.diffPayload != null ? ref.diffPayload : String.valueOf(ref.version));
+            } else {
+                marker = "R:" + ref.version;
+            }
+            otherFiles.put(e.getKey(), marker);
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // Stats
+    // ------------------------------------------------------------------------------
+
+    private Map<String, Object> statsMap() {
+        Stats s = stats;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("total_chunks", s.totalChunks);
+        m.put("added_chunks", s.addedChunks);
+        m.put("added_chunks_size", s.addedChunksSize);
+        m.put("updated_chunks", s.updatedChunks);
+        m.put("updated_chunks_size", s.updatedChunksSize);
+        m.put("diff_chunks", s.diffChunks);
+        m.put("diff_chunks_size", s.diffChunksSize);
+        m.put("unchanged_chunks", s.unchangedChunks);
+        m.put("total_chunks_time_sec", s.chunksTime);
+        m.put("added_chunks_time_sec", s.addedChunksTime);
+        m.put("updated_chunks_time_sec", s.updatedChunksTime);
+        m.put("diff_chunks_time_sec", s.diffChunksTime);
+        m.put("unchanged_chunks_time_sec", s.unchangedChunksTime);
+        Map<String, Object> verify = new LinkedHashMap<>();
+        synchronized (verifyStats) {
+            verify.put("verified", (long) verifyStats.verified);
+            verify.put("mismatch", (long) verifyStats.mismatch);
+            verify.put("error", (long) verifyStats.error);
+            verify.put("unsupported", (long) verifyStats.unsupported);
+        }
+        m.put("diff_verify", verify);
+        m.put("total_files", s.totalFiles);
+        m.put("added_files", s.addedFiles);
+        m.put("added_files_size", s.addedFilesSize);
+        m.put("updated_files", s.updatedFiles);
+        m.put("updated_files_size", s.updatedFilesSize);
+        m.put("diff_files", s.diffFiles);
+        m.put("diff_files_size", s.diffFilesSize);
+        m.put("unchanged_files", s.unchangedFiles);
+        m.put("total_files_time_sec", s.filesTime);
+        m.put("added_files_time_sec", s.addedFilesTime);
+        m.put("updated_files_time_sec", s.updatedFilesTime);
+        m.put("diff_files_time_sec", s.diffFilesTime);
+        m.put("unchanged_files_time_sec", s.unchangedFilesTime);
+        m.put("nbt_files_total", s.nbtTotal);
+        m.put("nbt_files_added", s.nbtAdded);
+        m.put("nbt_files_added_size", s.nbtAddedSize);
+        m.put("nbt_files_updated", s.nbtUpdated);
+        m.put("nbt_files_updated_size", s.nbtUpdatedSize);
+        m.put("nbt_files_diff", s.nbtDiff);
+        m.put("nbt_files_diff_size", s.nbtDiffSize);
+        m.put("nbt_files_unchanged", s.nbtUnchanged);
+        m.put("nbt_files_added_time_sec", s.nbtAddedTime);
+        m.put("nbt_files_updated_time_sec", s.nbtUpdatedTime);
+        m.put("nbt_files_diff_time_sec", s.nbtDiffTime);
+        m.put("nbt_files_unchanged_time_sec", s.nbtUnchangedTime);
+        m.put("nbt_files_time_sec", s.nbtTime);
+        m.put("binary_files_total", s.binTotal);
+        m.put("binary_files_added", s.binAdded);
+        m.put("binary_files_added_size", s.binAddedSize);
+        m.put("binary_files_updated", s.binUpdated);
+        m.put("binary_files_updated_size", s.binUpdatedSize);
+        m.put("binary_files_diff", s.binDiff);
+        m.put("binary_files_diff_size", s.binDiffSize);
+        m.put("binary_files_unchanged", s.binUnchanged);
+        m.put("binary_files_added_time_sec", s.binAddedTime);
+        m.put("binary_files_updated_time_sec", s.binUpdatedTime);
+        m.put("binary_files_diff_time_sec", s.binDiffTime);
+        m.put("binary_files_unchanged_time_sec", s.binUnchangedTime);
+        m.put("binary_files_time_sec", s.binTime);
+        return m;
+    }
+}

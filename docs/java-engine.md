@@ -1,0 +1,112 @@
+# Java engine
+
+The backup engine exists in two implementations that share one store format:
+
+- **Java** (`core/`): the engine the mods use. It is compiled for Java 8, so it runs with
+  the game's own Java on every supported Minecraft version.
+- **Python** (`src/mcbackup`): the original implementation. It stays as the reference
+  engine and as test tooling.
+
+Each can read, restore and verify stores written by the other.
+
+## Command-line use
+
+The CLI works on stores and worlds without running Minecraft:
+
+```bash
+(cd core && ./gradlew cliJar)            # builds core/build/libs/mcbackup-cli.jar
+core/mcbackup --store ./store backup /path/to/world --no-environment
+core/mcbackup --store ./store list
+core/mcbackup --store ./store verify all --deep
+core/mcbackup --store ./store restore 3 /path/to/output
+core/mcbackup --store ./store restore-chunks 3 /path/to/world --from -4,-4 --to 3,3
+```
+
+The commands and options are those of the Python CLI (`python -m mcbackup`).
+
+- **Global options**:
+  - `--store`
+  - `-q`
+  - `--threads N`: worker threads; the default is the core count, up to 8.
+- **Commands for general use**: `backup`, `restore`, `restore-chunks`, `verify`, `list`, `info`, `stats`.
+- **Commands the mods call**: `mod-backup`, `mod-backup-environment`, `snapshot-counts`,
+  `restore-files`, `restore-preserve-ignored`, `complete-restore-swap`, `prune`,
+  `advance-tempcopy-queue`, `estimate-size`.
+
+## How the mods run it
+
+The CLI jar is embedded in each mod jar as `mcbackup/mcbackup-cli.jar`; the mod builds
+produce it automatically.
+
+1. On first use, `EmbeddedEngine` extracts the jar to `config/mcbackup/cli/`. The file
+   name includes a checksum, so a mod update extracts the new engine next to the old one.
+2. The mod runs it with the game's Java: `java -jar mcbackup-cli-<crc>.jar <command> ...`.
+
+Running the engine in a separate process keeps its classes and its SQLite native library
+out of the game, and a failing backup cannot affect the server. The mods' arguments,
+progress files and notification files are unchanged from the Python engine.
+
+`backupEngine` in `config/mcbackup/mcbackup.json` selects the engine:
+- `"java"` (the default).
+- `"python"`: uses the existing Python settings (`pythonExecutable`, `pythonPath`, ...).
+
+## Compatibility with the Python engine
+
+For the same input, both engines write:
+- the same diffs, byte for byte (msgpack payloads);
+- the same full versions;
+- the same content hashes;
+- manifests that reference the same versions.
+
+`tools/java_parity.py` checks all of this. The Java engine differs in three ways:
+
+- **Region-file hash.** The whole-file hash used to skip unchanged region files is XXH3
+  (`_file_xxh3`) rather than BLAKE3 (`_file_hash`). Each engine ignores the other's key.
+  The only effect is that the first backup after switching engines re-reads every region.
+- **Unknown chunk compression.** Chunks with compression types outside 1–4, such as 1.15+
+  external `.mcc` chunks, are stored as-is. The Python engine records the whole region as
+  an error.
+- **Payload JSON.** Manifest payload JSON is written compactly, which saves a little space.
+
+Mixing engines on one store works, but there is no reason to do it.
+
+## Speed
+
+Measured on the LOTR series (7 snapshots of a 5.5 GB modded 1.7.10 world, 1.18 million
+chunks) with 8 worker threads. Both engines store exactly the same data.
+
+| | Python | Java |
+|---|---|---|
+| First (full) backup | 73 s | 32 s |
+| Incremental backups | 17–49 s | 3–8 s |
+| `verify all --deep` | 198 s | 52 s |
+| Restore | 107 s | 15 s |
+
+The work is split by region file. Each worker reads the store through its own SQLite
+connection, and a single writer thread records results in a fixed order. Snapshots
+therefore come out identical whatever the thread count.
+
+## Validation after mod backups
+
+`mod-backup` validates each snapshot against its source (the temporary world copy).
+
+**Quick mode (the default):**
+- Every chunk and file version written by the snapshot is rebuilt and compared byte for byte.
+- Content carried over from earlier snapshots is compared through its recorded 64-bit
+  content hash. It was validated when it was first written, and `verify --deep`
+  re-checks stored data.
+
+**Full mode (`--full-validate`):** rebuilds everything, as the Python engine does.
+
+## Tests
+
+- `cd core && ./gradlew test` runs the unit tests:
+  - XXH32/XXH64/XXH3 against vectors generated with Python's xxhash;
+  - ignore patterns against pathspec;
+  - NBT round trips, msgpack encodings and real LZ4 chunks.
+- `python3 tools/java_parity.py [versions...]` backs up every generated series with both
+  engines, compares the stores row by row, and cross-restores. Presets for the large
+  sample series: `--preset lotr-1710` and `--preset the-1710-pack`.
+- `python3 tools/run_series.py --preset lotr-1710 --engine java` times a large series.
+- The end-to-end tests (`tests/server`, `tests/singleplayer`) use the Java engine by
+  default. Set `MCBACKUP_TEST_ENGINE=python` to run them with the Python engine.

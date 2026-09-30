@@ -1,0 +1,241 @@
+package com.example.mcbackup.core.diff;
+
+import com.example.mcbackup.core.io.Compression;
+import com.example.mcbackup.core.nbt.Nbt;
+import com.example.mcbackup.core.nbt.NbtCopy;
+
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Chunk and NBT file diffs with verify-on-write: a diff is only returned if replaying it
+ * exactly as a restore will reproduces the new version byte for byte.
+ */
+public final class ChunkDiffs {
+    private ChunkDiffs() {
+    }
+
+    /** Outcome counters of verify-on-write (per snapshot). */
+    public static final class VerifyStats {
+        public int verified;
+        public int mismatch;
+        public int error;
+        public int unsupported;
+
+        public synchronized void add(VerifyStats other) {
+            verified += other.verified;
+            mismatch += other.mismatch;
+            error += other.error;
+            unsupported += other.unsupported;
+        }
+    }
+
+    /**
+     * A decoded, canonicalized chunk after applying its diff chain: the state a restore
+     * holds just before re-encoding. {@code rawOrNull} is the uncompressed base when the
+     * chain has no diffs.
+     */
+    public static final class ChainState {
+        final Object rootName;
+        final Map<String, Object> state;
+        final byte[] baseRawIfNoDiffs;
+        public final int compressionType;
+
+        ChainState(Object rootName, Map<String, Object> state, byte[] baseRawIfNoDiffs, int compressionType) {
+            this.rootName = rootName;
+            this.state = state;
+            this.baseRawIfNoDiffs = baseRawIfNoDiffs;
+            this.compressionType = compressionType;
+        }
+
+        /** Uncompressed NBT of the version this chain ends at. */
+        public byte[] raw() {
+            if (baseRawIfNoDiffs != null) {
+                return baseRawIfNoDiffs;
+            }
+            Map<String, Object> copy = NbtCopy.deepCopyMap(state);
+            return Nbt.write(rootName, Level2.reencode(copy));
+        }
+    }
+
+    /** Parses and canonicalizes a full base blob, then applies diffs (oldest first). */
+    public static ChainState replay(byte[] baseBlob, List<Diff> diffs) throws IOException {
+        byte[] baseRaw = Compression.decompressChunk(baseBlob);
+        if (baseRaw == null) {
+            throw new IOException("Cannot decompress chunk");
+        }
+        Nbt.Root root = Nbt.parse(baseRaw);
+        if (root.lossyKeys) {
+            throw new IOException("Chunk has compound keys that are not valid modified UTF-8");
+        }
+        Map<String, Object> state = Level2.canonicalize(root.value);
+        for (Diff diff : diffs) {
+            DiffApply.apply(state, diff.ops);
+        }
+        return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF);
+    }
+
+    /** Uncompressed NBT rebuilt from a base blob and diffs (rebuild_chunk_raw). */
+    public static byte[] rebuildRaw(byte[] baseBlob, List<Diff> diffs) throws IOException {
+        byte[] baseRaw = Compression.decompressChunk(baseBlob);
+        if (baseRaw == null) {
+            throw new IOException("Cannot decompress chunk");
+        }
+        Nbt.Root root = Nbt.parse(baseRaw);
+        Map<String, Object> state = Level2.canonicalize(root.value);
+        for (Diff diff : diffs) {
+            DiffApply.apply(state, diff.ops);
+        }
+        return Nbt.write(root.name, Level2.reencode(state));
+    }
+
+    /** A chunk blob rebuilt from a base blob and diffs, recompressed as Minecraft does. */
+    public static byte[] rebuildBlob(byte[] baseBlob, List<Diff> diffs) throws IOException {
+        if (diffs.isEmpty()) {
+            return baseBlob;
+        }
+        byte[] blob = Compression.compressChunk(rebuildRaw(baseBlob, diffs), baseBlob[4] & 0xFF);
+        if (blob == null) {
+            throw new IOException("Unsupported chunk compression type " + (baseBlob[4] & 0xFF));
+        }
+        return blob;
+    }
+
+    private static boolean rebuildable(int type) {
+        return type >= 1 && type <= 4;
+    }
+
+    /**
+     * Diff from the chunk version held by {@code chain} to {@code newBlob}, verified by
+     * replaying it on the chain exactly as a restore will. Returns null (and counts the
+     * reason) when no exact diff exists; the caller then stores the full chunk.
+     *
+     * @param newRaw uncompressed NBT of newBlob, if already known (else null)
+     */
+    public static Diff computeChunkDiff(ChainState chain, byte[] baseBlob, byte[] newBlob, byte[] newRaw, String baseRef, VerifyStats stats) {
+        if (baseBlob.length < 5 || newBlob.length < 5 || newBlob[4] != baseBlob[4] || !rebuildable(newBlob[4] & 0xFF)) {
+            stats.unsupported++;
+            return null;
+        }
+        try {
+            byte[] oldRaw = chain.raw();
+            if (newRaw == null) {
+                newRaw = Compression.decompressChunk(newBlob);
+            }
+            if (oldRaw == null || newRaw == null) {
+                stats.error++;
+                return null;
+            }
+            Nbt.Root oldRoot = Nbt.parse(oldRaw);
+            Nbt.Root newRoot = Nbt.parse(newRaw);
+            if (oldRoot.lossyKeys || newRoot.lossyKeys) {
+                stats.unsupported++;
+                return null;
+            }
+            Map<String, Object> oldC = Level2.canonicalize(oldRoot.value);
+            Map<String, Object> newC = Level2.canonicalize(newRoot.value);
+            List<Op> ops = DiffEngine.diff(oldC, newC);
+            Diff diff = new Diff(baseRef, ops);
+            byte[] serialized = DiffCodec.serialize(diff);
+            diff.serialized = serialized;
+
+            Diff replayed = DiffCodec.deserialize(serialized);
+            Map<String, Object> state = NbtCopy.deepCopyMap(chain.state);
+            DiffApply.apply(state, replayed.ops);
+            byte[] rebuilt = Nbt.write(chain.rootName, Level2.reencode(state));
+            if (!Arrays.equals(rebuilt, newRaw)) {
+                stats.mismatch++;
+                return null;
+            }
+            stats.verified++;
+            return diff;
+        } catch (Exception | StackOverflowError e) {
+            stats.error++;
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // NBT files
+    // ------------------------------------------------------------------------------
+
+    public static final String[] NBT_FILE_EXTENSIONS = {".dat", ".dat_old", ".nbt", ".dat_mcr", ".schematic", ".mclevel"};
+
+    public static boolean isNbtFile(String path) {
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0) {
+            return false;
+        }
+        String ext = name.substring(dot).toLowerCase(java.util.Locale.ROOT);
+        for (String e : NBT_FILE_EXTENSIONS) {
+            if (e.equals(ext)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isNbtData(byte[] data) {
+        if (data == null || data.length < 2) {
+            return false;
+        }
+        if ((data[0] & 0xFF) == 0x1f && (data[1] & 0xFF) == 0x8b) {
+            return true;
+        }
+        return data[0] == 0x0a;
+    }
+
+    public static Diff computeFileDiff(byte[] oldData, byte[] newData, String baseRef, VerifyStats stats) {
+        Compression.Container oldC;
+        Compression.Container newC;
+        Nbt.Root newRoot;
+        try {
+            oldC = Compression.decompressNbtContainer(oldData);
+            newC = Compression.decompressNbtContainer(newData);
+            newRoot = Nbt.parse(newC.raw);
+        } catch (Exception e) {
+            stats.error++;
+            return null;
+        }
+        Nbt.Root oldRoot;
+        try {
+            oldRoot = Nbt.parse(oldC.raw);
+        } catch (Exception e) {
+            // The previous version is not valid NBT (e.g. an empty file written mid-save).
+            stats.unsupported++;
+            return null;
+        }
+        if (oldRoot.lossyKeys || newRoot.lossyKeys) {
+            stats.unsupported++;
+            return null;
+        }
+        try {
+            List<Op> ops = DiffEngine.diff(oldRoot.value, newRoot.value);
+            Diff diff = new Diff(baseRef, ops, true, newRoot.name, newC.container);
+            byte[] serialized = DiffCodec.serialize(diff);
+            diff.serialized = serialized;
+            byte[] applied = applyFileDiff(oldData, DiffCodec.deserialize(serialized));
+            if (!Arrays.equals(applied, newData)) {
+                stats.mismatch++;
+                return null;
+            }
+            stats.verified++;
+            return diff;
+        } catch (Exception | StackOverflowError e) {
+            stats.error++;
+            return null;
+        }
+    }
+
+    public static byte[] applyFileDiff(byte[] baseData, Diff diff) throws IOException {
+        Compression.Container base = Compression.decompressNbtContainer(baseData);
+        Nbt.Root root = Nbt.parse(base.raw);
+        Map<String, Object> result = DiffApply.apply(root.value, diff.ops);
+        Object name = diff.hasFileMeta && diff.fileRoot != null ? diff.fileRoot : root.name;
+        String container = diff.hasFileMeta && diff.fileContainer != null ? diff.fileContainer : base.container;
+        return Compression.compressNbtContainer(Nbt.write(name, result), container);
+    }
+}

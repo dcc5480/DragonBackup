@@ -1,0 +1,274 @@
+package com.example.mcbackup.core.snapshot;
+
+import com.example.mcbackup.core.io.Compression;
+import com.example.mcbackup.core.io.RegionFile;
+import com.example.mcbackup.core.io.RegionWriter;
+import com.example.mcbackup.core.nbt.Nbt;
+import com.example.mcbackup.core.store.BackupStore;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Restores a rectangle of chunks from a snapshot into an existing world, in place (port
+ * of chunk_restore.py). Chunks outside the range keep their exact bytes; chunks inside
+ * are replaced by the snapshot's version or removed if it had none. Original region
+ * files are copied to a backup folder first; 1.17+ entities/ and poi/ chunks follow.
+ *
+ * <p>Safety checks (skipped with force): chunks saved by a newer Minecraft version than
+ * the world are refused, as are 1.7.10 Forge worlds whose block/item id maps conflict.
+ */
+public final class ChunkRestorer {
+    private ChunkRestorer() {
+    }
+
+    public static final String[] RELATED_FOLDERS = {"entities", "poi"};
+
+    public static class RefusedException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        public RefusedException(String message) {
+            super(message);
+        }
+    }
+
+    /** What a restore did (or would do, for a dry run). */
+    public static final class Report {
+        public int chunksRestored;
+        public int chunksRemoved;
+        public final List<String> regionsWritten = new ArrayList<>();
+        public final List<String> warnings = new ArrayList<>();
+        public Path backupDir;
+    }
+
+    private static Map<String, Object> level(byte[] data) {
+        if (data == null || data.length == 0) {
+            return null;
+        }
+        try {
+            return Nbt.parse(Compression.decompressNbtContainer(data).raw).value;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Map<Long, String> fmlIds(Map<String, Object> level) {
+        Map<Long, String> out = new LinkedHashMap<>();
+        if (level == null || !(level.get("FML") instanceof Map)) {
+            return out;
+        }
+        Object items = ((Map<?, ?>) level.get("FML")).get("ItemData");
+        if (!(items instanceof List)) {
+            return out;
+        }
+        for (Object entry : (List<?>) items) {
+            if (entry instanceof Map && ((Map<?, ?>) entry).containsKey("K") && ((Map<?, ?>) entry).containsKey("V")) {
+                Object v = ((Map<?, ?>) entry).get("V");
+                if (v instanceof Number) {
+                    out.put(((Number) v).longValue(), String.valueOf(((Map<?, ?>) entry).get("K")));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Long dataVersion(Map<String, Object> level) {
+        if (level == null || !(level.get("Data") instanceof Map)) {
+            return null;
+        }
+        Object dv = ((Map<?, ?>) level.get("Data")).get("DataVersion");
+        return dv instanceof Number ? ((Number) dv).longValue() : null;
+    }
+
+    private static Long chunkDataVersion(byte[] blob) {
+        byte[] raw = Compression.decompressChunk(blob);
+        if (raw == null) {
+            return null;
+        }
+        Object dv = Nbt.parse(raw).value.get("DataVersion");
+        return dv instanceof Number ? ((Number) dv).longValue() : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Report restore(BackupStore store, int version, Path world, int x1, int z1, int x2, int z2,
+                                 String regionDir, boolean includeRelated, boolean force, boolean dryRun,
+                                 Path backupRoot) throws IOException {
+        Map<String, Object> manifest = Manifests.load(store, version);
+        Map<String, Object> regions = (Map<String, Object>) manifest.get("regions");
+        int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+        int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+
+        Path levelPath = world.resolve("level.dat");
+        Map<String, Object> targetLevel = level(Files.exists(levelPath) ? Files.readAllBytes(levelPath) : null);
+        Map<String, Object> snapshotLevel = null;
+        Object levelRef = ((Map<String, Object>) manifest.get("other_files")).get("level.dat");
+        if (levelRef != null) {
+            Manifests.Ref ref = Manifests.parseFileRef(levelRef);
+            if (ref.version != null && !ref.removed) {
+                snapshotLevel = level(Chains.fileData(store, "level.dat", ref.version));
+            }
+        }
+        List<String> problems = new ArrayList<>();
+        Map<Long, String> targetIds = fmlIds(targetLevel);
+        Map<Long, String> snapshotIds = fmlIds(snapshotLevel);
+        List<String> conflicts = new ArrayList<>();
+        int conflictCount = 0;
+        for (Map.Entry<Long, String> e : snapshotIds.entrySet()) {
+            String other = targetIds.get(e.getKey());
+            if (other != null && !other.equals(e.getValue())) {
+                conflictCount++;
+                if (conflicts.size() < 5) {
+                    conflicts.add(e.getKey() + ": " + e.getValue() + " vs " + other);
+                }
+            }
+        }
+        if (conflictCount > 0) {
+            problems.add("block/item id maps differ for " + conflictCount + " ids (" + String.join(", ", conflicts) + ")");
+        }
+        Long targetDataVersion = dataVersion(targetLevel);
+
+        String base = regionDir.replaceAll("/+$", "");
+        List<String> folders = new ArrayList<>();
+        folders.add(base);
+        if (includeRelated && base.endsWith("region")) {
+            String parent = base.substring(0, base.length() - "region".length());
+            for (String f : RELATED_FOLDERS) {
+                folders.add(parent + f);
+            }
+        }
+        LinkedHashMap<String, LinkedHashMap<Integer, byte[]>> plan = new LinkedHashMap<>();
+        for (String folder : folders) {
+            LinkedHashMap<String, List<int[]>> byRegion = new LinkedHashMap<>();
+            for (int cx = minX; cx <= maxX; cx++) {
+                for (int cz = minZ; cz <= maxZ; cz++) {
+                    String key = BackupStore.normalizeKey(folder + "/r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
+                    byRegion.computeIfAbsent(key, k -> new ArrayList<>()).add(new int[]{cx & 31, cz & 31});
+                }
+            }
+            for (Map.Entry<String, List<int[]>> e : byRegion.entrySet()) {
+                String key = e.getKey();
+                Object entry = regions.get(key);
+                if (entry == null) {
+                    String mcr = key.substring(0, key.length() - 4) + ".mcr";
+                    if (regions.get(mcr) != null || Files.exists(world.resolve(mcr))) {
+                        key = mcr;
+                        entry = regions.get(mcr);
+                    }
+                }
+                LinkedHashMap<Integer, byte[]> regionPlan = plan.computeIfAbsent(key, k -> new LinkedHashMap<>());
+                for (int[] local : e.getValue()) {
+                    byte[] blob = null;
+                    Object refObj = entry instanceof Map ? ((Map<String, Object>) entry).get(local[0] + "," + local[1]) : null;
+                    if (refObj != null) {
+                        Manifests.Ref ref = Manifests.parseChunkRef(refObj);
+                        if (ref.version != null && !ref.removed) {
+                            blob = Chains.chunkBlob(store, key, local[0], local[1], ref.version);
+                            if (blob == null) {
+                                throw new IOException("Could not rebuild " + key + ":" + local[0] + "," + local[1] + " from the store");
+                            }
+                            Long chunkDv = chunkDataVersion(blob);
+                            if (targetDataVersion != null && chunkDv != null && chunkDv > targetDataVersion) {
+                                problems.add(key + ":" + local[0] + "," + local[1] + " was saved by a newer Minecraft version (DataVersion "
+                                        + chunkDv + " > world " + targetDataVersion + ")");
+                            }
+                        }
+                    }
+                    regionPlan.put(local[0] + local[1] * 32, blob);
+                }
+            }
+        }
+        if (!problems.isEmpty() && !force) {
+            throw new RefusedException("Refusing chunk restore (use --force to override): "
+                    + String.join("; ", problems.subList(0, Math.min(10, problems.size()))));
+        }
+        Report report = new Report();
+        report.warnings.addAll(problems);
+        if (dryRun) {
+            for (Map<Integer, byte[]> p : plan.values()) {
+                for (byte[] b : p.values()) {
+                    if (b != null) {
+                        report.chunksRestored++;
+                    } else {
+                        report.chunksRemoved++;
+                    }
+                }
+            }
+            return report;
+        }
+        Path backupDir = backupRoot != null ? backupRoot : world.toAbsolutePath().getParent().resolve(
+                world.getFileName() + ".chunk-restore-backup-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
+        for (Map.Entry<String, LinkedHashMap<Integer, byte[]>> e : plan.entrySet()) {
+            String key = e.getKey();
+            Map<Integer, byte[]> regionPlan = e.getValue();
+            Path path = world.resolve(key);
+            byte[] snapshotTable = null;
+            Object entry = regions.get(key);
+            if (entry instanceof Map && ((Map<?, ?>) entry).get(Manifests.TIMESTAMPS_KEY) instanceof Long) {
+                snapshotTable = store.getTimestamps(key, (int) (long) (Long) ((Map<?, ?>) entry).get(Manifests.TIMESTAMPS_KEY));
+            }
+            LinkedHashMap<Integer, byte[]> existing = new LinkedHashMap<>();
+            LinkedHashMap<Integer, Integer> existingTs = new LinkedHashMap<>();
+            if (Files.exists(path)) {
+                Path copy = backupDir.resolve(key);
+                Files.createDirectories(copy.getParent());
+                Files.copy(path, copy, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                report.backupDir = backupDir;
+                RegionFile region = new RegionFile(path);
+                for (int x = 0; x < 32; x++) {
+                    for (int z = 0; z < 32; z++) {
+                        byte[] blob = region.chunkBlob(x, z);
+                        if (blob != null) {
+                            existing.put(x + z * 32, blob);
+                            existingTs.put(x + z * 32, region.timestamp(x, z));
+                        }
+                    }
+                }
+            }
+            boolean anyRestore = false;
+            for (byte[] b : regionPlan.values()) {
+                if (b != null) {
+                    anyRestore = true;
+                }
+            }
+            if (existing.isEmpty() && !anyRestore) {
+                continue;
+            }
+            RegionWriter writer = new RegionWriter();
+            for (Map.Entry<Integer, byte[]> c : existing.entrySet()) {
+                if (!regionPlan.containsKey(c.getKey())) {
+                    writer.addChunk(c.getKey() % 32, c.getKey() / 32, c.getValue(), existingTs.get(c.getKey()));
+                }
+            }
+            for (Map.Entry<Integer, byte[]> c : regionPlan.entrySet()) {
+                int idx = c.getKey();
+                if (c.getValue() == null) {
+                    if (existing.containsKey(idx)) {
+                        report.chunksRemoved++;
+                    }
+                    continue;
+                }
+                int ts = 0;
+                if (snapshotTable != null) {
+                    int i = idx * 4;
+                    ts = ((snapshotTable[i] & 0xFF) << 24) | ((snapshotTable[i + 1] & 0xFF) << 16)
+                            | ((snapshotTable[i + 2] & 0xFF) << 8) | (snapshotTable[i + 3] & 0xFF);
+                }
+                writer.addChunk(idx % 32, idx / 32, c.getValue(), ts);
+                report.chunksRestored++;
+            }
+            Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+            writer.write(tmp);
+            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            report.regionsWritten.add(key);
+        }
+        return report;
+    }
+}

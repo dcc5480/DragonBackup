@@ -731,8 +731,15 @@ public class BackupProcess {
             + ". Store total: " + formatBytes(storeTotalSize) + ".";
     }
 
+    static boolean usesPythonEngine(McBackupConfig cfg) {
+        return cfg.backupEngine != null && cfg.backupEngine.trim().equalsIgnoreCase("python");
+    }
+
     public static String getEnvironmentIssue() {
         McBackupConfig cfg = McBackupConfig.load();
+        if (!usesPythonEngine(cfg)) {
+            return EmbeddedEngine.available() ? null : "The backup engine is missing from the mod jar; reinstall the mod.";
+        }
         if (!cfg.autoSetupVenv) {
             if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
                 Path pythonPath = Paths.get(cfg.pythonPath);
@@ -770,7 +777,7 @@ public class BackupProcess {
     public static void setupEnvironment() throws IOException, InterruptedException {
         McBackupConfig cfg = McBackupConfig.load();
         AbstractBackupTask task = new AbstractBackupTask(null);
-        task.resolvePythonExecutable(cfg);
+        task.engineCommand(cfg);
     }
 
     public static List<SnapshotListEntry> listSnapshots(MinecraftServer server, boolean environment) throws IOException, InterruptedException {
@@ -792,15 +799,13 @@ public class BackupProcess {
             storeDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(gameRoot));
         }
 
-        String pythonExecutable = probe.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found");
+        List<String> enginePrefix = probe.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("--store");
         command.add(storeDir.toAbsolutePath().toString());
         command.add("list");
@@ -829,15 +834,13 @@ public class BackupProcess {
         File storeDir = new File(McBackupConfig.getBackupStore(), worldName);
         storeDir.mkdirs();
 
-        String pythonExecutable = task.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found");
+        List<String> enginePrefix = task.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("--store");
         command.add(storeDir.getAbsolutePath());
         command.add("prune");
@@ -854,15 +857,13 @@ public class BackupProcess {
             return TempCopyQueueSummary.empty();
         }
 
-        String pythonExecutable = task.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found");
+        List<String> enginePrefix = task.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("advance-tempcopy-queue");
         command.add("--temp-base");
         command.add(new File(McBackupConfig.getTempCopyBase()).getAbsolutePath());
@@ -1223,14 +1224,14 @@ public class BackupProcess {
         try {
             McBackupConfig cfg = McBackupConfig.load();
             AbstractBackupTask helper = new AbstractBackupTask(server);
-            String pythonExecutable = helper.resolvePythonExecutable(cfg);
-            if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+            List<String> enginePrefix = helper.engineCommand(cfg);
+            if (enginePrefix == null || enginePrefix.isEmpty()) {
                 return false;
             }
 
             File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
             return startDetachedWorldRestoreHelper(
-                pythonExecutable,
+                enginePrefix,
                 helper.resolvePythonPath(cfg),
                 getRestoreStatePath(server).toAbsolutePath().normalize(),
                 helperLog,
@@ -1243,7 +1244,7 @@ public class BackupProcess {
     }
 
     private static boolean startDetachedWorldRestoreHelper(
-        String pythonExecutable,
+        List<String> enginePrefix,
         String pythonPath,
         Path stateFile,
         File helperLog,
@@ -1251,9 +1252,7 @@ public class BackupProcess {
     ) {
         try {
             List<String> command = new ArrayList<String>();
-            command.add(pythonExecutable);
-            command.add("-m");
-            command.add("mcbackup");
+            command.addAll(enginePrefix);
             command.add("complete-restore-swap");
             command.add("--state-file");
             command.add(stateFile.toAbsolutePath().toString());
@@ -1358,15 +1357,13 @@ public class BackupProcess {
     private static void preserveIgnoredWorldPaths(MinecraftServer server, Path sourceRoot, Path destRoot) throws IOException, InterruptedException {
         McBackupConfig cfg = McBackupConfig.load();
         AbstractBackupTask helper = new AbstractBackupTask(server);
-        String pythonExecutable = helper.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found for ignored-path preservation");
+        List<String> enginePrefix = helper.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable for ignored-path preservation");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("restore-preserve-ignored");
         command.add("--source-path");
         command.add(sourceRoot.toAbsolutePath().toString());
@@ -1718,15 +1715,13 @@ public class BackupProcess {
         List<Path> excludePaths
     ) throws IOException, InterruptedException {
         AbstractBackupTask task = new AbstractBackupTask(null);
-        String pythonExecutable = task.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found for size estimation");
+        List<String> enginePrefix = task.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable for size estimation");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("estimate-size");
         command.add("--source-path");
         command.add(sourceRoot.toAbsolutePath().toString());
@@ -2224,8 +2219,8 @@ public class BackupProcess {
         private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath) {
             try {
                 McBackupConfig cfg = McBackupConfig.load();
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                List<String> enginePrefix = helper.engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("Restore failed: no usable Python executable found.");
                     return false;
                 }
@@ -2234,9 +2229,7 @@ public class BackupProcess {
                 Path storeDir = new File(McBackupConfig.getBackupStore(), worldName).toPath();
 
                 List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("--store");
                 command.add(storeDir.toAbsolutePath().toString());
                 command.add("restore");
@@ -2271,8 +2264,8 @@ public class BackupProcess {
         private boolean runEnvironmentRestoreProcess(Path liveWorldRoot, Path liveEnvironmentRoot, Path outputPath) {
             try {
                 McBackupConfig cfg = McBackupConfig.load();
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                List<String> enginePrefix = helper.engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("Restore failed: no usable Python executable found.");
                     return false;
                 }
@@ -2282,9 +2275,7 @@ public class BackupProcess {
                 Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot));
 
                 List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("--store");
                 command.add(environmentStoreDir.toAbsolutePath().toString());
                 command.add("restore");
@@ -2393,15 +2384,13 @@ public class BackupProcess {
         }
 
         private int[] querySnapshotCounts(McBackupConfig cfg, Path storeDir, int version) throws IOException, InterruptedException {
-            String pythonExecutable = helper.resolvePythonExecutable(cfg);
-            if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-                throw new IOException("No usable Python executable found.");
+            List<String> enginePrefix = helper.engineCommand(cfg);
+            if (enginePrefix == null || enginePrefix.isEmpty()) {
+                throw new IOException("The backup engine is unavailable.");
             }
 
             List<String> command = new ArrayList<String>();
-            command.add(pythonExecutable);
-            command.add("-m");
-            command.add("mcbackup");
+            command.addAll(enginePrefix);
             command.add("--store");
             command.add(storeDir.toAbsolutePath().toString());
             command.add("snapshot-counts");
@@ -2756,8 +2745,8 @@ public class BackupProcess {
         private boolean startExternalEnvironmentRestoreHelper() {
             try {
                 McBackupConfig cfg = McBackupConfig.load();
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                List<String> enginePrefix = helper.engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("Restore failed: no usable Python executable found for deferred environment swap.");
                     return false;
                 }
@@ -2769,9 +2758,7 @@ public class BackupProcess {
                 }
 
                 List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("complete-restore-swap");
                 command.add("--state-file");
                 command.add(getRestoreStatePath(server).toAbsolutePath().toString());
@@ -3439,18 +3426,16 @@ public class BackupProcess {
                 ).getAbsolutePath();
 
                 McBackupConfig cfg = McBackupConfig.load();
-                String pythonExecutable = resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-                    McBackupMod.LOGGER.error("No usable Python executable found");
+                List<String> enginePrefix = engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
+                    McBackupMod.LOGGER.error("The backup engine is unavailable");
                     return null;
                 }
 
                 File worldStoreDir = new File(McBackupConfig.getBackupStore(), worldName);
                 Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir.toPath(), environmentName);
                 List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("mod-backup-environment");
                 command.add("--environment-path");
                 command.add(gameRoot.toAbsolutePath().toString());
@@ -3518,16 +3503,14 @@ public class BackupProcess {
                 ).getAbsolutePath();
 
                 McBackupConfig cfg = McBackupConfig.load();
-                String pythonExecutable = resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-                    McBackupMod.LOGGER.error("No usable Python executable found");
+                List<String> enginePrefix = engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
+                    McBackupMod.LOGGER.error("The backup engine is unavailable");
                     return null;
                 }
 
                 List<String> command = new ArrayList<>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("mod-backup");
                 command.add("--world-path");
                 command.add(worldRoot.toAbsolutePath().toString());
@@ -3628,6 +3611,18 @@ public class BackupProcess {
             return safe.isEmpty() ? fallback : safe;
         }
 
+        /** The command prefix that runs the configured backup engine's CLI, or null. */
+        private List<String> engineCommand(McBackupConfig cfg) throws IOException, InterruptedException {
+            if (!usesPythonEngine(cfg)) {
+                return EmbeddedEngine.command(McBackupConfig.getPolicyDirectory());
+            }
+            String python = resolvePythonExecutable(cfg);
+            if (python == null || python.isEmpty()) {
+                return null;
+            }
+            return Arrays.asList(python, "-m", "mcbackup");
+        }
+
         private String resolvePythonExecutable(McBackupConfig cfg) throws IOException, InterruptedException {
             if (!cfg.autoSetupVenv) {
                 return cfg.pythonExecutable;
@@ -3643,6 +3638,9 @@ public class BackupProcess {
         }
 
         private String resolvePythonPath(McBackupConfig cfg) {
+            if (!usesPythonEngine(cfg)) {
+                return null;
+            }
             if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
                 Path configured = Paths.get(cfg.pythonPath);
                 Path normalized = configured.isAbsolute()

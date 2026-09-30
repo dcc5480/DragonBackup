@@ -57,11 +57,14 @@ def main():
     parser.add_argument('--report', type=Path, default=REPO / 'tmp' / 'series-report.txt')
     parser.add_argument('--keep', action='store_true', help='keep the store and restored world afterwards')
     parser.add_argument('--src', type=Path, default=REPO / 'src', help='Python source tree to test (default: this checkout)')
+    parser.add_argument('--engine', choices=['python', 'java'], default='python',
+                        help='Engine to run (java uses core/mcbackup; build it with ./gradlew cliJar)')
+    parser.add_argument('--threads', type=int, default=None, help='Java engine worker threads')
     args = parser.parse_args()
     worlds = PRESETS[args.preset] if args.preset else args.worlds
     if not worlds:
         parser.error('give world directories or --preset')
-    label = args.preset or worlds[0].parent.name
+    label = (args.preset or worlds[0].parent.name) + ('' if args.engine == 'python' else f'-{args.engine}')
 
     work = args.work / label
     if work.exists():
@@ -69,9 +72,16 @@ def main():
     store, world = work / 'store', work / 'world' / worlds[-1].name
     env = dict(os.environ, PYTHONPATH=str(args.src.resolve()))
 
+    if args.engine == 'java':
+        from java_parity import java_command, java_env
+        env = java_env()
+        base_cmd = [*java_command(), '-q'] + (['--threads', str(args.threads)] if args.threads else [])
+    else:
+        base_cmd = [sys.executable, '-m', 'mcbackup', '-q']
+
     def cli(*cli_args):
         start = time.perf_counter()
-        proc = subprocess.run([sys.executable, '-m', 'mcbackup', '-q', '--store', str(store), *cli_args],
+        proc = subprocess.run([*base_cmd, '--store', str(store), *cli_args],
                               env=env, capture_output=True, text=True)
         return proc, time.perf_counter() - start
 

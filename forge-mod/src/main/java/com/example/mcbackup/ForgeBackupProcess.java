@@ -304,8 +304,15 @@ public class ForgeBackupProcess {
         return overworld != null ? overworld.getTotalWorldTime() : -1L;
     }
 
+    static boolean usesPythonEngine(ForgeBackupConfig cfg) {
+        return cfg.backupEngine != null && cfg.backupEngine.trim().equalsIgnoreCase("python");
+    }
+
     public static String getEnvironmentIssue() {
         ForgeBackupConfig cfg = ForgeBackupConfig.load();
+        if (!usesPythonEngine(cfg)) {
+            return EmbeddedEngine.available() ? null : "The backup engine is missing from the mod jar; reinstall the mod.";
+        }
         if (!cfg.autoSetupVenv) {
             if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
                 File pythonPath = new File(cfg.pythonPath);
@@ -343,7 +350,7 @@ public class ForgeBackupProcess {
     public static void setupEnvironment() throws IOException, InterruptedException {
         ForgeBackupConfig cfg = ForgeBackupConfig.load();
         BackupTask task = new BackupTask(null);
-        task.resolvePythonExecutable(cfg);
+        task.engineCommand(cfg);
     }
 
     public static List<SnapshotListEntry> listSnapshots(MinecraftServer server, boolean environment) throws IOException, InterruptedException {
@@ -364,15 +371,13 @@ public class ForgeBackupProcess {
             storeDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(probe.getGameRootDirectory()));
         }
 
-        String pythonExecutable = probe.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found");
+        List<String> enginePrefix = probe.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("--store");
         command.add(storeDir.toAbsolutePath().toString());
         command.add("list");
@@ -401,15 +406,13 @@ public class ForgeBackupProcess {
         File storeDir = new File(cfg.getBackupStoreDir(), worldName);
         storeDir.mkdirs();
 
-        String pythonExecutable = task.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found");
+        List<String> enginePrefix = task.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("--store");
         command.add(storeDir.getAbsolutePath());
         command.add("prune");
@@ -426,15 +429,13 @@ public class ForgeBackupProcess {
             return TempCopyQueueSummary.empty();
         }
 
-        String pythonExecutable = task.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found");
+        List<String> enginePrefix = task.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("advance-tempcopy-queue");
         command.add("--temp-base");
         command.add(cfg.getTempCopyBaseDir().getAbsolutePath());
@@ -813,15 +814,13 @@ public class ForgeBackupProcess {
     private static void preserveIgnoredWorldPaths(MinecraftServer server, Path sourceRoot, Path destRoot) throws IOException, InterruptedException {
         ForgeBackupConfig cfg = ForgeBackupConfig.load();
         BackupTask task = new BackupTask(server);
-        String pythonExecutable = task.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found for ignored-path preservation");
+        List<String> enginePrefix = task.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable for ignored-path preservation");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("restore-preserve-ignored");
         command.add("--source-path");
         command.add(sourceRoot.toAbsolutePath().toString());
@@ -1435,15 +1434,13 @@ public class ForgeBackupProcess {
         List<Path> excludePaths
     ) throws IOException, InterruptedException {
         BackupTask task = new BackupTask(null);
-        String pythonExecutable = task.resolvePythonExecutable(cfg);
-        if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-            throw new IOException("No usable Python executable found for size estimation");
+        List<String> enginePrefix = task.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable for size estimation");
         }
 
         List<String> command = new ArrayList<String>();
-        command.add(pythonExecutable);
-        command.add("-m");
-        command.add("mcbackup");
+        command.addAll(enginePrefix);
         command.add("estimate-size");
         command.add("--source-path");
         command.add(sourceRoot.toAbsolutePath().toString());
@@ -2007,8 +2004,8 @@ public class ForgeBackupProcess {
 
         private boolean runRestoreProcess(ForgeBackupConfig cfg, Path liveWorldRoot, Path outputPath) {
             try {
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                List<String> enginePrefix = helper.engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("\u00a7cRestore failed: no usable Python executable found.");
                     return false;
                 }
@@ -2017,9 +2014,7 @@ public class ForgeBackupProcess {
                 Path storeDir = new File(cfg.getBackupStoreDir(), worldName).toPath();
 
                 List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("--store");
                 command.add(storeDir.toAbsolutePath().toString());
                 command.add("restore");
@@ -2052,8 +2047,8 @@ public class ForgeBackupProcess {
 
         private boolean runEnvironmentRestoreProcess(ForgeBackupConfig cfg, Path liveWorldRoot, Path liveEnvironmentRoot, Path outputPath) {
             try {
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                List<String> enginePrefix = helper.engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("\u00a7cEnvironment restore failed: no usable Python executable found.");
                     return false;
                 }
@@ -2063,9 +2058,7 @@ public class ForgeBackupProcess {
                 Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot.toFile()));
 
                 List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("--store");
                 command.add(environmentStoreDir.toAbsolutePath().toString());
                 command.add("restore");
@@ -2172,15 +2165,13 @@ public class ForgeBackupProcess {
         }
 
         private int[] querySnapshotCounts(ForgeBackupConfig cfg, Path storeDir, int version) throws IOException, InterruptedException {
-            String pythonExecutable = helper.resolvePythonExecutable(cfg);
-            if (pythonExecutable == null || pythonExecutable.isEmpty()) {
-                throw new IOException("No usable Python executable found.");
+            List<String> enginePrefix = helper.engineCommand(cfg);
+            if (enginePrefix == null || enginePrefix.isEmpty()) {
+                throw new IOException("The backup engine is unavailable.");
             }
 
             List<String> command = new ArrayList<String>();
-            command.add(pythonExecutable);
-            command.add("-m");
-            command.add("mcbackup");
+            command.addAll(enginePrefix);
             command.add("--store");
             command.add(storeDir.toAbsolutePath().toString());
             command.add("snapshot-counts");
@@ -2545,8 +2536,8 @@ public class ForgeBackupProcess {
 
         private boolean startExternalEnvironmentRestoreHelper(ForgeBackupConfig cfg) {
             try {
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                List<String> enginePrefix = helper.engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("\u00a7cRestore failed: no usable Python executable found for deferred environment swap.");
                     return false;
                 }
@@ -2558,9 +2549,7 @@ public class ForgeBackupProcess {
                 }
 
                 List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("complete-restore-swap");
                 command.add("--state-file");
                 command.add(getRestoreStatePath(server).toAbsolutePath().toString());
@@ -2639,8 +2628,8 @@ public class ForgeBackupProcess {
 
         private Thread buildWorldRestoreShutdownHelperHook(ForgeBackupConfig cfg) {
             try {
-                String pythonExecutable = helper.resolvePythonExecutable(cfg);
-                if (pythonExecutable == null || pythonExecutable.isEmpty()) {
+                List<String> enginePrefix = helper.engineCommand(cfg);
+                if (enginePrefix == null || enginePrefix.isEmpty()) {
                     return null;
                 }
 
@@ -2650,9 +2639,7 @@ public class ForgeBackupProcess {
                 }
 
                 final List<String> command = new ArrayList<String>();
-                command.add(pythonExecutable);
-                command.add("-m");
-                command.add("mcbackup");
+                command.addAll(enginePrefix);
                 command.add("complete-restore-swap");
                 command.add("--state-file");
                 command.add(getRestoreStatePath(server).toAbsolutePath().toString());
@@ -3202,11 +3189,11 @@ public class ForgeBackupProcess {
             File gameRoot = getGameRootDirectory();
             String environmentName = resolveEnvironmentName(gameRoot);
 
-            String pythonExecutable;
+            List<String> enginePrefix;
             try {
-                pythonExecutable = resolvePythonExecutable(cfg);
+                enginePrefix = engineCommand(cfg);
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to prepare Python environment", e);
+                McBackupMod.LOGGER.error("Failed to prepare the backup engine", e);
                 return null;
             }
 
@@ -3214,8 +3201,7 @@ public class ForgeBackupProcess {
             Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir.toPath(), environmentName);
 
             List<String> cmd = new ArrayList<String>();
-            cmd.add(pythonExecutable);
-            cmd.add("-m"); cmd.add("mcbackup");
+            cmd.addAll(enginePrefix);
             cmd.add("mod-backup-environment");
             cmd.add("--environment-path"); cmd.add(gameRoot.getAbsolutePath());
             cmd.add("--store-path"); cmd.add(environmentStoreDir.toAbsolutePath().toString());
@@ -3246,7 +3232,7 @@ public class ForgeBackupProcess {
             try {
                 return pb.start();
             } catch (IOException e) {
-                McBackupMod.LOGGER.error("Failed to spawn Python process", e);
+                McBackupMod.LOGGER.error("Failed to spawn the backup engine process", e);
                 return null;
             }
         }
@@ -3268,17 +3254,16 @@ public class ForgeBackupProcess {
             File gameRoot = getGameRootDirectory();
             String environmentName = resolveEnvironmentName(gameRoot);
 
-            String pythonExecutable;
+            List<String> enginePrefix;
             try {
-                pythonExecutable = resolvePythonExecutable(cfg);
+                enginePrefix = engineCommand(cfg);
             } catch (Exception e) {
-                McBackupMod.LOGGER.error("Failed to prepare Python environment", e);
+                McBackupMod.LOGGER.error("Failed to prepare the backup engine", e);
                 return null;
             }
 
             List<String> cmd = new ArrayList<>();
-            cmd.add(pythonExecutable);
-            cmd.add("-m"); cmd.add("mcbackup");
+            cmd.addAll(enginePrefix);
             cmd.add("mod-backup");
             cmd.add("--world-path"); cmd.add((liveWorldDir != null ? liveWorldDir : getWorldDirectory()).getAbsolutePath());
             File storeDir = new File(cfg.getBackupStoreDir(), worldName);
@@ -3317,7 +3302,7 @@ public class ForgeBackupProcess {
             try {
                 return pb.start();
             } catch (IOException e) {
-                McBackupMod.LOGGER.error("Failed to spawn Python process", e);
+                McBackupMod.LOGGER.error("Failed to spawn the backup engine process", e);
                 return null;
             }
         }
@@ -3360,6 +3345,18 @@ public class ForgeBackupProcess {
             return baseDir;
         }
 
+        /** The command prefix that runs the configured backup engine's CLI, or null. */
+        private List<String> engineCommand(ForgeBackupConfig cfg) throws IOException, InterruptedException {
+            if (!usesPythonEngine(cfg)) {
+                return EmbeddedEngine.command(new File("config", "mcbackup").toPath());
+            }
+            String python = resolvePythonExecutable(cfg);
+            if (python == null || python.isEmpty()) {
+                return null;
+            }
+            return Arrays.asList(python, "-m", "mcbackup");
+        }
+
         private String resolvePythonExecutable(ForgeBackupConfig cfg) throws IOException, InterruptedException {
             if (!cfg.autoSetupVenv) {
                 return cfg.pythonExecutable;
@@ -3375,6 +3372,9 @@ public class ForgeBackupProcess {
         }
 
         private String resolvePythonPath(ForgeBackupConfig cfg) {
+            if (!usesPythonEngine(cfg)) {
+                return null;
+            }
             if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
                 return resolveAgainstGameDir(cfg.pythonPath).getAbsolutePath();
             }

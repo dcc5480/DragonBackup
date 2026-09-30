@@ -104,7 +104,11 @@ public class ForgeBackupConfig {
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;
 
-    // ── Python process settings ────────────────────────────────────
+    // ── Backup engine ─────────────────────────────────────────────
+    /** "java" (built into the mod, default) or "python" (external Python engine; uses the settings below). */
+    public String  backupEngine     = "java";
+
+    // ── Python process settings (only used when backupEngine is "python") ──
     /** Python executable or full path (e.g. "python3", "/usr/bin/python3"). */
     public String  pythonExecutable = "python3";
     /** Optional PYTHONPATH env var. Set if mcbackup is not on the system path. */

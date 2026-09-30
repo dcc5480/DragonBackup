@@ -40,11 +40,22 @@ The generator plays a vanilla server of the given version with deterministic scr
 
 Use at least 4 snapshots: in the jump layout a chunk's diff n is based on diff n − lowbit(n), so the first diff-on-a-diff is its 3rd diff (4th stored version), and three layers need 8.
 
+## 1b. Java engine (every push)
+
+```bash
+cd core && ./gradlew test                 # unit tests (hashes, pathspec, NBT, msgpack, LZ4)
+python3 tools/java_parity.py              # both engines on every generated series
+```
+
+The Java engine (`core/`, see `docs/java-engine.md`) must write exactly what the Python engine writes. `java_parity.py` backs up each generated series with both engines and compares the stores row by row (full/diff choice, content hash, full bytes, diff msgpack payload) and the manifests, then has each engine restore the other's store and compares with the source world. `--preset lotr-1710` / `--preset the-1710-pack` run it on the large real-world series.
+
 ## 2. Headless server tests (on demand)
 
 ```bash
 MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 ```
+
+The mod under test uses its embedded Java engine; `MCBACKUP_TEST_ENGINE=python` switches the end-to-end tests to the Python engine.
 
 `tools/harness/` downloads and caches (in `~/.cache/mcbackup-harness`, or `$MCBACKUP_HARNESS_CACHE`) everything a server needs: the vanilla server jar from Mojang's version manifest, the Fabric server launcher, Fabric API from Modrinth (the bundled jar players install), and the exact JDK version Minecraft declares (a local one if available, otherwise from Adoptium). It builds the mod for the target version, starts a real dedicated server with RCON, and asserts on the world files directly (`harness/world.py`).
 
@@ -83,7 +94,7 @@ python3 tools/run_series.py --preset the-1710-pack    # 7 snapshots, ~8 GB modde
 python3 tools/run_series.py --environment ENV_DIR WORLD0 WORLD1 ...
 ```
 
-Backs up every snapshot, runs `verify all --deep`, restores the newest and compares it exactly; results are appended to `tmp/series-report.txt`. `--src` tests another source tree (e.g. a frozen copy while you keep editing).
+Backs up every snapshot, runs `verify all --deep`, restores the newest and compares it exactly; results are appended to `tmp/series-report.txt`. `--src` tests another source tree (e.g. a frozen copy while you keep editing); `--engine java` runs the Java engine instead (`--threads N` to vary its parallelism).
 
 Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.
 

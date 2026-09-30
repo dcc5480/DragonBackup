@@ -141,17 +141,24 @@ class TestServer:
             (config_dir / 'mcbackup.json').write_text(json.dumps(self.mcbackup_config, indent=2))
 
     @staticmethod
-    def engine_config(**overrides) -> Dict:
-        """mcbackup.json that runs this checkout's Python engine with the current interpreter."""
+    def engine_config(engine: Optional[str] = None, **overrides) -> Dict:
+        """mcbackup.json for tests. The mod's built-in Java engine is the default; with
+        engine='python' (or MCBACKUP_TEST_ENGINE=python) it runs this checkout's Python
+        engine with the current interpreter instead."""
+        engine = engine or os.environ.get('MCBACKUP_TEST_ENGINE', 'java')
         config = {
-            'pythonExecutable': sys.executable,
-            'pythonPath': str(REPO / 'src'),
-            'autoSetupVenv': False,
-            'autoCloneRepo': False,
+            'backupEngine': engine,
             'validate': True,
             'verbose': True,
             'backupStore': './mc_backups',
         }
+        if engine == 'python':
+            config.update({
+                'pythonExecutable': sys.executable,
+                'pythonPath': str(REPO / 'src'),
+                'autoSetupVenv': False,
+                'autoCloneRepo': False,
+            })
         config.update(overrides)
         return config
 
