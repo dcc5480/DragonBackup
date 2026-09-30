@@ -33,7 +33,7 @@ EXCLUDED_FILES = {
 }
 
 # Region file extensions
-REGION_EXTENSIONS = {'.mca'}
+REGION_EXTENSIONS = {'.mca', '.mcr'}  # Anvil (1.2+) and McRegion (Beta 1.3 - 1.1): same container
 REGION_FILE_HASH_KEY = '_file_hash'
 REGION_FILE_SIZE_KEY = '_file_size'
 # Version whose region_timestamps row holds this region's timestamp table.
@@ -891,6 +891,9 @@ def create_snapshot_v2(
                 continue
             
             chunk_versions = {}
+            # Stored content hashes let unchanged chunks be recognised without rebuilding
+            # the previous version through its diff chain.
+            region_hashes = store.chunks.get_region_content_hashes(region_key)
             region_added = 0
             region_updated = 0
             region_diff = 0
@@ -915,12 +918,20 @@ def create_snapshot_v2(
                 
                 if prev_info is not None:
                     prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload = prev_info
-                    # Load previous chunk and compute its hash for comparison
-                    prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
-                    # Unchanged means byte-identical: first the compressed blobs, then
-                    # (if only the compression differs) the uncompressed NBT.
-                    if prev_blob and (raw_blob == prev_blob or _chunk_payload_equal(raw_blob, prev_blob)):
-                        prev_hash = "IDENTICAL"
+                    prev_blob = None
+                    stored_hash = region_hashes.get((x, z, prev_ver))
+                    if stored_hash is not None:
+                        # Unchanged means identical uncompressed NBT; compare hashes and only
+                        # rebuild the previous version when the chunk changed (needed for a diff).
+                        if _chunk_content_hash(raw_blob) == stored_hash:
+                            prev_hash = "IDENTICAL"
+                        else:
+                            prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
+                    else:
+                        # Versions stored before content hashes existed: compare bytes.
+                        prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
+                        if prev_blob and (raw_blob == prev_blob or _chunk_payload_equal(raw_blob, prev_blob)):
+                            prev_hash = "IDENTICAL"
                 
                 if prev_hash == "IDENTICAL":
                     # Unchanged - reference previous version

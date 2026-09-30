@@ -67,7 +67,7 @@ def clear_validation_cache() -> None:
 
 
 # File extensions that are NBT format (may be gzip compressed)
-NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic'}
+NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic', '.mclevel'}
 
 
 def is_nbt_data(data: bytes) -> bool:

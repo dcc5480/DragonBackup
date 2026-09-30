@@ -2804,7 +2804,7 @@ public class BackupProcess {
                         McBackupMod.LOGGER.info("Requested full client shutdown for deferred environment restore");
                         return;
                     }
-                    if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {
+                    if (requestServerStop()) {
                         McBackupMod.LOGGER.info("Requested process shutdown for deferred environment restore");
                         if (McBackupWorldSettings.isSingleplayerServer(server)) {
                             helper.notifyOps("Environment restore is waiting for the Minecraft process to exit. If the client stays open, close it manually.");
@@ -2844,7 +2844,7 @@ public class BackupProcess {
                         }
                     }
                 }
-                if (invokeShutdownMethod(server, "shutdown", "stop", "stopServer", "method_3748", "method_3782")) {
+                if (requestServerStop()) {
                     McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
                     return;
                 }
@@ -2917,28 +2917,16 @@ public class BackupProcess {
             return currentProcessIdStatic();
         }
 
-        private boolean invokeShutdownMethod(Object target, String... methodNames) {
-            for (String methodName : methodNames) {
-                for (Method method : target.getClass().getMethods()) {
-                    if (!methodName.equals(method.getName())) {
-                        continue;
-                    }
-                    try {
-                        method.setAccessible(true);
-                        Class<?>[] params = method.getParameterTypes();
-                        if (params.length == 0) {
-                            method.invoke(target);
-                            return true;
-                        }
-                        if (params.length == 1 && params[0] == boolean.class) {
-                            method.invoke(target, Boolean.FALSE);
-                            return true;
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-            return false;
+        /**
+         * Ask the server loop to exit; it then saves and shuts down on its own thread.
+         * (MinecraftServer.shutdown() must not be called directly from a server task: it
+         * saves and closes the worlds but leaves the loop running, so the process never
+         * exits and a deferred restore never swaps. The old name-based lookup also tried
+         * method_3748, which is tick().)
+         */
+        private boolean requestServerStop() {
+            server.stop(false);
+            return true;
         }
     }
 

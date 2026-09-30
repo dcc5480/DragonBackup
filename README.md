@@ -51,6 +51,21 @@ python -m mcbackup --store ./world-store/_environments/My\ Instance list
 python -m mcbackup --store ./world-store restore 12 /path/to/output
 ```
 
+## Restoring part of a world
+
+`restore-chunks` puts a rectangle of chunks from a snapshot back into an existing world, leaving everything else untouched (close the world first):
+
+```bash
+python -m mcbackup --store ./world-store restore-chunks 12 /path/to/world --from -4,-4 --to 3,3
+python -m mcbackup --store ./world-store restore-chunks 12 /path/to/world --blocks --from -64,-64 --to 63,63 --dimension DIM-1/region
+```
+
+Matching `entities/` and `poi/` chunks (1.17+) are restored along with the blocks, and the original region files are copied to `<world>.chunk-restore-backup-<time>/` first. It refuses chunks saved by a newer Minecraft version than the world, and (1.7.10-era Forge) snapshots whose block/item id map conflicts with the world's; `--force` overrides, `--dry-run` only reports.
+
+## Supported world formats
+
+The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+) and LZ4 chunk compression (1.20.5+). The mods currently exist for Forge 1.7.10 and Fabric 1.14 - 1.21.11.
+
 ## Environment Backups
 
 The CLI can create a linked environment snapshot alongside a world snapshot. Environment snapshots are stored separately from the world store and use environment-oriented filtering so world saves are not duplicated into the environment store.

@@ -300,6 +300,17 @@ class ChunkStoreV2:
         )
         self.commit_batcher.after_write(self.conn)
 
+    def get_region_content_hashes(self, region_path: str) -> Dict[Tuple[int, int, int], bytes]:
+        """{(cx, cz, version): content_hash} for every hashed version in a region (one query)."""
+        region_id = self.regions.get_id(region_path)
+        if region_id is None:
+            return {}
+        rows = self.conn.execute(
+            "SELECT cx, cz, version, content_hash FROM chunks WHERE region_id = ? AND content_hash IS NOT NULL",
+            (region_id,)
+        )
+        return {(cx, cz, version): content_hash for cx, cz, version, content_hash in rows}
+
     def get_content_hash(self, region_path: str, cx: int, cz: int, version: int) -> Optional[bytes]:
         """Recorded hash of a chunk version's uncompressed NBT (None for older stores)."""
         region_id = self.regions.get_id(region_path)

@@ -1,0 +1,70 @@
+// ─────────────────────────────────────────────────────────────────
+// Test-only singleplayer autopilot for Forge 1.7.10 (tools/harness/client.py). Not shipped.
+//
+// Build system: RetroFuturaGradle (RFG) 2.x
+//   https://github.com/GTNewHorizons/RetroFuturaGradle
+//
+// RFG is a modern replacement for the old ForgeGradle 1.2/2.x toolchain.
+// It works with Gradle 7.6-9.x and Java 17/21/25, and uses a Java 8
+// toolchain (auto-downloaded by Gradle) to *compile* the mod source.
+// ─────────────────────────────────────────────────────────────────
+
+buildscript {
+    repositories {
+        mavenCentral()
+        maven {
+            name = 'GTNHNexusReleases'
+            url = 'https://nexus.gtnewhorizons.com/repository/releases/'
+        }
+    }
+    dependencies {
+        classpath 'com.gtnewhorizons:retrofuturagradle:2.0.2'
+    }
+}
+
+apply plugin: 'com.gtnewhorizons.retrofuturagradle'
+
+group   = project.maven_group
+version = project.mod_version
+
+base {
+    archivesName = project.archives_base_name
+}
+
+// Compile with Java 8 target (required for MC 1.7.10 Forge)
+// Gradle itself runs on whatever Java is available (17, 21, 25).
+// RFG uses toolchains to download/locate Java 8 for compilation.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(8)
+    }
+}
+
+minecraft {
+    mcVersion = '1.7.10'
+    // MCP stable_12 — the standard human-readable mappings for 1.7.10
+    mcpMappingChannel = 'stable'
+    mcpMappingVersion = '12'
+    username = 'DevPlayer'
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Gson is bundled in MC 1.7.10, but declaring it explicitly avoids IDE errors.
+    // 'deobf' scope is available only at compile-time; Gson is present at runtime
+    // because MC itself ships it.
+    compileOnly 'com.google.code.gson:gson:2.2.4'
+}
+
+processResources {
+    inputs.property 'mod_version', project.mod_version
+    inputs.property 'mc_version', minecraft.mcVersion
+
+    filesMatching('mcmod.info') {
+        expand 'mod_version': project.mod_version,
+               'mc_version':  minecraft.mcVersion
+    }
+}

@@ -1,8 +1,11 @@
 """Run a headless Minecraft server with the McBackup mod installed and drive it over RCON."""
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import re
+import signal
 import shutil
 import socket
 import subprocess
@@ -34,6 +37,27 @@ DEFAULT_PROPERTIES = {
     'snooper-enabled': 'false',
     'motd': 'mcbackup test server',
 }
+
+
+_live_servers: set = set()
+
+
+def _kill_group(process: subprocess.Popen) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+@atexit.register
+def _kill_leftover_servers() -> None:
+    for process in list(_live_servers):
+        if process.poll() is None:
+            _kill_group(process)
 
 
 def free_port() -> int:
@@ -92,6 +116,10 @@ class TestServer:
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / 'eula.txt').write_text('eula=true\n')
         self.properties.setdefault('server-port', str(free_port()))
+        if self.uses_console:
+            # Commands go through the console; an idle RCON connection would also block
+            # these versions' shutdown (it joins the RCON client thread without closing it).
+            self.properties['enable-rcon'] = 'false'
         self.properties.setdefault('rcon.port', str(free_port()))
         (self.root / 'server.properties').write_text(
             ''.join(f'{key}={value}\n' for key, value in self.properties.items()))
@@ -101,9 +129,8 @@ class TestServer:
             subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
             self._launch_jar = fetch.forge_server_jar(install)
         if self.loader == 'fabric':
-            shutil.copy2(fetch.fabric_server_jar(self.mc_version, self.fabric_loader_version),
-                         self.root / 'fabric-server-launch.jar')
-            (self.root / 'fabric-server-launcher.properties').write_text('serverJar=server.jar\n')
+            install = fetch.fabric_server_dir(self.mc_version, self.fabric_loader_version)
+            subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
         if self.mods:
             (self.root / 'mods').mkdir(exist_ok=True)
             for mod in self.mods:
@@ -136,19 +163,30 @@ class TestServer:
     def start(self, timeout: float = 900) -> None:
         jar = {'fabric': 'fabric-server-launch.jar', 'forge': getattr(self, '_launch_jar', None)}.get(self.loader) or 'server.jar'
         cmd = [str(self.java()), f'-Xmx{self.memory}', '-jar', jar, 'nogui']
-        log = open(self.root / 'harness-server.log', 'w')
+        log = open(self.root / 'harness-server.log', 'w', encoding='utf-8', errors='replace')
         self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+                                        start_new_session=True)
+        _live_servers.add(self.process)
 
-        def pump():
-            for line in self.process.stdout:
-                log.write(line)
-                log.flush()
+        def pump(process=self.process):
+            # Read raw bytes and never stop early: if nothing drains the pipe, the server
+            # blocks writing to stdout (old servers do not log UTF-8 on every platform).
+            for raw in iter(process.stdout.readline, b''):
+                try:
+                    line = raw.decode('utf-8', errors='replace').rstrip('\r\n')
+                    log.write(line + '\n')
+                    log.flush()
+                except Exception as e:  # keep draining no matter what
+                    line = f'<harness could not record a line: {e!r}>'
                 with self._lock:
-                    self.lines.append(line.rstrip('\n'))
+                    self.lines.append(line)
             log.close()
 
         threading.Thread(target=pump, daemon=True).start()
+        if self.uses_console:
+            self.wait_for_log(r'Done \(', timeout=timeout)
+            return
         self.wait_for_log(r'RCON running on', timeout=timeout)  # logged just after "Done (...)" 
         for attempt in range(10):
             try:
@@ -170,7 +208,7 @@ class TestServer:
     def _console_command(self, cmd: str) -> str:
         """Run a command via the server console; returns the log lines it produced."""
         mark = self.line_count()
-        self.process.stdin.write(cmd + '\n' + 'list\n')
+        self.process.stdin.write((cmd + '\n' + 'list\n').encode('utf-8'))
         self.process.stdin.flush()
         # 'list' runs after cmd on the server thread; its output marks the end.
         marker = self.wait_for_log(r'There are \d+', timeout=600, start=mark)
@@ -215,12 +253,12 @@ class TestServer:
             return
         try:
             if self.uses_console:
-                self.process.stdin.write('stop\n')
+                self.process.stdin.write(b'stop\n')
                 self.process.stdin.flush()
             elif self._rcon is not None:
                 self._rcon.command('stop')
         except Exception:
-            self.process.stdin.write('stop\n')
+            self.process.stdin.write(b'stop\n')
             self.process.stdin.flush()
         finally:
             if self._rcon is not None:
@@ -231,8 +269,8 @@ class TestServer:
         try:
             self.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+            _kill_group(self.process)
+        _live_servers.discard(self.process)
 
     def __enter__(self):
         self.prepare()
@@ -240,5 +278,9 @@ class TestServer:
         return self
 
     def __exit__(self, *exc):
-        self.stop()
+        try:
+            self.stop()
+        finally:
+            if self.process is not None and self.process.poll() is None:
+                _kill_group(self.process)
         return False

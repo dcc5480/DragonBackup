@@ -8,6 +8,7 @@ mod for that version, and drives the server over RCON. Run with:
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -71,3 +72,79 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
 
     proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def wait_for_restore_state(root, statuses, timeout=600):
+    import json
+    import glob as _glob
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for path in _glob.glob(str(root.parent / 'mcbackup_restore_state_*.json')):
+            try:
+                state = json.loads(open(path).read())
+            except (OSError, ValueError):
+                continue
+            if state.get('status') in statuses:
+                return state
+        time.sleep(1)
+    raise TimeoutError(f'restore state never reached {statuses}')
+
+
+@pytest.mark.parametrize('mc_version', sorted(FABRIC_TARGETS))
+def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
+    mod = os.environ.get('MCBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
+    api = fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])
+    server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
+                        mcbackup_config=TestServer.engine_config())
+    server.prepare()
+    root = server.root
+    (root / 'config' / 'marker_a.txt').write_text('v1\n')
+    (root / 'mods' / 'extra-notes.txt').write_text('kept in snapshot 0\n')
+    x, y, z = MARKER
+    server.start()
+    try:
+        server.command('forceload add 0 0')
+        server.command(f'setblock {x} {y} {z} minecraft:gold_block')
+        mark = server.line_count()
+        server.command('mcbackup start env')
+        result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        assert 'fail' not in result.lower(), result
+
+        # Change the environment after the snapshot; the world keeps its block.
+        (root / 'config' / 'marker_a.txt').write_text('v2\n')
+        (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
+        (root / 'mods' / 'extra-notes.txt').unlink()
+
+        server.command('mcbackup restore env 0')
+        server.command('mcbackup restore confirm')
+        server.process.wait(timeout=900)  # the mod stops the server; a helper swaps afterwards
+        wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
+    finally:
+        server.stop()
+
+    state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
+    assert state['status'] == 'swapped', state
+    assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
+    assert not (root / 'config' / 'marker_b.txt').exists()
+    assert (root / 'mods' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
+    # The world and the backups are not part of the environment and must survive.
+    assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
+    assert any((root / 'mc_backups').glob('*/store.db'))
+    # Both stores survived the swap intact, including the pre-restore backups.
+    world_store = root / 'mc_backups' / 'world'
+    env_store = next((root / 'mc_backups' / '_environments').iterdir())
+    for store in (world_store, env_store):
+        proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+        assert proc.returncode == 0, (store, proc.stdout + proc.stderr)
+    listing = mcbackup_cli('--store', str(world_store), 'list').stdout
+    assert 'Pre-restore' in listing, listing
+
+    # The server starts again on the restored environment.
+    restarted = TestServer(root, mc_version, properties=dict(server.properties))
+    restarted.loader = 'fabric'
+    restarted.start()
+    try:
+        response = restarted.command('mcbackup list environment')
+        assert 'nknown' not in response, response
+    finally:
+        restarted.stop()

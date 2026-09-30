@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import server as _server  # noqa: F401  (puts src/ on sys.path)
+from . import server as _server  # noqa: F401 -- importing it puts src/ on sys.path
 from mcbackup.chunk_diff import _decode_palette_indices_array, _uses_padded_packing
 from mcbackup.hashing import decompress_chunk_blob
 from mcbackup.nbt import decompress_nbt_container, parse_nbt

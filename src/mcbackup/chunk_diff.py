@@ -2884,7 +2884,7 @@ def _encode_biome_palette(biomes: List[str]) -> Tuple[List[str], LongArray]:
 
 
 # NBT file extensions that can be diffed
-NBT_FILE_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic'}
+NBT_FILE_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic', '.mclevel'}
 
 
 def compute_nbt_file_diff(
@@ -2909,8 +2909,18 @@ def compute_nbt_file_diff(
     try:
         old_raw, _ = decompress_nbt_container(old_data)
         new_raw, new_container = decompress_nbt_container(new_data)
-        _, old_nbt = parse_nbt(old_raw, compressed=False)
         new_name, new_nbt = parse_nbt(new_raw, compressed=False)
+    except Exception:
+        DIFF_VERIFY_STATS['error'] += 1
+        return None
+    try:
+        _, old_nbt = parse_nbt(old_raw, compressed=False)
+    except Exception:
+        # The previous version is not valid NBT (e.g. an empty file written mid-save):
+        # nothing to diff against, so the new version is stored in full.
+        DIFF_VERIFY_STATS['unsupported'] += 1
+        return None
+    try:
         
         operations = compute_nbt_diff(old_nbt, new_nbt)
         

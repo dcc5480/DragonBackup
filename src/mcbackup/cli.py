@@ -3235,6 +3235,37 @@ def cmd_complete_restore_swap(args):
         return 1
 
 
+def cmd_restore_chunks(args):
+    from .chunk_restore import ChunkRestoreError, restore_chunks_v2
+
+    def corner(text):
+        x, z = (int(v) for v in text.split(','))
+        return (x >> 4, z >> 4) if args.blocks else (x, z)
+
+    store = BackupStoreV2(args.store)
+    try:
+        report = restore_chunks_v2(
+            store, int(args.snapshot), args.world.resolve(), corner(args.corner1), corner(args.corner2),
+            region_dir=args.dimension, include_related=not args.no_related, force=args.force, dry_run=args.dry_run,
+        )
+    except (ChunkRestoreError, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif not args.quiet:
+        action = 'Would restore' if args.dry_run else 'Restored'
+        print(f"{action} {report['chunks_restored']} chunks, removed {report['chunks_removed']} "
+              f"(not in snapshot), in {len(report['regions_written'])} region files.")
+        for warning in report['warnings']:
+            print(f"  Warning (forced): {warning}")
+        if report['backup_dir']:
+            print(f"Original region files saved to {report['backup_dir']}")
+    return 0
+
+
 def cmd_restore_files(args):
     store = BackupStoreV2(args.store)
 
@@ -4138,6 +4169,22 @@ Examples:
     p_restore_files.add_argument('--path', action='append', required=True,
                                  help='Relative file path, directory prefix, or glob pattern to restore (repeatable)')
     p_restore_files.set_defaults(func=cmd_restore_files)
+
+    p_restore_chunks = subparsers.add_parser(
+        'restore-chunks', help='Restore a rectangle of chunks from a snapshot into an existing world, in place')
+    p_restore_chunks.add_argument('snapshot', help='Snapshot version to restore from')
+    p_restore_chunks.add_argument('world', type=Path, help='World directory to modify (close the world first)')
+    p_restore_chunks.add_argument('--from', dest='corner1', required=True, help='First corner "X,Z" (chunk coordinates)')
+    p_restore_chunks.add_argument('--to', dest='corner2', required=True, help='Opposite corner "X,Z" (inclusive)')
+    p_restore_chunks.add_argument('--blocks', action='store_true', help='Corners are block coordinates instead of chunks')
+    p_restore_chunks.add_argument('--dimension', default='region',
+                                  help='Region folder relative to the world, e.g. region, DIM-1/region, DIM1/region')
+    p_restore_chunks.add_argument('--no-related', action='store_true',
+                                  help='Do not also restore matching entities/ and poi/ chunks (1.17+)')
+    p_restore_chunks.add_argument('--dry-run', action='store_true', help='Only report what would change')
+    p_restore_chunks.add_argument('--force', action='store_true',
+                                  help='Skip cross-version and block-id safety checks')
+    p_restore_chunks.set_defaults(func=cmd_restore_chunks)
 
     p_restore_preserve = subparsers.add_parser(
         'restore-preserve-ignored',

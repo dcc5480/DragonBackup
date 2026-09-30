@@ -60,7 +60,7 @@ def chunk_features(blob: bytes):
 
 
 def iter_chunks(world: Path):
-    for region_path in sorted(world.rglob('*.mca')):
+    for region_path in sorted(list(world.rglob('*.mca')) + list(world.rglob('*.mcr'))):
         region = RegionFile(region_path)
         rel = region_path.relative_to(world).as_posix()
         for x in range(32):
@@ -148,6 +148,11 @@ def main():
                 candidates.append(((rel, x, z), blob, chunk_features(blob)))
             except Exception:
                 continue
+        if not candidates:
+            # No region chunks (e.g. Alpha's one-file-per-chunk format): covered by the
+            # generated series runs instead.
+            shutil.rmtree(dest)
+            continue
         for (rel, x, z), blob in pick_diverse(candidates, CHUNKS_PER_VERSION).items():
             name = f"{rel.replace('/', '_')}_{x}_{z}.bin"
             (dest / 'chunks' / name).write_bytes(blob)

@@ -15,7 +15,10 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -28,14 +31,32 @@ FABRIC_MAVEN = 'https://maven.fabricmc.net'
 USER_AGENT = 'mcbackup-test-harness (github.com/dcc5480/Minecraft-Compression)'
 
 
-def _get(url: str) -> bytes:
+def _get(url: str, attempts: int = 5) -> bytes:
     request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        return response.read()
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return response.read()
+        except (OSError, urllib.error.URLError):
+            if attempt == attempts - 1:
+                raise
+            time.sleep(2 ** attempt)  # transient resets and rate limits
 
 
-def _get_json(url: str):
-    return json.loads(_get(url))
+def _get_json(url: str, cache_hours: float = 24):
+    """Fetch JSON, reusing a cached copy for cache_hours (metadata APIs rate-limit)."""
+    cache = CACHE / 'api' / (hashlib.sha1(url.encode()).hexdigest() + '.json')
+    if cache.exists() and time.time() - cache.stat().st_mtime < cache_hours * 3600:
+        return json.loads(cache.read_text())
+    try:
+        data = _get(url)
+    except Exception:
+        if cache.exists():
+            return json.loads(cache.read_text())  # stale is better than failing offline
+        raise
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(data)
+    return json.loads(data)
 
 
 def download(url: str, dest: Path, sha1: Optional[str] = None) -> Path:
@@ -113,6 +134,33 @@ def modrinth_file(project: str, version_number: str) -> Path:
                     primary['hashes'].get('sha1'))
 
 
+def fabric_server_dir(mc_version: str, loader_version: Optional[str] = None) -> Path:
+    """A Fabric server installed once with the official installer (cached per version).
+
+    Contains fabric-server-launch.jar, server.jar and libraries/, so starting it needs no
+    network (the bare launcher downloads the game on every fresh directory)."""
+    if loader_version is None:
+        loaders = _get_json(f'{FABRIC_META}/versions/loader/{mc_version}')
+        loader_version = next(l['loader']['version'] for l in loaders if l['loader'].get('stable', True))
+    target = CACHE / 'fabric-servers' / f'{mc_version}-{loader_version}'
+    if (target / '.installed').exists():
+        return target
+    installer_info = next(i for i in _get_json(f'{FABRIC_META}/versions/installer') if i.get('stable', True))
+    installer = download(installer_info['url'], CACHE / 'fabric' / f'fabric-installer-{installer_info["version"]}.jar')
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    java = java_for(max(required_java(mc_version), 8), exact=False)
+    result = subprocess.run([str(java), '-jar', str(installer), 'server', '-dir', str(target), '-mcversion', mc_version,
+                             '-loader', loader_version], capture_output=True, text=True, timeout=1800)
+    if result.returncode != 0 or not (target / 'fabric-server-launch.jar').exists():
+        raise RuntimeError(f'Fabric installer failed:\n{result.stdout[-2000:]}{result.stderr[-2000:]}')
+    # Use our cached, sha1-verified vanilla jar instead of the installer's own download.
+    shutil.copy2(vanilla_server_jar(mc_version), target / 'server.jar')
+    (target / '.installed').write_text('ok\n')
+    return target
+
+
 def fabric_api_jar(version: str) -> Path:
     """A Fabric API release as players install it (the bundled jar from Modrinth).
     Fabric's Maven only has stub jars for very old releases."""
@@ -157,6 +205,51 @@ def forge_server_jar(install_dir: Path) -> str:
     if not candidates:
         raise FileNotFoundError(f'No Forge server jar in {install_dir}')
     return candidates[0]
+
+
+# ---------------------------------------------------------------------------
+# Client launcher
+# ---------------------------------------------------------------------------
+
+def portablemc_command(mc_version: str) -> list:
+    """Command prefix that runs portablemc for a client of mc_version.
+
+    Minecraft 1.12.2 and older use LWJGL 2, which has no Apple Silicon natives, so on
+    arm64 macOS those clients run under Rosetta: portablemc itself must then run as
+    x86_64 so it installs Intel natives to match the (Intel) Java 8.
+    """
+    minor = int(mc_version.split('.')[1]) if mc_version.count('.') >= 1 and mc_version.split('.')[1].isdigit() else 99
+    if not (platform.system() == 'Darwin' and platform.machine() == 'arm64' and minor <= 12):
+        return [sys.executable, '-m', 'portablemc']
+    venv = CACHE / 'portablemc-x86_64'
+    python = venv / 'bin' / 'python3'
+    if not python.exists():
+        subprocess.run(['arch', '-x86_64', '/usr/bin/python3', '-m', 'venv', str(venv)], check=True)
+        subprocess.run(['arch', '-x86_64', str(python), '-m', 'pip', 'install', '-q', 'portablemc>=4.4'], check=True)
+    return ['arch', '-x86_64', str(python), '-m', 'portablemc']
+
+
+LWJGL2_MAC_NATIVES = ('https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.2-nightly-20140822/'
+                      'lwjgl-platform-2.9.2-nightly-20140822-natives-osx.jar')
+
+
+def portablemc_start_options(mc_version: str) -> list:
+    """Extra 'portablemc start' options a client needs on this machine.
+
+    Profiles that pin LWJGL 2.9.1 (e.g. Forge 1.7.10) only ship liblwjgl.jnilib for macOS,
+    which Java 8 does not load; Mojang's own macOS profiles use 2.9.2-nightly's .dylib.
+    """
+    minor = int(mc_version.split('.')[1]) if mc_version.split('.')[1].isdigit() else 99
+    if platform.system() != 'Darwin' or minor > 12:
+        return []
+    jar = download(LWJGL2_MAC_NATIVES, CACHE / 'natives' / 'lwjgl-platform-2.9.2-nightly-natives-osx.jar')
+    out = CACHE / 'natives' / 'lwjgl-2.9.2-osx'
+    if not (out / 'liblwjgl.dylib').exists():
+        zipfile.ZipFile(jar).extractall(out)
+    options = ['--exclude-lib', 'org.lwjgl.lwjgl:lwjgl-platform']
+    for name in ('liblwjgl.dylib', 'openal.dylib'):
+        options += ['--include-bin', str(out / name)]
+    return options
 
 
 # ---------------------------------------------------------------------------

@@ -36,7 +36,7 @@ python3 tools/harness/generate_series.py 1.21.11 --snapshots 32 --name long
 python3 tools/harness/generate_series.py 1.21.11 --snapshots 4 --name lz4 --property region-file-compression=lz4
 ```
 
-The generator plays a vanilla server of the given version with deterministic scripted edits (building and digging with varied blocks, chests with items, mobs spawned and removed, new areas loaded, time passing) and copies the world after each step to `Sample Worlds/Generated/<version>/<name>/gen-<i>`. Series exist for 1.7.10, 1.12.2, 1.14.1, 1.16.5, 1.17.1, 1.18.2, 1.20.1 and 1.21.11.
+The generator plays a vanilla server of the given version with deterministic scripted edits (building and digging with varied blocks, chests with items, mobs spawned and removed, new areas loaded, time passing) and copies the world after each step to `Sample Worlds/Generated/<version>/<name>/gen-<i>`. Series exist for 1.5.2, 1.6.4, 1.7.10, 1.12.2, 1.14.1, 1.16.5, 1.17.1, 1.18.2, 1.20.1 and 1.21.11. Before 1.7 there are no block-editing commands, so those series rely on the world changing by itself (time, weather, mobs, growth).
 
 Use at least 4 snapshots: in the jump layout a chunk's diff n is based on diff n − lowbit(n), so the first diff-on-a-diff is its 3rd diff (4th stored version), and three layers need 8.
 
@@ -67,7 +67,27 @@ MCBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v
 
 `tests/singleplayer/test_fabric_singleplayer.py` backs up unsaved changes and checks that the player saw the messages, restores snapshot 0 with `/mcbackup restore` and `confirm` (pre-restore backup, automatic shutdown, swap), checks the restored world on disk, then relaunches, opens the restored world and saves and quits (catches hangs and chunk-load errors). It passes on 1.14.1 and 1.21.11. Adding a version means adding a `ClientCompat` variant to the autopilot (world opening, sending commands, leaving differ between versions).
 
-## 4. Manual testing in game
+`tests/singleplayer/test_forge_singleplayer.py` runs the same scenario on a Forge 1.7.10 client (`test-mods/autopilot-forge-1710`).
+
+`tests/singleplayer/test_fabric_multiplayer.py` starts a dedicated server and joins it with a real client as a normal player: `/mcbackup` must be refused until the player is made an operator.
+
+### Environment restores
+
+`tests/server/test_fabric_server.py::test_environment_restore_on_dedicated_server` backs up a server's environment, changes a config file, deletes a file from `mods/` and adds a new file, runs `/mcbackup restore env 0` + `confirm`, and checks after the deferred swap that the environment matches snapshot 0, the world and the backup stores survived (both stores must pass `verify all --deep`, including the pre-restore backup), and the server starts again.
+
+## 4. Large real-world series
+
+```bash
+python3 tools/run_series.py --preset lotr-1710        # 7 snapshots, ~6 GB modded singleplayer world
+python3 tools/run_series.py --preset the-1710-pack    # 7 snapshots, ~8 GB modded server world
+python3 tools/run_series.py --environment ENV_DIR WORLD0 WORLD1 ...
+```
+
+Backs up every snapshot, runs `verify all --deep`, restores the newest and compares it exactly; results are appended to `tmp/series-report.txt`. `--src` tests another source tree (e.g. a frozen copy while you keep editing).
+
+Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.
+
+## 5. Manual testing in game
 
 Still useful for anything the scripts don't cover yet: pause behavior, hardcore/no-cheats permissions, multiplayer with several players, modpacks.
 

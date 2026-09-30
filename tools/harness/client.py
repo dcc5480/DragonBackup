@@ -8,8 +8,11 @@ A game window opens while a test runs.
 """
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -24,6 +27,29 @@ from .server import REPO
 from mcbackup.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
 
 AUTOPILOT_PROJECT = REPO / 'test-mods' / 'autopilot-fabric'
+_live_process_groups: set = set()
+
+
+def kill_process_group(process: subprocess.Popen) -> None:
+    """Kill a harness-started process and everything it spawned (the game JVM)."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    _live_process_groups.discard(process.pid)
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+@atexit.register
+def _kill_leftover_games() -> None:
+    for pgid in list(_live_process_groups):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 def built_autopilot_jar(mc_version: str) -> Path:
@@ -36,6 +62,12 @@ def built_autopilot_jar(mc_version: str) -> Path:
     cmd += [f'-P{key}={entry[key]}' for key in PROPS[1:] if key != 'fabric_version']
     subprocess.run(cmd, cwd=AUTOPILOT_PROJECT, check=True, stdout=subprocess.DEVNULL)
     return jar
+
+
+def built_forge_1710_autopilot_jar() -> Path:
+    project = REPO / 'test-mods' / 'autopilot-forge-1710'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    return next(p for p in (project / 'build' / 'libs').glob('*.jar') if not p.name.endswith('-dev.jar'))
 
 
 def install_world(source: Path, saves: Path, name: str, cheats: bool = True) -> Path:
@@ -60,13 +92,14 @@ class TestClient:
 
     def __init__(self, root: Path, mc_version: str, mods: Sequence[Path],
                  mcbackup_config: Optional[dict] = None, loader_version: Optional[str] = None,
-                 username: str = 'Tester'):
+                 username: str = 'Tester', loader: str = 'fabric'):
         self.root = Path(root)
         self.mc_version = mc_version
         self.mods = [Path(m) for m in mods]
         self.mcbackup_config = mcbackup_config
         self.loader_version = loader_version
         self.username = username
+        self.loader = loader
         self.process: Optional[subprocess.Popen] = None
         self.lines: List[str] = []
         self._lock = threading.Lock()
@@ -89,19 +122,47 @@ class TestClient:
         # Skip the first-run accessibility/narrator screens where possible.
         (self.root / 'options.txt').write_text('onboardAccessibility:false\nnarrator:0\npauseOnLostFocus:false\n')
 
-    def start(self, timeout: float = 1800) -> None:
+    # Failures before the client is ready that are worth relaunching for: download
+    # hiccups in portablemc, and a known vanilla 1.14 chunk-render race on joining.
+    TRANSIENT_START_FAILURES = re.compile(r'Connection reset|OS error happened|No route to host|timed out|'
+                                          r'Tesselating block in world|Playing level event')
+
+    def start(self, timeout: float = 1800, server: Optional[tuple] = None, attempts: int = 3) -> None:
+        """Launch the client (relaunching on transient failures); with server=(host, port)
+        it connects straight to that server (the autopilot reports 'event joined')."""
+        for attempt in range(attempts):
+            try:
+                return self._start_once(timeout, server)
+            except RuntimeError:
+                with self._lock:
+                    transient = any(self.TRANSIENT_START_FAILURES.search(l) for l in self.lines)
+                kill_process_group(self.process)
+                if not transient or attempt == attempts - 1:
+                    raise
+                time.sleep(5)
+
+    def _start_once(self, timeout: float, server: Optional[tuple]) -> None:
         java = fetch.java_for(fetch.required_java(self.mc_version))
-        version = f'fabric:{self.mc_version}' + (f':{self.loader_version}' if self.loader_version else '')
-        cmd = [sys.executable, '-m', 'portablemc', '--main-dir', str(fetch.CACHE / 'portablemc'),
+        if self.loader == 'forge':
+            version = f'forge:{self.loader_version or self.mc_version}'
+        else:
+            version = f'fabric:{self.mc_version}' + (f':{self.loader_version}' if self.loader_version else '')
+        cmd = fetch.portablemc_command(self.mc_version) + ['--main-dir', str(fetch.CACHE / 'portablemc'),
                '--work-dir', str(self.root), 'start', version, '-u', self.username,
                '--jvm', str(java), '--resolution', '854x480']
+        cmd += fetch.portablemc_start_options(self.mc_version)
+        if server is not None:
+            cmd += ['-s', str(server[0]), '-p', str(server[1])]
         with self._lock:
             self.lines = []
         # A new autopilot instance must not replay the previous session's last request.
         (self.root / 'autopilot' / 'request.txt').unlink(missing_ok=True)
         log = open(self.root / 'harness-client.log', 'a')
+        # Own process group: portablemc starts the game as a child process, and cleanup
+        # must kill that too (killing only portablemc leaves an orphaned game window).
         self.process = subprocess.Popen(cmd, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, bufsize=1)
+                                        text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=True)
+        _live_process_groups.add(self.process.pid)
 
         def pump(process=self.process):
             for line in process.stdout:
@@ -112,7 +173,14 @@ class TestClient:
             log.close()
 
         threading.Thread(target=pump, daemon=True).start()
-        self.wait_log(r'\[Autopilot\] event title_screen', timeout=timeout)
+        if server is not None:
+            self.wait_log(r'\[Autopilot\] event joined', timeout=timeout)
+            # Vanilla 1.14 clients sometimes crash a moment after joining (render races).
+            time.sleep(5)
+            if self.process.poll() is not None:
+                raise RuntimeError('client exited right after joining the server')
+        else:
+            self.wait_log(r'\[Autopilot\] event title_screen', timeout=timeout)
 
     def line_count(self) -> int:
         with self._lock:
@@ -178,15 +246,17 @@ class TestClient:
     def wait_exit(self, timeout: float = 600) -> int:
         return self.process.wait(timeout=timeout)
 
-    def quit(self, timeout: float = 300) -> None:
-        if self.process is None or self.process.poll() is not None:
+    def quit(self, timeout: float = 120) -> None:
+        """Ask the game to quit; kill the whole process group if it does not."""
+        if self.process is None:
             return
-        try:
-            self.request('quit', timeout=30)
-        except Exception:
-            pass
-        try:
-            self.process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+        if self.process.poll() is None:
+            try:
+                self.request('quit', timeout=30)
+            except Exception:
+                pass
+            try:
+                self.process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                pass
+        kill_process_group(self.process)

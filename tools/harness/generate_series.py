@@ -94,6 +94,14 @@ class Profile:
 
 def edit_world(server: TestServer, profile: Profile, rng: random.Random, step: int, surface_y: int,
                center: tuple = (0, 0)):
+    if profile.minor < 7:
+        # Before 1.7 there is no /setblock, /fill or /summon: rely on the loaded spawn
+        # chunks changing on their own (mobs wandering, grass and crops, weather, time).
+        server.command(f'time add {rng.randint(2000, 12000)}')
+        if step % 2:
+            server.command('toggledownfall')
+        time.sleep(rng.uniform(15, 25))
+        return
     blocks = BLOCKS_MODERN if profile.modern_ids else BLOCKS_LEGACY
     mobs = MOBS_MODERN if profile.modern_ids else MOBS_LEGACY
     # Area centered on spawn; new areas are loaded as the series progresses.

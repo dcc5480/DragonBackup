@@ -37,6 +37,7 @@ def write_world(root: Path, version: str, side: str):
     empty = RegionFileWriter(root / 'poi' / 'r.5.5.mca')
     empty.timestamps[3] = 12345
     empty.finalize()
+    (root / 'region').mkdir(parents=True, exist_ok=True)
     (root / 'region' / 'r.9.9.mca').write_bytes(b'')  # zero-byte region file
     files = sorted((CORPUS / version / 'files').glob('*_level.dat'))
     if files:
@@ -152,3 +153,35 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
         assert mcbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
         problems, summary = compare(expected, out)
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
+
+
+def test_environment_backup_and_restore_via_cli(tmp_path):
+    """Environment snapshots: game files are backed up (worlds and backup stores are not)
+    and restore byte-exactly."""
+    env = tmp_path / 'game'
+    (env / 'mods').mkdir(parents=True)
+    (env / 'mods' / 'somemod-1.0.jar').write_bytes(bytes(range(256)) * 40)
+    (env / 'config').mkdir()
+    (env / 'config' / 'somemod.cfg').write_text('enabled=true\n')
+    (env / 'options.txt').write_text('fov:70\n')
+    world = env / 'saves' / 'World'
+    write_world(world, corpus_versions()[0], 'a')
+    store = tmp_path / 'store'
+    proc = mcbackup('--store', str(store), 'backup', str(world), '--environment', str(env),
+                    '--environment-name', 'game')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (env / 'config' / 'somemod.cfg').write_text('enabled=false\n')
+    (env / 'mods' / 'somemod-1.0.jar').unlink()
+    (env / 'mods' / 'othermod.jar').write_bytes(b'new')
+    proc = mcbackup('--store', str(store), 'backup', str(world), '--environment', str(env),
+                    '--environment-name', 'game')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    env_store = store.parent / '_environments' / 'game'  # sibling of the world store by default
+    assert mcbackup('--store', str(env_store), 'verify', 'all', '--deep').returncode == 0
+    out = tmp_path / 'restored-env'
+    assert mcbackup('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
+    assert (out / 'config' / 'somemod.cfg').read_text() == 'enabled=true\n'
+    assert (out / 'mods' / 'somemod-1.0.jar').read_bytes() == bytes(range(256)) * 40
+    assert not (out / 'mods' / 'othermod.jar').exists()
+    assert not (out / 'saves').exists(), 'worlds must not be part of environment snapshots'
