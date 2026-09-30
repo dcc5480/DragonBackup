@@ -4,6 +4,7 @@ import com.example.mcbackup.core.snapshot.ChunkRestorer;
 import com.example.mcbackup.core.snapshot.Manifests;
 import com.example.mcbackup.core.snapshot.ScanPolicy;
 import com.example.mcbackup.core.snapshot.SnapshotCreator;
+import com.example.mcbackup.core.snapshot.Validator;
 import com.example.mcbackup.core.snapshot.Verifier;
 import com.example.mcbackup.core.store.BackupStore;
 
@@ -81,6 +82,7 @@ public final class Main {
         err.println("  restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [--blocks] [--dimension DIR]");
         err.println("         [--no-related] [--dry-run] [--force]");
         err.println("  verify SNAPSHOT|all [--deep]");
+        err.println("  validate SNAPSHOT WORLD [--full-validate]");
         err.println("  mod-backup, mod-backup-environment, snapshot-counts, restore-files, restore-preserve-ignored,");
         err.println("  complete-restore-swap, prune, advance-tempcopy-queue (used by the mods; same options as the Python CLI)");
         err.println("  list");
@@ -224,6 +226,8 @@ public final class Main {
                 return restoreChunks(a);
             case "verify":
                 return verify(a);
+            case "validate":
+                return validate(a);
             case "list":
                 return a.flag("--json") ? listJson() : list();
             case "info":
@@ -495,6 +499,32 @@ public final class Main {
                 verifier.close();
             }
             return ok ? 0 : 1;
+        }
+    }
+
+    /** Checks that a snapshot reproduces a world (what mod-backup runs after each backup). */
+    private int validate(Args a) throws IOException {
+        if (a.positional.size() < 2) {
+            throw new UsageException("validate needs SNAPSHOT and WORLD");
+        }
+        Path world = Paths.get(a.positional.get(1)).toAbsolutePath().normalize();
+        if (!Files.isDirectory(world)) {
+            throw new UsageException("world not found: " + world);
+        }
+        try (BackupStore store = BackupStore.open(storePath)) {
+            int version = snapshotArg(a, 0, store);
+            Validator.Result r = new Validator(store, threads, a.flag("--full-validate")).validate(version, world, 10);
+            if (!quiet || !r.valid.get()) {
+                out.println(String.format("Snapshot %d: chunks %d/%d, files %d/%d: %s", version, r.chunksValid.get(), r.chunksTotal.get(),
+                        r.filesValid.get(), r.filesTotal.get(), r.valid.get() ? "VALID" : "INVALID"));
+                List<String> errors = new ArrayList<>(r.regionErrors);
+                errors.addAll(r.chunkErrors);
+                errors.addAll(r.fileErrors);
+                for (String e : errors) {
+                    out.println("  " + e);
+                }
+            }
+            return r.valid.get() ? 0 : 1;
         }
     }
 

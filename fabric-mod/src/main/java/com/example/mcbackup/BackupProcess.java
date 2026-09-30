@@ -70,7 +70,6 @@ public class BackupProcess {
     private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
     private static final Map<MinecraftServer, Path> cachedResolvedWorldRoots = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, Path>());
     private static final Map<MinecraftServer, String> cachedResolvedWorldRootSources = Collections.synchronizedMap(new WeakHashMap<MinecraftServer, String>());
-    private static final Map<String, Boolean> pendingSingleplayerRestoreHelperLaunches = Collections.synchronizedMap(new HashMap<String, Boolean>());
 
     private static long currentProcessIdStatic() {
         try {
@@ -253,15 +252,28 @@ public class BackupProcess {
         flushPendingStartupNotifications(server);
     }
 
-    public static void onServerStopped(MinecraftServer server) {
+    /**
+     * End of {@code MinecraftServer.shutdown()} (see MinecraftServerMixin): the worlds are
+     * saved and closed, so a prepared world restore can be swapped into place. In
+     * singleplayer this runs while the client shows the saving screen, and the client
+     * then reopens the restored world (SingleplayerRestoreFlow).
+     */
+    public static void onServerShutdownComplete(MinecraftServer server) {
+        boolean singleplayer = McBackupWorldSettings.isSingleplayerServer(server);
+        boolean swapped = false;
         try {
-            if (maybeStartSingleplayerWorldRestoreHelper(server)) {
-                return;
-            }
-            applyDeferredRestoreSwap(server);
+            swapped = applyDeferredRestoreSwap(server);
         } catch (Exception e) {
             McBackupMod.LOGGER.error("Failed to apply deferred restore swap", e);
+        } finally {
+            if (singleplayer && isClientEnvironment()) {
+                SingleplayerRestoreFlow.swapFinished(swapped);
+            }
         }
+    }
+
+    static boolean isClientEnvironment() {
+        return net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType() == net.fabricmc.api.EnvType.CLIENT;
     }
 
     public static String getRunningOperationLabel() {
@@ -1100,18 +1112,19 @@ public class BackupProcess {
         McBackupMod.LOGGER.info("Deferred restore cleanup completed for {}", liveWorldRoot);
     }
 
-    private static void applyDeferredRestoreSwap(MinecraftServer server) throws IOException {
+    /** Swaps a prepared world restore into place; true if it did. */
+    private static boolean applyDeferredRestoreSwap(MinecraftServer server) throws IOException {
         JsonObject state = readRestoreState(server);
         if (state == null) {
-            return;
+            return false;
         }
 
         String status = jsonString(state, "status");
         if ("prepared_external_swap".equals(status) || "prepared_environment_swap".equals(status)) {
-            return;
+            return false;
         }
         if (!"prepared".equals(status)) {
-            return;
+            return false;
         }
 
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
@@ -1163,61 +1176,11 @@ public class BackupProcess {
             state.addProperty("swapped_at", Instant.now().toString());
             writeRestoreState(server, state);
             McBackupMod.LOGGER.info("Deferred restore swap completed: {} -> {}", rollbackWorldRoot, liveWorldRoot);
+            return true;
         } catch (IOException e) {
             markDeferredRestoreSwapFailed(server, state, e.getMessage());
             throw e;
         }
-    }
-
-    private static String singleplayerRestoreHelperLaunchKey(Path stateFile) {
-        return stateFile.toAbsolutePath().normalize().toString();
-    }
-
-    private static boolean isSingleplayerRestoreHelperLaunchPending(Path stateFile) {
-        String launchKey = singleplayerRestoreHelperLaunchKey(stateFile);
-        synchronized (pendingSingleplayerRestoreHelperLaunches) {
-            return pendingSingleplayerRestoreHelperLaunches.containsKey(launchKey);
-        }
-    }
-
-    private static void markSingleplayerRestoreHelperLaunchPending(Path stateFile) {
-        String launchKey = singleplayerRestoreHelperLaunchKey(stateFile);
-        synchronized (pendingSingleplayerRestoreHelperLaunches) {
-            pendingSingleplayerRestoreHelperLaunches.put(launchKey, Boolean.TRUE);
-        }
-    }
-
-    private static void clearSingleplayerRestoreHelperLaunchPending(Path stateFile) {
-        String launchKey = singleplayerRestoreHelperLaunchKey(stateFile);
-        synchronized (pendingSingleplayerRestoreHelperLaunches) {
-            pendingSingleplayerRestoreHelperLaunches.remove(launchKey);
-        }
-    }
-
-    private static boolean maybeStartSingleplayerWorldRestoreHelper(MinecraftServer server) throws IOException {
-        if (!McBackupWorldSettings.isSingleplayerServer(server)) {
-            return false;
-        }
-
-        JsonObject state = readRestoreState(server);
-        if (state == null || !"prepared".equals(jsonString(state, "status"))) {
-            return false;
-        }
-        if (pathFromJson(state, "restored_environment_path") != null) {
-            return false;
-        }
-
-        Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
-        if (restoreSessionRoot == null) {
-            return false;
-        }
-
-        Path stateFile = getRestoreStatePath(server).toAbsolutePath().normalize();
-        if (isSingleplayerRestoreHelperLaunchPending(stateFile)) {
-            McBackupMod.LOGGER.info("Singleplayer world restore helper launch already queued for {}", stateFile);
-            return true;
-        }
-        return startDetachedWorldRestoreHelper(server, restoreSessionRoot, false);
     }
 
     private static boolean startDetachedWorldRestoreHelper(MinecraftServer server, Path restoreSessionRoot, boolean waitForProcessExit) {
@@ -2652,6 +2615,9 @@ public class BackupProcess {
             if (environmentSnapshotVersion != null) {
                 message.append("\nMcBackup must wait for the current game process to exit before swapping the restored environment into place safely.");
                 message.append("\nIf this is singleplayer, Minecraft should close completely; if it does not, close it manually and the restore will finish after exit.");
+            } else if (McBackupWorldSettings.isSingleplayerServer(server) && isClientEnvironment()) {
+                message.append("\nThe world will now close so McBackup can swap the restored world into place"
+                    + (McBackupConfig.load().reopenWorldAfterRestore ? ", then open again." : "."));
             } else {
                 message.append("\nThe world/server will now close automatically so McBackup can swap the restored world into place safely.");
             }
@@ -2803,33 +2769,13 @@ public class BackupProcess {
                     helper.enableWorldSaving();
                     return;
                 }
-                if (McBackupWorldSettings.isSingleplayerServer(server) && restoreSessionRoot != null) {
-                    Thread shutdownHelperHook = buildWorldRestoreShutdownHelperHook();
-                    Path stateFile = getRestoreStatePath(server).toAbsolutePath().normalize();
-                    if (shutdownHelperHook != null) {
-                        Runtime runtime = Runtime.getRuntime();
-                        boolean hookRegistered = false;
-                        boolean shutdownRequested = false;
-                        try {
-                            runtime.addShutdownHook(shutdownHelperHook);
-                            hookRegistered = true;
-                            markSingleplayerRestoreHelperLaunchPending(stateFile);
-                            if (invokeClientShutdown()) {
-                                shutdownRequested = true;
-                                McBackupMod.LOGGER.info("Requested full client shutdown for deferred restore swap");
-                                return;
-                            }
-                        } catch (IllegalStateException ignored) {
-                        } finally {
-                            if (hookRegistered && !shutdownRequested) {
-                                try {
-                                    runtime.removeShutdownHook(shutdownHelperHook);
-                                } catch (IllegalStateException ignored) {
-                                }
-                                clearSingleplayerRestoreHelperLaunchPending(stateFile);
-                            }
-                        }
-                    }
+                if (McBackupWorldSettings.isSingleplayerServer(server) && restoreSessionRoot != null && isClientEnvironment()) {
+                    // World-only restore: back to the title screen; the swap runs when the
+                    // integrated server has finished shutting down, and the world reopens.
+                    String worldFolder = liveWorldFolderName();
+                    SingleplayerRestoreFlow.requestLeave(worldFolder, McBackupConfig.load().reopenWorldAfterRestore);
+                    McBackupMod.LOGGER.info("Requested leaving world {} to the title screen for the restore swap", worldFolder);
+                    return;
                 }
                 if (requestServerStop()) {
                     McBackupMod.LOGGER.info("Requested server shutdown for deferred restore swap");
@@ -2880,6 +2826,18 @@ public class BackupProcess {
                 }, "McBackup-WorldRestoreShutdownHook");
             } catch (Exception e) {
                 McBackupMod.LOGGER.error("Failed to prepare deferred world restore helper", e);
+                return null;
+            }
+        }
+
+        /** Folder name of the world being restored (its saves/ directory entry), or null. */
+        private String liveWorldFolderName() {
+            try {
+                JsonObject state = readRestoreState(server);
+                Path live = state == null ? null : pathFromJson(state, "live_world_path");
+                return live == null || live.getFileName() == null ? null : live.getFileName().toString();
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not read the restore state for the world folder name", e);
                 return null;
             }
         }
@@ -3614,7 +3572,7 @@ public class BackupProcess {
         /** The command prefix that runs the configured backup engine's CLI, or null. */
         private List<String> engineCommand(McBackupConfig cfg) throws IOException, InterruptedException {
             if (!usesPythonEngine(cfg)) {
-                return EmbeddedEngine.command(McBackupConfig.getPolicyDirectory());
+                return EmbeddedEngine.command(McBackupConfig.getPolicyDirectory(), cfg.backupThreads);
             }
             String python = resolvePythonExecutable(cfg);
             if (python == null || python.isEmpty()) {

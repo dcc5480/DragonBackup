@@ -2,474 +2,199 @@
 
 ## Overview
 
-McBackup is a two-part system:
+McBackup is a mod that backs up Minecraft worlds into a deduplicated store: each backup
+stores only the chunks and files that changed, mostly as small NBT diffs, and every
+restore is byte-exact.
 
-1. **Python backup tool** (`src/mcbackup/`) — performs the actual backup,
-   stores chunks with deduplication, and validates restores.
-2. **Server mod** — hooks into Minecraft's save cycle, creates a safe
-   temp copy of the world, then calls the Python tool as a subprocess.
+The backup engine is built into the mod jar and runs with the game's own Java, so nothing
+else needs to be installed. (An older Python implementation of the same engine can still
+be selected; see [Python engine](#optional-python-engine).)
 
-Two mod variants are provided:
-
-| Mod | MC Versions | Platform | JAR name |
+| Mod | Minecraft versions | Loader | Jar |
 |-----|-------------|----------|----------|
-| Fabric mod | 1.20.1 ✅ 1.21.1 1.21.11 | Fabric Loader | `mcbackup-0.1.0-mc.1.21.11-fabric.jar` (per-version build) |
-| Forge mod  | 1.7.10      | MinecraftForge | `mcbackup-forge-1710-0.1.0.jar` |
+| Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11 (one jar per version) | Fabric Loader + Fabric API | `mcbackup-0.1.0-mc.<version>-fabric.jar` |
+| Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `mcbackup-forge-1710-0.1.0.jar` |
 
-> **Multi-version note:** Fabric 1.20.1 is fully supported. Other Fabric
-> versions are included in CI and will be fixed iteratively. See the
-> [CI status section](#ci-and-multi-version-status) for per-version detail.
-
----
-
-## Prerequisites
-
-### Python tool
-
-| Requirement | Minimum |
-|---|---|
-| Python | 3.8+ |
-| Operating system | Linux, macOS, or Windows (WSL recommended for Windows) |
-
-### Fabric mod
-
-| Requirement | Tested version |
-|---|---|
-| Minecraft | 1.20.1 |
-| Java | 21+ (17 minimum) |
-| Fabric Loader | 0.18.5+ |
-| Fabric API | 0.92.7+1.20.1 |
-
-### Forge mod (1.7.10)
-
-| Requirement | Tested version |
-|---|---|
-| Minecraft | 1.7.10 |
-| Java | 8 (required at runtime) |
-| Minecraft Forge | 10.13.4.1614+ |
+The mod works on dedicated servers and in singleplayer (which runs an integrated server
+inside the game). On a dedicated server, players do not need it on their clients.
 
 ---
 
-## Single-Player vs Dedicated Server
+## Installation
 
-Yes, both mod variants can be used with **single-player worlds** because
-single-player runs an **integrated server** inside the client process.
+### Fabric
 
-### What is the same
+1. Set up Fabric for your Minecraft version (https://fabricmc.net/use/installer/).
+2. Put the Fabric API jar for the same Minecraft version (https://modrinth.com/mod/fabric-api)
+   and `mcbackup-0.1.0-mc.<version>-fabric.jar` in `mods/`.
 
-- The mods call the same Python backup engine.
-- The same config file is used (`config/mcbackup.json`).
-- The same command family is used in both loaders.
+### Forge 1.7.10
 
-### What is different for single-player
+1. Install Forge 1.7.10 (https://files.minecraftforge.net/net/minecraftforge/forge/index_1.7.10.html,
+   recommended build 10.13.4.1614).
+2. Put `mcbackup-forge-1710-0.1.0.jar` in `mods/`.
 
-1. Install the mod JAR in the **client** `mods/` folder (not just a server folder).
-2. Install Python + `mcbackup` on your **local machine** (where the client runs).
-3. Use a Python executable/path that the client process can access.
-4. Command permissions depend on cheats/operator status in the local world.
+Forge 1.7.10 needs Java 8 to run.
 
-### Quick single-player install paths
+### Where `mods/` is
 
-- Fabric client mods folder:
+- Dedicated server: the server directory.
+- Singleplayer: the game directory (`.minecraft`, or the launcher's instance folder):
   - Linux: `~/.minecraft/mods`
   - macOS: `~/Library/Application Support/minecraft/mods`
-  - Windows: `%APPDATA%\\.minecraft\\mods`
-- Forge 1.7.10 client mods folder: same locations as above.
+  - Windows: `%APPDATA%\.minecraft\mods`
 
-> If the mod is installed only on a dedicated server, players do **not** need
-> it on their clients (server-side utility mod behavior).
-
----
-
-## Part 1 — Install the Python Backup Tool
-
-The Python tool must be installed on the **same machine that runs the
-Minecraft server**, because the mod calls it as a subprocess.
-
-### Option A — Install from source (recommended for now)
-
-```bash
-# Clone the repo if you haven't already
-git clone https://github.com/dcc5480/Minecraft-Compression.git
-cd Minecraft-Compression
-
-# Install in editable mode so the mcbackup package is importable
-pip install -e .
-```
-
-If you don't have a `setup.py` / `pyproject.toml` yet, install dependencies
-and add the src directory to PYTHONPATH instead:
-
-```bash
-pip install -r requirements.txt
-
-# Add to your shell profile, or set it in mcbackup.json (see §Configuration)
-export PYTHONPATH=/path/to/Minecraft-Compression/src
-```
-
-### Verify the installation
-
-```bash
-python3 -m mcbackup --help
-```
-
-You should see the McBackup CLI help message.
+In singleplayer, `/mcbackup` needs cheats enabled (or operator permission when the world
+is opened to LAN).
 
 ---
 
-## Part 2 — Fabric Mod (MC 1.20.1)
-
-### Step 1 — Set up a Fabric server
-
-1. Download the Minecraft 1.20.1 server JAR from https://minecraft.net
-2. Download the Fabric Loader installer from https://fabricmc.net/use/installer/
-3. Run the installer against your server JAR:
-   ```bash
-   java -jar fabric-installer.jar server -mcversion 1.20.1 -loader 0.18.5 -downloadMinecraft
-   ```
-4. Download the **Fabric API** (`0.92.7+1.20.1`) from
-   https://modrinth.com/mod/fabric-api and place it in the `mods/` folder.
-
-### Step 2 — Install the mod
-
-Copy the Fabric JAR for your exact MC version from `fabric-mod/build/libs/` (or from the
-GitHub Actions artifacts) into your server's `mods/` folder.
-
-Example (for MC 1.21.11): `mcbackup-0.1.0-mc.1.21.11-fabric.jar`
-
-```
-server/
-  mods/
-    mcbackup-0.1.0-mc.<mc_version>-fabric.jar  ← add this
-    fabric-api-*.jar       ← required dependency
-  fabric-server-launch.jar
-  server.properties
-```
-
-### Step 3 — Configure
-
-On first launch the mod creates `config/mcbackup.json` with defaults.
-Edit it to match your setup:
-
-```json
-{
-  "backupEnabled": true,
-  "backupStore": "/var/backups/minecraft",
-  "tempCopyBase": "/tmp",
-  "validate": true,
-  "diffChain": "jump",
-  "verbose": false,
-  "notifyOpsOnly": true,
-  "pythonExecutable": "python3",
-  "pythonPath": "/path/to/Minecraft-Compression/src",
-  "autoSetupVenv": false,
-  "venvPath": null,
-  "projectRoot": null
-}
-```
-
-| Field | Description | Default |
-|---|---|---|
-| `backupStore` | Where finished backups are stored | `"./backups"` |
-| `tempCopyBase` | Where the temporary world copy is created | `"/tmp"` |
-| `validate` | Run restore-validation after every backup | `true` |
-| `diffChain` | Diff algorithm: `"jump"` or `"linear"` | `"jump"` |
-| `verbose` | Log detailed Python output to server console | `false` |
-| `notifyOpsOnly` | Send backup result messages only to ops | `true` |
-| `pythonExecutable` | Python command or absolute path | `"python3"` |
-| `pythonPath` | Value to set as `PYTHONPATH` env var | `null` |
-| `autoSetupVenv` | Auto-create/use a venv before first backup | `false` |
-| `venvPath` | Custom venv directory path | `null` (`<projectRoot>/.venv`) |
-| `projectRoot` | Minecraft-Compression repository root | `null` (auto-detected) |
-
-### Optional: First-run venv bootstrap (recommended)
-
-If you keep `Minecraft-Compression` next to your Minecraft instance or modpack,
-you can let the mod create and use an isolated venv automatically.
-
-Set:
-
-```json
-{
-  "pythonExecutable": "python3",
-  "projectRoot": "./Minecraft-Compression",
-  "autoSetupVenv": true,
-  "autoCloneRepo": false,
-  "venvPath": null,
-  "pythonPath": null
-}
-```
-
-Behavior on first backup:
-1. Create venv at `<projectRoot>/.venv` (or `venvPath` if set)
-2. Upgrade `pip` in that venv
-3. Install dependencies from `<projectRoot>/requirements.txt` if present
-4. Execute `python -m mcbackup ...` using the venv interpreter
-
-This keeps dependencies project-local instead of system-wide.
-
-If you want the mod to clone the repository for the user, also set:
-
-```json
-{
-  "projectRoot": "./Minecraft-Compression",
-  "autoCloneRepo": true,
-  "gitExecutable": "git",
-  "repositoryUrl": "https://github.com/dcc5480/Minecraft-Compression.git"
-}
-```
-
-`git` must be available on the host system. If the target directory already exists,
-the mod will not overwrite it.
-
-#### Apple Silicon (M1/M2/M3) Note
-
-If you see import errors like `ImportError: dlopen(...blake3...so, 0x0002): 
-incompatible architecture (have 'x86_64', need 'arm64')`, see the separate guide:
-
-➜ [Python venv Architecture on Apple Silicon](python-venv-architecture.md)
-
-This is a macOS-specific architecture mismatch issue that requires recreating the venv
-with the correct architecture (usually x86_64 under Rosetta 2 to match Minecraft Java).
-
-### Relative path behavior
-
-Relative paths like `./backups`, `./Minecraft-Compression`, and `./world` are resolved
-relative to the Minecraft process working directory:
-
-1. Dedicated server: the server root directory
-2. Singleplayer/integrated server: the game instance directory containing `saves/`, `config/`, and `mods/`
-
-### Singleplayer troubleshooting
-
-If the mod does not appear in the in-game mod list or `/mcbackup` is missing:
-1. Confirm the JAR matches your exact Minecraft version (for example, `mcbackup-0.1.0-mc.1.21.11-fabric.jar`).
-2. Confirm `fabric-api` for the same MC version is in `mods/`.
-3. Open `logs/latest.log` and search for `mcbackup` and `Registered command callback`.
-4. Ensure `config/mcbackup.json` exists and `backupEnabled` is `true`.
-5. In singleplayer, enable cheats or operator permissions so the command can be used.
-
-### Step 4 — Start the server and run a backup
-
-```
-/mcbackup start
-```
-
-Other useful commands:
+## Use
 
 ```text
-/mcbackup start environment
-/mcbackup start all
+/mcbackup start                      back up this world
+/mcbackup start environment          back up the game directory (mods, configs), not the world
+/mcbackup start all                  back up every world in saves/ (asks for confirmation)
+/mcbackup status
 /mcbackup list [page]
 /mcbackup list environment [page]
-/mcbackup restore help <page>
+/mcbackup restore help <page>        read this first
 /mcbackup restore <world snapshot> [environment snapshot]
 /mcbackup restore environment <environment snapshot>
 /mcbackup restore confirm
+/mcbackup schedule ...               scheduled backups
 ```
 
-`/mcbackup start environment` creates only an environment snapshot for the current instance and does not create a world snapshot.
+A backup briefly pauses world saving, copies the world to a temporary folder, and backs up
+that copy in a separate process while the game carries on. Progress and the result appear
+in chat and in `logs/latest.log`.
 
-`/mcbackup start all` backs up every valid world under `saves/` after a 60-second warning/confirm cycle.
+### Restores
 
-`/mcbackup restore help <page>` is the recommended place to read the restore instructions in game before confirming a restore.
+A restore first backs up the current world, then prepares the restored world next to it
+and swaps it into place once the world is closed:
 
-Monitor `logs/latest.log` for progress. A successful backup logs:
+- **Singleplayer, world restore**: the game returns to the title screen, swaps the world
+  in, and opens it again (`reopenWorldAfterRestore`). The game stays open.
+- **Dedicated server**: the server stops; the swap happens during shutdown. Start the
+  server again afterwards.
+- **Environment restores** (mods, configs): these replace files the running game has
+  loaded, so the game or server closes completely and the swap happens after it exits.
 
-```
-[McBackup] Backup complete (42s).
-```
+The old copy is kept until the world starts successfully after the swap.
 
 ---
 
-## Part 3 — Forge Mod (MC 1.7.10)
+## Configuration
 
-### Step 1 — Set up a Forge 1.7.10 server
+The mod creates `config/mcbackup/mcbackup.json` on first start. Relative paths are
+relative to the server directory, or in singleplayer to the game directory.
 
-1. Download the Forge 1.7.10 installer from
-   https://files.minecraftforge.net/net/minecraftforge/forge/index_1.7.10.html
-   (recommended build: **10.13.4.1614**)
-2. Run the installer in server mode:
-   ```bash
-   java -jar forge-1.7.10-10.13.4.1614-installer.jar --installServer /path/to/server
-   ```
-3. Accept the EULA and start the server once to generate folders.
+| Field | Default | Description |
+|---|---|---|
+| `backupEnabled` | `true` | Allow backups. |
+| `backupStore` | `"./mc_backups"` | Where backups are stored (one store per world). |
+| `tempCopyBase` | `null` (`<backupStore>/.temp-copies`) | Where the temporary world copy is made. Same drive as the world is fastest. |
+| `validate` | `true` | After each backup, check that the snapshot reproduces the copied world (see [validation](validation.md)). |
+| `diffChain` | `"jump"` | How diffs chain across snapshots: `"jump"` keeps restore time bounded as snapshots accumulate; `"linear"` diffs against the previous snapshot. |
+| `diffThreshold` | `0.5` | Store a diff only when it is smaller than this fraction of the full chunk. |
+| `backupThreads` | `0` | Worker threads for the backup engine. `0` = the number of CPU cores, at most 8. Use `1` to keep the load on the machine low, or more than 8 on large machines. |
+| `reopenWorldAfterRestore` | `true` | Singleplayer: open the world again after a world restore. |
+| `notifyOpsOnly` | `true` | Send backup messages to operators only (dedicated servers). |
+| `verbose` | `true` | Log the engine's output to the game log. |
+| `autoPruneTempCopies` | `true` | Clean up temporary copies kept from failed backups automatically, after later backups. |
+| `backupAllWorldsBeforeEnvironmentRestore` | `true` | Before an environment restore, back up every world in `saves/`. |
+| `allowBackupsInHardcore` | `false` | Allow backups (and so restores) of hardcore worlds. |
+| `schedulerEnabled`, `schedulerIntervalHours` | `false`, `6` | Scheduled backups (also set with `/mcbackup schedule`). |
+| `backupEngine` | `"java"` | `"java"`: the engine built into the mod. `"python"`: the Python engine (below). |
 
-### Step 2 — Install the mod
+### Optional: Python engine
 
-Copy `mcbackup-forge-1710-0.1.0.jar` into the server's `mods/` folder.
+With `"backupEngine": "python"` the mod runs `python -m mcbackup` from a checkout of this
+repository instead of the built-in engine. Both engines write the same store format.
+Settings used only by the Python engine:
 
-```
-server/
-  mods/
-    mcbackup-forge-1710-0.1.0.jar    ← add this
-  minecraft_server.1.7.10.jar
-  forge-1.7.10-10.13.4.1614-universal.jar
-  server.properties
-```
-
-> **Java version:** Minecraft Forge 1.7.10 requires **Java 8** at runtime.
-> Verify with `java -version` before starting.
-
-### Step 3 — Configure
-
-Same as the Fabric mod — edit `config/mcbackup.json`:
-
-```json
-{
-  "backupEnabled": true,
-  "worldPath": null,
-  "backupStore": "./backups",
-  "tempCopyBase": "/tmp",
-  "validate": true,
-  "backupAllWorldsBeforeEnvironmentRestore": true,
-  "diffChain": "jump",
-  "verbose": false,
-  "notifyOpsOnly": true,
-  "pythonExecutable": "python3",
-  "pythonPath": "/path/to/Minecraft-Compression/src"
-}
-```
-
-The `worldPath` field is optional. If `null`, the mod auto-detects the
-world directory from the server's save handler. Set it explicitly if
-auto-detection fails (e.g. `"worldPath": "./world"`).
-
-`backupAllWorldsBeforeEnvironmentRestore` controls whether environment restores first create separate world-only backups for every other valid world under `saves/`. It is enabled by default. If you change it, restart Minecraft or the server before relying on the new value.
-
-### Step 4 — Run a backup
-
-```
-/mcbackup start
-```
-
-Forge also supports `/mcbackup start environment`, `/mcbackup start all`, `/mcbackup restore help <page>`, and `/mcbackup restore environment <snapshot>`.
+| Field | Default | Description |
+|---|---|---|
+| `pythonExecutable` | `"python3"` | Python command or absolute path. |
+| `pythonPath` | `null` | `PYTHONPATH` for the engine, e.g. `/path/to/Minecraft-Compression/src`. |
+| `projectRoot` | `null` | Repository root (auto-detected when `null`). |
+| `autoSetupVenv`, `venvPath` | `false`, `null` | Create and use a virtual environment (default `<projectRoot>/.venv`) on first use. |
+| `autoCloneRepo`, `gitExecutable`, `repositoryUrl` | `false`, `"git"`, this repository | Clone the repository if `projectRoot` does not exist. |
 
 ---
 
-## Part 4 — Building from Source
+## Command-line use
 
-### Fabric mod
+Each mod jar is also the backup engine's command-line tool, so stores can be listed,
+verified and restored without Minecraft:
 
-Requirements: JDK 21 (or 17), internet access (Gradle downloads dependencies).
+```bash
+java -jar mcbackup-0.1.0-mc.1.21.11-fabric.jar --store mc_backups/<world> list
+java -jar mcbackup-0.1.0-mc.1.21.11-fabric.jar --store mc_backups/<world> verify all --deep
+java -jar mcbackup-0.1.0-mc.1.21.11-fabric.jar --store mc_backups/<world> restore 3 /path/to/output
+```
+
+See [java-engine.md](java-engine.md) for all commands.
+
+---
+
+## Building from source
+
+The mod builds also build the engine (`core/`) and embed it.
+
+### Fabric
+
+JDK 21:
 
 ```bash
 cd fabric-mod
-./gradlew build
-# Output example: build/libs/mcbackup-0.1.0-mc.1.20.1-fabric.jar
+./gradlew build      # Minecraft 1.20.1 (gradle.properties)
 ```
 
-To build for a different MC version (may fail until API shims are added):
+Other versions take the values from the CI matrix in `.github/workflows/build.yml`, for example:
 
 ```bash
-./gradlew build \
-  -Pminecraft_version=1.21.11 \
-  -Pyarn_mappings="1.21.11+build.4" \
-  -Pfabric_loader_version=0.18.5 \
-  -Pfabric_version="0.141.3+1.21.11"
+python3 tools/build_fabric_matrix.py --task build 1.21.11
+# fabric-mod/build/dist/mcbackup-0.1.0-mc.1.21.11-fabric.jar
 ```
 
-### Forge mod (1.7.10)
+Version-specific API calls live in `fabric-mod/src/compat/<feature>-<variant>/`; the
+build picks one variant per feature by Minecraft version (see `fabric-mod/build.gradle`).
 
-Requirements: JDK 21+ (RFG auto-downloads a Java 8 toolchain for compilation).
+### Forge 1.7.10
+
+JDK 21 or newer (RetroFuturaGradle downloads a Java 8 toolchain for compiling):
 
 ```bash
 cd forge-mod
 ./gradlew build
-# Output: build/libs/mcbackup-forge-1710-0.1.0.jar
+# build/libs/mcbackup-forge-1710-0.1.0.jar
 ```
 
-First run downloads ~400 MB of Minecraft assets and deobfuscated sources.
-Subsequent builds are fast.
-
----
-
-## CI and Multi-Version Status
-
-GitHub Actions automatically builds both mods on every push.
-Badge: see the [Actions tab](https://github.com/dcc5480/Minecraft-Compression/actions).
-
-### Fabric mod build matrix
-
-| MC Version | Yarn | Fabric API | Status |
-|---|---|---|---|
-| **1.20.1** | build.10 | 0.92.7 | ✅ Stable |
-| 1.21.11 | build.4 | 0.141.3 | 🔧 WIP |
-| 1.21.1 | build.3 | 0.138.4 | 🔧 WIP |
-| 1.19.4 | build.2 | 0.87.2 | 🔧 WIP |
-| 1.18.2 | build.4 | 0.77.0 | 🔧 WIP |
-| 1.16.5 | build.10 | 0.42.0 | 🔧 Needs `Text.of` shim |
-| 1.14.4 | build.18 | 0.28.4 | 🔧 Needs `LiteralText` + path shims |
-| 1.14.1 | build.10 | 0.28.4 | 🔧 Needs `LiteralText` + path shims |
-
-**WIP** versions use `continue-on-error: true` — they don't block CI.
-  
-### What needs fixing per version group
-
-| MC versions | API differences that need shims |
-|---|---|
-| 1.18.2 – 1.21.11 | Mostly API-stable with 1.20.1; minor signature changes expected |
-| 1.16.5 – 1.17.1 | `WorldSavePath` not available → use `server.getFile(worldName)` |
-| 1.14.1 – 1.15.2 | `Text.of()` → `new LiteralText()`; different command registration |
-
-### How MC version compatibility is managed
-
-Each MC version requires a separate compiled JAR because:
-- **Yarn mappings** are version-specific (class/method names differ per version)
-- **Fabric API** is version-scoped (each MC version has its own release series)
-- The Minecraft game JAR changes between versions, so remapping produces
-  different bytecode even for identical source
-
-To add support for a new version:
-1. Find the correct `yarn_mappings`, `fabric_loader_version`, and `fabric_version`
-   for the target MC version from https://maven.fabricmc.net
-2. Add an entry to the matrix in `.github/workflows/build.yml`
-3. Run the build locally: `./gradlew build -Pminecraft_version=X.Y.Z ...`
-4. Fix any API changes (usually 1–5 method/class name updates)
+The first build downloads about 400 MB of Minecraft files.
 
 ---
 
 ## Troubleshooting
 
-### `python3: command not found` in server logs
+### `/mcbackup` is missing
 
-Set `pythonExecutable` to the full path:
-```json
-{ "pythonExecutable": "/usr/bin/python3" }
-```
+1. The jar must match your exact Minecraft version, and Fabric API for that version must be installed.
+2. Search `logs/latest.log` for `mcbackup`.
+3. In singleplayer, enable cheats.
 
-### `ModuleNotFoundError: No module named 'mcbackup'`
+### The temporary copy fails
 
-Set `pythonPath` to the `src/` directory of the repo:
-```json
-{ "pythonPath": "/path/to/Minecraft-Compression/src" }
-```
+Set `tempCopyBase` to a directory with enough free space and write permission.
 
-### Backup copy fails (`cp: cannot create...`)
+### Validation failed
 
-Set `tempCopyBase` to a directory with enough space and write permission:
-```json
-{ "tempCopyBase": "/data/tmp" }
-```
+The temporary copy is kept for inspection, and the failure is written to
+`<tempCopyBase>/mcbackup_notify_<timestamp>.json`. The engine log is in
+`<backupStore>/<world>/logs/`. Please report it: a failed validation means the snapshot
+would not restore the world exactly.
 
 ### Forge: `java.lang.UnsupportedClassVersionError`
 
-The server is running Java 17+. Forge 1.7.10 requires **Java 8**.
-Set `JAVA_HOME` or the server launch script to use a Java 8 JRE.
-
-### Validation failed — temp copy preserved
-
-When the Python tool exits with code 2 (validation failure), it writes a
-JSON file to `tempCopyBase/mcbackup_notify_<timestamp>.json` and keeps the
-temp copy. Check:
-1. The notify JSON for the failure reason
-2. The temp copy to manually inspect what was backed up
-3. The server log for Python process output
-
-Delete the temp copy once you've identified the issue.
-
-### Environment restore notes
-
-- Environment restores are prepared while the game is still running, but the final swap only happens after the Minecraft process exits.
-- The restore confirmation window is 10 minutes.
-- By default, environment restores also create pre-restore world-only backups for every other valid world under `saves/`.
+Forge 1.7.10 must run on Java 8.

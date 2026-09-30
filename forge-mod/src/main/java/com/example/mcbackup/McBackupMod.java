@@ -192,6 +192,9 @@ public class McBackupMod {
     public void preInit(FMLPreInitializationEvent event) {
         ForgeBackupConfig.load();
         FMLCommonHandler.instance().bus().register(new ForgeBackupScheduler());
+        if (event.getSide().isClient()) {
+            FMLCommonHandler.instance().bus().register(new SingleplayerRestoreFlow());
+        }
     }
 
     @EventHandler

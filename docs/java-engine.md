@@ -18,6 +18,7 @@ The CLI works on stores and worlds without running Minecraft:
 core/mcbackup --store ./store backup /path/to/world --no-environment
 core/mcbackup --store ./store list
 core/mcbackup --store ./store verify all --deep
+core/mcbackup --store ./store validate 3 /path/to/world
 core/mcbackup --store ./store restore 3 /path/to/output
 core/mcbackup --store ./store restore-chunks 3 /path/to/world --from -4,-4 --to 3,3
 ```
@@ -27,8 +28,10 @@ The commands and options are those of the Python CLI (`python -m mcbackup`).
 - **Global options**:
   - `--store`
   - `-q`
-  - `--threads N`: worker threads; the default is the core count, up to 8.
-- **Commands for general use**: `backup`, `restore`, `restore-chunks`, `verify`, `list`, `info`, `stats`.
+  - `--threads N`: worker threads; the default is the core count, up to 8. The mods pass
+    their `backupThreads` setting here.
+- **Commands for general use**: `backup`, `restore`, `restore-chunks`, `verify`, `validate`,
+  `list`, `info`, `stats`.
 - **Commands the mods call**: `mod-backup`, `mod-backup-environment`, `snapshot-counts`,
   `restore-files`, `restore-preserve-ignored`, `complete-restore-swap`, `prune`,
   `advance-tempcopy-queue`, `estimate-size`.
@@ -58,11 +61,15 @@ For the same input, both engines write:
 - the same content hashes;
 - manifests that reference the same versions.
 
-`tools/java_parity.py` checks all of this. The Java engine differs in three ways:
+`tools/java_parity.py` checks all of this. The Java engine differs in four ways:
 
 - **Region-file hash.** The whole-file hash used to skip unchanged region files is XXH3
   (`_file_xxh3`) rather than BLAKE3 (`_file_hash`). Each engine ignores the other's key.
   The only effect is that the first backup after switching engines re-reads every region.
+- **LZ4 chunk compression.** The Java engine reproduces lz4-java's pure-Java compressor,
+  which Minecraft servers use, so LZ4 chunks rebuilt from diffs get their original
+  compressed bytes back. The Python engine uses the LZ4 C library, which makes different
+  choices for some chunks. See [validation.md](validation.md#compressed-bytes).
 - **Unknown chunk compression.** Chunks with compression types outside 1–4, such as 1.15+
   external `.mcc` chunks, are stored as-is. The Python engine records the whole region as
   an error.
@@ -108,12 +115,17 @@ Override the page size with `-Dmcbackup.pageSize=N`.
 `mod-backup` validates each snapshot against its source (the temporary world copy).
 
 **Quick mode (the default):**
-- Every chunk and file version written by the snapshot is rebuilt and compared byte for byte.
+- Every chunk and file version written by the snapshot is read back and compared with the
+  source: stored chunks and files byte for byte, diff chains through their rebuilt
+  uncompressed NBT.
 - Content carried over from earlier snapshots is compared through its recorded 64-bit
   content hash. It was validated when it was first written, and `verify --deep`
   re-checks stored data.
 
 **Full mode (`--full-validate`):** rebuilds everything, as the Python engine does.
+
+[validation.md](validation.md#how-the-checks-relate) explains how this relates to
+verify-on-write and `verify --deep`.
 
 ## Tests
 

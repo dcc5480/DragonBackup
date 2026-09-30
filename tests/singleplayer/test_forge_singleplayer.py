@@ -41,14 +41,18 @@ def test_forge_1710_singleplayer_backup_and_restore(tmp_path):
         with client._lock:
             assert any('[CHAT]' in l and 'ackup' in l for l in client.lines[mark:]), 'no backup chat message'
 
+        # The world closes to the title screen, the restored world is swapped in and opened
+        # again; the game itself stays open.
         client.command(f'setblock {x} {y} {z} minecraft:diamond_block')
         client.command('mcbackup restore 0')
-        client.command('mcbackup restore confirm')
-        deadline = time.monotonic() + 900
-        while time.monotonic() < deadline and block_at(world, x, y, z) != GOLD_BLOCK:
-            time.sleep(2)
+        mark = client.command('mcbackup restore confirm')
+        client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
+        client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
+        client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
+        assert client.process.poll() is None, 'the game closed during the restore'
         assert block_at(world, x, y, z) == GOLD_BLOCK, 'restore did not swap in snapshot 0'
         assert 1234 <= int(level_data(world)['DayTime']) < 1234 + 20 * 120
+        client.leave_world()
     finally:
         client.quit()
 

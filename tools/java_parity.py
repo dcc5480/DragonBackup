@@ -31,7 +31,7 @@ sys.path.insert(0, str(REPO / 'src'))
 sys.path.insert(0, str(REPO / 'tools'))
 from compare_worlds import compare  # noqa: E402
 
-CLI_JAR = REPO / 'core' / 'build' / 'libs' / 'mcbackup-cli.jar'
+CLI_JAR = Path(os.environ.get('MCBACKUP_CLI_JAR') or REPO / 'core' / 'build' / 'libs' / 'mcbackup-cli.jar')
 _frozen_jar = None
 _command = None
 

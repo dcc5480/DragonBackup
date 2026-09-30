@@ -33,8 +33,13 @@ public final class EmbeddedEngine {
         return EmbeddedEngine.class.getResource(RESOURCE) != null;
     }
 
-    /** The command prefix that runs the engine CLI: [java, ..., -jar, engine.jar]. */
-    public static synchronized List<String> command(Path configDir) throws IOException {
+    /**
+     * The command prefix that runs the engine CLI: [java, ..., -jar, engine.jar, options].
+     *
+     * @param threads worker threads (config {@code backupThreads}); 0 or less lets the engine
+     *                choose (the core count, at most 8)
+     */
+    public static synchronized List<String> command(Path configDir, int threads) throws IOException {
         Path jar = extract(configDir);
         List<String> cmd = new ArrayList<String>();
         cmd.add(javaExecutable());
@@ -44,6 +49,10 @@ public final class EmbeddedEngine {
         }
         cmd.add("-jar");
         cmd.add(jar.toAbsolutePath().toString());
+        if (threads > 0) {
+            cmd.add("--threads");
+            cmd.add(Integer.toString(threads));
+        }
         return cmd;
     }
 

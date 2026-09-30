@@ -1,5 +1,7 @@
 package com.example.mcbackup;
 
+import cpw.mods.fml.common.FMLCommonHandler;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -198,11 +200,17 @@ public class ForgeBackupProcess {
         flushPendingStartupNotifications(server);
     }
 
+    /** FMLServerStoppedEvent: the worlds are saved and closed, so a prepared restore can be swapped in. */
     public static void onServerStopped(MinecraftServer server) {
+        boolean swapped = false;
         try {
-            applyDeferredRestoreSwap(server);
+            swapped = applyDeferredRestoreSwap(server);
         } catch (Exception e) {
             McBackupMod.LOGGER.error("Failed to apply deferred restore swap", e);
+        } finally {
+            if (ForgeWorldSettings.isSingleplayerServer(server) && FMLCommonHandler.instance().getSide().isClient()) {
+                SingleplayerRestoreFlow.swapFinished(swapped);
+            }
         }
     }
 
@@ -672,18 +680,19 @@ public class ForgeBackupProcess {
         McBackupMod.LOGGER.info("Deferred restore cleanup completed for {}", liveWorldRoot);
     }
 
-    private static void applyDeferredRestoreSwap(MinecraftServer server) throws IOException {
+    /** Swaps a prepared world restore into place; true if it did. */
+    private static boolean applyDeferredRestoreSwap(MinecraftServer server) throws IOException {
         JsonObject state = readRestoreState(server);
         if (state == null) {
-            return;
+            return false;
         }
 
         String status = jsonString(state, "status");
         if ("prepared_external_swap".equals(status) || "prepared_environment_swap".equals(status)) {
-            return;
+            return false;
         }
         if (!"prepared".equals(status)) {
-            return;
+            return false;
         }
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
         Path restoredWorldRoot = pathFromJson(state, "restored_world_path");
@@ -733,6 +742,7 @@ public class ForgeBackupProcess {
             state.addProperty("swapped_at", Instant.now().toString());
             writeRestoreState(server, state);
             McBackupMod.LOGGER.info("Deferred restore swap completed: {} -> {}", rollbackWorldRoot, liveWorldRoot);
+            return true;
         } catch (IOException e) {
             markDeferredRestoreSwapFailed(server, state, e.getMessage());
             throw e;
@@ -2577,6 +2587,15 @@ public class ForgeBackupProcess {
 
         private void requestServerShutdown() {
             ForgeBackupConfig cfg = ForgeBackupConfig.load();
+            if (environmentSnapshotVersion == null && ForgeWorldSettings.isSingleplayerServer(server)
+                    && FMLCommonHandler.instance().getSide().isClient()) {
+                // World-only restore: back to the title screen; the swap runs when the
+                // integrated server has stopped, and the world reopens.
+                String worldFolder = liveWorldFolderName();
+                SingleplayerRestoreFlow.requestLeave(worldFolder, cfg.reopenWorldAfterRestore);
+                McBackupMod.LOGGER.info("Requested leaving world {} to the title screen for the restore swap", worldFolder);
+                return;
+            }
             if (environmentSnapshotVersion != null) {
                 if (requestFullApplicationShutdown()) {
                     McBackupMod.LOGGER.info("Requested full application shutdown for deferred environment restore");
@@ -2624,6 +2643,18 @@ public class ForgeBackupProcess {
             helper.enableSaving();
             helper.notifyOps("\u00a7eRestore is still prepared, but McBackup could not close the server automatically.");
             helper.notifyOps("\u00a7eClose the world/server manually without making further changes if possible, and the swap will run during shutdown.");
+        }
+
+        /** Folder name of the world being restored (its saves/ directory entry), or null. */
+        private String liveWorldFolderName() {
+            try {
+                JsonObject state = readRestoreState(server);
+                Path live = state == null ? null : pathFromJson(state, "live_world_path");
+                return live == null || live.getFileName() == null ? null : live.getFileName().toString();
+            } catch (Exception e) {
+                McBackupMod.LOGGER.warn("Could not read the restore state for the world folder name", e);
+                return null;
+            }
         }
 
         private Thread buildWorldRestoreShutdownHelperHook(ForgeBackupConfig cfg) {
@@ -3348,7 +3379,7 @@ public class ForgeBackupProcess {
         /** The command prefix that runs the configured backup engine's CLI, or null. */
         private List<String> engineCommand(ForgeBackupConfig cfg) throws IOException, InterruptedException {
             if (!usesPythonEngine(cfg)) {
-                return EmbeddedEngine.command(new File("config", "mcbackup").toPath());
+                return EmbeddedEngine.command(new File("config", "mcbackup").toPath(), cfg.backupThreads);
             }
             String python = resolvePythonExecutable(cfg);
             if (python == null || python.isEmpty()) {

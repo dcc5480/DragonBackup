@@ -1,7 +1,6 @@
 package com.example.mcbackup.core.snapshot;
 
 import com.example.mcbackup.core.hash.XXHash;
-import com.example.mcbackup.core.io.Compression;
 import com.example.mcbackup.core.store.BackupStore;
 
 import java.io.IOException;
@@ -159,8 +158,7 @@ public final class Verifier {
             }
             byte[] raw = null;
             try {
-                byte[] blob = Chains.chunkBlob(reader, key, x, z, ref.version);
-                raw = blob == null ? null : Compression.decompressChunk(blob);
+                raw = Chains.chunkRaw(reader, key, x, z, ref.version);
             } catch (Exception | StackOverflowError e) {
                 raw = null;
             }

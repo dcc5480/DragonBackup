@@ -60,16 +60,19 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
         time.sleep(2)
         assert chat_after(client, mark, r'backup'), 'no backup message reached the player chat'
 
-        # Restore: pre-restore backup, then the mod closes the world/client and swaps.
+        # Restore: pre-restore backup, then the world closes to the title screen, the
+        # restored world is swapped in and opened again; the game itself stays open.
         client.command(f'setblock {X} {Y} {Z} minecraft:diamond_block')
         client.command('mcbackup restore 0')
-        client.command('mcbackup restore confirm')
-        deadline = time.monotonic() + 900
-        while time.monotonic() < deadline and block_at(world, X, Y, Z) != 'minecraft:gold_block':
-            time.sleep(2)
+        mark = client.command('mcbackup restore confirm')
+        client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
+        client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
+        client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
+        assert client.process.poll() is None, 'the game closed during the restore'
         assert block_at(world, X, Y, Z) == 'minecraft:gold_block', 'restore did not swap in snapshot 0'
         day_time = int(level_data(world)['DayTime'])
         assert 1234 <= day_time < 1234 + 20 * 120, day_time
+        client.leave_world()
     finally:
         client.quit()
 

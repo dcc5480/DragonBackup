@@ -103,10 +103,14 @@ public class McBackupConfig {
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;
+    // Singleplayer: open the world again after a world restore (the game stays open either way).
+    public boolean reopenWorldAfterRestore = true;
 
     // Backup engine: "java" (built into the mod, default) or "python" (external Python
     // engine from the Minecraft-Compression repository; uses the Python settings below).
     public String backupEngine = "java";
+    // Worker threads for the Java engine: 0 = automatic (the core count, at most 8).
+    public int backupThreads = 0;
 
     // Python process configuration (only used when backupEngine is "python")
     public String pythonExecutable = "python3";  // python executable (or full path)

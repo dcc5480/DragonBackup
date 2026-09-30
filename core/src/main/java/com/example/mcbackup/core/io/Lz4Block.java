@@ -12,8 +12,38 @@ import java.util.Arrays;
  * little-endian compressed length, original length and an XXH32 checksum (seed
  * 0x9747B28C, top 4 bits cleared), then the payload; an empty raw block ends the stream.
  *
- * <p>Compression here is a simple greedy LZ4 encoder: its bytes differ from lz4-java's,
- * but any valid LZ4 decodes to the same NBT, which is what restores must reproduce.
+ * <p>Compression reproduces lz4-java's Java compressor byte for byte, so chunks written by
+ * Minecraft servers restore with their original compressed bytes. (Clients that load
+ * lz4-java's native library can produce slightly different, equally valid bytes.)
+ *
+ * The compressor is a port of lz4-java's LZ4JavaSafeCompressor.compress64k
+ * (https://github.com/lz4/lz4-java), Copyright 2020 Adrien Grand and the lz4-java
+ * contributors, Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); changed:
+ * written as one method over byte arrays. It is itself a port of LZ4's
+ * (https://github.com/lz4/lz4), under the BSD 2-Clause License:
+ *
+ * Copyright (c) 2011-2023, Yann Collet. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification,
+ * are permitted provided that the following conditions are met:
+ *
+ * * Redistributions of source code must retain the above copyright notice, this
+ *   list of conditions and the following disclaimer.
+ *
+ * * Redistributions in binary form must reproduce the above copyright notice, this
+ *   list of conditions and the following disclaimer in the documentation and/or
+ *   other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ * ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 public final class Lz4Block {
     private static final byte[] MAGIC = {'L', 'Z', '4', 'B', 'l', 'o', 'c', 'k'};
@@ -160,78 +190,129 @@ public final class Lz4Block {
         return dst;
     }
 
-    /** Greedy LZ4 block encoder; returns the compressed length written to dst. */
-    static int compressBlock(byte[] src, int off, int len, byte[] dst) {
-        final int minMatch = 4;
-        final int lastLiterals = 5;
-        final int mfLimit = 12;
-        int[] table = new int[1 << 14];
-        Arrays.fill(table, -1);
-        int anchor = off;
-        int s = off;
-        int end = off + len;
-        int d = 0;
-        int matchLimit = end - lastLiterals;
-        if (len >= mfLimit + 1) {
-            int limit = end - mfLimit;
-            while (s < limit) {
-                int seq = (src[s] & 0xFF) | ((src[s + 1] & 0xFF) << 8) | ((src[s + 2] & 0xFF) << 16) | ((src[s + 3] & 0xFF) << 24);
-                int h = (seq * -1640531535) >>> 18;
-                int ref = table[h];
-                table[h] = s;
-                if (ref < 0 || s - ref > 65535 || ref < off
-                        || src[ref] != src[s] || src[ref + 1] != src[s + 1] || src[ref + 2] != src[s + 2] || src[ref + 3] != src[s + 3]) {
-                    s++;
-                    continue;
-                }
-                int matchLen = minMatch;
-                while (s + matchLen < matchLimit && src[ref + matchLen] == src[s + matchLen]) {
-                    matchLen++;
-                }
-                d = writeSequence(src, anchor, s - anchor, s - ref, matchLen, dst, d);
-                s += matchLen;
-                anchor = s;
-            }
-        }
-        int literals = end - anchor;
-        int token = Math.min(literals, 15) << 4;
-        dst[d++] = (byte) token;
-        if (literals >= 15) {
-            int rest = literals - 15;
-            while (rest >= 255) {
-                dst[d++] = (byte) 255;
-                rest -= 255;
-            }
-            dst[d++] = (byte) rest;
-        }
-        System.arraycopy(src, anchor, dst, d, literals);
-        return d + literals;
+    // lz4-java's pure-Java "fast" compressor (LZ4JavaSafeCompressor.compress64k, Apache
+    // License 2.0), which Minecraft servers use: its libraries load outside the system
+    // class loader, so LZ4Factory.fastestInstance() picks the Java implementation. Reading
+    // ints little-endian matches lz4-java on every little-endian machine.
+    private static final int MIN_MATCH = 4;
+    private static final int LAST_LITERALS = 5;
+    private static final int MF_LIMIT = 12;
+    private static final int SKIP_STRENGTH = 6;
+    private static final int ML_BITS = 4;
+    private static final int ML_MASK = 15;
+    private static final int RUN_MASK = 15;
+    private static final int HASH_LOG_64K = 13;
+
+    private static int hash64k(byte[] b, int i) {
+        return (le32(b, i) * -1640531535) >>> (32 - HASH_LOG_64K);
     }
 
-    private static int writeSequence(byte[] src, int litStart, int literals, int offset, int matchLen, byte[] dst, int d) {
-        int ml = matchLen - 4;
-        int token = (Math.min(literals, 15) << 4) | Math.min(ml, 15);
-        dst[d++] = (byte) token;
-        if (literals >= 15) {
-            int rest = literals - 15;
-            while (rest >= 255) {
-                dst[d++] = (byte) 255;
-                rest -= 255;
+    private static boolean intEquals(byte[] b, int i, int j) {
+        return b[i] == b[j] && b[i + 1] == b[j + 1] && b[i + 2] == b[j + 2] && b[i + 3] == b[j + 3];
+    }
+
+    /** Compresses one block of at most 64 KiB; returns the compressed length written to dst. */
+    static int compressBlock(byte[] src, int srcOff, int srcLen, byte[] dst) {
+        final int srcEnd = srcOff + srcLen;
+        final int srcLimit = srcEnd - LAST_LITERALS;
+        final int mflimit = srcEnd - MF_LIMIT;
+        int sOff = srcOff;
+        int dOff = 0;
+        int anchor = sOff;
+        if (srcLen >= MF_LIMIT + 1) {
+            final short[] hashTable = new short[1 << HASH_LOG_64K];
+            ++sOff;
+            main:
+            while (true) {
+                // find a match
+                int forwardOff = sOff;
+                int ref;
+                int step = 1;
+                int searchMatchNb = 1 << SKIP_STRENGTH;
+                do {
+                    sOff = forwardOff;
+                    forwardOff += step;
+                    step = searchMatchNb++ >>> SKIP_STRENGTH;
+                    if (forwardOff > mflimit) {
+                        break main;
+                    }
+                    int h = hash64k(src, sOff);
+                    ref = srcOff + (hashTable[h] & 0xFFFF);
+                    hashTable[h] = (short) (sOff - srcOff);
+                } while (!intEquals(src, ref, sOff));
+
+                // catch up
+                while (ref > srcOff && sOff > anchor && src[ref - 1] == src[sOff - 1]) {
+                    sOff--;
+                    ref--;
+                }
+                int runLen = sOff - anchor;
+                int tokenOff = dOff++;
+                if (runLen >= RUN_MASK) {
+                    dst[tokenOff] = (byte) (RUN_MASK << ML_BITS);
+                    dOff = writeLen(runLen - RUN_MASK, dst, dOff);
+                } else {
+                    dst[tokenOff] = (byte) (runLen << ML_BITS);
+                }
+                System.arraycopy(src, anchor, dst, dOff, runLen);
+                dOff += runLen;
+
+                while (true) {
+                    // offset
+                    int back = sOff - ref;
+                    dst[dOff++] = (byte) back;
+                    dst[dOff++] = (byte) (back >>> 8);
+                    // match length
+                    sOff += MIN_MATCH;
+                    ref += MIN_MATCH;
+                    int matchLen = 0;
+                    while (sOff + matchLen < srcLimit && src[ref + matchLen] == src[sOff + matchLen]) {
+                        matchLen++;
+                    }
+                    sOff += matchLen;
+                    if (matchLen >= ML_MASK) {
+                        dst[tokenOff] |= ML_MASK;
+                        dOff = writeLen(matchLen - ML_MASK, dst, dOff);
+                    } else {
+                        dst[tokenOff] |= matchLen;
+                    }
+                    if (sOff > mflimit) {
+                        anchor = sOff;
+                        break main;
+                    }
+                    // fill table
+                    hashTable[hash64k(src, sOff - 2)] = (short) (sOff - 2 - srcOff);
+                    // test next position
+                    int h = hash64k(src, sOff);
+                    ref = srcOff + (hashTable[h] & 0xFFFF);
+                    hashTable[h] = (short) (sOff - srcOff);
+                    if (!intEquals(src, sOff, ref)) {
+                        break;
+                    }
+                    tokenOff = dOff++;
+                    dst[tokenOff] = 0;
+                }
+                anchor = sOff++;
             }
-            dst[d++] = (byte) rest;
         }
-        System.arraycopy(src, litStart, dst, d, literals);
-        d += literals;
-        dst[d++] = (byte) offset;
-        dst[d++] = (byte) (offset >>> 8);
-        if (ml >= 15) {
-            int rest = ml - 15;
-            while (rest >= 255) {
-                dst[d++] = (byte) 255;
-                rest -= 255;
-            }
-            dst[d++] = (byte) rest;
+        // last literals
+        int runLen = srcEnd - anchor;
+        if (runLen >= RUN_MASK) {
+            dst[dOff++] = (byte) (RUN_MASK << ML_BITS);
+            dOff = writeLen(runLen - RUN_MASK, dst, dOff);
+        } else {
+            dst[dOff++] = (byte) (runLen << ML_BITS);
         }
-        return d;
+        System.arraycopy(src, anchor, dst, dOff, runLen);
+        return dOff + runLen;
+    }
+
+    private static int writeLen(int len, byte[] dst, int dOff) {
+        while (len >= 0xFF) {
+            dst[dOff++] = (byte) 0xFF;
+            len -= 0xFF;
+        }
+        dst[dOff++] = (byte) len;
+        return dOff;
     }
 }

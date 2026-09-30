@@ -278,15 +278,15 @@ public final class Validator {
                 result.error(result.chunkErrors, key + ":" + coord + " - in snapshot but not in source");
                 continue;
             }
-            byte[] origRaw = Compression.decompressChunk(orig);
             BackupStore.VersionInfo info = null;
             for (BackupStore.VersionInfo v : index.getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
                 if (v.version == ref.version) {
                     info = v;
                 }
             }
-            if (!full && ref.version != snapshotVersion && info != null && info.contentHash != null && origRaw != null) {
-                if (Arrays.equals(XXHash.xxh3Digest(origRaw), info.contentHash)) {
+            if (!full && ref.version != snapshotVersion && info != null && info.contentHash != null) {
+                byte[] origRaw = Compression.decompressChunk(orig);
+                if (origRaw != null && Arrays.equals(XXHash.xxh3Digest(origRaw), info.contentHash)) {
                     result.chunksValid.incrementAndGet();
                 } else {
                     result.chunksInvalid.incrementAndGet();
@@ -294,21 +294,26 @@ public final class Validator {
                 }
                 continue;
             }
-            byte[] restored;
+            // A stored full version must equal the source chunk; a diff chain must rebuild
+            // its uncompressed NBT. (Comparing NBT avoids recompressing every rebuilt chunk;
+            // a restore recompresses exactly as Minecraft does.)
+            boolean ok;
             try {
-                restored = Chains.chunkBlob(reader, key, x, z, ref.version);
+                Chains.Chain chain = Chains.chunkChain(reader, key, x, z, ref.version);
+                if (chain == null) {
+                    ok = false;
+                } else if (chain.diffs.isEmpty() && Arrays.equals(orig, chain.baseBlob)) {
+                    ok = true;
+                } else {
+                    byte[] origRaw = Compression.decompressChunk(orig);
+                    byte[] restoredRaw = chain.diffs.isEmpty() ? Compression.decompressChunk(chain.baseBlob)
+                            : ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+                    ok = origRaw != null && restoredRaw != null && Arrays.equals(origRaw, restoredRaw);
+                }
             } catch (Exception | StackOverflowError e) {
-                restored = null;
-            }
-            if (restored == null) {
                 result.chunksInvalid.incrementAndGet();
                 result.error(result.chunkErrors, key + ":" + coord + " - Could not restore from store");
                 continue;
-            }
-            boolean ok = Arrays.equals(orig, restored);
-            if (!ok) {
-                byte[] restRaw = Compression.decompressChunk(restored);
-                ok = origRaw != null && restRaw != null && Arrays.equals(origRaw, restRaw);
             }
             if (ok) {
                 result.chunksValid.incrementAndGet();

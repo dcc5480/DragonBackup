@@ -12,9 +12,8 @@ on:
 # experimental: false  → build failures block the overall CI run
 # experimental: true   → failures are reported but CI stays green
 #
-# Fabric 1.20.1 is the only "stable" target right now; all others use
-# the same source tree and may fail until per-version API shims are added.
-# The matrix shows exactly which versions compile and which need work.
+# Every Fabric version in the matrix builds from the same source tree, with
+# version-specific calls in fabric-mod/src/compat (see fabric-mod/build.gradle).
 # ─────────────────────────────────────────────────────────────────
 
 jobs:
@@ -89,7 +88,7 @@ jobs:
       matrix:
         include:
 
-          # ── Stable (must pass) ──────────────────────────────────
+          # ── All Fabric targets must build ───────────────────────
           - mc_version: "1.20.1"
             yarn_mappings: "1.20.1+build.10"
             fabric_loader_version: "0.18.5"
@@ -100,7 +99,6 @@ jobs:
             yarn_use_v2: "true"
             experimental: false
 
-          # ── Modern (should work, may need minor API fixes) ──────
           - mc_version: "1.21.11"
             yarn_mappings: "1.21.11+build.4"
             fabric_loader_version: "0.18.5"
@@ -119,7 +117,7 @@ jobs:
             java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
-            experimental: true
+            experimental: false
 
           - mc_version: "1.19.4"
             yarn_mappings: "1.19.4+build.2"
@@ -129,7 +127,7 @@ jobs:
             java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
-            experimental: true
+            experimental: false
 
           - mc_version: "1.18.2"
             yarn_mappings: "1.18.2+build.4"
@@ -139,9 +137,8 @@ jobs:
             java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
-            experimental: true
+            experimental: false
 
-          # ── Legacy (requires API compat shims: Text.of, WorldSavePath) ──
           - mc_version: "1.16.5"
             yarn_mappings: "1.16.5+build.10"
             fabric_loader_version: "0.18.5"
@@ -150,7 +147,7 @@ jobs:
             java_release: "17"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
-            experimental: true
+            experimental: false
 
           - mc_version: "1.14.4"
             yarn_mappings: "1.14.4+build.18"
@@ -160,7 +157,7 @@ jobs:
             java_release: "8"
             loom_version: "1.15.5"
             yarn_use_v2: "false"
-            experimental: true
+            experimental: false
 
           - mc_version: "1.14.1"
             yarn_mappings: "1.14.1+build.10"

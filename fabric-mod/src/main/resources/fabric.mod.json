@@ -20,7 +20,7 @@
       "com.example.mcbackup.McBackupServerMod"
     ]
   },
-  "mixins": [],
+  "mixins": ["mcbackup.mixins.json"],
   "depends": {
     "fabricloader": ">=${minimum_fabric_loader_version}",
     "minecraft": "${minecraft_version}"

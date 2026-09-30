@@ -3,6 +3,7 @@ package com.example.mcbackup.core.snapshot;
 import com.example.mcbackup.core.diff.ChunkDiffs;
 import com.example.mcbackup.core.diff.Diff;
 import com.example.mcbackup.core.diff.DiffCodec;
+import com.example.mcbackup.core.io.Compression;
 import com.example.mcbackup.core.store.BackupStore;
 
 import java.io.IOException;
@@ -75,6 +76,18 @@ public final class Chains {
             return null;
         }
         return ChunkDiffs.rebuildBlob(chain.baseBlob, chain.diffs);
+    }
+
+    /**
+     * Uncompressed NBT of a chunk version, rebuilt through its diff chain without
+     * recompressing it; null if the chain is broken.
+     */
+    public static byte[] chunkRaw(BackupStore store, String region, int x, int z, int version) throws IOException {
+        Chain chain = chunkChain(store, region, x, z, version);
+        if (chain == null) {
+            return null;
+        }
+        return chain.diffs.isEmpty() ? Compression.decompressChunk(chain.baseBlob) : ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
     }
 
     /** A file version, rebuilt through its diff chain; null if broken. */

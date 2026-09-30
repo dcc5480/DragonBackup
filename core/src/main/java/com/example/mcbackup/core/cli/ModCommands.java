@@ -1490,6 +1490,14 @@ final class ModCommands {
                 helperDiagnostic("Observed process exit: pid=" + waitPid);
             }
             Object status = state.get("status");
+            if ("swapped".equals(status) || "swapped_preserve_failed".equals(status)) {
+                // Already completed (for example in-game, before a shutdown hook ran this again).
+                helperDiagnostic("Nothing to do: restore state is already " + status);
+                if (!quiet) {
+                    out.println("The restore swap was already completed.");
+                }
+                return 0;
+            }
             Map<String, Object> preserveStats;
             if ("prepared".equals(status)) {
                 Path liveWorld = requireStatePath(state, "live_world_path");

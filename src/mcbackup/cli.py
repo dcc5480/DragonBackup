@@ -3183,6 +3183,12 @@ def cmd_complete_restore_swap(args):
             _emit_restore_helper_diagnostic(f'Observed process exit: pid={args.wait_pid}')
 
         status = state.get('status')
+        if status in {'swapped', 'swapped_preserve_failed'}:
+            # Already completed (for example in-game, before a shutdown hook ran this again).
+            _emit_restore_helper_diagnostic(f'Nothing to do: restore state is already {status}')
+            if not args.quiet:
+                print('The restore swap was already completed.')
+            return 0
         if status == 'prepared':
             live_world_path = _require_state_path(state, 'live_world_path')
             _emit_restore_helper_diagnostic(

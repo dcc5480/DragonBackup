@@ -48,7 +48,6 @@ public class McBackupMod implements ModInitializer {
         try {
             Class<?> lifecycleClass = Class.forName("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents");
             registerLifecycleEvent(lifecycleClass, "SERVER_STARTED", "onServerStarted");
-            registerLifecycleEvent(lifecycleClass, "SERVER_STOPPED", "onServerStopped");
             LOGGER.info("Registered Fabric server lifecycle callbacks via lifecycle-v1");
             return;
         } catch (ClassNotFoundException ignored) {
@@ -58,7 +57,6 @@ public class McBackupMod implements ModInitializer {
 
         try {
             registerLegacyLifecycleEvent("net.fabricmc.fabric.api.event.server.ServerStartCallback", "EVENT", "onStartServer", "onServerStarted");
-            registerLegacyLifecycleEvent("net.fabricmc.fabric.api.event.server.ServerStopCallback", "EVENT", "onStopServer", "onServerStopped");
             LOGGER.info("Registered Fabric server lifecycle callbacks via lifecycle-v0");
             return;
         } catch (ClassNotFoundException ignored) {
