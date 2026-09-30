@@ -105,24 +105,24 @@ public class McBackupCommands {
                 .then(CommandManager.literal("confirm")
                     .executes(context -> confirmRestore(context.getSource())))
                 .then(CommandManager.literal("environment")
-                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(1))
+                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(0))
                         .executes(context -> prepareEnvironmentRestore(
                             context.getSource(),
                             IntegerArgumentType.getInteger(context, "environmentSnapshot")
                         ))))
                 .then(CommandManager.literal("env")
-                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(1))
+                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(0))
                         .executes(context -> prepareEnvironmentRestore(
                             context.getSource(),
                             IntegerArgumentType.getInteger(context, "environmentSnapshot")
                         ))))
-                .then(CommandManager.argument("snapshot", IntegerArgumentType.integer(1))
+                .then(CommandManager.argument("snapshot", IntegerArgumentType.integer(0))
                     .executes(context -> prepareRestore(
                         context.getSource(),
                         IntegerArgumentType.getInteger(context, "snapshot"),
                         null
                     ))
-                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(1))
+                    .then(CommandManager.argument("environmentSnapshot", IntegerArgumentType.integer(0))
                         .executes(context -> prepareRestore(
                             context.getSource(),
                             IntegerArgumentType.getInteger(context, "snapshot"),

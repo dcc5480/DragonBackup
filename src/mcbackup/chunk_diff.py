@@ -48,6 +48,7 @@ class DiffOperation(Enum):
     BLOCK_CHANGES = "block_changes"  # Compact block diff: {block_state_key: [indices...]}
     TRUNCATE = "truncate"  # Truncate list to specified length (for positional diffing)
     ORDER = "order"        # Reorder compound keys ({'keys': [...]}) or sections ({'ys': [...]})
+    ALIGN = "align"        # Rebuild a list from old items matched by identity ({'runs': [...]})
 
 
 # Keys this module adds to parsed NBT while working on it. Everything else, including
@@ -1354,6 +1355,69 @@ def _diff_list_positional(
     return operations
 
 
+def _list_item_identity(item: Any):
+    """A hashable identity for list items that have one, else None."""
+    if not isinstance(item, dict):
+        return None
+    uuid = item.get('UUID')
+    if isinstance(uuid, IntArray):
+        return ('uuid', tuple(uuid.data))
+    most, least = item.get('UUIDMost'), item.get('UUIDLeast')
+    if isinstance(most, int) and isinstance(least, int):
+        return ('uuid', int(most), int(least))
+    x, y, z = item.get('x'), item.get('y'), item.get('z')
+    if isinstance(x, int) and isinstance(y, int) and isinstance(z, int) and not isinstance(x, bool):
+        return ('pos', int(x), int(y), int(z))
+    slot = item.get('Slot')
+    if isinstance(slot, int):
+        return ('slot', int(slot))
+    return None
+
+
+def _align_list_by_identity(old_list: List, new_list: List):
+    """Match new list items to old ones by identity.
+
+    Returns (src, runs) where src[i] is the old index of new item i (-1 if new) and runs is
+    its run-length encoding, or None when positional diffing should be used instead
+    (items without identities, duplicate identities, or nothing moved).
+    """
+    if not old_list or not new_list or not isinstance(old_list[0], dict):
+        return None
+    old_ids = [_list_item_identity(item) for item in old_list]
+    if None in old_ids or len(set(old_ids)) != len(old_ids):
+        return None
+    new_ids = [_list_item_identity(item) for item in new_list]
+    if None in new_ids or len(set(new_ids)) != len(new_ids):
+        return None
+    kinds = {i[0] for i in old_ids} | {i[0] for i in new_ids}
+    if len(kinds) != 1:
+        return None
+    position = {identity: index for index, identity in enumerate(old_ids)}
+    src = [position.get(identity, -1) for identity in new_ids]
+    if src == list(range(len(src))) and len(old_list) == len(new_list):
+        return None  # same items in the same places: positional diff is already ideal
+    runs: List[int] = []
+    for index in src:
+        if runs and ((index < 0 and runs[-2] < 0) or (index >= 0 and runs[-2] >= 0 and runs[-2] + runs[-1] == index)):
+            runs[-1] += 1
+        else:
+            runs += [index, 1]
+    return src, runs
+
+
+def _apply_align(target: List, value: Dict[str, List[int]]) -> None:
+    """Rebuild a list from its old items per an ALIGN op; new slots get placeholders that
+    the following SET operations fill in."""
+    runs = value['runs']
+    rebuilt = []
+    for start, length in zip(runs[::2], runs[1::2]):
+        if start < 0:
+            rebuilt.extend({} for _ in range(length))
+        else:
+            rebuilt.extend(target[start:start + length])
+    target[:] = rebuilt
+
+
 def _is_sections_list(path: str, items: List) -> bool:
     """Check if this list is a Sections array (contains dicts with 'Y' keys)."""
     if not items:
@@ -1842,6 +1906,21 @@ def compute_nbt_diff(
         #     elif identity_ops is not None:
         #         return identity_ops
         
+        # Identity alignment: when every item carries a unique identity (UUID, block
+        # position, inventory slot), match items by identity so an insertion or removal
+        # does not turn into field-by-field diffs of unrelated neighbours.
+        alignment = _align_list_by_identity(old_nbt, new_nbt)
+        if alignment is not None:
+            src, runs = alignment
+            operations.append((path, DiffOperation.ALIGN, {'runs': runs}))
+            for i, old_index in enumerate(src):
+                child_path = f"{path}[{i}]"
+                if old_index < 0:
+                    operations.append((child_path, DiffOperation.SET, new_nbt[i]))
+                else:
+                    operations.extend(compute_nbt_diff(old_nbt[old_index], new_nbt[i], child_path))
+            return operations
+
         # Positional list diffing:
         # All lists use positional diffing to preserve order and handle duplicates correctly
         if old_nbt and new_nbt:
@@ -2111,6 +2190,11 @@ def _apply_operation(nbt: Dict[str, Any], path: str, op: DiffOperation, value: A
             if op == DiffOperation.SET and final_key in current:
                 value = _coerce_like(current[final_key], value)
             current[final_key] = value
+    elif op == DiffOperation.ALIGN:
+        target = current[final_key.id_value] if isinstance(final_key, IdentityIndexedItem) and final_key.id_type == 'coords' else (
+            _find_section_by_y(current, final_key.y)[1] if isinstance(final_key, YIndexedSection) else current[final_key])
+        if isinstance(target, list):
+            _apply_align(target, value)
     elif op == DiffOperation.ORDER:
         if isinstance(final_key, YIndexedSection):
             _, target = _find_section_by_y(current, final_key.y)
@@ -2491,7 +2575,7 @@ def _deserialize_value(value: Any) -> Any:
 DIFF_VERIFY_STATS = {'verified': 0, 'mismatch': 0, 'error': 0, 'unsupported': 0}
 
 # Region chunk compression types that can be rebuilt byte-exactly.
-_REBUILDABLE_CHUNK_COMPRESSION = (1, 2, 3)
+_REBUILDABLE_CHUNK_COMPRESSION = (1, 2, 3, 4)
 
 
 def reset_diff_verify_stats() -> None:
@@ -2502,8 +2586,8 @@ def reset_diff_verify_stats() -> None:
 def compress_chunk_payload(raw: bytes, compression_type: int) -> Optional[bytes]:
     """Build a region chunk blob (length + type + data) the way Minecraft writes it.
 
-    zlib level 6 is Java's Deflater default and reproduces Minecraft's bytes exactly.
-    Returns None for compression types that cannot be rebuilt (e.g. LZ4, custom).
+    zlib level 6 is Java's Deflater default and reproduces Minecraft's bytes exactly;
+    LZ4 (type 4) uses lz4-java's LZ4Block framing. Returns None for other (custom) types.
     """
     from .nbt import java_gzip
     if compression_type == 2:
@@ -2512,6 +2596,9 @@ def compress_chunk_payload(raw: bytes, compression_type: int) -> Optional[bytes]
         compressed = java_gzip(raw)
     elif compression_type == 3:
         compressed = raw
+    elif compression_type == 4:
+        from .lz4block import compress as lz4block_compress
+        compressed = lz4block_compress(raw)
     else:
         return None
     return struct.pack('>I', len(compressed) + 1) + bytes((compression_type,)) + compressed

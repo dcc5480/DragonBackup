@@ -99,3 +99,56 @@ def test_validation_detects_corrupted_store(tmp_path):
     conn.close()
     assert mcbackup('--store', str(store), 'verify', '0').returncode == 0  # rows still exist
     assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode != 0
+
+
+def series_versions():
+    return sorted(p.parent.name for p in CORPUS.glob('*/series') if any(p.iterdir()))
+
+
+def write_series_world(root: Path, version: str, index: int):
+    blobs = sorted((CORPUS / version / 'series').glob(f'*.{index}.bin'))
+    groups = defaultdict(dict)
+    for i, path in enumerate(blobs):
+        folder = 'entities' if path.name.startswith('entities_') else 'region'
+        groups[f'{folder}/r.0.0.mca'][(i % 32, i // 32)] = path.read_bytes()
+    for rel, chunk_map in groups.items():
+        writer = RegionFileWriter(root / rel)
+        for (x, z), blob in chunk_map.items():
+            writer.add_chunk(x, z, blob, timestamp=1700000000 + index)
+        writer.finalize()
+
+
+@pytest.mark.parametrize('version', series_versions())
+def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
+    """8 snapshots: chunks that keep changing get diffs based on diffs (3->2, 7->6->4)."""
+    import shutil
+    import sqlite3
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    count = len({p.name.rsplit('.', 2)[1] for p in (CORPUS / version / 'series').glob('*.bin')})
+    for index in range(count):
+        if world.exists():
+            shutil.rmtree(world)
+        write_series_world(world, version, index)
+        proc = mcbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    # At least one diff must be based on another diff (a multi-layer chain).
+    conn = sqlite3.connect(store / 'store.db')
+    diffs = {(r, x, z, v) for r, x, z, v in conn.execute(
+        'SELECT region_id, cx, cz, version FROM chunks WHERE is_diff = 1')}
+    from mcbackup.chunk_diff import deserialize_diff
+    layered = 0
+    for (r, x, z, v), data in ((k, conn.execute(
+            'SELECT data FROM chunks WHERE region_id=? AND cx=? AND cz=? AND version=?', k).fetchone()[0]) for k in diffs):
+        base = int(deserialize_diff(data).base_hash.rsplit(':', 1)[1])
+        layered += (r, x, z, base) in diffs
+    conn.close()
+    assert layered > 0, 'no multi-layer diff chains were exercised'
+
+    assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in range(count):
+        expected, out = tmp_path / f'expected-{index}', tmp_path / f'restored-{index}'
+        write_series_world(expected, version, index)
+        assert mcbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        problems, summary = compare(expected, out)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'

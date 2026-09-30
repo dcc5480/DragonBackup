@@ -177,10 +177,12 @@ def _download_jdk(major: int) -> Path:
     raise RuntimeError(f'Could not download JDK {major}: {last_error}')
 
 
-def java_for(major: int, exact: bool = False) -> Path:
-    """A java executable of the given major version (or newer unless exact).
+def java_for(major: int, exact: bool = True) -> Path:
+    """A java executable of the given major version.
 
-    Old Minecraft/Forge versions only run on Java 8, so callers ask for exact=True there.
+    By default the exact major version is used (a local JDK if one exists, otherwise a
+    Temurin download), because old Minecraft versions and loaders break on newer Java.
+    With exact=False the closest newer local JDK is accepted.
     """
     found = [(v, j) for j in _local_jdks() if (v := _java_major(j)) is not None]
     exact_matches = [j for v, j in found if v == major]

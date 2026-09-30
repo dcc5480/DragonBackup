@@ -111,3 +111,38 @@ def test_python_written_gzip_files_rebuild_exactly():
     diff = compute_nbt_file_diff(old, new, 'f:0')
     assert diff is not None
     assert apply_nbt_file_diff(old, deserialize_diff(diff.serialized)) == new
+
+
+def _entity(uuid, x, name='minecraft:pig'):
+    from mcbackup.nbt import IntArray
+    return {'id': name, 'UUID': IntArray([uuid, 0, 0, 1]), 'Pos': [float(x), 64.0, 0.0], 'Health': Float(10.0)}
+
+
+def test_entity_insertion_is_aligned_by_uuid():
+    old = {'Entities': [_entity(1, 0), _entity(2, 1), _entity(3, 2)]}
+    new = {'Entities': [_entity(9, 5, 'minecraft:cow'), _entity(1, 0), _entity(2, 1.5), _entity(3, 2)]}
+    ops = compute_nbt_diff(old, new)
+    assert [op.value for _, op, _ in ops][0] == 'align'
+    assert len(ops) <= 4  # align + new cow + one changed Pos element
+    expect_exact(old, new)
+
+
+def test_entity_removal_and_reorder():
+    old = {'Entities': [_entity(i, i) for i in range(6)]}
+    new = {'Entities': [_entity(5, 5), _entity(0, 0), _entity(2, 2.5), _entity(4, 4)]}
+    expect_exact(old, new)
+
+
+def test_duplicate_identities_fall_back_to_positional():
+    old = {'Items': [{'Slot': Byte(0), 'id': 'a'}, {'Slot': Byte(0), 'id': 'b'}]}
+    new = {'Items': [{'Slot': Byte(0), 'id': 'b'}]}
+    assert all(op.value != 'align' for _, op, _ in compute_nbt_diff(old, new))
+    expect_exact(old, new)
+
+
+def test_block_entities_aligned_by_position():
+    def chest(x, n):
+        return {'id': 'minecraft:chest', 'x': Int(x), 'y': Int(64), 'z': Int(0), 'Items': [{'Slot': Byte(0), 'Count': Byte(n)}]}
+    old = {'block_entities': [chest(1, 1), chest(2, 1), chest(3, 1)]}
+    new = {'block_entities': [chest(1, 1), chest(3, 5)]}
+    expect_exact(old, new)

@@ -110,11 +110,8 @@ def decompress_chunk_blob(compressed_blob: bytes) -> Union[bytes, None]:
         elif compression_type == 3:  # Uncompressed
             return compressed_data
         elif compression_type == 4:  # LZ4
-            try:
-                import lz4.block as lz4_block
-                return lz4_block.decompress(compressed_data)
-            except ImportError:
-                return None
+            from .lz4block import decompress as lz4block_decompress
+            return lz4block_decompress(compressed_data)
         else:
             return None
     except Exception:

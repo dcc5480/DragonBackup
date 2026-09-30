@@ -119,9 +119,7 @@ class TestServer:
     # -- lifecycle -------------------------------------------------------------
 
     def java(self) -> Path:
-        major = fetch.required_java(self.mc_version)
-        # Old versions (and their loaders) only reliably run on exactly Java 8.
-        return fetch.java_for(major, exact=(major <= 8))
+        return fetch.java_for(fetch.required_java(self.mc_version))
 
     def start(self, timeout: float = 900) -> None:
         jar = 'fabric-server-launch.jar' if self.loader == 'fabric' else 'server.jar'
@@ -140,11 +138,44 @@ class TestServer:
 
         threading.Thread(target=pump, daemon=True).start()
         self.wait_for_log(r'RCON running on', timeout=timeout)  # logged just after "Done (...)" 
-        self._rcon = RconClient('127.0.0.1', int(self.properties['rcon.port']), RCON_PASSWORD, timeout=120)
-        self._rcon.connect()
+        for attempt in range(10):
+            try:
+                self._rcon = RconClient('127.0.0.1', int(self.properties['rcon.port']), RCON_PASSWORD, timeout=600)
+                self._rcon.connect()
+                break
+            except (ConnectionResetError, ConnectionRefusedError, BrokenPipeError):
+                if attempt == 9:
+                    raise
+                time.sleep(1)  # the listener can reset connections right after it starts
+
+    @property
+    def uses_console(self) -> bool:
+        """Before 1.15, RCON runs commands on the RCON thread instead of the server thread,
+        which corrupts saves and can crash the server; use the console there instead."""
+        parts = [int(p) for p in self.mc_version.split('.')] + [0]
+        return parts[1] < 15
+
+    def _console_command(self, cmd: str) -> str:
+        """Run a command via the server console; returns the log lines it produced."""
+        mark = self.line_count()
+        self.process.stdin.write(cmd + '\n' + 'list\n')
+        self.process.stdin.flush()
+        # 'list' runs after cmd on the server thread; its output marks the end.
+        marker = self.wait_log(r'There are \d+', timeout=600, start=mark)
+        with self._lock:
+            lines = self.lines[mark:]
+        return '\n'.join(line for line in lines[:lines.index(marker)] if 'players online' not in line)
 
     def command(self, cmd: str) -> str:
-        return self._rcon.command(cmd)
+        if self.uses_console:
+            return self._console_command(cmd)
+        try:
+            return self._rcon.command(cmd)
+        except (ConnectionResetError, BrokenPipeError):
+            # Some old servers drop RCON connections occasionally; reconnect once.
+            self._rcon = RconClient('127.0.0.1', int(self.properties['rcon.port']), RCON_PASSWORD, timeout=600)
+            self._rcon.connect()
+            return self._rcon.command(cmd)
 
     def wait_for_log(self, pattern: str, timeout: float = 600, start: int = 0) -> str:
         """Wait for a log line matching pattern at or after line index `start`."""
@@ -171,7 +202,10 @@ class TestServer:
         if self.process is None or self.process.poll() is not None:
             return
         try:
-            if self._rcon is not None:
+            if self.uses_console:
+                self.process.stdin.write('stop\n')
+                self.process.stdin.flush()
+            elif self._rcon is not None:
                 self._rcon.command('stop')
         except Exception:
             self.process.stdin.write('stop\n')

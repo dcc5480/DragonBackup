@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "mcbackup_autopilot",
+  "version": "0.1.0",
+  "name": "McBackup test autopilot",
+  "description": "Test-only: lets the test harness drive a singleplayer client. Never install in a real game.",
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {},
+  "mixins": ["mcbackup_autopilot.mixins.json"],
+  "depends": { "fabricloader": ">=0.14.0", "minecraft": "${minecraft_version}" }
+}

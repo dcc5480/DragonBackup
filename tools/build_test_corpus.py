@@ -32,6 +32,11 @@ SOURCES = {
     '1.17.1': ['1.17.1/Test-1_17_1-0'],
     '1.21.11': ['vanilla-1.21.11/ENT-0', 'vanilla-1.21.11/ENT-1'],
 }
+# Generated 8-snapshot series (tools/harness/generate_series.py): chunks that change in
+# several consecutive snapshots are kept across all snapshots so tests exercise
+# multi-layer jump-diff chains (diff 3 is based on diff 2, diff 7 on 6 on 4).
+GENERATED = REPO / 'Sample Worlds' / 'Generated'
+SERIES_CHUNKS_PER_VERSION = 12
 CHUNKS_PER_VERSION = 24
 PAIRS_PER_SERIES = 16
 NBT_FILES = ['level.dat', 'data/raids.dat', 'data/idcounts.dat']
@@ -83,14 +88,58 @@ def pick_diverse(candidates, limit):
     return picked
 
 
+def world_path(entry: str) -> Path:
+    """SOURCES entries are relative to Sample Worlds/Tests, or 'Generated/...'."""
+    return REPO / 'Sample Worlds' / entry if entry.startswith('Generated/') else TESTS / entry
+
+
+def add_generated_only_versions() -> None:
+    """Versions with a generated series but no hand-made sample world use the generated one."""
+    if not GENERATED.exists():
+        return
+    for series in sorted(GENERATED.glob('*/series')):
+        label = series.parent.name
+        snapshots = sorted(series.glob('gen-*'), key=lambda p: int(p.name.split('-')[1]))
+        if label not in SOURCES and len(snapshots) >= 2:
+            SOURCES[label] = [f'Generated/{label}/series/{snapshots[-2].name}',
+                              f'Generated/{label}/series/{snapshots[-1].name}']
+
+
+def add_generated_series(label: str, dest: Path) -> int:
+    """Copy chunks with the most consecutive changes from Generated/<label>/series."""
+    series_dir = GENERATED / label / 'series'
+    snapshots = sorted(series_dir.glob('gen-*'), key=lambda p: int(p.name.split('-')[1])) if series_dir.exists() else []
+    if len(snapshots) < 4:
+        return 0
+    per_snapshot = [{(rel, x, z): blob for rel, x, z, blob in iter_chunks(s) if rel.startswith(('region/', 'entities/'))}
+                    for s in snapshots]
+    common = set.intersection(*(set(chunks) for chunks in per_snapshot))
+    scored = []
+    for key in common:
+        changes = sum(per_snapshot[i][key] != per_snapshot[i + 1][key] for i in range(len(snapshots) - 1))
+        if changes >= 3:
+            scored.append((changes, key))
+    scored.sort(reverse=True)
+    out = dest / 'series'
+    out.mkdir()
+    size = 0
+    for _, (rel, x, z) in scored[:SERIES_CHUNKS_PER_VERSION]:
+        for i, chunks in enumerate(per_snapshot):
+            blob = chunks[(rel, x, z)]
+            (out / f"{rel.replace('/', '_')}_{x}_{z}.{i}.bin").write_bytes(blob)
+            size += len(blob)
+    return size
+
+
 def main():
+    add_generated_only_versions()
     if OUT.exists():
         shutil.rmtree(OUT)
     total = 0
     for label, worlds in SOURCES.items():
         dest = OUT / label
         (dest / 'chunks').mkdir(parents=True)
-        last = TESTS / worlds[-1]
+        last = world_path(worlds[-1])
         candidates = []
         for rel, x, z, blob in iter_chunks(last):
             if not rel.startswith(('region/', 'DIM-1/region/', 'DIM1/region/', 'entities/', 'poi/')):
@@ -108,8 +157,8 @@ def main():
             (dest / 'pairs').mkdir()
             kept = 0
             for i in range(len(worlds) - 1):
-                before = {(rel, x, z): blob for rel, x, z, blob in iter_chunks(TESTS / worlds[i])}
-                for rel, x, z, blob in iter_chunks(TESTS / worlds[i + 1]):
+                before = {(rel, x, z): blob for rel, x, z, blob in iter_chunks(world_path(worlds[i]))}
+                for rel, x, z, blob in iter_chunks(world_path(worlds[i + 1])):
                     old = before.get((rel, x, z))
                     if old is None or old == blob or kept >= PAIRS_PER_SERIES * (i + 1):
                         continue
@@ -122,11 +171,12 @@ def main():
         (dest / 'files').mkdir()
         for world_index, world in enumerate(worlds):
             for rel in NBT_FILES:
-                path = TESTS / world / rel
+                path = world_path(world) / rel
                 if path.exists():
                     name = f"{world_index}_{rel.replace('/', '_')}"
                     (dest / 'files' / name).write_bytes(path.read_bytes())
                     total += path.stat().st_size
+        total += add_generated_series(label, dest)
         print(f"{label}: {len(list(dest.rglob('*.bin')))} chunk files, {len(list((dest / 'files').iterdir()))} NBT files")
     print(f"corpus size: {total / 1e6:.2f} MB")
 

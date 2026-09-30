@@ -450,8 +450,8 @@ public class BackupCommand extends CommandBase {
                 sendChat(sender, "\u00a7c[McBackup] Usage: /mcbackup restore environment <environment snapshot version>");
                 return;
             }
-            int environmentSnapshotVersion = parsePositivePage(sender, args[2]);
-            if (environmentSnapshotVersion < 1) {
+            int environmentSnapshotVersion = parseSnapshotVersion(sender, args[2]);
+            if (environmentSnapshotVersion < 0) {
                 return;
             }
             prepareRestoreRequest(sender, null, Integer.valueOf(environmentSnapshotVersion));
@@ -474,15 +474,15 @@ public class BackupCommand extends CommandBase {
             return;
         }
 
-        int snapshotVersion = parsePositivePage(sender, args[1]);
-        if (snapshotVersion < 1) {
+        int snapshotVersion = parseSnapshotVersion(sender, args[1]);
+        if (snapshotVersion < 0) {
             return;
         }
 
         Integer environmentSnapshotVersion = null;
         if (args.length >= 3) {
-            int parsedEnvVersion = parsePositivePage(sender, args[2]);
-            if (parsedEnvVersion < 1) {
+            int parsedEnvVersion = parseSnapshotVersion(sender, args[2]);
+            if (parsedEnvVersion < 0) {
                 return;
             }
             environmentSnapshotVersion = Integer.valueOf(parsedEnvVersion);
@@ -592,6 +592,19 @@ public class BackupCommand extends CommandBase {
         for (int index = startIndex; index < endIndex; index++) {
             sendChat(sender, "\u00a7e[McBackup] " + lines.get(index));
         }
+    }
+
+    /** Snapshot numbers start at 0. Returns -1 (after telling the sender) if invalid. */
+    private int parseSnapshotVersion(ICommandSender sender, String rawValue) {
+        try {
+            int value = Integer.parseInt(rawValue);
+            if (value >= 0) {
+                return value;
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        sendChat(sender, "\u00a7c[McBackup] Snapshot number must be 0 or greater.");
+        return -1;
     }
 
     private int parsePositivePage(ICommandSender sender, String rawValue) {

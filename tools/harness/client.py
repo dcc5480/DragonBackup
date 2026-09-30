@@ -1,0 +1,192 @@
+"""Run a real Minecraft client with the McBackup mod and drive singleplayer via the autopilot.
+
+The client is launched with portablemc (offline account, shared download cache in
+$MCBACKUP_HARNESS_CACHE/portablemc). The test-only autopilot mod
+(test-mods/autopilot-fabric) opens worlds, types commands as the player and leaves or
+quits on request; everything else is read from the client log and the world files.
+A game window opens while a test runs.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import List, Optional, Sequence
+
+from . import fetch
+from .server import REPO
+
+from mcbackup.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
+
+AUTOPILOT_PROJECT = REPO / 'test-mods' / 'autopilot-fabric'
+
+
+def built_autopilot_jar(mc_version: str) -> Path:
+    """Build (if needed) the autopilot for mc_version using the Fabric CI matrix settings."""
+    sys.path.insert(0, str(REPO / 'tools'))
+    from build_fabric_matrix import PROPS, fabric_matrix
+    entry = next(e for e in fabric_matrix() if e['mc_version'] == mc_version)
+    jar = AUTOPILOT_PROJECT / 'build' / 'libs' / f'mcbackup-autopilot-0.1.0-mc.{mc_version}.jar'
+    cmd = ['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}']
+    cmd += [f'-P{key}={entry[key]}' for key in PROPS[1:] if key != 'fabric_version']
+    subprocess.run(cmd, cwd=AUTOPILOT_PROJECT, check=True, stdout=subprocess.DEVNULL)
+    return jar
+
+
+def install_world(source: Path, saves: Path, name: str, cheats: bool = True) -> Path:
+    """Copy a world into a client's saves directory, optionally enabling cheats."""
+    dest = saves / name
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(source, dest, ignore=shutil.ignore_patterns('session.lock'))
+    level = dest / 'level.dat'
+    raw, container = decompress_nbt_container(level.read_bytes())
+    root_name, root = parse_nbt(raw, compressed=False)
+    root['Data']['allowCommands'] = Byte(1 if cheats else 0)
+    root['Data']['LevelName'] = name
+    level.write_bytes(compress_nbt_container(serialize_nbt(root_name, root, compress=False), container))
+    return dest
+
+
+class TestClient:
+    """A throwaway game directory plus the running client process."""
+
+    __test__ = False  # not a pytest test class
+
+    def __init__(self, root: Path, mc_version: str, mods: Sequence[Path],
+                 mcbackup_config: Optional[dict] = None, loader_version: Optional[str] = None,
+                 username: str = 'Tester'):
+        self.root = Path(root)
+        self.mc_version = mc_version
+        self.mods = [Path(m) for m in mods]
+        self.mcbackup_config = mcbackup_config
+        self.loader_version = loader_version
+        self.username = username
+        self.process: Optional[subprocess.Popen] = None
+        self.lines: List[str] = []
+        self._lock = threading.Lock()
+        self._request_id = 0
+
+    @property
+    def saves(self) -> Path:
+        return self.root / 'saves'
+
+    def prepare(self) -> None:
+        (self.root / 'mods').mkdir(parents=True, exist_ok=True)
+        (self.root / 'autopilot').mkdir(exist_ok=True)
+        self.saves.mkdir(exist_ok=True)
+        for mod in self.mods:
+            shutil.copy2(mod, self.root / 'mods' / mod.name)
+        if self.mcbackup_config is not None:
+            config_dir = self.root / 'config' / 'mcbackup'
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / 'mcbackup.json').write_text(json.dumps(self.mcbackup_config, indent=2))
+        # Skip the first-run accessibility/narrator screens where possible.
+        (self.root / 'options.txt').write_text('onboardAccessibility:false\nnarrator:0\npauseOnLostFocus:false\n')
+
+    def start(self, timeout: float = 1800) -> None:
+        java = fetch.java_for(fetch.required_java(self.mc_version))
+        version = f'fabric:{self.mc_version}' + (f':{self.loader_version}' if self.loader_version else '')
+        cmd = [sys.executable, '-m', 'portablemc', '--main-dir', str(fetch.CACHE / 'portablemc'),
+               '--work-dir', str(self.root), 'start', version, '-u', self.username,
+               '--jvm', str(java), '--resolution', '854x480']
+        with self._lock:
+            self.lines = []
+        # A new autopilot instance must not replay the previous session's last request.
+        (self.root / 'autopilot' / 'request.txt').unlink(missing_ok=True)
+        log = open(self.root / 'harness-client.log', 'a')
+        self.process = subprocess.Popen(cmd, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, bufsize=1)
+
+        def pump(process=self.process):
+            for line in process.stdout:
+                log.write(line)
+                log.flush()
+                with self._lock:
+                    self.lines.append(line.rstrip('\n'))
+            log.close()
+
+        threading.Thread(target=pump, daemon=True).start()
+        self.wait_log(r'\[Autopilot\] event title_screen', timeout=timeout)
+
+    def line_count(self) -> int:
+        with self._lock:
+            return len(self.lines)
+
+    def wait_log(self, pattern: str, timeout: float = 600, start: int = 0) -> str:
+        regex = re.compile(pattern)
+        deadline = time.monotonic() + timeout
+        index = start
+        while time.monotonic() < deadline:
+            with self._lock:
+                new = self.lines[index:]
+            for line in new:
+                index += 1
+                if regex.search(line):
+                    return line
+            if self.process is not None and self.process.poll() is not None:
+                with self._lock:
+                    rest = self.lines[index:]
+                for line in rest:
+                    if regex.search(line):
+                        return line
+                raise RuntimeError(f'Client exited while waiting for {pattern!r}; see {self.root / "harness-client.log"}')
+            time.sleep(0.25)
+        raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-client.log"}')
+
+    def request(self, op: str, argument: str = '', timeout: float = 120) -> str:
+        """Ask the autopilot to perform op; returns its ack line."""
+        self._request_id += 1
+        mark = self.line_count()
+        (self.root / 'autopilot' / 'request.txt').write_text(f'{self._request_id} {op} {argument}\n')
+        ack = self.wait_log(rf'\[Autopilot\] ack {self._request_id} ', timeout=timeout, start=mark)
+        if ' ok ' not in ack:
+            raise RuntimeError(ack)
+        return ack
+
+    def open_world(self, name: str, timeout: float = 600) -> None:
+        mark = self.line_count()
+        self.request('open_world', name)
+        self.wait_log(r'\[Autopilot\] event joined', timeout=timeout, start=mark)
+
+    def command(self, text: str) -> int:
+        """Run a command as the player; returns the log index to search from for its output."""
+        mark = self.line_count()
+        self.request('command', text)
+        return mark
+
+    def leave_world(self, timeout: float = 300) -> None:
+        mark = self.line_count()
+        self.request('leave_world')
+        self.wait_log(r'\[Autopilot\] event left', timeout=timeout, start=mark)
+
+    def thread_dump(self) -> Path:
+        """Write a Java thread dump of the game process to harness-threads.txt."""
+        out = self.root / 'harness-threads.txt'
+        pids = subprocess.run(['pgrep', '-P', str(self.process.pid)], capture_output=True, text=True).stdout.split()
+        jcmd = fetch.java_for(fetch.required_java(self.mc_version)).parent / 'jcmd'
+        with open(out, 'w') as fh:
+            for pid in pids:
+                subprocess.run([str(jcmd), pid, 'Thread.print'], stdout=fh, stderr=subprocess.STDOUT, timeout=60)
+        return out
+
+    def wait_exit(self, timeout: float = 600) -> int:
+        return self.process.wait(timeout=timeout)
+
+    def quit(self, timeout: float = 300) -> None:
+        if self.process is None or self.process.poll() is not None:
+            return
+        try:
+            self.request('quit', timeout=30)
+        except Exception:
+            pass
+        try:
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
