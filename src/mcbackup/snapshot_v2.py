@@ -948,10 +948,13 @@ def create_snapshot_v2(
                         if base_for_diff is None:
                             base_for_diff = base_blob
                             diff_base_version = prev_ver
+                        # Verify the diff through the exact chain a restore will apply.
+                        verify_chain = _get_chunk_chain_v2(store, region_key, x, z, diff_base_version)
 
                         diff = compute_chunk_diff(
                             base_for_diff, raw_blob, f"{region_key}:{coord}:{diff_base_version}",
-                            use_level2=True  # Level 2 canonical palettes improve deduplication
+                            use_level2=True,  # Level 2 canonical palettes improve deduplication
+                            verify_chain=verify_chain,
                         )
                         
                         if diff and diff.is_efficient(len(raw_blob), diff_threshold):
@@ -1474,6 +1477,48 @@ def create_snapshot_v2(
     return version
 
 
+def _get_chunk_chain_v2(
+    store: BackupStoreV2,
+    region_path: str,
+    cx: int,
+    cz: int,
+    version: int
+):
+    """Return (full base blob, diffs oldest first) needed to rebuild a chunk version,
+    or None if the chain is broken."""
+    from .chunk_diff import deserialize_diff
+
+    diff_chain = []
+    current_version = version
+    visited_versions = set()
+    while True:
+        if current_version in visited_versions:
+            return None
+        visited_versions.add(current_version)
+
+        chunk_data = store.chunks.get(region_path, cx, cz, current_version)
+        if chunk_data is None:
+            return None
+        if not store.chunks.is_diff(region_path, cx, cz, current_version):
+            return chunk_data, list(reversed(diff_chain))
+
+        diff = deserialize_diff(chunk_data)
+        diff_chain.append(diff)
+        # Preferred path: explicit base version encoded in diff metadata.
+        prev_version = None
+        if isinstance(diff.base_hash, str) and ':' in diff.base_hash:
+            try:
+                prev_version = int(diff.base_hash.rsplit(':', 1)[1])
+            except ValueError:
+                prev_version = None
+        # Fallback to legacy linear predecessor when metadata is missing.
+        if prev_version is None:
+            prev_version = store.chunks.get_previous_version(region_path, cx, cz, current_version)
+        if prev_version is None:
+            return None
+        current_version = prev_version
+
+
 def _get_chunk_blob_v2(
     store: BackupStoreV2,
     region_path: str,
@@ -1484,77 +1529,23 @@ def _get_chunk_blob_v2(
     """
     Get a chunk blob, restoring from diff chain if necessary.
     """
-    data = store.chunks.get(region_path, cx, cz, version)
-    if data is None:
+    chain = _get_chunk_chain_v2(store, region_path, cx, cz, version)
+    if chain is None:
         return None
-    
-    is_diff = store.chunks.is_diff(region_path, cx, cz, version)
-    
-    if not is_diff:
-        return data
-    
-    # Need to restore from diff chain
-    from .chunk_diff import deserialize_diff, apply_nbt_diff
-    from .hashing import decompress_chunk_blob
-    from .nbt import parse_nbt, serialize_nbt
-    import gzip
-    import zlib
-    import struct
-    
-    # Collect diff chain
-    diff_chain = []
-    current_version = version
-    visited_versions = set()
-    
-    while True:
-        if current_version in visited_versions:
-            return None
-        visited_versions.add(current_version)
-
-        chunk_data = store.chunks.get(region_path, cx, cz, current_version)
-        if chunk_data is None:
-            return None
-        
-        if store.chunks.is_diff(region_path, cx, cz, current_version):
-            diff = deserialize_diff(chunk_data)
-            diff_chain.append(diff)
-
-            # Preferred path: explicit base version encoded in diff metadata.
-            prev_version = None
-            if isinstance(diff.base_hash, str) and ':' in diff.base_hash:
-                try:
-                    prev_version = int(diff.base_hash.rsplit(':', 1)[1])
-                except ValueError:
-                    prev_version = None
-
-            # Fallback to legacy linear predecessor when metadata is missing.
-            if prev_version is None:
-                prev_version = store.chunks.get_previous_version(region_path, cx, cz, current_version)
-
-            if prev_version is None:
-                return None
-            current_version = prev_version
-        else:
-            # Found base chunk
-            break
-    
-    # current_version now points to base chunk
-    base_blob = store.chunks.get(region_path, cx, cz, current_version)
-    if base_blob is None:
-        return None
-    
+    base_blob, diffs = chain
+    if not diffs:
+        return base_blob
     try:
         from .chunk_diff import rebuild_chunk_raw, compress_chunk_payload
-        
+        from .hashing import decompress_chunk_blob
+
         base_raw = decompress_chunk_blob(base_blob)
         if not base_raw:
             return None
-        # Apply diffs oldest first, then recompress exactly as Minecraft does.
-        result_raw = rebuild_chunk_raw(base_raw, list(reversed(diff_chain)))
-        return compress_chunk_payload(result_raw, base_blob[4])
-        
+        # Apply the whole chain to one decoded base (oldest first), then recompress
+        # exactly as Minecraft does.
+        return compress_chunk_payload(rebuild_chunk_raw(base_raw, diffs), base_blob[4])
     except Exception as e:
-        import sys
         print(f"Error restoring chunk {region_path}:{cx},{cz}: {e}", file=sys.stderr)
         return None
 

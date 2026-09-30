@@ -161,7 +161,7 @@ class TestServer:
         self.process.stdin.write(cmd + '\n' + 'list\n')
         self.process.stdin.flush()
         # 'list' runs after cmd on the server thread; its output marks the end.
-        marker = self.wait_log(r'There are \d+', timeout=600, start=mark)
+        marker = self.wait_for_log(r'There are \d+', timeout=600, start=mark)
         with self._lock:
             lines = self.lines[mark:]
         return '\n'.join(line for line in lines[:lines.index(marker)] if 'players online' not in line)

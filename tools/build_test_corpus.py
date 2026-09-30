@@ -36,7 +36,7 @@ SOURCES = {
 # several consecutive snapshots are kept across all snapshots so tests exercise
 # multi-layer jump-diff chains (diff 3 is based on diff 2, diff 7 on 6 on 4).
 GENERATED = REPO / 'Sample Worlds' / 'Generated'
-SERIES_CHUNKS_PER_VERSION = 12
+SERIES_CHUNKS_PER_VERSION = 6
 CHUNKS_PER_VERSION = 24
 PAIRS_PER_SERIES = 16
 NBT_FILES = ['level.dat', 'data/raids.dat', 'data/idcounts.dat']

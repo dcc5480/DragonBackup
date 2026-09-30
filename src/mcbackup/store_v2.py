@@ -50,8 +50,12 @@ STORE_FORMAT_VERSION = 2
 
 
 def content_hash_bytes(data: bytes) -> bytes:
-    """128-bit content hash recorded for stored chunk/file versions."""
-    return xxhash.xxh3_128(data).digest()
+    """64-bit content hash recorded for stored chunk/file versions.
+
+    It detects corruption and restore bugs (not deliberate tampering), for which a
+    2^-64 chance of an accidental match is ample; 8 bytes keeps it small next to
+    typical diffs (often under 200 bytes)."""
+    return xxhash.xxh3_64(data).digest()
 
 
 def _ensure_content_hash_column(conn: sqlite3.Connection, table: str) -> None:

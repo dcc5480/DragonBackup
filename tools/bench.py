@@ -29,7 +29,13 @@ SERIES = {
     'flat-1.21.11': ['vanilla-1.21.11-flat/Flat-1_21_11-0', 'vanilla-1.21.11-flat/Flat-1_21_11-1', 'vanilla-1.21.11-flat/Flat-1_21_11-2'],
     'lotr-1710': ['lotr-1710/2026RestartForFun-1', 'lotr-1710/2026RestartForFun-2'],
 }
-DEFAULT_SERIES = ['vanilla-1.14.1', 'flat-1.14.1', 'vanilla-1.21.11', 'flat-1.21.11']
+# Generated 8-snapshot series (tools/harness/generate_series.py); these exercise
+# multi-layer diff chains and are the main measure of incremental diff size.
+for _version in ('1.7.10', '1.12.2', '1.14.1', '1.16.5', '1.18.2', '1.21.11'):
+    SERIES[f'gen-{_version}'] = [f'../Generated/{_version}/series/gen-{i}' for i in range(8)]
+SERIES['gen-long-1.21.11'] = [f'../Generated/1.21.11/long/gen-{i}' for i in range(32)]
+DEFAULT_SERIES = ['vanilla-1.14.1', 'vanilla-1.21.11', 'gen-1.7.10', 'gen-1.12.2', 'gen-1.14.1',
+                  'gen-1.16.5', 'gen-1.18.2', 'gen-1.21.11']
 
 
 def dir_size(path: Path) -> int:
@@ -72,6 +78,7 @@ def bench_series(src: Path, name: str, work: Path, log):
 
 def compare(old_path, new_path):
     old, new = json.loads(Path(old_path).read_text()), json.loads(Path(new_path).read_text())
+    print('incr. KB = bytes added by snapshots after the first (diff growth, the key size metric)')
     print(f"{'series':18s} {'metric':14s} {'old':>12s} {'new':>12s} {'change':>8s}")
     for name in old['results']:
         if name not in new['results']:
@@ -81,8 +88,8 @@ def compare(old_path, new_path):
                 ('validate s', o['validate_s'], n['validate_s']),
                 ('restore s', o['restore_s'], n['restore_s']),
                 ('store MB', o['store_bytes'][-1] / 1e6, n['store_bytes'][-1] / 1e6),
-                ('incr. MB', (o['store_bytes'][-1] - o['store_bytes'][0]) / 1e6,
-                 (n['store_bytes'][-1] - n['store_bytes'][0]) / 1e6)]
+                ('incr. KB', (o['store_bytes'][-1] - o['store_bytes'][0]) / 1e3,
+                 (n['store_bytes'][-1] - n['store_bytes'][0]) / 1e3)]
         for metric, a, b in rows:
             pct = f"{(b - a) / a * 100:+.1f}%" if a else 'n/a'
             print(f"{name:18s} {metric:14s} {a:12.2f} {b:12.2f} {pct:>8s}")

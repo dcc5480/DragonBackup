@@ -6,7 +6,7 @@ Restores are **byte-exact**: every chunk's NBT, every region timestamp table, an
 
 | Data | Guarantee |
 |------|-----------|
-| Region chunks (`.mca`) | Uncompressed NBT bytes are identical: tag types, compound key order, list element types, float bit patterns, and string bytes. In practice the compressed bytes match too, because chunks are recompressed the way Minecraft does it (zlib level 6). |
+| Region chunks (`.mca`) | Uncompressed NBT bytes are identical: tag types, compound key order, list element types, float bit patterns, and string bytes. For zlib chunks (the default) the compressed bytes match too, because chunks are recompressed the way Minecraft does it (zlib level 6). LZ4 chunks (`region-file-compression=lz4`) restore NBT-exact, but their compressed bytes differ because lz4-java's compressor makes different choices than the C library. |
 | Region timestamp tables | Identical, including timestamps Minecraft leaves behind for deleted chunks. |
 | Empty region files | Recreated (zero-byte or header-only files). |
 | NBT files (`level.dat`, `playerdata/*.dat`, ...) | Identical file bytes, including the compression container (Java-style gzip with its original header, zlib, or uncompressed) and the root tag name. |
@@ -26,7 +26,7 @@ Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and an
    - `error`: diffs that raised an error (the full version was stored)
 
    A non-zero `mismatch` count is not data loss, but it points at a case the diff engine does not handle yet and is worth reporting.
-3. **Content hashes.** Each stored chunk version records a 128-bit hash of its uncompressed NBT, and each stored file version a hash of its bytes (column `content_hash` in `store.db`). Hashes are stored once per stored version, not per snapshot, so they add 16 bytes per changed chunk or file.
+3. **Content hashes.** Each stored chunk version records a 64-bit hash of its uncompressed NBT, and each stored file version a hash of its bytes (column `content_hash` in `store.db`). Hashes are stored once per stored version, not per snapshot, so they add 8 bytes per changed chunk or file.
 
 ## Checking a snapshot against the world: `validate`
 

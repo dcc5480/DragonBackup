@@ -16,11 +16,11 @@ python -m pytest
 - **NBT fidelity** (`test_nbt.py`): parse → serialize is byte-identical for every corpus chunk and NBT file; tag types, key order, empty-list types, modified UTF-8 and float bit patterns.
 - **Block storage codec** (`test_codec.py`): palette packing matches a reference implementation for every bit width; packing follows `DataVersion` (continuous before 1.16, padded from 1.16).
 - **Diff engine** (`test_diff.py`): real chunk pairs from consecutive snapshots, diffs between unrelated chunks (worst case), and targeted edge cases (type changes, key reordering, `-0.0`, NBT file containers).
-- **End to end** (`test_end_to_end.py`): builds two world versions from the corpus, backs both up through the CLI, restores each snapshot and requires a byte-exact match, validates, and checks that `verify --deep` catches a corrupted store.
+- **End to end** (`test_end_to_end.py`): builds two world versions from the corpus, backs both up through the CLI, restores each snapshot and requires a byte-exact match, validates, and checks that `verify --deep` catches a corrupted store. A second test backs up all 8 snapshots of each series fixture and requires multi-layer diff chains to exist and restore exactly.
 
 ### The fixture corpus
 
-`tests/fixtures/corpus/<version>/` holds about 1.4 MB of real chunks, chunk pairs and NBT files, extracted from the throwaway `Sample Worlds/Tests/*` worlds by:
+`tests/fixtures/corpus/<version>/` holds about 5 MB of real chunks, chunk pairs, NBT files and *series* (the same chunk across all 8 snapshots of a generated series, so the end-to-end test exercises multi-layer diff chains). It is extracted from the throwaway `Sample Worlds/Tests/*` worlds and the generated series by:
 
 ```bash
 python3 tools/build_test_corpus.py
@@ -28,21 +28,46 @@ python3 tools/build_test_corpus.py
 
 Add a version by adding its sample world(s) to `SOURCES` in that script. Only use throwaway worlds: the corpus is committed to git.
 
+### Generated sample series
+
+```bash
+python3 tools/harness/generate_series.py 1.21.11 1.14.1 --snapshots 8
+python3 tools/harness/generate_series.py 1.21.11 --snapshots 32 --name long
+python3 tools/harness/generate_series.py 1.21.11 --snapshots 4 --name lz4 --property region-file-compression=lz4
+```
+
+The generator plays a vanilla server of the given version with deterministic scripted edits (building and digging with varied blocks, chests with items, mobs spawned and removed, new areas loaded, time passing) and copies the world after each step to `Sample Worlds/Generated/<version>/<name>/gen-<i>`. Series exist for 1.7.10, 1.12.2, 1.14.1, 1.16.5, 1.17.1, 1.18.2, 1.20.1 and 1.21.11.
+
+Use at least 4 snapshots: in the jump layout a chunk's diff n is based on diff n − lowbit(n), so the first diff-on-a-diff is its 3rd diff (4th stored version), and three layers need 8.
+
 ## 2. Headless server tests (on demand)
 
 ```bash
 MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 ```
 
-`tools/harness/` downloads and caches (in `~/.cache/mcbackup-harness`, or `$MCBACKUP_HARNESS_CACHE`) everything a server needs: the vanilla server jar from Mojang's version manifest, the Fabric server launcher, Fabric API from Fabric's Maven, and a matching JDK (a local one if available, otherwise from Adoptium). It builds the mod for the target version, starts a real dedicated server with RCON, and asserts on the world files directly (`harness/world.py`).
+`tools/harness/` downloads and caches (in `~/.cache/mcbackup-harness`, or `$MCBACKUP_HARNESS_CACHE`) everything a server needs: the vanilla server jar from Mojang's version manifest, the Fabric server launcher, Fabric API from Modrinth (the bundled jar players install), and the exact JDK version Minecraft declares (a local one if available, otherwise from Adoptium). It builds the mod for the target version, starts a real dedicated server with RCON, and asserts on the world files directly (`harness/world.py`).
 
 `tests/server/test_fabric_server.py` makes changes without saving, runs `/mcbackup start`, changes the world again, stops the server, restores the snapshot, and checks that the restored world has exactly the pre-backup state (block, entity rotation and its tag type, time of day). This checks that the mod really flushed the world before copying it, which is the class of bug behind stale 1.14.1 restores.
 
 Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API build).
 
-## 3. Manual testing in game
+Before 1.15, Minecraft runs RCON commands on the RCON thread instead of the server thread (this corrupts saves and can crash the server), so the harness types commands into the server console for those versions.
 
-Singleplayer-only behavior (integrated server shutdown, chat delivery, pause, cheats/hardcore permissions) still needs a client. Automated coverage for these is planned (a scripted client mode); until then, test them by hand after layers 1 and 2 pass.
+## 3. Singleplayer client tests (on demand, opens a game window)
+
+```bash
+python -m pip install -r requirements-dev.txt   # includes portablemc
+MCBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v
+```
+
+`tools/harness/client.py` launches a real Fabric client with portablemc (offline account; downloads are cached) and drives it through `test-mods/autopilot-fabric`, a test-only mod that opens a world, types commands as the player, and leaves or quits on request. The test harness reads everything else from the client log (including `[CHAT]` lines the player sees) and from the world files. Never install the autopilot in a real game.
+
+`tests/singleplayer/test_fabric_singleplayer.py` backs up unsaved changes and checks that the player saw the messages, restores snapshot 0 with `/mcbackup restore` and `confirm` (pre-restore backup, automatic shutdown, swap), checks the restored world on disk, then relaunches, opens the restored world and saves and quits (catches hangs and chunk-load errors). It passes on 1.14.1 and 1.21.11. Adding a version means adding a `ClientCompat` variant to the autopilot (world opening, sending commands, leaving differ between versions).
+
+## 4. Manual testing in game
+
+Still useful for anything the scripts don't cover yet: pause behavior, hardcore/no-cheats permissions, multiplayer with several players, modpacks.
 
 ## Tools for manual checks
 

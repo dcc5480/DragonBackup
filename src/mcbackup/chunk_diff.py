@@ -2618,14 +2618,19 @@ def compute_chunk_diff(
     old_blob: bytes,
     new_blob: bytes,
     old_hash: str,
-    use_level2: bool = True
+    use_level2: bool = True,
+    verify_chain: Optional[Tuple[bytes, List['ChunkDiff']]] = None,
 ) -> Optional[ChunkDiff]:
     """
     Compute a diff between two chunk blobs.
 
     The diff is verified before it is returned: it is serialized, deserialized and
-    applied to the old chunk, and the result must equal the new chunk's uncompressed
-    bytes exactly. Otherwise None is returned and the caller stores the full chunk.
+    replayed, and the result must equal the new chunk's uncompressed bytes exactly.
+    Otherwise None is returned and the caller stores the full chunk.
+
+    verify_chain is (full base blob, diffs oldest first) for old_blob as stored. When
+    given, the new diff is replayed on top of that whole chain, exactly as a restore
+    applies it (one decoded base, all diffs, then re-encode), rather than on old_blob.
     
     Args:
         old_blob: Original chunk blob (compressed)
@@ -2671,7 +2676,14 @@ def compute_chunk_diff(
         diff.serialized = serialized  # Cache serialized form
 
         # Verify-on-write: replay exactly what a restore will do.
-        if rebuild_chunk_raw(old_raw, [deserialize_diff(serialized)]) != new_raw:
+        replayed = deserialize_diff(serialized)
+        if verify_chain is not None:
+            from .hashing import decompress_chunk_blob
+            chain_base, chain_diffs = verify_chain
+            rebuilt = rebuild_chunk_raw(decompress_chunk_blob(chain_base), list(chain_diffs) + [replayed])
+        else:
+            rebuilt = rebuild_chunk_raw(old_raw, [replayed])
+        if rebuilt != new_raw:
             DIFF_VERIFY_STATS['mismatch'] += 1
             return None
         DIFF_VERIFY_STATS['verified'] += 1
