@@ -48,6 +48,9 @@ def store_key_variants(path: str) -> List[str]:
 #   2: byte-exact restores (typed NBT, exact containers), verified diffs, content hashes
 STORE_FORMAT_VERSION = 2
 
+# SQLite page size for new stores (existing stores keep theirs); same as the Java engine.
+NEW_STORE_PAGE_SIZE = 65536
+
 
 def content_hash_bytes(data: bytes) -> bytes:
     """64-bit content hash recorded for stored chunk/file versions.
@@ -715,6 +718,10 @@ class BackupStoreV2:
         # Set auto_vacuum=INCREMENTAL for new databases (must be set before any tables created)
         # This enables efficient incremental_vacuum without full VACUUM overhead
         if is_new_db:
+            # Most stored chunks are a few KiB; with small pages many straddle pages and
+            # leave them part-empty. 64 KiB pages made a 5.5 GB world's store 15% smaller
+            # than SQLite's default 4 KiB at the same speed (small stores pay ~0.75 MB once).
+            self.conn.execute(f"PRAGMA page_size = {NEW_STORE_PAGE_SIZE}")
             self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
         
         self.conn.execute("PRAGMA journal_mode=WAL")

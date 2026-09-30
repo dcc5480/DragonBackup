@@ -86,6 +86,23 @@ The work is split by region file. Each worker reads the store through its own SQ
 connection, and a single writer thread records results in a fixed order. Snapshots
 therefore come out identical whatever the thread count.
 
+## Store page size
+
+New stores (from either engine) use 64 KiB SQLite pages instead of SQLite's default
+4 KiB. Most stored chunks are a few KiB, and with 4 KiB pages many of them straddle pages
+and leave them part-empty.
+
+| Page size | LOTR series store (4.15 GB of stored data) |
+|---|---|
+| 4 KiB | 5.12 GB |
+| 16 KiB | 4.86 GB |
+| 64 KiB | 4.36 GB |
+
+Backup speed was the same with every page size, and restores were a little faster with
+larger pages. A store's page size is fixed when it is created, so existing stores keep
+theirs. Small stores pay about 0.75 MB once; after that they grow in 64 KiB steps.
+Override the page size with `-Dmcbackup.pageSize=N`.
+
 ## Validation after mod backups
 
 `mod-backup` validates each snapshot against its source (the temporary world copy).

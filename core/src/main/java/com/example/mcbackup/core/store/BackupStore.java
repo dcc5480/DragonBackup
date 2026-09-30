@@ -111,13 +111,17 @@ public final class BackupStore implements AutoCloseable {
     }
 
     /**
-     * SQLite page size for new stores (system property mcbackup.pageSize). Most stored
-     * chunks are a few KiB, and with small pages a chunk often straddles pages; larger
-     * pages waste less space per row.
+     * SQLite page size for new stores (system property mcbackup.pageSize overrides it).
+     * Most stored chunks are a few KiB; with small pages many straddle pages and leave
+     * them part-empty. On a 5.5 GB world, 64 KiB pages made the store 15% smaller than
+     * 4 KiB (SQLite's default) at the same speed; small stores pay about 0.75 MB once.
+     * Existing stores keep the page size they were created with.
      */
+    public static final int DEFAULT_PAGE_SIZE = 65536;
+
     static int newStorePageSize() {
-        int size = Integer.getInteger("mcbackup.pageSize", 4096);
-        return Integer.bitCount(size) == 1 && size >= 512 && size <= 65536 ? size : 4096;
+        int size = Integer.getInteger("mcbackup.pageSize", DEFAULT_PAGE_SIZE);
+        return Integer.bitCount(size) == 1 && size >= 512 && size <= 65536 ? size : DEFAULT_PAGE_SIZE;
     }
 
     /** Opens (creating if needed) a store for reading and writing. */
