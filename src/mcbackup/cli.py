@@ -2061,7 +2061,7 @@ def cmd_mod_backup(args):
             environment_store_path=environment_store_path,
             world_path=args.world_path,
             world_store_path=args.store_path,
-            world_paths=[*environment_world_roots, *(path.resolve() for path in args.exclude_path)],
+            world_paths=[*environment_world_roots, *(path.resolve() for path in getattr(args, "exclude_path", None) or [])],
             environment_policy_file=args.environment_policy_file,
         )
         environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
