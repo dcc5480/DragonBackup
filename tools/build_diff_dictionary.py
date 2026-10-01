@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Build a diff dictionary from backup stores (how src/mcbackup/data/diff-dictionary-1.bin was made).
+
+    python3 tools/build_diff_dictionary.py --out NEW.bin STORE [STORE ...]
+
+Each store contributes equally: up to 200 KB of diff msgpack (the first 2 KiB of each
+diff, chunk and NBT file diffs alike), drawn with a fixed seed. zstd's dictionary trainer
+(Python 3.14's compression.zstd) picks the most useful segments, and the last 32 KiB of
+its content (where it puts the best ones) becomes the zlib preset dictionary.
+
+Shipped dictionaries never change: stored diffs name the dictionary they were compressed
+with. A better dictionary is added under the next id (see mcbackup.chunk_diff), and both
+engines keep reading the old ones.
+
+Dictionary 1 was built from 18 series: the 12 generated series (Alpha to 1.21.11), the
+LOTR and the-1710-pack modded 1.7.10 worlds, and vanilla 1.14.1 and 1.21.11 worlds
+(normal and flat). Built without a given world, it compressed that world's diffs to
+42.8% of their former size on average (with the shorter base reference of format 3).
+"""
+import argparse
+import random
+import sqlite3
+import sys
+import zlib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / 'src'))
+
+SIZE = 32768
+PER_SOURCE = 200_000
+PREFIX = 2048
+
+
+def store_samples(store: Path) -> list:
+    """The msgpack payloads of every stored diff, with the base reference in format 3 form."""
+    import msgpack
+    from mcbackup.chunk_diff import decode_diff_payload
+    conn = sqlite3.connect(store / 'store.db')
+    try:
+        rows = [bytes(d) for (d,) in conn.execute('SELECT data FROM chunks WHERE is_diff = 1')]
+        rows += [bytes(d) for (d,) in conn.execute('SELECT data FROM files WHERE is_diff = 1')]
+    finally:
+        conn.close()
+    out = []
+    for data in rows:
+        obj = msgpack.unpackb(decode_diff_payload(data), raw=False, strict_map_key=False, ext_hook=msgpack.ExtType)
+        obj['base'] = ':' + str(obj['base']).rsplit(':', 1)[-1]
+        out.append(msgpack.packb(obj, use_bin_type=True))
+    return out
+
+
+def build(sources: dict) -> bytes:
+    """A dictionary from {source name: [diff msgpack, ...]}."""
+    from compression.zstd import train_dict
+    samples = []
+    for name in sorted(sources):
+        items = list(sources[name])
+        random.Random(zlib.crc32(name.encode())).shuffle(items)
+        taken = 0
+        for item in items:
+            samples.append(item[:PREFIX])
+            taken += min(len(item), PREFIX)
+            if taken >= PER_SOURCE:
+                break
+    return train_dict(samples, SIZE + 2048).dict_content[-SIZE:]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('stores', nargs='+', type=Path)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    sources = {store.resolve().as_posix(): store_samples(store) for store in args.stores}
+    args.out.write_bytes(build(sources))
+    print(f'Wrote {args.out} from {sum(map(len, sources.values()))} diffs in {len(sources)} stores')
+
+
+if __name__ == '__main__':
+    main()

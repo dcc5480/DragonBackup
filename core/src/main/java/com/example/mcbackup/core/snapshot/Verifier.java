@@ -1,5 +1,7 @@
 package com.example.mcbackup.core.snapshot;
 
+import com.example.mcbackup.core.diff.ChunkDiffs;
+import com.example.mcbackup.core.io.Compression;
 import com.example.mcbackup.core.hash.XXHash;
 import com.example.mcbackup.core.store.BackupStore;
 
@@ -157,7 +159,7 @@ public final class Verifier {
                 BackupStore.Row row = reader.getChunk(key, x, z, ref.version);
                 result.hashChecked.incrementAndGet();
                 if (row == null || !Arrays.equals(XXHash.xxh3Digest(row.data), info.blobHash)) {
-                    result.mismatches.add(key + ":" + coord + ":v" + ref.version);
+                    result.mismatches.add("chunk " + key + ":" + coord + " v" + ref.version + ": full version does not match its recorded hash");
                 }
                 continue;
             }
@@ -165,15 +167,23 @@ public final class Verifier {
                 result.hashUnhashed.incrementAndGet();
                 continue;
             }
-            byte[] raw = null;
-            try {
-                raw = Chains.chunkRaw(reader, key, x, z, ref.version);
-            } catch (Exception | StackOverflowError e) {
-                raw = null;
-            }
             result.hashChecked.incrementAndGet();
-            if (raw == null || !Arrays.equals(XXHash.xxh3Digest(raw), info.contentHash)) {
-                result.mismatches.add(key + ":" + coord + ":v" + ref.version);
+            String problem;
+            try {
+                Chains.Chain chain = Chains.chunkChain(reader, key, x, z, ref.version);
+                if (chain == null) {
+                    problem = "its diff chain is broken";
+                } else {
+                    byte[] raw = chain.diffs.isEmpty() ? Compression.decompressChunk(chain.baseBlob)
+                            : ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+                    problem = raw != null && Arrays.equals(XXHash.xxh3Digest(raw), info.contentHash) ? null
+                            : "rebuilt from " + chain.describe() + ", does not match its recorded hash";
+                }
+            } catch (Exception | StackOverflowError e) {
+                problem = Restorer.message(e);
+            }
+            if (problem != null) {
+                result.mismatches.add("chunk " + key + ":" + coord + " v" + ref.version + ": " + problem);
             }
         }
     }
@@ -206,14 +216,16 @@ public final class Verifier {
             return;
         }
         byte[] data;
+        String problem = null;
         try {
             data = ref.isDiff ? Chains.fileData(reader, key, ref.version) : row.data;
         } catch (Exception | StackOverflowError e) {
             data = null;
+            problem = Restorer.message(e);
         }
         result.hashChecked.incrementAndGet();
         if (data == null || !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
-            result.mismatches.add(key + ":v" + ref.version);
+            result.mismatches.add("file " + key + " v" + ref.version + ": " + (problem != null ? problem : "does not match its recorded hash"));
         }
     }
 }

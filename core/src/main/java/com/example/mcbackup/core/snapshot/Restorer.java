@@ -163,19 +163,21 @@ public final class Restorer {
                 int z = Integer.parseInt(coord.substring(comma + 1).trim());
                 if (ref.version == null) {
                     result.chunksFailed.incrementAndGet();
-                    result.errors.add(key + ":" + coord + " invalid reference");
+                    result.errors.add("chunk " + key + ":" + coord + ": invalid reference");
                     continue;
                 }
                 byte[] blob;
                 try {
                     blob = Chains.chunkBlob(reader, key, x, z, ref.version);
+                    if (blob == null) {
+                        result.errors.add("chunk " + key + ":" + coord + " v" + ref.version + ": missing from the store or its diff chain is broken");
+                    }
                 } catch (Exception | StackOverflowError e) {
                     blob = null;
-                    result.errors.add(key + ":" + coord + " " + e);
+                    result.errors.add("chunk " + key + ":" + coord + " v" + ref.version + ": " + message(e));
                 }
                 if (blob == null) {
                     result.chunksFailed.incrementAndGet();
-                    result.errors.add(key + ":" + coord + " missing");
                     continue;
                 }
                 int ts = 0;
@@ -207,8 +209,13 @@ public final class Restorer {
             writer.write(regionPath);
         } catch (Exception e) {
             result.chunksFailed.addAndGet(Math.max(1, entry.size()));
-            result.errors.add(key + ": " + e);
+            result.errors.add("region " + key + ": " + message(e));
         }
+    }
+
+    /** An exception's message without the class name when it has one. */
+    static String message(Throwable e) {
+        return e.getMessage() != null && e instanceof java.io.IOException ? e.getMessage() : e.toString();
     }
 
     /** Restores one file entry; true on success (removed entries count as success). */
@@ -219,7 +226,7 @@ public final class Restorer {
         }
         if (ref.version == null) {
             if (result != null) {
-                result.errors.add(key + " invalid reference");
+                result.errors.add("file " + key + ": invalid reference");
             }
             return false;
         }
@@ -227,7 +234,7 @@ public final class Restorer {
             byte[] data = ref.isDiff ? Chains.fileData(reader, key, ref.version) : rowData(reader, key, ref.version);
             if (data == null) {
                 if (result != null) {
-                    result.errors.add(key + " missing");
+                    result.errors.add("file " + key + " v" + ref.version + ": missing from the store or its diff chain is broken");
                 }
                 return false;
             }
@@ -237,7 +244,7 @@ public final class Restorer {
             return true;
         } catch (Exception | StackOverflowError e) {
             if (result != null) {
-                result.errors.add(key + " " + e);
+                result.errors.add("file " + key + " v" + ref.version + ": " + message(e));
             }
             return false;
         }

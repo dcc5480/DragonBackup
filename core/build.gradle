@@ -19,6 +19,14 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+// The diff dictionaries live with the Python engine; both engines ship the same files.
+processResources {
+    from('../src/mcbackup/data') {
+        include 'diff-dictionary-*.bin'
+        into 'mcbackup'
+    }
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.release = 8
     options.encoding = 'UTF-8'

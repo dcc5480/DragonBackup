@@ -113,10 +113,8 @@ public final class ChunkDiffs {
      * reason) when no exact diff exists; the caller then stores the full chunk.
      *
      * @param newRaw uncompressed NBT of newBlob, if already known (else null)
-     * @param dictionaries the store's diff dictionaries (the diff is compressed with its current one)
      */
-    public static Diff computeChunkDiff(ChainState chain, byte[] baseBlob, byte[] newBlob, byte[] newRaw, String baseRef,
-                                        VerifyStats stats, DiffDictionaries dictionaries) {
+    public static Diff computeChunkDiff(ChainState chain, byte[] baseBlob, byte[] newBlob, byte[] newRaw, String baseRef, VerifyStats stats) {
         if (baseBlob.length < 5 || newBlob.length < 5 || newBlob[4] != baseBlob[4] || !rebuildable(newBlob[4] & 0xFF)) {
             stats.unsupported++;
             return null;
@@ -140,10 +138,10 @@ public final class ChunkDiffs {
             Map<String, Object> newC = Level2.canonicalize(newRoot.value);
             List<Op> ops = DiffEngine.diff(oldC, newC);
             Diff diff = new Diff(baseRef, ops);
-            byte[] serialized = DiffCodec.serialize(diff, dictionaries);
+            byte[] serialized = DiffCodec.serialize(diff);
             diff.serialized = serialized;
 
-            Diff replayed = DiffCodec.deserialize(serialized, dictionaries);
+            Diff replayed = DiffCodec.deserialize(serialized);
             Map<String, Object> state = NbtCopy.deepCopyMap(chain.state);
             DiffApply.apply(state, replayed.ops);
             byte[] rebuilt = Nbt.write(chain.rootName, Level2.reencode(state));
@@ -190,7 +188,7 @@ public final class ChunkDiffs {
         return data[0] == 0x0a;
     }
 
-    public static Diff computeFileDiff(byte[] oldData, byte[] newData, String baseRef, VerifyStats stats, DiffDictionaries dictionaries) {
+    public static Diff computeFileDiff(byte[] oldData, byte[] newData, String baseRef, VerifyStats stats) {
         Compression.Container oldC;
         Compression.Container newC;
         Nbt.Root newRoot;
@@ -217,9 +215,9 @@ public final class ChunkDiffs {
         try {
             List<Op> ops = DiffEngine.diff(oldRoot.value, newRoot.value);
             Diff diff = new Diff(baseRef, ops, true, newRoot.name, newC.container);
-            byte[] serialized = DiffCodec.serialize(diff, dictionaries);
+            byte[] serialized = DiffCodec.serialize(diff);
             diff.serialized = serialized;
-            byte[] applied = applyFileDiff(oldData, DiffCodec.deserialize(serialized, dictionaries));
+            byte[] applied = applyFileDiff(oldData, DiffCodec.deserialize(serialized));
             if (!Arrays.equals(applied, newData)) {
                 stats.mismatch++;
                 return null;

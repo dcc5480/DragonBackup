@@ -44,7 +44,7 @@ Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and an
 
    A false "unchanged" needs a chunk's new hash to equal the hash of *that same chunk's* previous version by chance: about one in 2^64 per comparison. A world of a million chunks backed up hourly for a century makes under 10^12 comparisons, so the chance of any false match over that time is below one in ten million. Longer hashes would add bytes to every stored version for no practical gain.
 
-Restores check every chunk or file rebuilt from diffs against its recorded hash and refuse to write one that does not match. Diffs compressed with a store dictionary carry no checksum of their own, so this is what catches a damaged diff during a restore.
+Restores check every chunk or file rebuilt from diffs against its recorded hash and refuse to write one that does not match. Diffs (compressed with the built-in dictionary) carry no checksum of their own, so this is what catches a damaged diff during a restore. The error names the chunk and the stored versions it was rebuilt from, for example `chunk region/r.0.0.mca:3,7 v12: rebuilt from full v4 + diffs v8, v12 does not match the hash recorded for v12`, so the damaged rows can be found. Restores and `verify` write every affected chunk to the store's `logs/` folder and print the first 20.
 
 ## Checking a snapshot against the world: `validate`
 

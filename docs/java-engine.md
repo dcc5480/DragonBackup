@@ -59,7 +59,6 @@ For the same input, both engines write:
 - the same diffs, byte for byte (msgpack payloads);
 - the same full versions;
 - the same hashes;
-- the same diff dictionaries;
 - manifests that reference the same versions.
 
 `tools/java_parity.py` checks all of this. The Java engine differs in four ways:
@@ -155,40 +154,58 @@ On the LOTR world this took a single-threaded first backup from 46 s to 9 s. Pre
 85% of the time went to inflating and hashing 68 GB of chunk NBT. On Java 17/21, whose
 bundled zlib inflates about 3× more slowly than JDK 26, the saving is about 2 minutes.
 
-### Diff dictionaries
+### Diff dictionary
 
-Diffs are small (a few hundred bytes of msgpack on average) and repeat the same keys,
-NBT paths and values from chunk to chunk. zlib cannot exploit that within a single diff.
-Each store therefore builds one 32 KiB dictionary from its own diffs: from the first
-snapshot with at least 16 diffs, taking the start (2 KiB) of diffs spread evenly through
-it. That snapshot's diffs are recompressed with the dictionary, and later diffs use it
-from the start. A new dictionary is built when the world's Minecraft data version
-changes.
+Diffs are small (often under 200 bytes of msgpack) and repeat the same keys, NBT paths,
+tag names and block names from chunk to chunk. zlib cannot exploit that within a single
+diff. Both engines therefore compress diffs with one built-in 32 KiB dictionary,
+`src/mcbackup/data/diff-dictionary-1.bin`, which the Java build bundles into the jar.
+It was trained on diffs from 18 series covering Alpha to 1.21.11, modded and vanilla, by
+`tools/build_diff_dictionary.py`. About half of it is readable text, for example:
+- op paths: `Level.LastUpdate`, `Level.Entities`, `sections[Y=-3].block_states.palette[5]`;
+- entity data: `generic.maxHealth`, `generic.movementSpeed`, `UUIDMost`, `HurtByTimestamp`;
+- block palettes: `minecraft:deepslate_redstone_ore`, `minecraft:lava`, `waterlogged`, `east`.
 
-A diff is stored either as a zlib stream (no dictionary, as in format 2) or as `0x01`,
-the dictionary id (LEB128) and a raw deflate stream. Raw deflate has no checksum of its
-own, so restores check every rebuilt diff against its recorded hash.
+Diffs also name their base by version only (`:5`). Format 2 repeated the region and chunk
+(`region/r.-1.0.mca:26,6:5`), which the row already records.
 
-| | Diff bytes | All stored incremental bytes |
-|---|---|---|
-| 12 generated series (small worlds, 7 incrementals each) | 2.30 → 1.16 MB (−49%) | 2.99 → 1.84 MB (−38%) |
-| LOTR series (diffs from snapshot 2 on) | −50% | about −1% (its growth is mostly new chunks) |
+A diff is stored as `0x01`, the dictionary id (LEB128) and a raw deflate stream; format 2
+diffs (zlib streams, which never start with `0x01`) stay readable. Shipped dictionaries
+never change, and a test pins their hashes: a better dictionary would be added under the
+next id, and both engines would keep reading the old one. Raw deflate has no checksum of
+its own, so restores check every rebuilt diff against its recorded hash.
 
-Generated series: −40% to −85% of diff bytes per series, except legacy-alpha, which
-stores no diffs. Alternatives measured on the same diffs (sizes as a share of plain zlib):
+How well one dictionary generalises was measured leave-one-out: built from 17 of the 18
+series, then used on the 18th.
 
-| | Generated series | LOTR |
-|---|---|---|
-| zstd level 19, no dictionary | 90–100% | not measured |
-| zstd 19, 128 KiB dictionary of sample diffs | 26–48% | 51% |
-| zlib, 32 KiB dictionary built as above | 22–62% | 50% |
-| One dictionary shared by all Minecraft versions | 53–76% | — |
+| Series (dictionary built without it) | Diff bytes, share of format 2 |
+|---|---|
+| Generated, Alpha to 1.12 | 15–48% |
+| Generated, 1.14 to 1.21.11 | 50–65% |
+| LOTR (modded 1.7.10, singleplayer) | 50% |
+| the-1710-pack (modded 1.7.10 server) | 68% |
+| vanilla 1.14.1, normal and flat | 19–43% |
+| vanilla 1.21.11, normal and flat | 23–24% |
+| **Mean** | **about 43%** |
 
-zstd would need a native library in the mods (or a pure-Java port) and an extra Python
-package, for a gain over zlib that only appears with dictionaries four times larger. A
-store's own dictionary clearly beats a shared one. Full chunks stay in their original
-zlib form: zstd 19 or LZMA would make them only 15–18% smaller, at 5–12 MB/s (hours of
-CPU for a large world), and every restore would have to recompress them.
+The worlds at the top of the range have diffs dominated by raw light and block arrays,
+which no dictionary can predict. On the 12 generated series (which the shipped dictionary
+was trained on), total stored incremental bytes fell 41% and diff bytes 47% against
+format 2.
+
+Alternatives measured on the same diffs:
+- **A dictionary per store,** built from its own first diffs: similar results (diffs −49%
+  on the generated series), but the first incremental and NBT file diffs gained nothing,
+  and every store had to keep and look up its own dictionaries.
+- **A dictionary per era** (numeric ids up to 1.12, palettes 1.13–1.17, 1.18+): no better
+  than one dictionary for all versions.
+- **zstd:** 90–100% without a dictionary, 26–51% with a 128 KiB dictionary. That is no better
+  than zlib with a dictionary, and it would need a native library in the mods and an extra
+  Python package.
+
+Full chunks stay in their original zlib form: zstd 19 or LZMA would make them only 15–18%
+smaller, at 5–12 MB/s (hours of CPU for a large world), and every restore would have to
+recompress them.
 
 ## Validation after mod backups
 

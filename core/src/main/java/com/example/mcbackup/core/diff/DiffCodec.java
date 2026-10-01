@@ -13,8 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Stored diff format: msgpack, compressed with zlib or a store dictionary (see
- * {@link DiffDictionaries}), of
+ * Stored diff format: msgpack, compressed with a built-in dictionary (or, in format 2
+ * stores, plain zlib; see {@link DiffDictionaries}), of
  * {@code {"base": ..., "ops": [{"p": path, "o": op, "v": value}, ...], "file": {...}}}.
  *
  * <p>NBT scalars are msgpack extension types carrying their tag type (1-5, payload is the
@@ -61,14 +61,9 @@ public final class DiffCodec {
         return w.toByteArray();
     }
 
-    /** A diff as stored without a dictionary (zlib). */
+    /** A diff as stored (compressed with the current built-in dictionary). */
     public static byte[] serialize(Diff diff) {
-        return Compression.zlibCompress(packMsg(diff), 6);
-    }
-
-    /** A diff as stored, compressed with the store's current dictionary if it has one. */
-    public static byte[] serialize(Diff diff, DiffDictionaries dictionaries) {
-        return dictionaries.encode(packMsg(diff));
+        return DiffDictionaries.encode(packMsg(diff));
     }
 
     private static void writeNbtString(MsgPack.Writer w, Object s) {
@@ -186,15 +181,9 @@ public final class DiffCodec {
     // Reading
     // ------------------------------------------------------------------------------
 
-    /** A stored diff that uses no dictionary. */
+    /** A stored diff, in either format. */
     public static Diff deserialize(byte[] stored) throws IOException {
-        return deserialize(stored, NO_DICTIONARIES);
-    }
-
-    private static final DiffDictionaries NO_DICTIONARIES = new DiffDictionaries();
-
-    public static Diff deserialize(byte[] stored, DiffDictionaries dictionaries) throws IOException {
-        byte[] msg = dictionaries.decode(stored);
+        byte[] msg = DiffDictionaries.decode(stored);
         Diff diff = unpackMsg(msg);
         diff.serialized = stored;
         return diff;

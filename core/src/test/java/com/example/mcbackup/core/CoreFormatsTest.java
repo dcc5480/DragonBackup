@@ -3,7 +3,6 @@ package com.example.mcbackup.core;
 import com.example.mcbackup.core.diff.ChunkDiffs;
 import com.example.mcbackup.core.diff.Diff;
 import com.example.mcbackup.core.diff.DiffCodec;
-import com.example.mcbackup.core.diff.DiffDictionaries;
 import com.example.mcbackup.core.diff.MsgPack;
 import com.example.mcbackup.core.hash.XXHash;
 import com.example.mcbackup.core.io.Compression;
@@ -146,7 +145,7 @@ class CoreFormatsTest {
                 assertEquals(4, old[4]);
                 ChunkDiffs.VerifyStats stats = new ChunkDiffs.VerifyStats();
                 ChunkDiffs.ChainState state = ChunkDiffs.replay(old, Collections.emptyList());
-                Diff diff = ChunkDiffs.computeChunkDiff(state, old, neu, null, "r:0,0:0", stats, new DiffDictionaries());
+                Diff diff = ChunkDiffs.computeChunkDiff(state, old, neu, null, "r:0,0:0", stats);
                 assertNotNull(diff, a.toString());
                 byte[] rebuilt = ChunkDiffs.rebuildBlob(old, Collections.singletonList(DiffCodec.deserialize(diff.serialized)));
                 assertArrayEquals(Compression.decompressChunk(neu), Compression.decompressChunk(rebuilt));

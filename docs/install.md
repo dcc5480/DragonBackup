@@ -188,6 +188,15 @@ The first build downloads about 400 MB of Minecraft files.
 
 Set `tempCopyBase` to a directory with enough free space and write permission.
 
+### A restore or cleanup fails with "access denied" or "directory not empty"
+
+Another program had a file in the world or backup folder open: on Windows usually
+antivirus, Windows Search or a sync tool such as OneDrive; on macOS a Finder window
+writing `.DS_Store`. Deletes and folder renames are retried for about 5 seconds, which
+covers brief interruptions. If it keeps happening, close windows showing those folders
+and exclude `saves/` (or the server's world folder) and the backup store from antivirus
+scanning and cloud sync.
+
 ### Validation failed
 
 The temporary copy is kept for inspection, and the failure is written to

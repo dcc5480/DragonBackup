@@ -23,10 +23,18 @@ public final class FileOps {
     private FileOps() {
     }
 
-    /** Deletes a file or directory tree, retrying (files can be briefly locked on Windows). */
+    /** Attempts made by the retrying helpers; the waits between them add up to about 5 s. */
+    private static final int ATTEMPTS = 10;
+
+    /**
+     * Deletes a file or directory tree, retrying. Other programs can briefly get in the way:
+     * on Windows, antivirus, search indexing or sync tools hold files open; on macOS,
+     * Finder writes a new .DS_Store into a folder that is open in a window; on network
+     * file systems, files still open elsewhere linger as .nfs* files.
+     */
     public static void deleteWithRetries(Path path) throws IOException {
         IOException last = null;
-        for (int attempt = 0; attempt < 5; attempt++) {
+        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
             try {
                 deleteTree(path);
                 return;
@@ -34,16 +42,42 @@ public final class FileOps {
                 return;
             } catch (IOException e) {
                 last = e;
-                try {
-                    Thread.sleep(100L * (attempt + 1));
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw e;
-                }
+                pause(attempt, e);
             }
         }
-        if (last != null) {
-            throw last;
+        throw last;
+    }
+
+    /**
+     * Moves (renames) a file or directory, atomically when possible, retrying while another
+     * program holds a file inside it open (Windows refuses such renames).
+     */
+    public static Path moveWithRetries(Path from, Path to) throws IOException {
+        Files.createDirectories(to.toAbsolutePath().getParent());
+        IOException last = null;
+        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+            try {
+                try {
+                    return Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    return Files.move(from, to);
+                }
+            } catch (NoSuchFileException | java.nio.file.FileAlreadyExistsException e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                pause(attempt, e);
+            }
+        }
+        throw last;
+    }
+
+    private static void pause(int attempt, IOException cause) throws IOException {
+        try {
+            Thread.sleep(100L * (attempt + 1));
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw cause;
         }
     }
 

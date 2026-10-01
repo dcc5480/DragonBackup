@@ -196,14 +196,6 @@ public final class SnapshotCreator {
             }
         }
         store.flush();
-        long[] saved = store.trainDiffDictionary(version, dataVersion);
-        if (saved != null) {
-            // File diffs are NBT files, so they count in both totals.
-            stats.diffChunksSize -= saved[0];
-            stats.diffFilesSize -= saved[1];
-            stats.nbtDiffSize -= saved[1];
-            opt.log.accept("Built the store's diff dictionary; this snapshot's diffs shrank by " + (saved[0] + saved[1]) + " bytes");
-        }
 
         Map<String, Object> statsMap = statsMap();
         manifest.put("stats", statsMap);
@@ -543,7 +535,7 @@ public final class SnapshotCreator {
                     }
                     if (replayed != null) {
                         diff = ChunkDiffs.computeChunkDiff(replayed.state, replayed.chain.baseBlob, blob, raw,
-                                rr.key + ":" + coord + ":" + base, rr.verify, reader.diffDictionaries());
+                                ":" + base, rr.verify);
                     }
                 }
                 if (diff != null && diff.serialized.length < blob.length * opt.diffThreshold) {
@@ -832,7 +824,7 @@ public final class SnapshotCreator {
                             base = prev.version;
                         }
                     }
-                    diff = ChunkDiffs.computeFileDiff(baseData, data, fr.key + ":" + base, fr.verify, reader.diffDictionaries());
+                    diff = ChunkDiffs.computeFileDiff(baseData, data, ":" + base, fr.verify);
                     if (diff != null && diff.serialized.length < data.length * opt.diffThreshold) {
                         fr.data = diff.serialized;
                         fr.isDiff = true;

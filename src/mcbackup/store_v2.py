@@ -47,8 +47,8 @@ def store_key_variants(path: str) -> List[str]:
 #   1: original V2 store
 #   2: byte-exact restores (typed NBT, exact containers), verified diffs, content hashes
 #   3: full chunk versions are identified by blob_hash (hash of their compressed bytes)
-#      instead of content_hash, so backups need not decompress them; still readable by
-#      format 2 engines
+#      instead of content_hash, so backups need not decompress them; diffs are compressed
+#      with a built-in dictionary and name their base by version only
 STORE_FORMAT_VERSION = 3
 
 
@@ -777,7 +777,6 @@ class BackupStoreV2:
         self.files = FileStoreV2(self.conn, self.commit_batcher)
         self.region_timestamps = RegionTimestampStore(self.conn, self.regions, self.commit_batcher)
         self.format_version = self._ensure_format_version()
-        self.diff_dicts = self._load_diff_dictionaries()
         
         self.snapshots_path = self.store_path / "snapshots"
         self.snapshots_path.mkdir(parents=True, exist_ok=True)
@@ -812,63 +811,6 @@ class BackupStoreV2:
         self.conn.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', ?)", (str(current),))
         self.conn.commit()
         return current
-
-    def _load_diff_dictionaries(self):
-        from .chunk_diff import DiffDictionaries
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS diff_dictionaries (dict_id INTEGER PRIMARY KEY, data BLOB NOT NULL, "
-            "created_version INTEGER NOT NULL, data_version INTEGER)")
-        self.conn.commit()
-        dictionaries = DiffDictionaries()
-        for dict_id, data, data_version in self.conn.execute(
-                "SELECT dict_id, data, data_version FROM diff_dictionaries ORDER BY dict_id"):
-            dictionaries.add(dict_id, data, data_version)
-        return dictionaries
-
-    def train_diff_dictionary(self, version: int, data_version: Optional[int]) -> Optional[Tuple[int, int]]:
-        """Builds a diff dictionary from the chunk diffs that snapshot `version` wrote, if
-        the store has none yet (or the world's data version changed since it was built),
-        and recompresses that snapshot's diffs with it; later snapshots use it from the
-        start. Returns bytes saved as (chunks, files), or None if none was built."""
-        from .chunk_diff import DiffDictionaries
-        dicts = self.diff_dicts
-        data_version = int(data_version) if data_version is not None else None
-        if dicts.current_id is not None:
-            current = dicts.current_data_version
-            if data_version is None or current is None or current == data_version:
-                return None
-        self.flush_pending_writes()
-        samples = [dicts.decode(bytes(data)) for (data,) in self.conn.execute(
-            "SELECT c.data FROM chunks c JOIN regions r ON r.region_id = c.region_id "
-            "WHERE c.version = ? AND c.is_diff = 1 ORDER BY r.path, c.cx, c.cz", (version,))]
-        dictionary = DiffDictionaries.build(samples)
-        if dictionary is None:
-            return None
-        dict_id = dicts.next_id()
-        self.conn.execute(
-            "INSERT INTO diff_dictionaries (dict_id, data, created_version, data_version) VALUES (?, ?, ?, ?)",
-            (dict_id, dictionary, version, data_version))
-        dicts.add(dict_id, dictionary, data_version)
-        saved = (self._recompress_diffs('chunks', version), self._recompress_diffs('files', version))
-        self.conn.commit()
-        return saved
-
-    def _recompress_diffs(self, table: str, version: int) -> int:
-        """Recompresses a snapshot's diffs that use no dictionary with the current one, where smaller."""
-        from .chunk_diff import DiffDictionaries
-        dicts = self.diff_dicts
-        rows = [(rowid, bytes(data)) for rowid, data in self.conn.execute(
-            f"SELECT rowid, data FROM {table} WHERE version = ? AND is_diff = 1", (version,))]
-        saved = 0
-        for rowid, old in rows:
-            if DiffDictionaries.uses_dictionary(old):
-                continue
-            msg = dicts.decode(old)
-            encoded = dicts.encode(msg)
-            if len(encoded) < len(old) and dicts.decode(encoded) == msg:
-                self.conn.execute(f"UPDATE {table} SET data = ? WHERE rowid = ?", (encoded, rowid))
-                saved += len(old) - len(encoded)
-        return saved
 
     def get_snapshot_path(self, version: int) -> Path:
         """Get path for a snapshot manifest file by version number."""

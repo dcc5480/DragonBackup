@@ -26,11 +26,23 @@ public final class Chains {
         public final List<Diff> diffs;
         /** Recorded hash of the version's uncompressed NBT, if it is a diff (else null). */
         public final byte[] contentHash;
+        /** Stored versions read: the full base first, then each diff in order. */
+        public final List<Integer> versions;
 
-        Chain(byte[] baseBlob, List<Diff> diffs, byte[] contentHash) {
+        Chain(byte[] baseBlob, List<Diff> diffs, byte[] contentHash, List<Integer> versions) {
             this.baseBlob = baseBlob;
             this.diffs = diffs;
             this.contentHash = contentHash;
+            this.versions = versions;
+        }
+
+        /** "full v3 + diffs v5, v7": which stored versions a rebuild used (for error messages). */
+        public String describe() {
+            StringBuilder sb = new StringBuilder("full v").append(versions.get(0));
+            for (int i = 1; i < versions.size(); i++) {
+                sb.append(i == 1 ? (versions.size() > 2 ? " + diffs v" : " + diff v") : ", v").append(versions.get(i));
+            }
+            return sb.toString();
         }
     }
 
@@ -40,6 +52,7 @@ public final class Chains {
         Set<Integer> visited = new HashSet<>();
         int current = version;
         byte[] contentHash = null;
+        List<Integer> versions = new ArrayList<>();
         while (true) {
             if (!visited.add(current)) {
                 return null;
@@ -48,14 +61,21 @@ public final class Chains {
             if (row == null) {
                 return null;
             }
+            versions.add(current);
             if (current == version && row.isDiff) {
                 contentHash = row.contentHash;
             }
             if (!row.isDiff) {
                 Collections.reverse(diffs);
-                return new Chain(row.data, diffs, contentHash);
+                Collections.reverse(versions);
+                return new Chain(row.data, diffs, contentHash, versions);
             }
-            Diff diff = DiffCodec.deserialize(row.data, store.diffDictionaries());
+            Diff diff;
+            try {
+                diff = DiffCodec.deserialize(row.data);
+            } catch (IOException | RuntimeException e) {
+                throw new IOException("stored diff v" + current + " cannot be read (damaged): " + e.getMessage(), e);
+            }
             diffs.add(diff);
             Integer prev = diff.baseVersion();
             if (prev == null) {
@@ -91,9 +111,15 @@ public final class Chains {
         if (chain.diffs.isEmpty()) {
             return chain.baseBlob;
         }
-        byte[] raw = ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+        byte[] raw;
+        try {
+            raw = ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+        } catch (IOException | RuntimeException | StackOverflowError e) {
+            throw new IOException("cannot be rebuilt from " + chain.describe() + " (one of these stored versions is damaged): " + e, e);
+        }
         if (chain.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(raw), chain.contentHash)) {
-            throw new IOException("Chunk " + region + ":" + x + "," + z + " v" + version + " does not match its recorded hash");
+            throw new IOException("rebuilt from " + chain.describe() + " does not match the hash recorded for v" + version
+                    + " (one of these stored versions is damaged)");
         }
         int type = chain.baseBlob[4] & 0xFF;
         byte[] blob = Compression.compressChunk(raw, type);
@@ -141,11 +167,17 @@ public final class Chains {
                     data = ChunkDiffs.applyFileDiff(data, diffs.get(i));
                 }
                 if (row.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
-                    throw new IOException("File " + path + " v" + version + " does not match its recorded hash");
+                    throw new IOException("rebuilt from full v" + current + " + " + diffs.size() + " diff(s) does not match the hash recorded for v"
+                            + version + " (one of these stored versions is damaged)");
                 }
                 return data;
             }
-            Diff diff = DiffCodec.deserialize(r.data, store.diffDictionaries());
+            Diff diff;
+            try {
+                diff = DiffCodec.deserialize(r.data);
+            } catch (IOException | RuntimeException e) {
+                throw new IOException("stored diff v" + current + " cannot be read (damaged): " + e.getMessage(), e);
+            }
             diffs.add(diff);
             Integer prev = diff.baseVersion();
             if (prev == null) {

@@ -7,6 +7,7 @@ import com.example.mcbackup.core.snapshot.SnapshotCreator;
 import com.example.mcbackup.core.snapshot.Validator;
 import com.example.mcbackup.core.snapshot.Verifier;
 import com.example.mcbackup.core.store.BackupStore;
+import com.example.mcbackup.core.util.Log;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -468,6 +469,7 @@ public final class Main {
 
     private int verify(Args a) throws IOException {
         boolean deep = a.flag("--deep");
+        Log.setup(storePath, "verify");
         try (BackupStore store = BackupStore.open(storePath)) {
             List<Integer> versions;
             if (a.positional.isEmpty() || a.positional.get(0).equals("all")) {
@@ -487,12 +489,8 @@ public final class Main {
                                 deep ? String.format(", hashes %d checked, %d mismatched, %d without hash", r.hashChecked.get(),
                                         r.mismatches.size(), r.hashUnhashed.get()) : "",
                                 r.valid() ? "OK" : "INVALID"));
-                        for (String s : r.missing.subList(0, Math.min(5, r.missing.size()))) {
-                            out.println("  missing: " + s);
-                        }
-                        for (String s : r.mismatches.subList(0, Math.min(5, r.mismatches.size()))) {
-                            out.println("  corrupted: " + s);
-                        }
+                        ModCommands.reportProblems("  missing", r.missing);
+                        ModCommands.reportProblems("  damaged", r.mismatches);
                     }
                 }
             } finally {

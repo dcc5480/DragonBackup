@@ -18,7 +18,8 @@ python -m pytest
 - **Diff engine** (`test_diff.py`): real chunk pairs from consecutive snapshots, diffs between unrelated chunks (worst case), and targeted edge cases (type changes, key reordering, `-0.0`, NBT file containers).
 - **End to end** (`test_end_to_end.py`): builds two world versions from the corpus, backs both up through the CLI, restores each snapshot and requires a byte-exact match, validates, and checks that `verify --deep` catches a corrupted store. A second test backs up all 8 snapshots of each series fixture and requires multi-layer diff chains to exist and restore exactly.
 - **Chunk hashes** (`test_chunk_hashes.py`, both engines): full chunk versions carry the hash of their compressed bytes and diffs the hash of their NBT; chunks recompressed with the same NBT count as unchanged; undecompressable chunks are kept; `verify --deep` catches a changed byte; a store from a newer format is refused.
-- **Diff dictionaries** (`test_diff_dictionaries.py`): a store builds one dictionary from its first snapshot with enough diffs and uses it afterwards; both engines build the same dictionary and restore each other's stores; a dictionary is rebuilt when the data version changes; a restore refuses a diff that no longer matches its hash.
+- **Diff dictionary** (`test_diff_dictionaries.py`): every new diff uses the built-in dictionary and names its base by version; the shipped dictionary file is unchanged (pinned hash) and the Java jar carries the same bytes; both engines write the same diffs and restore each other's stores; format 2 diffs stay readable; a restore refuses a diff that no longer matches its hash and names the chunk and versions.
+- **File retries** (`test_file_retries.py`, and `FileOpsTest` in `core/`): deletes survive files appearing mid-delete (Finder's `.DS_Store`), and renames wait for a file another program holds open (Windows).
 
 ### The fixture corpus
 

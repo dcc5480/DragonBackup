@@ -332,7 +332,11 @@ def _rmtree_onerror(func, path, exc_info):
     func(path)
 
 
-def _remove_path_with_retries(path: Path | None, attempts: int = 5) -> None:
+def _remove_path_with_retries(path: Path | None, attempts: int = 10) -> None:
+    """Deletes a file or tree, retrying. Other programs can briefly get in the way: on
+    Windows antivirus, indexing or sync tools hold files open; on macOS Finder writes a new
+    .DS_Store into a folder that is open in a window; network file systems keep .nfs* files
+    while a deleted file is still open elsewhere."""
     if path is None:
         return
 
@@ -356,6 +360,25 @@ def _remove_path_with_retries(path: Path | None, attempts: int = 5) -> None:
 
     if last_error is not None:
         raise last_error
+
+
+def _move_with_retries(source: Path, dest: Path, attempts: int = 10) -> None:
+    """Renames a file or folder, retrying while another program holds a file in it open
+    (Windows refuses such renames). Falls back to copying only across file systems."""
+    import errno
+    for attempt in range(attempts):
+        try:
+            os.rename(source, dest)
+            return
+        except (FileNotFoundError, FileExistsError):
+            raise
+        except OSError as exc:
+            if exc.errno == errno.EXDEV:
+                shutil.move(str(source), str(dest))
+                return
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(0.1 * (attempt + 1))
 
 
 def _best_effort_remove_contents(path: Path) -> None:
@@ -1102,7 +1125,7 @@ def _resolve_chunk_diff_base_version(store: BackupStoreV2, region_key: str, cx: 
     from .chunk_diff import deserialize_diff
 
     try:
-        diff = deserialize_diff(chunk_data, store.diff_dicts)
+        diff = deserialize_diff(chunk_data)
     except Exception:
         return store.chunks.get_previous_version(region_key, cx, cz, version)
 
@@ -1123,7 +1146,7 @@ def _resolve_file_diff_base_version(store: BackupStoreV2, path: str, version: in
     from .chunk_diff import deserialize_diff
 
     try:
-        diff = deserialize_diff(file_data, store.diff_dicts)
+        diff = deserialize_diff(file_data)
     except Exception:
         return None
 
@@ -1624,7 +1647,7 @@ def _prepare_environment_copy(
 ) -> tuple[Path, Path]:
     staged_root = temp_parent / '__environment__' / _sanitize_store_name(environment_name)
     if staged_root.exists():
-        shutil.rmtree(staged_root)
+        _remove_path_with_retries(staged_root)
     if verbose:
         print(f"[mod-backup] Creating filtered environment copy: {environment_path} -> {staged_root}", file=sys.stderr)
     copy_stats = copy_filtered_tree(environment_path, staged_root, environment_policy)
@@ -3055,7 +3078,7 @@ def _apply_world_restore_swap(state: dict) -> dict[str, object]:
             raise FileNotFoundError(f'Live world path is missing before deferred swap: {live_root}')
 
         if rollback_root.exists():
-            shutil.rmtree(rollback_root)
+            _remove_path_with_retries(rollback_root)
 
         _emit_restore_helper_diagnostic(
             'World swap starting: '
@@ -3067,8 +3090,8 @@ def _apply_world_restore_swap(state: dict) -> dict[str, object]:
         rollback_parent = rollback_root.parent
         if rollback_parent is not None:
             rollback_parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(live_root), str(rollback_root))
-        shutil.move(str(restored_root), str(live_root))
+        _move_with_retries(live_root, rollback_root)
+        _move_with_retries(restored_root, live_root)
 
         _emit_restore_helper_diagnostic(
             'World swap moved into place: '
@@ -3107,11 +3130,11 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
         raise FileNotFoundError(f'Live environment path is missing before deferred swap: {live_environment_root}')
 
     if rollback_environment_root.exists():
-        shutil.rmtree(rollback_environment_root)
+        _remove_path_with_retries(rollback_environment_root)
 
     rollback_environment_root.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(live_environment_root), str(rollback_environment_root))
-    shutil.move(str(restored_environment_root), str(live_environment_root))
+    _move_with_retries(live_environment_root, rollback_environment_root)
+    _move_with_retries(restored_environment_root, live_environment_root)
 
     if environment_only_restore:
         world_preserve = {

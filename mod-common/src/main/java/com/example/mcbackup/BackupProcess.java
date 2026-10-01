@@ -1148,8 +1148,8 @@ public class BackupProcess {
                 if (rollbackParent != null) {
                     Files.createDirectories(rollbackParent);
                 }
-                Files.move(entry.liveRoot, entry.rollbackRoot, StandardCopyOption.REPLACE_EXISTING);
-                Files.move(entry.restoredRoot, entry.liveRoot, StandardCopyOption.REPLACE_EXISTING);
+                moveWithRetries(entry.liveRoot, entry.rollbackRoot);
+                moveWithRetries(entry.restoredRoot, entry.liveRoot);
             }
             try {
                 for (WorldSwapEntry entry : swapEntries) {
@@ -2550,7 +2550,7 @@ public class BackupProcess {
             Log.warn("Prepared restore world was nested one level too deep; collapsing {} into {}", nestedRoot, preparedRoot);
             try (java.util.stream.Stream<Path> nestedChildren = Files.list(nestedRoot)) {
                 for (Path child : nestedChildren.toArray(Path[]::new)) {
-                    Files.move(child, preparedRoot.resolve(child.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                    moveWithRetries(child, preparedRoot.resolve(child.getFileName()));
                 }
             }
             Files.deleteIfExists(nestedRoot);
@@ -3096,11 +3096,31 @@ public class BackupProcess {
         }
     }
 
-    private static void deleteRecursively(Path root) throws IOException {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
+    /** Attempts made by the retrying file helpers; the waits add up to about 5 s. */
+    private static final int FILE_ATTEMPTS = 10;
 
+    /**
+     * Deletes a tree, retrying: on Windows antivirus, indexing or sync tools briefly hold
+     * files open, and on macOS Finder can write a new .DS_Store into a folder being deleted.
+     */
+    private static void deleteRecursively(Path root) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < FILE_ATTEMPTS; attempt++) {
+            if (root == null || !Files.exists(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            try {
+                deleteTreeOnce(root);
+                return;
+            } catch (IOException e) {
+                last = e;
+                pauseBeforeRetry(attempt, e);
+            }
+        }
+        throw last;
+    }
+
+    private static void deleteTreeOnce(Path root) throws IOException {
         try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
             List<Path> paths = new ArrayList<Path>();
             stream.forEach(paths::add);
@@ -3113,6 +3133,34 @@ public class BackupProcess {
             for (Path path : paths) {
                 Files.deleteIfExists(path);
             }
+        } catch (java.io.UncheckedIOException e) {
+            throw e.getCause();
+        }
+    }
+
+    /** Renames a file or folder, retrying while another program holds a file in it open (Windows). */
+    private static void moveWithRetries(Path from, Path to) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < FILE_ATTEMPTS; attempt++) {
+            try {
+                Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+                return;
+            } catch (java.nio.file.NoSuchFileException e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                pauseBeforeRetry(attempt, e);
+            }
+        }
+        throw last;
+    }
+
+    private static void pauseBeforeRetry(int attempt, IOException cause) throws IOException {
+        try {
+            Thread.sleep(100L * (attempt + 1));
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw cause;
         }
     }
 

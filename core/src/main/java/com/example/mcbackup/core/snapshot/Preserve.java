@@ -173,11 +173,7 @@ public final class Preserve {
             Files.createDirectories(dest.toAbsolutePath().getParent());
             long size = FileOps.treeSize(source);
             boolean dir = Files.isDirectory(source);
-            try {
-                Files.move(source, dest, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException e) {
-                Files.move(source, dest);
-            }
+            FileOps.moveWithRetries(source, dest);
             add(stats, "paths_moved", 1);
             add(stats, dir ? "directories_moved" : "files_moved", 1);
             add(stats, "bytes_moved", size);

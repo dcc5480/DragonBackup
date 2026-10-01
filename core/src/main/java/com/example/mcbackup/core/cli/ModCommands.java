@@ -260,7 +260,7 @@ final class ModCommands {
             }
             return bundle;
         } catch (IOException | RuntimeException e) {
-            FileOps.deleteTree(bundle);
+            FileOps.deleteWithRetries(bundle);
             throw e;
         }
     }
@@ -408,7 +408,7 @@ final class ModCommands {
                     Path staged = tempCopyRoot.resolve("__environment__").resolve(FileOps.sanitizeStoreName(
                             environmentName != null ? environmentName : environmentPath.getFileName().toString()));
                     if (Files.exists(staged)) {
-                        FileOps.deleteTree(staged);
+                        FileOps.deleteWithRetries(staged);
                     }
                     verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
                     long[] copied = FileOps.copyFiltered(environmentPath, staged, environmentPolicy, false);
@@ -853,7 +853,7 @@ final class ModCommands {
         } finally {
             if (cleanupRoot != null && Files.exists(cleanupRoot)) {
                 try {
-                    FileOps.deleteTree(cleanupRoot);
+                    FileOps.deleteWithRetries(cleanupRoot);
                 } catch (IOException ignored) {
                     // best effort
                 }
@@ -922,9 +922,7 @@ final class ModCommands {
                 restorer.onFileProcessed = () -> progress.advance("restore_non_region_completed");
             }
             Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
-            for (String e : r.errors.subList(0, Math.min(20, r.errors.size()))) {
-                Log.error("Restore error: " + e);
-            }
+            reportProblems("Restore error", r.errors);
             Map<String, Object> endStats = new LinkedHashMap<>();
             endStats.put("version", version);
             endStats.put("output", output);
@@ -1342,6 +1340,34 @@ final class ModCommands {
         }
     }
 
+    /** Most problems listed in a log or on screen. */
+    static final int MAX_LOGGED_PROBLEMS = 10000;
+    static final int MAX_PRINTED_PROBLEMS = 20;
+
+    /**
+     * Logs every problem (up to {@link #MAX_LOGGED_PROBLEMS}) and prints the first few, so
+     * damaged chunks can be found from the log.
+     */
+    static void reportProblems(String label, List<String> problems) {
+        List<String> all;
+        synchronized (problems) {
+            all = new ArrayList<>(problems);
+        }
+        for (int i = 0; i < all.size() && i < MAX_LOGGED_PROBLEMS; i++) {
+            Log.error(label + ": " + all.get(i));
+        }
+        if (all.size() > MAX_LOGGED_PROBLEMS) {
+            Log.error((all.size() - MAX_LOGGED_PROBLEMS) + " more not listed");
+        }
+        for (int i = 0; i < all.size() && i < MAX_PRINTED_PROBLEMS; i++) {
+            System.err.println(label + ": " + all.get(i));
+        }
+        if (all.size() > MAX_PRINTED_PROBLEMS) {
+            Path log = Log.file();
+            System.err.println("... " + (all.size() - MAX_PRINTED_PROBLEMS) + " more" + (log != null ? ", all listed in " + log : ""));
+        }
+    }
+
     private static Path existingOrNull(Object raw) {
         if (!(raw instanceof String) || ((String) raw).isEmpty()) {
             return null;
@@ -1351,12 +1377,7 @@ final class ModCommands {
     }
 
     private static Path move(Path from, Path to) throws IOException {
-        Files.createDirectories(to.toAbsolutePath().getParent());
-        try {
-            return Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
-            return Files.move(from, to);
-        }
+        return FileOps.moveWithRetries(from, to);
     }
 
     private Map<String, Object> applyWorldSwap(Map<String, Object> state) throws IOException {
@@ -1394,7 +1415,7 @@ final class ModCommands {
                 throw new IOException("Live world path is missing before deferred swap: " + liveRoot);
             }
             if (Files.exists(rollbackRoot)) {
-                FileOps.deleteTree(rollbackRoot);
+                FileOps.deleteWithRetries(rollbackRoot);
             }
             helperDiagnostic("World swap starting: live=" + describe(liveRoot) + "; restored=" + describe(restoredRoot) + "; rollback=" + describe(rollbackRoot));
             move(liveRoot, rollbackRoot);
@@ -1426,7 +1447,7 @@ final class ModCommands {
             throw new IOException("Live environment path is missing before deferred swap: " + liveEnv);
         }
         if (Files.exists(rollbackEnv)) {
-            FileOps.deleteTree(rollbackEnv);
+            FileOps.deleteWithRetries(rollbackEnv);
         }
         move(liveEnv, rollbackEnv);
         move(restoredEnv, liveEnv);

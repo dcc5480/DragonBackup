@@ -967,10 +967,9 @@ def create_snapshot_v2(
                         verify_chain = _get_chunk_chain_v2(store, region_key, x, z, diff_base_version)
 
                         diff = compute_chunk_diff(
-                            base_for_diff, raw_blob, f"{region_key}:{coord}:{diff_base_version}",
+                            base_for_diff, raw_blob, f":{diff_base_version}",
                             use_level2=True,  # Level 2 canonical palettes improve deduplication
                             verify_chain=verify_chain,
-                            dictionaries=store.diff_dicts,
                         )
                         
                         if diff and diff.is_efficient(len(raw_blob), diff_threshold):
@@ -1227,8 +1226,7 @@ def create_snapshot_v2(
                             base_for_diff = resolved_base
 
                     diff = compute_nbt_file_diff(
-                        base_for_diff, file_data, f"{rel_path}:{diff_base_version}",
-                        dictionaries=store.diff_dicts,
+                        base_for_diff, file_data, f":{diff_base_version}",
                     )
                     
                     if diff and diff.is_efficient(len(file_data), diff_threshold):
@@ -1434,15 +1432,6 @@ def create_snapshot_v2(
     }
 
     store.flush_pending_writes()
-    saved = store.train_diff_dictionary(version, data_version)
-    if saved is not None:
-        # File diffs are NBT files, so they count in both totals.
-        manifest["stats"]["diff_chunks_size"] -= saved[0]
-        manifest["stats"]["diff_files_size"] -= saved[1]
-        manifest["stats"]["nbt_files_diff_size"] -= saved[1]
-        if verbose:
-            print(f"Built the store's diff dictionary; this snapshot's diffs shrank by {saved[0] + saved[1]} bytes",
-                  file=sys.stderr)
     
     # Write manifest with timestamp_version filename.
     # Manifest size depends on the stats we embed, so iterate until the stored
@@ -1512,9 +1501,25 @@ def _get_chunk_chain_v2(
 ):
     """Return (full base blob, diffs oldest first) needed to rebuild a chunk version,
     or None if the chain is broken."""
+    chain = _get_chunk_chain_with_versions(store, region_path, cx, cz, version)
+    return None if chain is None else chain[:2]
+
+
+def _describe_chain(versions: List[int]) -> str:
+    """'full v3 + diffs v5, v7': which stored versions a rebuild used (for error messages)."""
+    text = f"full v{versions[0]}"
+    if len(versions) > 1:
+        text += (" + diffs " if len(versions) > 2 else " + diff ") + ", ".join(f"v{v}" for v in versions[1:])
+    return text
+
+
+def _get_chunk_chain_with_versions(store: BackupStoreV2, region_path: str, cx: int, cz: int, version: int):
+    """Like _get_chunk_chain_v2, plus the stored versions read (base first). A diff that
+    cannot be read raises ValueError naming its version."""
     from .chunk_diff import deserialize_diff
 
     diff_chain = []
+    versions = []
     current_version = version
     visited_versions = set()
     while True:
@@ -1525,10 +1530,14 @@ def _get_chunk_chain_v2(
         chunk_data = store.chunks.get(region_path, cx, cz, current_version)
         if chunk_data is None:
             return None
+        versions.append(current_version)
         if not store.chunks.is_diff(region_path, cx, cz, current_version):
-            return chunk_data, list(reversed(diff_chain))
+            return chunk_data, list(reversed(diff_chain)), list(reversed(versions))
 
-        diff = deserialize_diff(chunk_data, store.diff_dicts)
+        try:
+            diff = deserialize_diff(chunk_data)
+        except Exception as e:
+            raise ValueError(f"stored diff v{current_version} cannot be read (damaged): {e}") from e
         diff_chain.append(diff)
         # Preferred path: explicit base version encoded in diff metadata.
         prev_version = None
@@ -1556,10 +1565,16 @@ def _get_chunk_blob_v2(
     Get a chunk blob, restoring from diff chain if necessary. A rebuilt diff must match
     its recorded content hash (stored diffs may carry no checksum of their own).
     """
-    chain = _get_chunk_chain_v2(store, region_path, cx, cz, version)
-    if chain is None:
+    try:
+        chain = _get_chunk_chain_with_versions(store, region_path, cx, cz, version)
+    except ValueError as e:
+        print(f"Error restoring chunk {region_path}:{cx},{cz} v{version}: {e}", file=sys.stderr)
         return None
-    base_blob, diffs = chain
+    if chain is None:
+        print(f"Error restoring chunk {region_path}:{cx},{cz} v{version}: missing from the store or its diff chain is broken",
+              file=sys.stderr)
+        return None
+    base_blob, diffs, versions = chain
     if not diffs:
         return base_blob
     try:
@@ -1574,12 +1589,14 @@ def _get_chunk_blob_v2(
         raw = rebuild_chunk_raw(base_raw, diffs)
         expected = store.chunks.get_content_hash(region_path, cx, cz, version)
         if expected is not None and content_hash_bytes(raw) != expected:
-            print(f"Error restoring chunk {region_path}:{cx},{cz} v{version}: does not match its recorded hash",
+            print(f"Error restoring chunk {region_path}:{cx},{cz} v{version}: rebuilt from {_describe_chain(versions)}, "
+                  f"does not match the hash recorded for v{version} (one of these stored versions is damaged)",
                   file=sys.stderr)
             return None
         return compress_chunk_payload(raw, base_blob[4])
     except Exception as e:
-        print(f"Error restoring chunk {region_path}:{cx},{cz}: {e}", file=sys.stderr)
+        print(f"Error restoring chunk {region_path}:{cx},{cz} v{version}: cannot be rebuilt from "
+              f"{_describe_chain(versions)} (one of these stored versions is damaged): {e}", file=sys.stderr)
         return None
 
 
@@ -1628,7 +1645,7 @@ def _resolve_file_diff(
             return None
         
         if store.files.is_diff(path, current_version):
-            diff = deserialize_diff(diff_data, store.diff_dicts)
+            diff = deserialize_diff(diff_data)
             diff_chain.append(diff)
             
             # Find previous version from diff's base_hash
