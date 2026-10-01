@@ -64,6 +64,14 @@ def built_autopilot_jar(mc_version: str) -> Path:
     return jar
 
 
+def built_forge_legacy_autopilot_jar(mc_version: str) -> Path:
+    """Build the Forge 1.5.2 / 1.6.4 autopilot (forge-legacy's autopilotJar task)."""
+    project = REPO / 'forge-legacy'
+    subprocess.run(['./gradlew', 'autopilotJar', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project,
+                   check=True, stdout=subprocess.DEVNULL)
+    return project / 'build' / 'libs' / f'mcbackup-autopilot-forge-{mc_version.replace(".", "")}.jar'
+
+
 def built_forge_1710_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1710'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
@@ -151,6 +159,10 @@ class TestClient:
                '--work-dir', str(self.root), 'start', version, '-u', self.username,
                '--jvm', str(java), '--resolution', '854x480']
         cmd += fetch.portablemc_start_options(self.mc_version)
+        if self.loader == 'forge' and self.mc_version in ('1.5.2', '1.6.4'):
+            # portablemc's copy of the client jar has no Mojang signature, which FML's
+            # tamper check for these versions rejects; FML's own flag skips that check.
+            cmd += ['--jvm-args=-Dfml.ignoreInvalidMinecraftCertificates=true']
         if server is not None:
             cmd += ['-s', str(server[0]), '-p', str(server[1])]
         with self._lock:

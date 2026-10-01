@@ -284,6 +284,8 @@ def portablemc_command(mc_version: str) -> list:
     return ['arch', '-x86_64', str(python), '-m', 'portablemc']
 
 
+LWJGL2_090_MAC_NATIVES = 'https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.0/lwjgl-platform-2.9.0-natives-osx.jar'
+LWJGL2_090_MAC_NATIVES_SHA1 = '6621b382cb14cc409b041d8d72829156a87c31aa'
 LWJGL2_MAC_NATIVES = ('https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.2-nightly-20140822/'
                       'lwjgl-platform-2.9.2-nightly-20140822-natives-osx.jar')
 
@@ -297,10 +299,22 @@ def portablemc_start_options(mc_version: str) -> list:
     minor = int(mc_version.split('.')[1]) if mc_version.split('.')[1].isdigit() else 99
     if platform.system() != 'Darwin' or minor > 12:
         return []
-    jar = download(LWJGL2_MAC_NATIVES, CACHE / 'natives' / 'lwjgl-platform-2.9.2-nightly-natives-osx.jar')
-    out = CACHE / 'natives' / 'lwjgl-2.9.2-osx'
-    if not (out / 'liblwjgl.dylib').exists():
-        zipfile.ZipFile(jar).extractall(out)
+    if mc_version in ('1.5.2', '1.6.4'):
+        # These profiles load LWJGL 2.9.0, whose classes crash against the 2.9.2 library;
+        # use 2.9.0's own (a .jnilib, which Java 8 only loads named .dylib).
+        jar = download(LWJGL2_090_MAC_NATIVES, CACHE / 'natives' / 'lwjgl-platform-2.9.0-natives-osx.jar',
+                       LWJGL2_090_MAC_NATIVES_SHA1)
+        out = CACHE / 'natives' / 'lwjgl-2.9.0-osx'
+        if not (out / 'liblwjgl.dylib').exists():
+            out.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(jar) as natives:
+                (out / 'liblwjgl.dylib').write_bytes(natives.read('liblwjgl.jnilib'))
+                (out / 'openal.dylib').write_bytes(natives.read('openal.dylib'))
+    else:
+        jar = download(LWJGL2_MAC_NATIVES, CACHE / 'natives' / 'lwjgl-platform-2.9.2-nightly-natives-osx.jar')
+        out = CACHE / 'natives' / 'lwjgl-2.9.2-osx'
+        if not (out / 'liblwjgl.dylib').exists():
+            zipfile.ZipFile(jar).extractall(out)
     options = ['--exclude-lib', 'org.lwjgl.lwjgl:lwjgl-platform']
     for name in ('liblwjgl.dylib', 'openal.dylib'):
         options += ['--include-bin', str(out / name)]
