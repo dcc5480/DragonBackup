@@ -266,6 +266,35 @@ public class BackupProcess {
         }
     }
 
+    /**
+     * For loaders that disable mods before the worlds are saved (Bukkit: onDisable runs
+     * first), so {@link #onServerShutdownComplete} has no place to run: a prepared world
+     * restore is swapped by a helper process that starts as the JVM exits and waits for it
+     * to end, after the server has saved and closed its worlds.
+     */
+    public static void onDisabledBeforeWorldsSaved(final ServerPlatform server) {
+        try {
+            JsonObject state = readRestoreState(server);
+            if (state == null || !"prepared".equals(jsonString(state, "status"))) {
+                return;
+            }
+            final Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
+            if (restoreSessionRoot == null) {
+                Log.warn("A world restore is prepared but its session folder is unknown; it was not applied");
+                return;
+            }
+            Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    startDetachedWorldRestoreHelper(server, restoreSessionRoot, true);
+                }
+            }, "McBackup-WorldRestoreShutdownHook"));
+            Log.info("The prepared world restore will be swapped in after the server process exits");
+        } catch (Exception e) {
+            Log.error("Failed to arrange the deferred restore swap", e);
+        }
+    }
+
     public static String getRunningOperationLabel() {
         if (isRestoreRunning()) {
             return "restore";
@@ -3176,6 +3205,7 @@ public class BackupProcess {
         private String tempCopySessionPath = null;
         private String backupWorldName;
         private Path liveWorldRoot = null;
+        private List<Path> extraWorldRoots = Collections.emptyList();
         private long startTime;
 
         public AbstractBackupTask(ServerPlatform server) {
@@ -3341,6 +3371,52 @@ public class BackupProcess {
             return false;
         }
 
+        /** The server's further world folders, other than the main one (empty for most loaders). */
+        private List<Path> additionalWorldRoots(Path worldRoot) {
+            List<Path> out = new ArrayList<Path>();
+            Path main = worldRoot.toAbsolutePath().normalize();
+            for (Path root : server.additionalWorldRoots()) {
+                Path normalized = root.toAbsolutePath().normalize();
+                if (!normalized.equals(main) && !out.contains(normalized) && Files.isDirectory(normalized)) {
+                    out.add(normalized);
+                }
+            }
+            return out;
+        }
+
+        /**
+         * Copies a folder's contents with a system command. Copy-on-write clones (APFS,
+         * Btrfs, XFS) take well under a second and no extra space, which keeps saving paused
+         * only briefly; a plain copy is the fallback (other filesystems, Windows, or a temp
+         * folder on another drive).
+         */
+        private boolean copyTree(Path sourceDir, Path dest) throws IOException, InterruptedException {
+            String source = sourceDir.toAbsolutePath().toString();
+            String target = dest.toAbsolutePath().toString();
+            String os = System.getProperty("os.name").toLowerCase();
+            List<List<String>> attempts = new ArrayList<>();
+            if (os.contains("win")) {
+                attempts.add(Arrays.asList("xcopy", source + "\\*", target, "/I", "/E", "/Y", "/H", "/Q"));
+            } else {
+                if (os.contains("mac")) {
+                    attempts.add(Arrays.asList("cp", "-c", "-a", source + "/.", target));
+                } else {
+                    attempts.add(Arrays.asList("cp", "-a", "--reflink=auto", source + "/.", target));
+                }
+                attempts.add(Arrays.asList("cp", "-a", source + "/.", target));
+            }
+            for (int i = 0; i < attempts.size(); i++) {
+                boolean last = i == attempts.size() - 1;
+                if (runCopyCommand(attempts.get(i), last)) {
+                    return true;
+                }
+                if (!last) {
+                    Log.info("Fast world copy unavailable here, using a plain copy");
+                }
+            }
+            return false;
+        }
+
         private boolean createTempWorldCopy() {
             try {
                 String timestamp = String.valueOf(Instant.now().getEpochSecond());
@@ -3357,45 +3433,39 @@ public class BackupProcess {
                 );
                 tempCopySessionPath = tempSessionDir.getAbsolutePath();
 
-                File tempCopyDir = new File(tempSessionDir, backupWorldName);
+                // Servers that split one world across folders (Bukkit: world, world_nether,
+                // ...) copy every folder into a bundle named after each; the engine backs
+                // the bundle up as one snapshot and a restore puts each folder back.
+                extraWorldRoots = additionalWorldRoots(worldRoot);
+                File tempCopyDir = extraWorldRoots.isEmpty() ? new File(tempSessionDir, backupWorldName)
+                        : new File(tempSessionDir, "worlds");
                 tempCopyPath = tempCopyDir.getAbsolutePath();
                 tempSessionDir.mkdirs();
                 tempCopyDir.mkdirs();
 
-                Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
-
-                // Copy the world with a system command. Copy-on-write clones (APFS, Btrfs,
-                // XFS) take well under a second and no extra space, which keeps saving paused
-                // only briefly; a plain copy is the fallback (other filesystems, Windows, or
-                // a temp folder on another drive).
-                String source = worldRoot.toAbsolutePath().toString();
-                String os = System.getProperty("os.name").toLowerCase();
-                List<List<String>> attempts = new ArrayList<>();
-                if (os.contains("win")) {
-                    attempts.add(Arrays.asList("xcopy", source + "\\*", tempCopyPath, "/I", "/E", "/Y", "/H", "/Q"));
-                } else {
-                    if (os.contains("mac")) {
-                        attempts.add(Arrays.asList("cp", "-c", "-a", source + "/.", tempCopyPath));
-                    } else {
-                        attempts.add(Arrays.asList("cp", "-a", "--reflink=auto", source + "/.", tempCopyPath));
-                    }
-                    attempts.add(Arrays.asList("cp", "-a", source + "/.", tempCopyPath));
-                }
                 long copyStart = System.nanoTime();
-                boolean copied = false;
-                for (int i = 0; i < attempts.size() && !copied; i++) {
-                    boolean last = i == attempts.size() - 1;
-                    copied = runCopyCommand(attempts.get(i), last);
-                    if (!copied && !last) {
-                        Log.info("Fast world copy unavailable here, using a plain copy");
+                if (extraWorldRoots.isEmpty()) {
+                    Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
+                    if (!copyTree(worldRoot, tempCopyDir.toPath())) {
+                        return false;
                     }
-                }
-                if (!copied) {
-                    return false;
+                } else {
+                    List<Path> roots = new ArrayList<Path>();
+                    roots.add(worldRoot);
+                    roots.addAll(extraWorldRoots);
+                    for (Path root : roots) {
+                        Path dest = tempCopyDir.toPath().resolve(root.getFileName().toString());
+                        Log.info("Preparing temp world copy from {} to {}", root.toAbsolutePath(), dest);
+                        Files.createDirectories(dest);
+                        if (!copyTree(root, dest)) {
+                            return false;
+                        }
+                    }
                 }
                 Log.info("World copy took {} ms", (System.nanoTime() - copyStart) / 1_000_000);
 
-                logWorldFlushDiagnostics("temp-copy-ready", tempCopyDir.toPath());
+                logWorldFlushDiagnostics("temp-copy-ready", extraWorldRoots.isEmpty() ? tempCopyDir.toPath()
+                        : tempCopyDir.toPath().resolve(worldRoot.getFileName().toString()));
                 Log.info("Temp world copy created at: {}", tempCopyPath);
                 return true;
 
@@ -3533,6 +3603,10 @@ public class BackupProcess {
                 command.add("mod-backup");
                 command.add("--world-path");
                 command.add(worldRoot.toAbsolutePath().toString());
+                for (Path extra : extraWorldRoots) {
+                    command.add("--additional-world-path");
+                    command.add(extra.toString());
+                }
                 command.add("--store-path");
                 File storeDir = new File(McBackupConfig.getBackupStore(), worldName);
                 storeDir.mkdirs();
@@ -3562,6 +3636,12 @@ public class BackupProcess {
                     command.add(environmentName);
                     command.add("--environment-policy-file");
                     command.add(McBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
+                    // Every world folder the server uses (including ones not loaded right
+                    // now), McBackup's store and its temporary copies.
+                    for (Path excluded : environmentExcludePaths(worldRoot)) {
+                        command.add("--exclude-path");
+                        command.add(excluded.toString());
+                    }
                 }
 
                 if (forceValidate || cfg.validate) {

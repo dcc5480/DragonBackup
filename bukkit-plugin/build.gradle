@@ -1,0 +1,64 @@
+// ─────────────────────────────────────────────────────────────────
+// McBackup — Bukkit plugin (Spigot, Paper and forks), Minecraft 1.8.8 and later
+//
+// Compiled against the 1.8.8 Spigot API, the oldest API the plugin supports, using
+// only calls that exist in every later version.
+// ─────────────────────────────────────────────────────────────────
+plugins {
+    id 'java'
+}
+
+version = project.mod_version
+base {
+    archivesName = 'mcbackup-bukkit'
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://hub.spigotmc.org/nexus/content/repositories/snapshots/' }
+}
+
+dependencies {
+    // Its own dependencies (BungeeCord chat, ...) are not needed and no longer all hosted.
+    compileOnly('org.spigotmc:spigot-api:1.8.8-R0.1-SNAPSHOT') { transitive = false }
+    // Bundled with every Bukkit server since 1.8 (Gson 2.2.4 there).
+    compileOnly 'com.google.code.gson:gson:2.2.4'
+}
+
+// Loader-independent mod code, shared with the Fabric and Forge mods.
+sourceSets.main.java.srcDir '../mod-common/src/main/java'
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 8
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:-options']
+}
+
+// The backup engine (../core) runs as a separate Java process from a jar embedded in the plugin.
+def coreDir = file('../core')
+def coreCliJar = file('../core/build/libs/mcbackup-cli.jar')
+tasks.register('buildCoreCli', Exec) {
+    workingDir coreDir
+    def windows = System.getProperty('os.name').toLowerCase().contains('win')
+    commandLine windows ? ['cmd', '/c', 'gradlew.bat', '-q', 'cliJar'] : ['./gradlew', '-q', 'cliJar']
+    inputs.dir(new File(coreDir, 'src/main'))
+    inputs.file(new File(coreDir, 'build.gradle'))
+    outputs.file(coreCliJar)
+}
+
+processResources {
+    dependsOn 'buildCoreCli'
+    from(coreCliJar) {
+        into 'mcbackup'
+    }
+    inputs.property 'version', project.mod_version
+    filesMatching('plugin.yml') {
+        expand 'version': project.mod_version
+    }
+}
+
+jar {
+    manifest {
+        attributes 'Main-Class': 'com.example.mcbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
+    }
+}

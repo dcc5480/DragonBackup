@@ -62,7 +62,7 @@ final class McBackupWorldSettings {
 
         Path configDir = McBackupConfig.getConfigDirectory();
         Path legacyPath = configDir.resolve(FILE_NAME);
-        filePath = configDir.resolve("mcbackup").resolve(FILE_NAME);
+        filePath = McBackupConfig.getModDirectory().resolve(FILE_NAME);
         migrateLegacyStoreIfNeeded(legacyPath, filePath);
         if (!Files.exists(filePath) && Files.exists(legacyPath)) {
             filePath = legacyPath;
@@ -106,7 +106,7 @@ final class McBackupWorldSettings {
     private synchronized void save() {
         try {
             if (filePath == null) {
-                filePath = McBackupConfig.getConfigDirectory().resolve("mcbackup").resolve(FILE_NAME);
+                filePath = McBackupConfig.getModDirectory().resolve(FILE_NAME);
             }
             Files.createDirectories(filePath.getParent());
             try (FileWriter writer = new FileWriter(filePath.toFile())) {

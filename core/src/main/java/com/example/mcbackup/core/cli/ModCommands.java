@@ -391,6 +391,9 @@ final class ModCommands {
                 }
                 List<Path> excludes = new ArrayList<>(environmentWorldRoots);
                 excludes.add(storePath);
+                for (String e : a.all("--exclude-path")) {
+                    excludes.add(real(path(e)));
+                }
                 environmentPolicy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, environmentStorePath,
                         null, null, environmentPolicyFile, excludes);
                 environmentBackupSource = environmentRestorePath != null ? environmentRestorePath : environmentPath;

@@ -82,6 +82,13 @@ def built_forge_legacy_mod_jar(mc_version: str) -> Path:
     return next(p for p in (project / 'build' / 'libs').glob(f'mcbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
 
 
+def built_bukkit_plugin_jar() -> Path:
+    """Build (if needed) and return the Bukkit plugin jar."""
+    project = REPO / 'bukkit-plugin'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    return next((project / 'build' / 'libs').glob('mcbackup-bukkit-*.jar'))
+
+
 def built_fabric_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Fabric mod jar for mc_version."""
     jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-fabric.jar'
@@ -140,12 +147,16 @@ class TestServer:
         if self.loader == 'fabric':
             install = fetch.fabric_server_dir(self.mc_version, self.fabric_loader_version)
             subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
+        if self.loader == 'paper':
+            shutil.copy2(fetch.paper_server_jar(self.mc_version), self.root / 'paper.jar')
         if self.mods:
-            (self.root / 'mods').mkdir(exist_ok=True)
+            mods_dir = self.root / ('plugins' if self.loader == 'paper' else 'mods')
+            mods_dir.mkdir(exist_ok=True)
             for mod in self.mods:
-                shutil.copy2(mod, self.root / 'mods' / mod.name)
+                shutil.copy2(mod, mods_dir / mod.name)
         if self.mcbackup_config is not None:
-            config_dir = self.root / 'config' / 'mcbackup'
+            # The Bukkit plugin keeps its files in its data folder.
+            config_dir = self.root / 'plugins' / 'McBackup' if self.loader == 'paper' else self.root / 'config' / 'mcbackup'
             config_dir.mkdir(parents=True, exist_ok=True)
             (config_dir / 'mcbackup.json').write_text(json.dumps(self.mcbackup_config, indent=2))
 
@@ -177,8 +188,11 @@ class TestServer:
         return fetch.java_for(fetch.required_java(self.mc_version))
 
     def start(self, timeout: float = 900) -> None:
-        jar = {'fabric': 'fabric-server-launch.jar', 'forge': getattr(self, '_launch_jar', None)}.get(self.loader) or 'server.jar'
-        cmd = [str(self.java()), f'-Xmx{self.memory}', '-jar', jar, 'nogui']
+        jar = {'fabric': 'fabric-server-launch.jar', 'forge': getattr(self, '_launch_jar', None),
+               'paper': 'paper.jar'}.get(self.loader) or 'server.jar'
+        # Paper waits 20 s at startup when its build is "outdated"; skip that in tests.
+        extra = ['-DIReallyKnowWhatIAmDoingISwear=true'] if self.loader == 'paper' else []
+        cmd = [str(self.java()), f'-Xmx{self.memory}', *extra, '-jar', jar, 'nogui']
         log = open(self.root / 'harness-server.log', 'w', encoding='utf-8', errors='replace')
         self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,

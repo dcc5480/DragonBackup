@@ -77,6 +77,25 @@ jobs:
           if [ -z "$JAVA8" ]; then echo "no preinstalled Java 8; skipping"; exit 0; fi
           "$JAVA8/bin/java" -jar core/build/libs/mcbackup-cli.jar --store "$RUNNER_TEMP/store" stats
 
+  # ─── Bukkit plugin (Spigot, Paper) ──────────────────────────────
+  build-bukkit:
+    name: "Bukkit plugin"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build
+        working-directory: bukkit-plugin
+        run: ./gradlew --no-daemon build
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcbackup-bukkit
+          path: bukkit-plugin/build/libs/*.jar
+
   # ─── Fabric mod ──────────────────────────────────────────────────
   build-fabric:
     name: "Fabric ${{ matrix.mc_version }}"

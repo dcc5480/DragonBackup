@@ -16,6 +16,7 @@ be selected; see [Python engine](#optional-python-engine).)
 | Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `mcbackup-forge-1710-0.1.0.jar` |
 | Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `mcbackup-forge-164-0.1.0.jar` |
 | Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `mcbackup-forge-152-0.1.0.jar` |
+| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1) | Spigot, Paper or a fork | `mcbackup-bukkit-0.1.0.jar` |
 
 The mod works on dedicated servers and in singleplayer (which runs an integrated server
 inside the game). On a dedicated server, players do not need it on their clients.
@@ -48,6 +49,17 @@ Run these on Java 8 (the engine needs it). A Forge 1.5.2 server still tries to d
 `deobfuscation_data_1.5.2.zip` from a site that no longer exists; put a copy in the
 server's `lib/` folder (the Internet Archive keeps one; Forge checks its SHA-1,
 `446e55cd986582c70fcf12cb27bc00114c5adfd9`).
+
+### Paper, Spigot and other Bukkit servers
+
+1. Put `mcbackup-bukkit-0.1.0.jar` in the server's `plugins/` folder.
+2. Start the server. The configuration is `plugins/McBackup/mcbackup.json`.
+
+`/mcbackup` needs the `mcbackup.use` permission (operators have it by default). The plugin
+backs up every world the server has loaded (the main world, its nether and end folders,
+and worlds added by plugins such as Multiverse) as one snapshot, and restores them
+together. A world restore stops the server; the restored folders are put in place once
+the server process has exited, so restart the server as usual afterwards.
 
 ### Where `mods/` is
 

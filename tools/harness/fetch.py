@@ -239,6 +239,30 @@ def forge_server_jar(install_dir: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Paper
+# ---------------------------------------------------------------------------
+
+PAPER_API = 'https://fill.papermc.io/v3/projects/paper'
+
+
+def paper_server_jar(mc_version: str) -> Path:
+    """The newest stable Paper build for mc_version (cached; SHA-256 checked)."""
+    cached = sorted((CACHE / 'paper').glob(f'paper-{mc_version}-*.jar')) if (CACHE / 'paper').exists() else []
+    if cached:
+        return cached[-1]
+    builds = _get_json(f'{PAPER_API}/versions/{mc_version}/builds')
+    build = next((b for b in builds if b.get('channel') == 'STABLE'), builds[0])
+    download_info = build['downloads']['server:default']
+    data = _get(download_info['url'])
+    if hashlib.sha256(data).hexdigest() != download_info['checksums']['sha256']:
+        raise RuntimeError(f'SHA-256 mismatch for {download_info["url"]}')
+    dest = CACHE / 'paper' / download_info['name']
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return dest
+
+
+# ---------------------------------------------------------------------------
 # Client launcher
 # ---------------------------------------------------------------------------
 

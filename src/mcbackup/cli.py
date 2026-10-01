@@ -2061,7 +2061,7 @@ def cmd_mod_backup(args):
             environment_store_path=environment_store_path,
             world_path=args.world_path,
             world_store_path=args.store_path,
-            world_paths=environment_world_roots,
+            world_paths=[*environment_world_roots, *(path.resolve() for path in args.exclude_path)],
             environment_policy_file=args.environment_policy_file,
         )
         environment_backup_source = args.environment_restore_path if args.environment_restore_path else args.environment_path
@@ -4078,6 +4078,8 @@ Examples:
                                help='Path to Minecraft world directory')
     p_mod_backup.add_argument('--additional-world-path', type=Path, action='append', default=[],
                                help='Additional world root to include under its directory name (repeatable)')
+    p_mod_backup.add_argument('--exclude-path', type=Path, action='append', default=[],
+                               help='Directory to leave out of the environment snapshot (repeatable)')
     p_mod_backup.add_argument('--store-path', type=Path, required=True,
                                help='Path to backup store')
     p_mod_backup.add_argument('--restore-path', type=Path, default=None,

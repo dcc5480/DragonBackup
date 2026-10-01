@@ -9,7 +9,7 @@ This project creates efficient backups by exploiting the fact that most chunks a
 **Key features**:
 - Block- and field-level diffs of changed chunks and NBT files, with byte-exact restores
 - Separate environment snapshots for mods, configs, logs, and other non-world files
-- Fabric and Forge mod integrations
+- Fabric and Forge mods and a Bukkit (Spigot, Paper) plugin
 - Pre-restore safety backups, including optional all-world pre-backups before environment restores
 - Per-snapshot restore and validation
 - Store integrity checks without the original world (`verify --deep`)
@@ -76,7 +76,7 @@ Matching `entities/` and `poi/` chunks (1.17+) are restored along with the block
 
 ## Supported world formats
 
-The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+) and LZ4 chunk compression (1.20.5+). The mods currently exist for Forge 1.5.2, 1.6.4 and 1.7.10 and Fabric 1.14 - 1.21.11.
+The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+) and LZ4 chunk compression (1.20.5+). The mods currently exist for Forge 1.5.2, 1.6.4 and 1.7.10 and Fabric 1.14 - 1.21.11, and a plugin for Bukkit servers (Spigot, Paper) 1.8.8 and later.
 
 ## Environment Backups
 
@@ -173,6 +173,7 @@ minecraft-compression/
 ├── fabric-mod/             # Fabric mod (1.14+)
 ├── forge-mod/              # Forge 1.7.10 mod
 ├── forge-legacy/           # Forge 1.6.4 and 1.5.2 mods
+├── bukkit-plugin/          # Bukkit plugin (Spigot, Paper), 1.8.8+
 ├── src/mcbackup/           # Python engine and CLI (reference implementation)
 ├── tests/                  # unit, end-to-end (real servers/clients) tests
 ├── tools/                  # test harness, benchmarks, parity checks

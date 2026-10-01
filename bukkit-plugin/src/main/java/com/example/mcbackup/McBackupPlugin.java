@@ -1,0 +1,101 @@
+package com.example.mcbackup;
+
+import com.example.mcbackup.platform.CommandSender;
+import org.bukkit.command.Command;
+import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.List;
+import java.util.logging.Level;
+
+/** Bukkit entry point; the backup logic is the shared mod code (mod-common). */
+public class McBackupPlugin extends JavaPlugin {
+    private BukkitServerPlatform platform;
+
+    @Override
+    public void onEnable() {
+        Log.setSink(new Log.Sink() {
+            @Override
+            public void log(Log.Level level, String message, Throwable error) {
+                getLogger().log(level == Log.Level.ERROR ? Level.SEVERE : level == Log.Level.WARN ? Level.WARNING : Level.INFO,
+                        message, error);
+            }
+        });
+        McBackupConfig.setModDirectory(getDataFolder().toPath());
+        McBackupConfig.load();
+        platform = new BukkitServerPlatform(this);
+
+        PluginCommand command = getCommand("mcbackup");
+        if (command != null) {
+            command.setExecutor(this);
+            command.setTabCompleter(this);
+        }
+        getServer().getScheduler().runTaskTimer(this, new Runnable() {
+            @Override
+            public void run() {
+                platform.tasks.runPending();
+                BackupScheduler.onServerTick(platform);
+            }
+        }, 1L, 1L);
+        BackupScheduler.setTickAvailable(true);
+        // Runs on the first tick, once the server has finished starting.
+        getServer().getScheduler().runTask(this, new Runnable() {
+            @Override
+            public void run() {
+                BackupProcess.onServerStarted(platform);
+            }
+        });
+    }
+
+    @Override
+    public void onDisable() {
+        if (platform != null) {
+            platform.tasks.close();
+            // Plugins are disabled before the worlds are saved: a prepared restore is
+            // swapped in by a helper once the server process has exited.
+            BackupProcess.onDisabledBeforeWorldsSaved(platform);
+        }
+    }
+
+    @Override
+    public boolean onCommand(org.bukkit.command.CommandSender sender, Command command, String label, String[] args) {
+        CommandSender wrapped = wrap(sender);
+        if (!McBackupCommands.canUse(platform, wrapped)) {
+            sender.sendMessage("§cYou do not have permission to use /mcbackup.");
+            return true;
+        }
+        McBackupCommands.execute(platform, wrapped, args);
+        return true;
+    }
+
+    @Override
+    public List<String> onTabComplete(org.bukkit.command.CommandSender sender, Command command, String alias, String[] args) {
+        return McBackupCommands.complete(args);
+    }
+
+    private static CommandSender wrap(final org.bukkit.command.CommandSender sender) {
+        return new CommandSender() {
+            @Override
+            public void sendMessage(String message) {
+                sender.sendMessage(message);
+            }
+
+            @Override
+            public boolean isOperator() {
+                return sender instanceof ConsoleCommandSender || BukkitServerPlatform.isOperator(sender);
+            }
+
+            @Override
+            public boolean isPlayer() {
+                return sender instanceof Player;
+            }
+
+            @Override
+            public String name() {
+                return sender.getName();
+            }
+        };
+    }
+}

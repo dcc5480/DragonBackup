@@ -126,3 +126,34 @@ tasks.register('modJar', Jar) {
     }
 }
 tasks.named('assemble') { dependsOn 'modJar' }
+
+// ── Test-only autopilot (test-mods/autopilot-forge-legacy): ./gradlew autopilotJar ──
+sourceSets {
+    autopilot {
+        java.srcDirs = ['../test-mods/autopilot-forge-legacy/src/legacy/java',
+                        "../test-mods/autopilot-forge-legacy/src/v${mc.replace('.', '_')}/java"]
+    }
+}
+configurations {
+    autopilotCompileOnly.extendsFrom compileOnly
+}
+compileAutopilotJava.dependsOn 'setupMinecraft'
+
+tasks.register('autopilotDevJar', Jar) {
+    archiveBaseName = "mcbackup-autopilot-forge-${tag}"
+    archiveClassifier = 'dev'
+    from sourceSets.autopilot.output
+}
+
+def autopilotReobf = layout.buildDirectory.file("tmp/reobf/autopilot-${tag}-reobf.jar")
+tasks.register('autopilotJar') {
+    dependsOn 'autopilotDevJar'
+    def out = layout.buildDirectory.file("libs/mcbackup-autopilot-forge-${tag}.jar")
+    outputs.file(out)
+    doLast {
+        LegacyForge.reobfuscate(configurations.specialSource.files.collect { it.toPath() }, minecraftMcp,
+                work.resolve('mcp2srg.srg'), [:], tasks.named('autopilotDevJar').get().archiveFile.get().asFile.toPath(),
+                autopilotReobf.get().asFile.toPath(), work)
+        LegacyForge.toJava7(autopilotReobf.get().asFile.toPath(), out.get().asFile.toPath())
+    }
+}

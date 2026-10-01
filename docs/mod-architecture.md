@@ -9,6 +9,7 @@ The mods for different loaders and Minecraft versions share almost all of their 
 | `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–1.21). | Fabric, Yarn names |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
 | `forge-legacy/` | Forge 1.6.4 and 1.5.2 adapter (one project, built per version). | Forge, MCP names |
+| `bukkit-plugin/` | Bukkit plugin (Spigot, Paper and forks), 1.8.8 and later. | Bukkit API |
 
 `mod-common` is compiled into each mod as an extra source directory
 (`sourceSets.main.java.srcDir '../mod-common/src/main/java'`), so it has no build of its
@@ -92,8 +93,34 @@ intermediary.
 ## World folders
 
 The world folder always comes from the server (`ServerPlatform.worldRoot`), never from a
-folder name such as `world/`, because `level-name` can be anything. Servers that split one
-world across several folders (Bukkit: `<level-name>_nether`, plugin-created worlds) will
-report the others through `additionalWorldRoots`. The engine already stores several roots
-together as one snapshot (`mod-backup --additional-world-path`); the Bukkit adapter is
-the first platform that needs it.
+folder name such as `world/`, because `level-name` can be anything (and Bukkit's world
+container can be moved with `--world-container`).
+
+Bukkit keeps each dimension in its own folder (`<level-name>`, `<level-name>_nether`,
+`<level-name>_the_end`), and plugins such as Multiverse add more. The Bukkit adapter
+reports them from `Bukkit.getWorlds()`: the first world is `worldRoot`, every other
+loaded world's folder is an `additionalWorldRoots` entry. For such servers the mod:
+
+1. copies every folder into one temporary bundle, `worlds/<folder name>/...`;
+2. runs `mod-backup --additional-world-path <folder> ...` on the bundle, so all folders
+   become one snapshot (and one store, named after the main world);
+3. on restore, puts each folder of the snapshot back next to the main world.
+
+Environment snapshots leave out every loaded world folder plus any folder in the world
+container with a `level.dat` (worlds a plugin has not loaded yet).
+
+## Bukkit (Spigot, Paper)
+
+`bukkit-plugin/` compiles against the 1.8.8 Spigot API and uses only calls that exist in
+every later version. Differences from the mods:
+
+- **Saving.** The plugin runs the console commands an administrator would:
+  `save-all flush` (waits for chunk writes; `World.save()` does not on recent servers),
+  `save-off`, then `save-on` after the copy. On 1.8, `save-all flush` never returns, so
+  it runs `save-all` and waits for Minecraft's file IO thread instead.
+- **Restores.** Bukkit disables plugins before it saves the worlds, so a world restore
+  cannot be swapped in during `onDisable`. The plugin registers a JVM shutdown hook that
+  starts the engine's restore helper with `--wait-pid`; the helper swaps the folders once
+  the server process has exited.
+- **Files.** Configuration and policies live in the plugin's data folder,
+  `plugins/McBackup/` (`McBackupConfig.setModDirectory`).

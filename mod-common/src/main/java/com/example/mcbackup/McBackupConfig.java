@@ -90,6 +90,7 @@ public class McBackupConfig {
     private static McBackupConfig instance;
     private static Path configFilePath;
     private static volatile Path configDirectory = java.nio.file.Paths.get("config");
+    private static volatile Path modDirectory;
 
     // Backup configuration
     public boolean backupEnabled = true;
@@ -214,7 +215,7 @@ public class McBackupConfig {
     }
 
     private static Path getConfigFilePath(Path configDir) {
-        return configDir.resolve("mcbackup").resolve("mcbackup.json");
+        return getModDirectory().resolve("mcbackup.json");
     }
 
     private static void migrateLegacyConfigIfNeeded(Path legacyConfigFile, Path newConfigFile) {
@@ -370,6 +371,18 @@ public class McBackupConfig {
     /** The loader's config directory; the mod's files go in its mcbackup/ subfolder. */
     public static synchronized void setConfigDirectory(Path directory) {
         configDirectory = directory;
+        modDirectory = null;
+        instance = null;
+    }
+
+    /**
+     * Puts the mod's files directly in this folder instead of {@code <config>/mcbackup/}
+     * (a Bukkit plugin's data folder). The config directory becomes its parent.
+     */
+    public static synchronized void setModDirectory(Path directory) {
+        Path parent = directory.toAbsolutePath().getParent();
+        configDirectory = parent != null ? parent : directory;
+        modDirectory = directory;
         instance = null;
     }
 
@@ -377,8 +390,14 @@ public class McBackupConfig {
         return configDirectory;
     }
 
+    /** Where the mod's own files (configuration, policies, world settings) live. */
+    public static Path getModDirectory() {
+        Path dir = modDirectory;
+        return dir != null ? dir : configDirectory.resolve("mcbackup");
+    }
+
     public static Path getPolicyDirectory() {
-        return configDirectory.resolve("mcbackup");
+        return getModDirectory();
     }
 
     public static Path getWorldPolicyFile() {

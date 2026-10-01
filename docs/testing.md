@@ -70,6 +70,8 @@ Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API
 
 `tests/server/test_forge_legacy_server.py` runs Forge 1.6.4 and 1.5.2 servers with a custom `level-name`. These versions have no `/setblock`, so the unsaved change is the world time, which reaches `level.dat` only if the mod flushes the world. For 1.5.2 the harness puts FML's libraries in `lib/` itself (FML would try to download them from a site that no longer exists), including `deobfuscation_data_1.5.2.zip` from the Internet Archive, checked against the SHA-1 in Forge's own jar. There is no client test for these versions yet; their singleplayer restore code is the same as 1.7.10's.
 
+`tests/server/test_bukkit_server.py` runs the Bukkit plugin on Paper (downloaded from PaperMC's API, SHA-256 checked) with `level-name=survival`. On 1.21.1 it changes blocks in the overworld and the nether (separate folders on Bukkit), backs up, checks that the snapshot holds all three world folders and that neither they nor an unloaded world folder leaked into the environment snapshot, then restores in game: the server stops and the helper swaps every folder back after the process exits, and the server starts again on the restored worlds. On 1.8.8 and 1.12.2 it backs up and checks the snapshot's folders.
+
 Before 1.15, Minecraft runs RCON commands on the RCON thread instead of the server thread (this corrupts saves and can crash the server), so the harness types commands into the server console for those versions.
 
 ## 3. Singleplayer client tests (on demand, opens a game window)
