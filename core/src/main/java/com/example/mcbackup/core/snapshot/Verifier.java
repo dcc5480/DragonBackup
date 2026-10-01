@@ -152,6 +152,15 @@ public final class Verifier {
             if (!deep || !checked.add("chunk\0" + key + ":" + coord + "\0" + ref.version)) {
                 continue;
             }
+            if (!info.isDiff && info.blobHash != null) {
+                // A full version is the region file's compressed bytes: check them directly.
+                BackupStore.Row row = reader.getChunk(key, x, z, ref.version);
+                result.hashChecked.incrementAndGet();
+                if (row == null || !Arrays.equals(XXHash.xxh3Digest(row.data), info.blobHash)) {
+                    result.mismatches.add(key + ":" + coord + ":v" + ref.version);
+                }
+                continue;
+            }
             if (info.contentHash == null) {
                 result.hashUnhashed.incrementAndGet();
                 continue;

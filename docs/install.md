@@ -94,7 +94,7 @@ relative to the server directory, or in singleplayer to the game directory.
 |---|---|---|
 | `backupEnabled` | `true` | Allow backups. |
 | `backupStore` | `"./mc_backups"` | Where backups are stored (one store per world). |
-| `tempCopyBase` | `null` (`<backupStore>/.temp-copies`) | Where the temporary world copy is made. Same drive as the world is fastest. |
+| `tempCopyBase` | `null` (`<backupStore>/.temp-copies`) | Where the temporary world copy is made. On the world's drive, APFS (macOS), Btrfs and XFS make it as an instant copy-on-write clone that takes no extra space; elsewhere it is a full copy. |
 | `validate` | `true` | After each backup, check that the snapshot reproduces the copied world (see [validation](validation.md)). |
 | `diffChain` | `"jump"` | How diffs chain across snapshots: `"jump"` keeps restore time bounded as snapshots accumulate; `"linear"` diffs against the previous snapshot. |
 | `diffThreshold` | `0.5` | Store a diff only when it is smaller than this fraction of the full chunk. |

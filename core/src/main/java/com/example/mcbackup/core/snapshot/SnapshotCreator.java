@@ -37,8 +37,13 @@ import java.util.function.Consumer;
  * <p>Region files and other files are processed by worker threads, each with its own
  * read connection to the store; the calling thread is the only writer and assembles
  * results in a fixed order, so snapshots are identical whatever the thread count.
- * Unchanged chunks are recognised by the content hash stored for their previous
- * version; changed chunks are stored as diffs verified through the exact restore chain.
+ *
+ * <p>Full chunk versions are stored as the region file's compressed bytes with a hash of
+ * those bytes, so a new chunk is stored without decompressing it and a chunk whose bytes
+ * did not change is recognised the same way. Only chunks whose bytes changed are
+ * decompressed: they are unchanged if their uncompressed NBT matches the previous
+ * version (Minecraft or a different zlib may compress the same data differently), and
+ * otherwise stored as diffs verified through the exact restore chain.
  */
 public final class SnapshotCreator {
     /** Snapshot options. */
@@ -191,6 +196,14 @@ public final class SnapshotCreator {
             }
         }
         store.flush();
+        long[] saved = store.trainDiffDictionary(version, dataVersion);
+        if (saved != null) {
+            // File diffs are NBT files, so they count in both totals.
+            stats.diffChunksSize -= saved[0];
+            stats.diffFilesSize -= saved[1];
+            stats.nbtDiffSize -= saved[1];
+            opt.log.accept("Built the store's diff dictionary; this snapshot's diffs shrank by " + (saved[0] + saved[1]) + " bytes");
+        }
 
         Map<String, Object> statsMap = statsMap();
         manifest.put("stats", statsMap);
@@ -298,14 +311,26 @@ public final class SnapshotCreator {
         final int z;
         final byte[] data;
         final boolean isDiff;
-        final byte[] hash;
+        final byte[] contentHash;
+        final byte[] blobHash;
 
-        ChunkRow(int x, int z, byte[] data, boolean isDiff, byte[] hash) {
+        /** A diff version, identified by the hash of the chunk's uncompressed NBT. */
+        static ChunkRow diff(int x, int z, byte[] data, byte[] contentHash) {
+            return new ChunkRow(x, z, data, true, contentHash, null);
+        }
+
+        /** A full version (the region file's bytes), identified by the hash of those bytes. */
+        static ChunkRow full(int x, int z, byte[] blob, byte[] blobHash) {
+            return new ChunkRow(x, z, blob, false, null, blobHash);
+        }
+
+        private ChunkRow(int x, int z, byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash) {
             this.x = x;
             this.z = z;
             this.data = data;
             this.isDiff = isDiff;
-            this.hash = hash;
+            this.contentHash = contentHash;
+            this.blobHash = blobHash;
         }
     }
 
@@ -324,7 +349,7 @@ public final class SnapshotCreator {
             store.putTimestamps(rr.key, version, rr.timestamps);
         }
         for (ChunkRow row : rr.rows) {
-            store.putChunk(rr.key, row.x, row.z, version, row.data, row.isDiff, row.hash);
+            store.putChunk(rr.key, row.x, row.z, version, row.data, row.isDiff, row.contentHash, row.blobHash);
         }
         stats.totalChunks += rr.total;
         stats.addedChunks += rr.added;
@@ -458,30 +483,49 @@ public final class SnapshotCreator {
         int z = chunk.z;
         String coord = x + "," + z;
         byte[] blob = chunk.blob;
-        byte[] raw = Compression.decompressChunk(blob);
-        byte[] hash = raw != null ? XXHash.xxh3Digest(raw) : null;
+        byte[] blobHash = XXHash.xxh3Digest(blob);
         Manifests.Ref prev = prevRefs.get(coord);
         String result;
-        if (prev != null) {
+        if (prev == null) {
+            rr.rows.add(ChunkRow.full(x, z, blob, blobHash));
+            rr.entry.put(coord, (long) version);
+            rr.added++;
+            rr.addedSize += blob.length;
+            result = "added";
+        } else {
             List<BackupStore.VersionInfo> versions = index.get(BackupStore.chunkKey(x, z));
             BackupStore.VersionInfo prevInfo = findVersion(versions, prev.version);
+            byte[] raw = null;
+            byte[] rawHash = null;
+            Replayed prevReplayed = null;
             boolean identical;
-            if (prevInfo != null && prevInfo.contentHash != null) {
-                identical = hash != null && Arrays.equals(hash, prevInfo.contentHash);
+            if (prevInfo != null && prevInfo.blobHash != null && Arrays.equals(blobHash, prevInfo.blobHash)) {
+                identical = true;
             } else {
-                // Versions stored before content hashes existed: compare contents.
-                byte[] prevBlob = Chains.chunkBlob(reader, rr.key, x, z, prev.version);
-                identical = prevBlob != null && (Arrays.equals(prevBlob, blob)
-                        || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
+                raw = Compression.decompressChunk(blob);
+                if (prevInfo != null && prevInfo.contentHash != null) {
+                    rawHash = raw != null ? XXHash.xxh3Digest(raw) : null;
+                    identical = rawHash != null && Arrays.equals(rawHash, prevInfo.contentHash);
+                } else if (prevInfo != null && prevInfo.blobHash != null) {
+                    // A full version known only by its bytes: compare uncompressed NBT. Its
+                    // replay is the diff base below (a full previous version is always the base).
+                    prevReplayed = raw != null ? replayOrNull(reader, rr.key, x, z, prev.version) : null;
+                    identical = prevReplayed != null && Arrays.equals(raw, prevReplayed.state.raw());
+                } else {
+                    // Versions stored before content hashes existed: compare contents.
+                    byte[] prevBlob = Chains.chunkBlob(reader, rr.key, x, z, prev.version);
+                    identical = prevBlob != null && (Arrays.equals(prevBlob, blob)
+                            || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
+                }
             }
             if (identical) {
                 rr.entry.put(coord, Manifests.sameVersionRef(prev));
                 rr.unchanged++;
                 result = "unchanged";
-            } else if (opt.enableDiffs) {
+            } else {
                 Diff diff = null;
                 int base = prev.version;
-                if (raw != null) {
+                if (opt.enableDiffs && raw != null) {
                     List<BackupStore.VersionInfo> upToPrev = new ArrayList<>();
                     if (versions != null) {
                         for (BackupStore.VersionInfo v : versions) {
@@ -491,42 +535,31 @@ public final class SnapshotCreator {
                         }
                     }
                     base = opt.diffChainMode.equals("linear") ? prev.version : Chains.jumpBase(upToPrev, prev.version);
-                    Replayed replayed = replayOrNull(reader, rr.key, x, z, base);
+                    Replayed replayed = base == prev.version && prevReplayed != null ? prevReplayed
+                            : replayOrNull(reader, rr.key, x, z, base);
                     if (replayed == null && base != prev.version) {
                         base = prev.version;
                         replayed = replayOrNull(reader, rr.key, x, z, base);
                     }
                     if (replayed != null) {
                         diff = ChunkDiffs.computeChunkDiff(replayed.state, replayed.chain.baseBlob, blob, raw,
-                                rr.key + ":" + coord + ":" + base, rr.verify);
+                                rr.key + ":" + coord + ":" + base, rr.verify, reader.diffDictionaries());
                     }
                 }
                 if (diff != null && diff.serialized.length < blob.length * opt.diffThreshold) {
-                    rr.rows.add(new ChunkRow(x, z, diff.serialized, true, hash));
+                    rr.rows.add(ChunkRow.diff(x, z, diff.serialized, rawHash != null ? rawHash : XXHash.xxh3Digest(raw)));
                     rr.entry.put(coord, opt.diffChainMode.equals("jump") ? "D:" + version + ":" + base : "D:" + version);
                     rr.diff++;
                     rr.diffSize += diff.serialized.length;
                     result = "diff";
                 } else {
-                    rr.rows.add(new ChunkRow(x, z, blob, false, hash));
+                    rr.rows.add(ChunkRow.full(x, z, blob, blobHash));
                     rr.entry.put(coord, (long) version);
                     rr.updated++;
                     rr.updatedSize += blob.length;
                     result = "updated";
                 }
-            } else {
-                rr.rows.add(new ChunkRow(x, z, blob, false, hash));
-                rr.entry.put(coord, (long) version);
-                rr.updated++;
-                rr.updatedSize += blob.length;
-                result = "updated";
             }
-        } else {
-            rr.rows.add(new ChunkRow(x, z, blob, false, hash));
-            rr.entry.put(coord, (long) version);
-            rr.added++;
-            rr.addedSize += blob.length;
-            result = "added";
         }
         rr.total++;
         double t = (System.nanoTime() - t0) / 1e9;
@@ -799,7 +832,7 @@ public final class SnapshotCreator {
                             base = prev.version;
                         }
                     }
-                    diff = ChunkDiffs.computeFileDiff(baseData, data, fr.key + ":" + base, fr.verify);
+                    diff = ChunkDiffs.computeFileDiff(baseData, data, fr.key + ":" + base, fr.verify, reader.diffDictionaries());
                     if (diff != null && diff.serialized.length < data.length * opt.diffThreshold) {
                         fr.data = diff.serialized;
                         fr.isDiff = true;

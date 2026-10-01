@@ -58,7 +58,8 @@ progress files and notification files are unchanged from the Python engine.
 For the same input, both engines write:
 - the same diffs, byte for byte (msgpack payloads);
 - the same full versions;
-- the same content hashes;
+- the same hashes;
+- the same diff dictionaries;
 - manifests that reference the same versions.
 
 `tools/java_parity.py` checks all of this. The Java engine differs in four ways:
@@ -80,30 +81,30 @@ Mixing engines on one store works, but there is no reason to do it.
 ## Speed
 
 Measured on the LOTR series: 7 snapshots of a 5.5 GB modded 1.7.10 world with 1.18
-million chunks, on a 12-core Apple M-series Mac. Every engine and thread count stores
-exactly the same data.
+million chunks, on a 12-core Apple M-series Mac with JDK 26, one run at a time. Every
+engine and thread count stores exactly the same data.
 
-| | Python | Java, 1 thread | 2 | 4 | 6 | 8 | 12 |
-|---|---|---|---|---|---|---|---|
-| First (full) backup | 60 s | 125 s | 68 s | 39 s | 29 s | 32 s | 23 s |
-| 6 incremental backups (total) | 141 s | 65 s | 44 s | 37 s | 32 s | 30 s | 28 s |
-| Slowest incremental | 44 s | 20 s | 13 s | 10 s | 8 s | 7 s | 7 s |
-| `verify all --deep` | 172 s | 215 s | 128 s\* | 77 s\* | 57 s\* | 46 s | 50 s\* |
-| Restore | 81 s | 57 s | 31 s | 16 s | 16 s | 13 s | 12 s |
+| | Python | Java, 1 thread | 2 | 4 | 8 |
+|---|---|---|---|---|---|
+| First (full) backup | 33 s | 18 s | 18 s | 18 s | 17 s |
+| 6 incremental backups (total) | 139 s | 44 s | 34 s | 27 s | 25 s |
+| Slowest incremental | 42 s | 12 s | 8 s | 6 s | 6 s |
+| Validation of an incremental (what the mods run) | — | 4–11 s | 3–6 s | 2–4 s | 2–3 s |
+| `verify all --deep` | 122 s | 44 s | 25 s | 18 s | 16 s |
+| Restore | 79 s | 48 s | 32 s | 16 s | 11 s |
 
-\* Measured before a change that made deep verification about 10% faster. Times vary by
-about ±3 s between runs.
+Times vary by a few seconds between runs.
 
-- **Incremental backups** are 2.2× faster than Python even on one thread. Beyond about
-  4 threads the fixed per-backup work dominates: reading and hashing every region file,
-  and the single writer. That is why the mods default to half the CPU cores.
-- **The first backup, and deep verification,** inflate every stored chunk. On this Mac,
-  Python uses Apple's system zlib, which inflates about 4.5× faster than the zlib bundled
-  with Java 17/21 (about 2,300 vs 500 MB/s). JDK 26 as built by Homebrew reaches
-  1,400 MB/s. Java wins from two threads on. On Linux, Python and Java use the same
-  plain zlib.
-- **Validation** after a mod backup takes 2–4 s per incremental at 8 threads (4–14 s at
-  one thread). The first snapshot takes 6 s (20 s at one thread).
+- **The first backup** no longer decompresses anything (see
+  [store format 3](#store-format-3)). It is bound by reading the world and writing
+  3.5 GB into the store, so more threads do not help.
+- **Incremental backups** are 3× faster than Python on one thread. Only chunks in
+  changed region files whose bytes changed are decompressed and diffed. Beyond about 4
+  threads the fixed per-backup work dominates: reading and hashing every region file, and
+  the single writer. That is why the mods default to half the CPU cores.
+- **Restores** spend most of their time recompressing chunks rebuilt from diffs. That
+  uses zlib level 6, as Minecraft does, so restored chunks get their original bytes back.
+- **Deep verification** hashes full chunk versions as stored and rebuilds only diffs.
 
 The work is split by region file. Each worker reads the store through its own SQLite
 connection, and a single writer thread records results in a fixed order. Snapshots
@@ -133,6 +134,62 @@ scattered inserts. The cost is about 0.5 MB once per store.
 A store's page size is fixed when it is created, so existing stores keep theirs.
 Override the page size with `-Dmcbackup.pageSize=N`.
 
+## Store format 3
+
+Two changes, made in both engines. A format 2 store is upgraded in place the first time
+a format 3 engine writes to it: older versions stay readable, and new versions are
+written in format 3. An engine refuses to open a store written in a newer format than it
+supports.
+
+### Chunks are identified by their compressed bytes
+
+Full chunk versions are stored exactly as the region file holds them, and each records
+the hash of those bytes (`blob_hash`). A backup therefore never decompresses a new chunk,
+and recognises a chunk whose bytes did not change without decompressing it either. Only
+chunks whose bytes changed are decompressed. They count as unchanged if their NBT
+matches the previous version (for example after a recompression), and otherwise are
+stored as diffs. Diffs keep the hash of the NBT they rebuild (`content_hash`), because
+they are decompressed anyway and a restore recompresses them.
+
+On the LOTR world this took a single-threaded first backup from 46 s to 9 s. Previously
+85% of the time went to inflating and hashing 68 GB of chunk NBT. On Java 17/21, whose
+bundled zlib inflates about 3× more slowly than JDK 26, the saving is about 2 minutes.
+
+### Diff dictionaries
+
+Diffs are small (a few hundred bytes of msgpack on average) and repeat the same keys,
+NBT paths and values from chunk to chunk. zlib cannot exploit that within a single diff.
+Each store therefore builds one 32 KiB dictionary from its own diffs: from the first
+snapshot with at least 16 diffs, taking the start (2 KiB) of diffs spread evenly through
+it. That snapshot's diffs are recompressed with the dictionary, and later diffs use it
+from the start. A new dictionary is built when the world's Minecraft data version
+changes.
+
+A diff is stored either as a zlib stream (no dictionary, as in format 2) or as `0x01`,
+the dictionary id (LEB128) and a raw deflate stream. Raw deflate has no checksum of its
+own, so restores check every rebuilt diff against its recorded hash.
+
+| | Diff bytes | All stored incremental bytes |
+|---|---|---|
+| 12 generated series (small worlds, 7 incrementals each) | 2.30 → 1.16 MB (−49%) | 2.99 → 1.84 MB (−38%) |
+| LOTR series (diffs from snapshot 2 on) | −50% | about −1% (its growth is mostly new chunks) |
+
+Generated series: −40% to −85% of diff bytes per series, except legacy-alpha, which
+stores no diffs. Alternatives measured on the same diffs (sizes as a share of plain zlib):
+
+| | Generated series | LOTR |
+|---|---|---|
+| zstd level 19, no dictionary | 90–100% | not measured |
+| zstd 19, 128 KiB dictionary of sample diffs | 26–48% | 51% |
+| zlib, 32 KiB dictionary built as above | 22–62% | 50% |
+| One dictionary shared by all Minecraft versions | 53–76% | — |
+
+zstd would need a native library in the mods (or a pure-Java port) and an extra Python
+package, for a gain over zlib that only appears with dictionaries four times larger. A
+store's own dictionary clearly beats a shared one. Full chunks stay in their original
+zlib form: zstd 19 or LZMA would make them only 15–18% smaller, at 5–12 MB/s (hours of
+CPU for a large world), and every restore would have to recompress them.
+
 ## Validation after mod backups
 
 `mod-backup` validates each snapshot against its source (the temporary world copy).
@@ -142,8 +199,9 @@ Override the page size with `-Dmcbackup.pageSize=N`.
   source: stored chunks and files byte for byte, diff chains through their rebuilt
   uncompressed NBT.
 - Content carried over from earlier snapshots is compared through its recorded 64-bit
-  content hash. It was validated when it was first written, and `verify --deep`
-  re-checks stored data.
+  hash: full chunk versions by the hash of their compressed bytes (no decompression),
+  diffs by the hash of their uncompressed NBT. It was validated when it was first
+  written, and `verify --deep` re-checks stored data.
 
 **Full mode (`--full-validate`):** rebuilds everything, as the Python engine does.
 

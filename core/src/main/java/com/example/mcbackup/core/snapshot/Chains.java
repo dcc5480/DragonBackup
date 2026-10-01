@@ -3,11 +3,13 @@ package com.example.mcbackup.core.snapshot;
 import com.example.mcbackup.core.diff.ChunkDiffs;
 import com.example.mcbackup.core.diff.Diff;
 import com.example.mcbackup.core.diff.DiffCodec;
+import com.example.mcbackup.core.hash.XXHash;
 import com.example.mcbackup.core.io.Compression;
 import com.example.mcbackup.core.store.BackupStore;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -22,10 +24,13 @@ public final class Chains {
     public static final class Chain {
         public final byte[] baseBlob;
         public final List<Diff> diffs;
+        /** Recorded hash of the version's uncompressed NBT, if it is a diff (else null). */
+        public final byte[] contentHash;
 
-        Chain(byte[] baseBlob, List<Diff> diffs) {
+        Chain(byte[] baseBlob, List<Diff> diffs, byte[] contentHash) {
             this.baseBlob = baseBlob;
             this.diffs = diffs;
+            this.contentHash = contentHash;
         }
     }
 
@@ -34,6 +39,7 @@ public final class Chains {
         List<Diff> diffs = new ArrayList<>();
         Set<Integer> visited = new HashSet<>();
         int current = version;
+        byte[] contentHash = null;
         while (true) {
             if (!visited.add(current)) {
                 return null;
@@ -42,11 +48,14 @@ public final class Chains {
             if (row == null) {
                 return null;
             }
+            if (current == version && row.isDiff) {
+                contentHash = row.contentHash;
+            }
             if (!row.isDiff) {
                 Collections.reverse(diffs);
-                return new Chain(row.data, diffs);
+                return new Chain(row.data, diffs, contentHash);
             }
-            Diff diff = DiffCodec.deserialize(row.data);
+            Diff diff = DiffCodec.deserialize(row.data, store.diffDictionaries());
             diffs.add(diff);
             Integer prev = diff.baseVersion();
             if (prev == null) {
@@ -69,13 +78,29 @@ public final class Chains {
         return best;
     }
 
-    /** A chunk blob at a stored version, rebuilt through its diff chain; null if broken. */
+    /**
+     * A chunk blob at a stored version, rebuilt through its diff chain; null if broken.
+     * A rebuilt diff must match its recorded content hash (stored diffs may carry no
+     * checksum of their own), else an IOException is thrown.
+     */
     public static byte[] chunkBlob(BackupStore store, String region, int x, int z, int version) throws IOException {
         Chain chain = chunkChain(store, region, x, z, version);
         if (chain == null) {
             return null;
         }
-        return ChunkDiffs.rebuildBlob(chain.baseBlob, chain.diffs);
+        if (chain.diffs.isEmpty()) {
+            return chain.baseBlob;
+        }
+        byte[] raw = ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+        if (chain.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(raw), chain.contentHash)) {
+            throw new IOException("Chunk " + region + ":" + x + "," + z + " v" + version + " does not match its recorded hash");
+        }
+        int type = chain.baseBlob[4] & 0xFF;
+        byte[] blob = Compression.compressChunk(raw, type);
+        if (blob == null) {
+            throw new IOException("Unsupported chunk compression type " + type);
+        }
+        return blob;
     }
 
     /**
@@ -115,9 +140,12 @@ public final class Chains {
                 for (int i = diffs.size() - 1; i >= 0; i--) {
                     data = ChunkDiffs.applyFileDiff(data, diffs.get(i));
                 }
+                if (row.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
+                    throw new IOException("File " + path + " v" + version + " does not match its recorded hash");
+                }
                 return data;
             }
-            Diff diff = DiffCodec.deserialize(r.data);
+            Diff diff = DiffCodec.deserialize(r.data, store.diffDictionaries());
             diffs.add(diff);
             Integer prev = diff.baseVersion();
             if (prev == null) {

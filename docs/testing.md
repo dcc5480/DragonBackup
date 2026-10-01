@@ -17,6 +17,8 @@ python -m pytest
 - **Block storage codec** (`test_codec.py`): palette packing matches a reference implementation for every bit width; packing follows `DataVersion` (continuous before 1.16, padded from 1.16).
 - **Diff engine** (`test_diff.py`): real chunk pairs from consecutive snapshots, diffs between unrelated chunks (worst case), and targeted edge cases (type changes, key reordering, `-0.0`, NBT file containers).
 - **End to end** (`test_end_to_end.py`): builds two world versions from the corpus, backs both up through the CLI, restores each snapshot and requires a byte-exact match, validates, and checks that `verify --deep` catches a corrupted store. A second test backs up all 8 snapshots of each series fixture and requires multi-layer diff chains to exist and restore exactly.
+- **Chunk hashes** (`test_chunk_hashes.py`, both engines): full chunk versions carry the hash of their compressed bytes and diffs the hash of their NBT; chunks recompressed with the same NBT count as unchanged; undecompressable chunks are kept; `verify --deep` catches a changed byte; a store from a newer format is refused.
+- **Diff dictionaries** (`test_diff_dictionaries.py`): a store builds one dictionary from its first snapshot with enough diffs and uses it afterwards; both engines build the same dictionary and restore each other's stores; a dictionary is rebuilt when the data version changes; a restore refuses a diff that no longer matches its hash.
 
 ### The fixture corpus
 

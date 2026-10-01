@@ -24,9 +24,52 @@ public final class Compression {
     // zlib / deflate
     // ------------------------------------------------------------------------------
 
+    // Inflaters, deflaters and the inflate output buffer are reused per thread: a backup
+    // handles millions of chunks, and allocating zlib's native state for each one cost
+    // about a third of the time spent inflating. Reset streams behave exactly like new ones.
+    private static final ThreadLocal<Inflater[]> INFLATERS = ThreadLocal.withInitial(() -> new Inflater[2]);
+    private static final ThreadLocal<Deflater[]> DEFLATERS = ThreadLocal.withInitial(() -> new Deflater[20]);
+    private static final ThreadLocal<byte[][]> INFLATE_BUFFER = ThreadLocal.withInitial(() -> new byte[1][]);
+    /** Largest inflate buffer kept between calls. */
+    private static final int MAX_KEPT_BUFFER = 8 << 20;
+
+    private static Inflater inflater(boolean nowrap) {
+        Inflater[] cache = INFLATERS.get();
+        int i = nowrap ? 1 : 0;
+        if (cache[i] == null) {
+            cache[i] = new Inflater(nowrap);
+        } else {
+            cache[i].reset();
+        }
+        return cache[i];
+    }
+
+    private static Deflater deflater(int level, boolean nowrap) {
+        if (level < 0 || level > 9) {
+            return null;
+        }
+        Deflater[] cache = DEFLATERS.get();
+        int i = level * 2 + (nowrap ? 1 : 0);
+        if (cache[i] == null) {
+            cache[i] = new Deflater(level, nowrap);
+        } else {
+            cache[i].reset();
+        }
+        return cache[i];
+    }
+
     public static byte[] deflate(byte[] data, int level, boolean nowrap) {
-        Deflater deflater = new Deflater(level, nowrap);
+        return deflate(data, level, nowrap, null);
+    }
+
+    /** Deflates with an optional preset dictionary. */
+    public static byte[] deflate(byte[] data, int level, boolean nowrap, byte[] dictionary) {
+        Deflater cached = deflater(level, nowrap);
+        Deflater deflater = cached != null ? cached : new Deflater(level, nowrap);
         try {
+            if (dictionary != null) {
+                deflater.setDictionary(dictionary);
+            }
             deflater.setInput(data);
             deflater.finish();
             byte[] buf = new byte[Math.max(64, data.length / 2 + 64)];
@@ -39,7 +82,9 @@ public final class Compression {
             }
             return Arrays.copyOf(buf, len);
         } finally {
-            deflater.end();
+            if (cached == null) {
+                deflater.end();
+            }
         }
     }
 
@@ -49,10 +94,26 @@ public final class Compression {
 
     /** Inflates a zlib (nowrap=false) or raw deflate stream; returns [data, bytes consumed]. */
     private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed) throws IOException {
-        Inflater inflater = new Inflater(nowrap);
+        return inflate(data, off, len, nowrap, consumed, null);
+    }
+
+    /** Inflates a raw deflate stream made with a preset dictionary. */
+    public static byte[] inflateRaw(byte[] data, int off, int len, byte[] dictionary) throws IOException {
+        return inflate(data, off, len, true, null, dictionary);
+    }
+
+    private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed, byte[] dictionary) throws IOException {
+        Inflater inflater = inflater(nowrap);
+        if (dictionary != null) {
+            inflater.setDictionary(dictionary);
+        }
+        byte[][] kept = INFLATE_BUFFER.get();
+        byte[] buf = kept[0];
+        if (buf == null || buf.length < Math.max(256, len * 4)) {
+            buf = new byte[Math.max(256, len * 4)];
+        }
         try {
             inflater.setInput(data, off, len);
-            byte[] buf = new byte[Math.max(256, len * 4)];
             int n = 0;
             while (!inflater.finished()) {
                 if (n == buf.length) {
@@ -81,7 +142,9 @@ public final class Compression {
         } catch (DataFormatException e) {
             throw new IOException("Invalid compressed data: " + e.getMessage(), e);
         } finally {
-            inflater.end();
+            if (buf.length <= MAX_KEPT_BUFFER && (kept[0] == null || buf.length > kept[0].length)) {
+                kept[0] = buf;
+            }
         }
     }
 

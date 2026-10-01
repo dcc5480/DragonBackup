@@ -1,5 +1,6 @@
 package com.example.mcbackup.core.store;
 
+import com.example.mcbackup.core.diff.DiffDictionaries;
 import com.example.mcbackup.core.io.Compression;
 
 import java.io.IOException;
@@ -16,6 +17,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -30,15 +32,22 @@ import java.util.regex.Pattern;
  * other's stores.
  *
  * <p>Tables: regions(region_id, path); chunks(region_id, cx, cz, version, is_diff, data,
- * content_hash); files(path, version, is_diff, data, content_hash);
- * region_timestamps(region_id, version, data); store_meta(key, value).
+ * content_hash, blob_hash); files(path, version, is_diff, data, content_hash);
+ * region_timestamps(region_id, version, data); store_meta(key, value);
+ * diff_dictionaries(dict_id, data, created_version, data_version).
  *
  * <p>Not thread-safe: use one instance per thread, or {@link #openReader()} for extra
  * read connections.
  */
 public final class BackupStore implements AutoCloseable {
     public static final String DB_FILENAME = "store.db";
-    public static final int STORE_FORMAT_VERSION = 2;
+    /**
+     * Store format history: 1 original; 2 byte-exact restores, verified diffs, content
+     * hashes; 3 full chunk versions are identified by blob_hash (the hash of their
+     * compressed bytes) instead of content_hash, so backups need not decompress them, and
+     * diffs may be compressed with a store dictionary ({@link DiffDictionaries}).
+     */
+    public static final int STORE_FORMAT_VERSION = 3;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -49,6 +58,7 @@ public final class BackupStore implements AutoCloseable {
     private final boolean readOnly;
     private final Map<String, Integer> regionIds = new HashMap<>();
     private final Map<Integer, String> regionPaths = new HashMap<>();
+    private DiffDictionaries dictionaries = new DiffDictionaries();
     private int pendingWrites;
 
     private PreparedStatement insertChunk;
@@ -103,6 +113,7 @@ public final class BackupStore implements AutoCloseable {
                 createSchema();
             }
             loadRegions();
+            loadDictionaries();
             // Writers batch commits; readers use autocommit so they never pin an old snapshot.
             conn.setAutoCommit(readOnly);
         } catch (SQLException e) {
@@ -131,7 +142,9 @@ public final class BackupStore implements AutoCloseable {
 
     /** An additional connection to the same store for reads from another thread. */
     public BackupStore openReader() throws IOException {
-        return new BackupStore(root, true);
+        BackupStore reader = new BackupStore(root, true);
+        reader.dictionaries = dictionaries;  // sees dictionaries this connection adds
+        return reader;
     }
 
     private void createSchema() throws SQLException {
@@ -141,6 +154,7 @@ public final class BackupStore implements AutoCloseable {
                     + "version INTEGER NOT NULL, is_diff INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, "
                     + "PRIMARY KEY (region_id, cx, cz, version))");
             ensureColumn(st, "chunks", "content_hash", "BLOB");
+            ensureColumn(st, "chunks", "blob_hash", "BLOB");
             st.execute("CREATE TABLE IF NOT EXISTS files (path TEXT NOT NULL, version INTEGER NOT NULL, "
                     + "is_diff INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, PRIMARY KEY (path, version))");
             ensureColumn(st, "files", "is_diff", "INTEGER NOT NULL DEFAULT 0");
@@ -148,11 +162,17 @@ public final class BackupStore implements AutoCloseable {
             st.execute("CREATE TABLE IF NOT EXISTS region_timestamps (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
                     + "data BLOB NOT NULL, PRIMARY KEY (region_id, version))");
             st.execute("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+            st.execute("CREATE TABLE IF NOT EXISTS diff_dictionaries (dict_id INTEGER PRIMARY KEY, data BLOB NOT NULL, "
+                    + "created_version INTEGER NOT NULL, data_version INTEGER)");
             String current = null;
             try (ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'format_version'")) {
                 if (rs.next()) {
                     current = rs.getString(1);
                 }
+            }
+            if (current != null && parseFormat(current) > STORE_FORMAT_VERSION) {
+                throw new SQLException("The store was written by a newer version of mcbackup (store format "
+                        + current + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update mcbackup to use it.");
             }
             if (current == null) {
                 boolean hasData;
@@ -168,6 +188,14 @@ public final class BackupStore implements AutoCloseable {
                         + (hasData ? 1 : STORE_FORMAT_VERSION) + "')");
             }
             st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
+        }
+    }
+
+    private static int parseFormat(String value) {
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 
@@ -197,6 +225,110 @@ public final class BackupStore implements AutoCloseable {
                 throw e;
             }
         }
+    }
+
+    private void loadDictionaries() throws SQLException {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT dict_id, data, data_version FROM diff_dictionaries ORDER BY dict_id")) {
+            while (rs.next()) {
+                long dv = rs.getLong(3);
+                dictionaries.add(rs.getInt(1), rs.getBytes(2), rs.wasNull() ? null : dv);
+            }
+        } catch (SQLException e) {
+            if (!readOnly) {
+                throw e;
+            }
+        }
+    }
+
+    /** The store's diff dictionaries (shared with its reader connections). */
+    public DiffDictionaries diffDictionaries() {
+        return dictionaries;
+    }
+
+    /**
+     * Builds a diff dictionary from the chunk diffs that snapshot {@code version} wrote, if
+     * the store has none yet (or the world's data version changed since it was built), and
+     * recompresses that snapshot's diffs with it; later snapshots use it from the start.
+     *
+     * @return bytes saved in {chunks, files}, or null if no dictionary was built
+     */
+    public long[] trainDiffDictionary(int version, Long dataVersion) {
+        if (dictionaries.hasCurrent()) {
+            Long current = dictionaries.currentDataVersion();
+            if (dataVersion == null || current == null || current.equals(dataVersion)) {
+                return null;
+            }
+        }
+        try {
+            flush();
+            List<byte[]> samples = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("SELECT c.data FROM chunks c JOIN regions r ON r.region_id = c.region_id "
+                    + "WHERE c.version = ? AND c.is_diff = 1 ORDER BY r.path, c.cx, c.cz")) {
+                ps.setInt(1, version);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        samples.add(dictionaries.decode(rs.getBytes(1)));
+                    }
+                }
+            }
+            byte[] dictionary = DiffDictionaries.build(samples);
+            if (dictionary == null) {
+                return null;
+            }
+            int id = dictionaries.nextId();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO diff_dictionaries (dict_id, data, created_version, data_version) VALUES (?, ?, ?, ?)")) {
+                ps.setInt(1, id);
+                ps.setBytes(2, dictionary);
+                ps.setInt(3, version);
+                if (dataVersion != null) {
+                    ps.setLong(4, dataVersion);
+                } else {
+                    ps.setNull(4, java.sql.Types.INTEGER);
+                }
+                ps.executeUpdate();
+            }
+            dictionaries.add(id, dictionary, dataVersion);
+            long[] saved = {recompressDiffs("chunks", version), recompressDiffs("files", version)};
+            conn.commit();
+            return saved;
+        } catch (SQLException | IOException e) {
+            throw new StoreException("Cannot build diff dictionary", e);
+        }
+    }
+
+    /** Recompresses a snapshot's diffs that use no dictionary with the current one, where smaller. */
+    private long recompressDiffs(String table, int version) throws SQLException, IOException {
+        List<Long> rowids = new ArrayList<>();
+        List<byte[]> data = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT rowid, data FROM " + table + " WHERE version = ? AND is_diff = 1")) {
+            ps.setInt(1, version);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    byte[] d = rs.getBytes(2);
+                    if (!DiffDictionaries.usesDictionary(d)) {
+                        rowids.add(rs.getLong(1));
+                        data.add(d);
+                    }
+                }
+            }
+        }
+        long saved = 0;
+        try (PreparedStatement update = conn.prepareStatement("UPDATE " + table + " SET data = ? WHERE rowid = ?")) {
+            for (int i = 0; i < data.size(); i++) {
+                byte[] old = data.get(i);
+                byte[] msg = dictionaries.decode(old);
+                byte[] encoded = dictionaries.encode(msg);
+                if (encoded.length < old.length && Arrays.equals(dictionaries.decode(encoded), msg)) {
+                    update.setBytes(1, encoded);
+                    update.setLong(2, rowids.get(i));
+                    update.executeUpdate();
+                    saved += old.length - encoded.length;
+                }
+            }
+        }
+        return saved;
     }
 
     /** Reloads the region table (after another connection added regions). */
@@ -269,38 +401,47 @@ public final class BackupStore implements AutoCloseable {
     // Chunks
     // ------------------------------------------------------------------------------
 
-    /** One stored version of a chunk or file. */
+    /**
+     * One stored version of a chunk or file. For chunks, {@code contentHash} is the hash of
+     * the uncompressed NBT (diff versions, and full versions from format 2 stores) and
+     * {@code blobHash} the hash of the compressed region-file bytes (full versions from
+     * format 3 stores); either may be null.
+     */
     public static final class Row {
         public final byte[] data;
         public final boolean isDiff;
         public final byte[] contentHash;
+        public final byte[] blobHash;
 
-        Row(byte[] data, boolean isDiff, byte[] contentHash) {
+        Row(byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash) {
             this.data = data;
             this.isDiff = isDiff;
             this.contentHash = contentHash;
+            this.blobHash = blobHash;
         }
     }
 
-    /** Version metadata of a stored chunk or file version. */
+    /** Version metadata of a stored chunk or file version (hashes as in {@link Row}). */
     public static final class VersionInfo {
         public final int version;
         public final boolean isDiff;
         public final byte[] contentHash;
+        public final byte[] blobHash;
 
-        VersionInfo(int version, boolean isDiff, byte[] contentHash) {
+        VersionInfo(int version, boolean isDiff, byte[] contentHash, byte[] blobHash) {
             this.version = version;
             this.isDiff = isDiff;
             this.contentHash = contentHash;
+            this.blobHash = blobHash;
         }
     }
 
-    public void putChunk(String region, int cx, int cz, int version, byte[] data, boolean isDiff, byte[] contentHash) {
+    public void putChunk(String region, int cx, int cz, int version, byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash) {
         try {
             int id = regionId(region, true);
             if (insertChunk == null) {
-                insertChunk = conn.prepareStatement("INSERT OR REPLACE INTO chunks (region_id, cx, cz, version, is_diff, data, content_hash) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?)");
+                insertChunk = conn.prepareStatement("INSERT OR REPLACE INTO chunks (region_id, cx, cz, version, is_diff, data, content_hash, blob_hash) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
             }
             insertChunk.setInt(1, id);
             insertChunk.setInt(2, cx);
@@ -309,6 +450,7 @@ public final class BackupStore implements AutoCloseable {
             insertChunk.setInt(5, isDiff ? 1 : 0);
             insertChunk.setBytes(6, data);
             insertChunk.setBytes(7, contentHash);
+            insertChunk.setBytes(8, blobHash);
             insertChunk.executeUpdate();
             afterWrite();
         } catch (SQLException e) {
@@ -323,7 +465,7 @@ public final class BackupStore implements AutoCloseable {
                 return null;
             }
             if (selectChunk == null) {
-                selectChunk = conn.prepareStatement("SELECT data, is_diff, content_hash FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?");
+                selectChunk = conn.prepareStatement("SELECT data, is_diff, content_hash, blob_hash FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?");
             }
             selectChunk.setInt(1, id);
             selectChunk.setInt(2, cx);
@@ -333,7 +475,7 @@ public final class BackupStore implements AutoCloseable {
                 if (!rs.next()) {
                     return null;
                 }
-                return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3));
+                return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3), rs.getBytes(4));
             }
         } catch (SQLException e) {
             throw new StoreException("Cannot read chunk " + region + ":" + cx + "," + cz, e);
@@ -352,13 +494,13 @@ public final class BackupStore implements AutoCloseable {
                 return out;
             }
             if (selectRegionIndex == null) {
-                selectRegionIndex = conn.prepareStatement("SELECT cx, cz, version, is_diff, content_hash FROM chunks WHERE region_id = ? ORDER BY version");
+                selectRegionIndex = conn.prepareStatement("SELECT cx, cz, version, is_diff, content_hash, blob_hash FROM chunks WHERE region_id = ? ORDER BY version");
             }
             selectRegionIndex.setInt(1, id);
             try (ResultSet rs = selectRegionIndex.executeQuery()) {
                 while (rs.next()) {
                     int key = (rs.getInt(1) << 5) | rs.getInt(2);
-                    out.computeIfAbsent(key, k -> new ArrayList<>()).add(new VersionInfo(rs.getInt(3), rs.getInt(4) != 0, rs.getBytes(5)));
+                    out.computeIfAbsent(key, k -> new ArrayList<>()).add(new VersionInfo(rs.getInt(3), rs.getInt(4) != 0, rs.getBytes(5), rs.getBytes(6)));
                 }
             }
             return out;
@@ -402,7 +544,7 @@ public final class BackupStore implements AutoCloseable {
                 selectFile.setInt(2, version);
                 try (ResultSet rs = selectFile.executeQuery()) {
                     if (rs.next()) {
-                        return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3));
+                        return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3), null);
                     }
                 }
             }
@@ -444,7 +586,7 @@ public final class BackupStore implements AutoCloseable {
                 selectFileChain.setInt(2, maxVersion);
                 try (ResultSet rs = selectFileChain.executeQuery()) {
                     while (rs.next()) {
-                        versions.put(rs.getInt(1), new VersionInfo(rs.getInt(1), rs.getInt(2) != 0, null));
+                        versions.put(rs.getInt(1), new VersionInfo(rs.getInt(1), rs.getInt(2) != 0, null, null));
                     }
                 }
             }

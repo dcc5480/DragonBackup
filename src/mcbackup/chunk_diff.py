@@ -2451,8 +2451,105 @@ def _unpack_ext(code: int, payload: bytes) -> Any:
     return cls(msgpack.unpackb(payload))
 
 
-def serialize_diff(diff: ChunkDiff) -> bytes:
-    """Serialize a ChunkDiff to bytes for storage using msgpack."""
+class DiffDictionaries:
+    """Preset dictionaries for stored diffs (store format 3).
+
+    Diffs are small (often a few hundred bytes of msgpack) and repeat the same keys,
+    NBT paths and values from chunk to chunk, which plain zlib cannot exploit within one
+    diff. Each store builds a 32 KiB dictionary from its own diffs once it has enough of
+    them, and later diffs are compressed with it: 35-78% smaller on real and generated
+    worlds. A stored diff is either a zlib stream (no dictionary, as in format 2) or
+    0x01, dictionary id (LEB128), raw deflate stream; a zlib stream never starts with
+    0x01. Same format and dictionary construction as the Java engine.
+    """
+    TAG = 0x01
+    SIZE = 32768
+    SAMPLE_PREFIX = 2048
+    MIN_SAMPLES = 16
+    MIN_SAMPLE_BYTES = 4096
+    LEVEL = 6
+
+    def __init__(self):
+        self.by_id: Dict[int, bytes] = {}
+        self.current_id: Optional[int] = None
+        self.current_data_version: Optional[int] = None
+
+    def add(self, dict_id: int, data: bytes, data_version: Optional[int] = None) -> None:
+        """Registers a stored dictionary; the highest id is used for new diffs."""
+        self.by_id[dict_id] = bytes(data)
+        if self.current_id is None or dict_id > self.current_id:
+            self.current_id = dict_id
+            self.current_data_version = data_version
+
+    def next_id(self) -> int:
+        return max(1, (self.current_id or 0) + 1)
+
+    def encode(self, msgpack_bytes: bytes) -> bytes:
+        """Compresses diff msgpack for storage with the current dictionary (zlib if none)."""
+        if self.current_id is None:
+            return zlib.compress(msgpack_bytes, self.LEVEL)
+        co = zlib.compressobj(self.LEVEL, zlib.DEFLATED, -15, 8, zlib.Z_DEFAULT_STRATEGY,
+                              self.by_id[self.current_id])
+        header = bytearray([self.TAG])
+        v = self.current_id
+        while v > 0x7F:
+            header.append((v & 0x7F) | 0x80)
+            v >>= 7
+        header.append(v)
+        return bytes(header) + co.compress(msgpack_bytes) + co.flush()
+
+    def decode(self, data: bytes) -> bytes:
+        """The msgpack of a stored diff in either format."""
+        if not data or data[0] != self.TAG:
+            return zlib.decompress(data)
+        dict_id, shift, p = 0, 0, 1
+        while True:
+            if p >= len(data) or shift > 28:
+                raise ValueError("Truncated diff header")
+            b = data[p]
+            p += 1
+            dict_id |= (b & 0x7F) << shift
+            if not b & 0x80:
+                break
+            shift += 7
+        dictionary = self.by_id.get(dict_id)
+        if dictionary is None:
+            raise ValueError(f"Diff needs dictionary {dict_id}, which this store does not have")
+        do = zlib.decompressobj(-15, zdict=dictionary)
+        out = do.decompress(data[p:]) + do.flush()
+        if not do.eof:
+            raise ValueError("Incomplete or truncated compressed stream")
+        return out
+
+    @staticmethod
+    def uses_dictionary(data: bytes) -> bool:
+        return bool(data) and data[0] == DiffDictionaries.TAG
+
+    @classmethod
+    def build(cls, samples: List[bytes]) -> Optional[bytes]:
+        """A dictionary from sample diffs (msgpack, in a fixed order), or None if too few.
+
+        The start of each sample is taken, spread evenly over all of them, keeping the
+        last SIZE bytes."""
+        items = [bytes(s[:cls.SAMPLE_PREFIX]) for s in samples]
+        total = sum(len(i) for i in items)
+        if len(items) < cls.MIN_SAMPLES or total < cls.MIN_SAMPLE_BYTES:
+            return None
+        picked, selected, pos = [], 0, 0
+        for item in items:
+            if selected * total <= pos * cls.SIZE:
+                picked.append(item)
+                selected += len(item)
+            pos += len(item)
+        return b''.join(picked)[-cls.SIZE:]
+
+
+NO_DICTIONARIES = DiffDictionaries()
+
+
+def serialize_diff(diff: ChunkDiff, dictionaries: Optional[DiffDictionaries] = None) -> bytes:
+    """Serialize a ChunkDiff to bytes for storage using msgpack (compressed with the
+    store's current dictionary if given and it has one, else zlib)."""
     # Return cached serialized form if available
     if diff.serialized is not None:
         return diff.serialized
@@ -2477,14 +2574,14 @@ def serialize_diff(diff: ChunkDiff) -> bytes:
     
     # msgpack handles binary data efficiently and is faster than JSON
     msgpack_bytes = msgpack.packb(data, use_bin_type=True, default=_pack_ext)
-    return zlib.compress(msgpack_bytes)
+    return (dictionaries or NO_DICTIONARIES).encode(msgpack_bytes)
 
 
-def deserialize_diff(data: bytes) -> ChunkDiff:
-    """Deserialize a ChunkDiff from bytes using msgpack."""
+def deserialize_diff(data: bytes, dictionaries: Optional[DiffDictionaries] = None) -> ChunkDiff:
+    """Deserialize a stored ChunkDiff (dictionaries: the store's, for diffs that use one)."""
     import msgpack
     
-    msgpack_bytes = zlib.decompress(data)
+    msgpack_bytes = (dictionaries or NO_DICTIONARIES).decode(data)
     obj = msgpack.unpackb(msgpack_bytes, raw=False, ext_hook=_unpack_ext, strict_map_key=False)
     
     operations = []
@@ -2620,6 +2717,7 @@ def compute_chunk_diff(
     old_hash: str,
     use_level2: bool = True,
     verify_chain: Optional[Tuple[bytes, List['ChunkDiff']]] = None,
+    dictionaries: Optional[DiffDictionaries] = None,
 ) -> Optional[ChunkDiff]:
     """
     Compute a diff between two chunk blobs.
@@ -2671,12 +2769,12 @@ def compute_chunk_diff(
         
         diff = ChunkDiff(base_hash=old_hash, operations=operations)
         
-        serialized = serialize_diff(diff)
+        serialized = serialize_diff(diff, dictionaries)
         diff.compressed_size = len(serialized)
         diff.serialized = serialized  # Cache serialized form
 
         # Verify-on-write: replay exactly what a restore will do.
-        replayed = deserialize_diff(serialized)
+        replayed = deserialize_diff(serialized, dictionaries)
         if verify_chain is not None:
             from .hashing import decompress_chunk_blob
             chain_base, chain_diffs = verify_chain
@@ -2890,7 +2988,8 @@ NBT_FILE_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic', '.m
 def compute_nbt_file_diff(
     old_data: bytes,
     new_data: bytes,
-    old_ref: str
+    old_ref: str,
+    dictionaries: Optional[DiffDictionaries] = None,
 ) -> Optional[ChunkDiff]:
     """
     Compute a diff between two NBT file contents.
@@ -2927,11 +3026,11 @@ def compute_nbt_file_diff(
         diff = ChunkDiff(base_hash=old_ref, operations=operations,
                          file_meta={'root': new_name, 'container': new_container})
         
-        serialized = serialize_diff(diff)
+        serialized = serialize_diff(diff, dictionaries)
         diff.compressed_size = len(serialized)
         diff.serialized = serialized  # Cache serialized form
 
-        if apply_nbt_file_diff(old_data, deserialize_diff(serialized)) != new_data:
+        if apply_nbt_file_diff(old_data, deserialize_diff(serialized, dictionaries)) != new_data:
             DIFF_VERIFY_STATS['mismatch'] += 1
             return None
         DIFF_VERIFY_STATS['verified'] += 1

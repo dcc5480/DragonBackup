@@ -71,8 +71,7 @@ def get_minecraft_version(world_path: Path) -> Tuple[Optional[str], Optional[int
         return None, None
     
     try:
-        with open(level_dat, 'rb') as f:
-            _, nbt = parse_nbt(f)
+        _, nbt = parse_nbt(level_dat.read_bytes())
         
         data = nbt.get('Data', nbt)
         version_info = data.get('Version', {})
@@ -891,9 +890,10 @@ def create_snapshot_v2(
                 continue
             
             chunk_versions = {}
-            # Stored content hashes let unchanged chunks be recognised without rebuilding
-            # the previous version through its diff chain.
-            region_hashes = store.chunks.get_region_content_hashes(region_key)
+            # Stored hashes let unchanged chunks be recognised without rebuilding the
+            # previous version: full versions by their compressed bytes (so new and
+            # byte-identical chunks are never decompressed), diffs by their content.
+            region_hashes = store.chunks.get_region_hashes(region_key)
             region_added = 0
             region_updated = 0
             region_diff = 0
@@ -906,6 +906,7 @@ def create_snapshot_v2(
                 
                 # Get raw compressed blob
                 raw_blob = chunk.get_raw_blob()
+                blob_hash = content_hash_bytes(raw_blob)
                 
                 # Check against previous version
                 prev_info = prev_versions.get((region_key, coord))
@@ -919,8 +920,10 @@ def create_snapshot_v2(
                 if prev_info is not None:
                     prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload = prev_info
                     prev_blob = None
-                    stored_hash = region_hashes.get((x, z, prev_ver))
-                    if stored_hash is not None:
+                    stored_hash, stored_blob_hash = region_hashes.get((x, z, prev_ver), (None, None))
+                    if stored_blob_hash is not None and blob_hash == stored_blob_hash:
+                        prev_hash = "IDENTICAL"
+                    elif stored_hash is not None:
                         # Unchanged means identical uncompressed NBT; compare hashes and only
                         # rebuild the previous version when the chunk changed (needed for a diff).
                         if _chunk_content_hash(raw_blob) == stored_hash:
@@ -928,7 +931,8 @@ def create_snapshot_v2(
                         else:
                             prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
                     else:
-                        # Versions stored before content hashes existed: compare bytes.
+                        # A full version known by its bytes (which differ), or one stored
+                        # before hashes existed: compare uncompressed NBT.
                         prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
                         if prev_blob and (raw_blob == prev_blob or _chunk_payload_equal(raw_blob, prev_blob)):
                             prev_hash = "IDENTICAL"
@@ -966,6 +970,7 @@ def create_snapshot_v2(
                             base_for_diff, raw_blob, f"{region_key}:{coord}:{diff_base_version}",
                             use_level2=True,  # Level 2 canonical palettes improve deduplication
                             verify_chain=verify_chain,
+                            dictionaries=store.diff_dicts,
                         )
                         
                         if diff and diff.is_efficient(len(raw_blob), diff_threshold):
@@ -983,7 +988,7 @@ def create_snapshot_v2(
                         else:
                             # Diff not efficient, store full
                             store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False,
-                                     content_hash=_chunk_content_hash(raw_blob))
+                                             blob_hash=blob_hash)
                             chunks_updated += 1
                             chunks_updated_size += len(raw_blob)
                             region_updated += 1
@@ -992,7 +997,7 @@ def create_snapshot_v2(
                     else:
                         # Couldn't get base, store full
                         store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False,
-                                     content_hash=_chunk_content_hash(raw_blob))
+                                             blob_hash=blob_hash)
                         chunks_updated += 1
                         chunks_updated_size += len(raw_blob)
                         region_updated += 1
@@ -1001,7 +1006,7 @@ def create_snapshot_v2(
                 elif prev_ver is not None:
                     # Changed but diffs disabled
                     store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False,
-                                     content_hash=_chunk_content_hash(raw_blob))
+                                             blob_hash=blob_hash)
                     chunks_updated += 1
                     chunks_updated_size += len(raw_blob)
                     region_updated += 1
@@ -1010,7 +1015,7 @@ def create_snapshot_v2(
                 else:
                     # New chunk
                     store.chunks.put(region_key, x, z, version, raw_blob, is_diff=False,
-                                     content_hash=_chunk_content_hash(raw_blob))
+                                             blob_hash=blob_hash)
                     chunks_added += 1
                     chunks_added_size += len(raw_blob)
                     region_added += 1
@@ -1222,7 +1227,8 @@ def create_snapshot_v2(
                             base_for_diff = resolved_base
 
                     diff = compute_nbt_file_diff(
-                        base_for_diff, file_data, f"{rel_path}:{diff_base_version}"
+                        base_for_diff, file_data, f"{rel_path}:{diff_base_version}",
+                        dictionaries=store.diff_dicts,
                     )
                     
                     if diff and diff.is_efficient(len(file_data), diff_threshold):
@@ -1428,6 +1434,15 @@ def create_snapshot_v2(
     }
 
     store.flush_pending_writes()
+    saved = store.train_diff_dictionary(version, data_version)
+    if saved is not None:
+        # File diffs are NBT files, so they count in both totals.
+        manifest["stats"]["diff_chunks_size"] -= saved[0]
+        manifest["stats"]["diff_files_size"] -= saved[1]
+        manifest["stats"]["nbt_files_diff_size"] -= saved[1]
+        if verbose:
+            print(f"Built the store's diff dictionary; this snapshot's diffs shrank by {saved[0] + saved[1]} bytes",
+                  file=sys.stderr)
     
     # Write manifest with timestamp_version filename.
     # Manifest size depends on the stats we embed, so iterate until the stored
@@ -1513,7 +1528,7 @@ def _get_chunk_chain_v2(
         if not store.chunks.is_diff(region_path, cx, cz, current_version):
             return chunk_data, list(reversed(diff_chain))
 
-        diff = deserialize_diff(chunk_data)
+        diff = deserialize_diff(chunk_data, store.diff_dicts)
         diff_chain.append(diff)
         # Preferred path: explicit base version encoded in diff metadata.
         prev_version = None
@@ -1538,7 +1553,8 @@ def _get_chunk_blob_v2(
     version: int
 ) -> Optional[bytes]:
     """
-    Get a chunk blob, restoring from diff chain if necessary.
+    Get a chunk blob, restoring from diff chain if necessary. A rebuilt diff must match
+    its recorded content hash (stored diffs may carry no checksum of their own).
     """
     chain = _get_chunk_chain_v2(store, region_path, cx, cz, version)
     if chain is None:
@@ -1555,7 +1571,13 @@ def _get_chunk_blob_v2(
             return None
         # Apply the whole chain to one decoded base (oldest first), then recompress
         # exactly as Minecraft does.
-        return compress_chunk_payload(rebuild_chunk_raw(base_raw, diffs), base_blob[4])
+        raw = rebuild_chunk_raw(base_raw, diffs)
+        expected = store.chunks.get_content_hash(region_path, cx, cz, version)
+        if expected is not None and content_hash_bytes(raw) != expected:
+            print(f"Error restoring chunk {region_path}:{cx},{cz} v{version}: does not match its recorded hash",
+                  file=sys.stderr)
+            return None
+        return compress_chunk_payload(raw, base_blob[4])
     except Exception as e:
         print(f"Error restoring chunk {region_path}:{cx},{cz}: {e}", file=sys.stderr)
         return None
@@ -1606,7 +1628,7 @@ def _resolve_file_diff(
             return None
         
         if store.files.is_diff(path, current_version):
-            diff = deserialize_diff(diff_data)
+            diff = deserialize_diff(diff_data, store.diff_dicts)
             diff_chain.append(diff)
             
             # Find previous version from diff's base_hash
@@ -1633,7 +1655,9 @@ def _resolve_file_diff(
             result_data = apply_nbt_file_diff(result_data, diff)
             if result_data is None:
                 return None
-        
+        expected = store.files.get_content_hash(path, version)
+        if expected is not None and content_hash_bytes(result_data) != expected:
+            return None
         return result_data
         
     except Exception:

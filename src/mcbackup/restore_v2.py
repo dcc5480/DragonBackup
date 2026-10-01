@@ -339,7 +339,8 @@ def verify_snapshot_v2(
     Verify that all data referenced by a V2 snapshot exists in the store.
 
     With deep=True, every referenced chunk and file version is rebuilt (following
-    diff chains) and compared with the content hash recorded when it was backed up.
+    diff chains) and compared with the content hash recorded when it was backed up
+    (full chunk versions: the hash of their stored compressed bytes).
     This needs no source world and detects corrupted or inconsistent store data.
     Versions written before content hashes existed are counted as 'unhashed'.
     Pass the same `checked` set across snapshots to rebuild each version only once.
@@ -403,11 +404,21 @@ def verify_snapshot_v2(
                 x, z = map(int, coord.split(','))
                 if store.chunks.has(region_key, x, z, chunk_version):
                     result["chunks_found"] += 1
-                    deep_check(
-                        'chunk', f"{region_key}:{coord}", chunk_version,
-                        lambda: decompress_chunk_blob(_get_chunk_blob_v2(store, region_key, x, z, chunk_version)),
-                        store.chunks.get_content_hash(region_key, x, z, chunk_version) if deep else None,
-                    )
+                    content_hash, blob_hash = (store.chunks.get_hashes(region_key, x, z, chunk_version)
+                                               if deep else (None, None))
+                    if content_hash is None and blob_hash is not None:
+                        # A full version is the region file's compressed bytes: check them directly.
+                        deep_check(
+                            'chunk', f"{region_key}:{coord}", chunk_version,
+                            lambda: store.chunks.get_stored_bytes(region_key, x, z, chunk_version),
+                            blob_hash,
+                        )
+                    else:
+                        deep_check(
+                            'chunk', f"{region_key}:{coord}", chunk_version,
+                            lambda: decompress_chunk_blob(_get_chunk_blob_v2(store, region_key, x, z, chunk_version)),
+                            content_hash,
+                        )
                 else:
                     result["chunks_missing"].append(f"{region_key}:{coord}:v{chunk_version}")
                     result["valid"] = False

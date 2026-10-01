@@ -46,7 +46,14 @@ def store_key_variants(path: str) -> List[str]:
 # Store format history:
 #   1: original V2 store
 #   2: byte-exact restores (typed NBT, exact containers), verified diffs, content hashes
-STORE_FORMAT_VERSION = 2
+#   3: full chunk versions are identified by blob_hash (hash of their compressed bytes)
+#      instead of content_hash, so backups need not decompress them; still readable by
+#      format 2 engines
+STORE_FORMAT_VERSION = 3
+
+
+class StoreFormatError(Exception):
+    """The store was written in a newer format than this version supports."""
 
 # SQLite page size for new stores (existing stores keep theirs); same as the Java engine.
 NEW_STORE_PAGE_SIZE = 65536
@@ -65,6 +72,8 @@ def _ensure_content_hash_column(conn: sqlite3.Connection, table: str) -> None:
     columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
     if 'content_hash' not in columns:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN content_hash BLOB")
+    if table == 'chunks' and 'blob_hash' not in columns:
+        conn.execute("ALTER TABLE chunks ADD COLUMN blob_hash BLOB")
 
 
 class CommitBatcher:
@@ -282,11 +291,13 @@ class ChunkStoreV2:
         return cursor.fetchone() is not None
     
     def put(self, region_path: str, cx: int, cz: int, version: int, 
-            data: bytes, is_diff: bool = False, content_hash: Optional[bytes] = None) -> None:
+            data: bytes, is_diff: bool = False, content_hash: Optional[bytes] = None,
+            blob_hash: Optional[bytes] = None) -> None:
         """Store a chunk version.
 
-        content_hash is content_hash_bytes() of the chunk's uncompressed NBT, recorded so
-        any stored version can later be verified without the source world.
+        Recorded so any stored version can later be verified without the source world:
+        content_hash is content_hash_bytes() of the chunk's uncompressed NBT (diff
+        versions), blob_hash that of the compressed region-file bytes (full versions).
         """
         region_id = self.regions.get_or_create(region_path)
         
@@ -294,25 +305,31 @@ class ChunkStoreV2:
         store_data = data
         if self.store_uncompressed and not is_diff:
             store_data = decompress_chunk_for_storage(data)
+            if content_hash is None:
+                # Stored bytes differ from the region file's; verify the content instead.
+                from .hashing import decompress_chunk_blob
+                raw = decompress_chunk_blob(data)
+                content_hash = content_hash_bytes(raw) if raw is not None else None
         
         self.conn.execute(
             """INSERT OR REPLACE INTO chunks 
-               (region_id, cx, cz, version, is_diff, data, content_hash) 
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (region_id, cx, cz, version, 1 if is_diff else 0, store_data, content_hash)
+               (region_id, cx, cz, version, is_diff, data, content_hash, blob_hash) 
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (region_id, cx, cz, version, 1 if is_diff else 0, store_data, content_hash, blob_hash)
         )
         self.commit_batcher.after_write(self.conn)
 
-    def get_region_content_hashes(self, region_path: str) -> Dict[Tuple[int, int, int], bytes]:
-        """{(cx, cz, version): content_hash} for every hashed version in a region (one query)."""
+    def get_region_hashes(self, region_path: str) -> Dict[Tuple[int, int, int], Tuple[Optional[bytes], Optional[bytes]]]:
+        """{(cx, cz, version): (content_hash, blob_hash)} for every hashed version in a region (one query)."""
         region_id = self.regions.get_id(region_path)
         if region_id is None:
             return {}
         rows = self.conn.execute(
-            "SELECT cx, cz, version, content_hash FROM chunks WHERE region_id = ? AND content_hash IS NOT NULL",
+            "SELECT cx, cz, version, content_hash, blob_hash FROM chunks "
+            "WHERE region_id = ? AND (content_hash IS NOT NULL OR blob_hash IS NOT NULL)",
             (region_id,)
         )
-        return {(cx, cz, version): content_hash for cx, cz, version, content_hash in rows}
+        return {(cx, cz, version): (content_hash, blob_hash) for cx, cz, version, content_hash, blob_hash in rows}
 
     def get_content_hash(self, region_path: str, cx: int, cz: int, version: int) -> Optional[bytes]:
         """Recorded hash of a chunk version's uncompressed NBT (None for older stores)."""
@@ -324,6 +341,29 @@ class ChunkStoreV2:
             (region_id, cx, cz, version)
         ).fetchone()
         return row[0] if row else None
+
+    def get_hashes(self, region_path: str, cx: int, cz: int,
+                   version: int) -> Tuple[Optional[bytes], Optional[bytes]]:
+        """(content_hash, blob_hash) recorded for a chunk version (None where absent)."""
+        region_id = self.regions.get_id(region_path)
+        if region_id is None:
+            return None, None
+        row = self.conn.execute(
+            "SELECT content_hash, blob_hash FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
+            (region_id, cx, cz, version)
+        ).fetchone()
+        return (row[0], row[1]) if row else (None, None)
+
+    def get_stored_bytes(self, region_path: str, cx: int, cz: int, version: int) -> Optional[bytes]:
+        """A chunk version's data exactly as stored (no recompression)."""
+        region_id = self.regions.get_id(region_path)
+        if region_id is None:
+            return None
+        row = self.conn.execute(
+            "SELECT data FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
+            (region_id, cx, cz, version)
+        ).fetchone()
+        return bytes(row[0]) if row else None
     
     def get(self, region_path: str, cx: int, cz: int, version: int) -> Optional[bytes]:
         """Retrieve a specific chunk version."""
@@ -737,6 +777,7 @@ class BackupStoreV2:
         self.files = FileStoreV2(self.conn, self.commit_batcher)
         self.region_timestamps = RegionTimestampStore(self.conn, self.regions, self.commit_batcher)
         self.format_version = self._ensure_format_version()
+        self.diff_dicts = self._load_diff_dictionaries()
         
         self.snapshots_path = self.store_path / "snapshots"
         self.snapshots_path.mkdir(parents=True, exist_ok=True)
@@ -761,12 +802,73 @@ class BackupStoreV2:
             current = created
         else:
             current = int(row[0])
+        if current > STORE_FORMAT_VERSION:
+            raise StoreFormatError(
+                f"The store was written by a newer version of mcbackup (store format {current}; "
+                f"this version supports up to {STORE_FORMAT_VERSION}). Update mcbackup to use it.")
         if current < STORE_FORMAT_VERSION:
             # Older data stays readable; new versions are written in the current format.
             current = STORE_FORMAT_VERSION
         self.conn.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', ?)", (str(current),))
         self.conn.commit()
         return current
+
+    def _load_diff_dictionaries(self):
+        from .chunk_diff import DiffDictionaries
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS diff_dictionaries (dict_id INTEGER PRIMARY KEY, data BLOB NOT NULL, "
+            "created_version INTEGER NOT NULL, data_version INTEGER)")
+        self.conn.commit()
+        dictionaries = DiffDictionaries()
+        for dict_id, data, data_version in self.conn.execute(
+                "SELECT dict_id, data, data_version FROM diff_dictionaries ORDER BY dict_id"):
+            dictionaries.add(dict_id, data, data_version)
+        return dictionaries
+
+    def train_diff_dictionary(self, version: int, data_version: Optional[int]) -> Optional[Tuple[int, int]]:
+        """Builds a diff dictionary from the chunk diffs that snapshot `version` wrote, if
+        the store has none yet (or the world's data version changed since it was built),
+        and recompresses that snapshot's diffs with it; later snapshots use it from the
+        start. Returns bytes saved as (chunks, files), or None if none was built."""
+        from .chunk_diff import DiffDictionaries
+        dicts = self.diff_dicts
+        data_version = int(data_version) if data_version is not None else None
+        if dicts.current_id is not None:
+            current = dicts.current_data_version
+            if data_version is None or current is None or current == data_version:
+                return None
+        self.flush_pending_writes()
+        samples = [dicts.decode(bytes(data)) for (data,) in self.conn.execute(
+            "SELECT c.data FROM chunks c JOIN regions r ON r.region_id = c.region_id "
+            "WHERE c.version = ? AND c.is_diff = 1 ORDER BY r.path, c.cx, c.cz", (version,))]
+        dictionary = DiffDictionaries.build(samples)
+        if dictionary is None:
+            return None
+        dict_id = dicts.next_id()
+        self.conn.execute(
+            "INSERT INTO diff_dictionaries (dict_id, data, created_version, data_version) VALUES (?, ?, ?, ?)",
+            (dict_id, dictionary, version, data_version))
+        dicts.add(dict_id, dictionary, data_version)
+        saved = (self._recompress_diffs('chunks', version), self._recompress_diffs('files', version))
+        self.conn.commit()
+        return saved
+
+    def _recompress_diffs(self, table: str, version: int) -> int:
+        """Recompresses a snapshot's diffs that use no dictionary with the current one, where smaller."""
+        from .chunk_diff import DiffDictionaries
+        dicts = self.diff_dicts
+        rows = [(rowid, bytes(data)) for rowid, data in self.conn.execute(
+            f"SELECT rowid, data FROM {table} WHERE version = ? AND is_diff = 1", (version,))]
+        saved = 0
+        for rowid, old in rows:
+            if DiffDictionaries.uses_dictionary(old):
+                continue
+            msg = dicts.decode(old)
+            encoded = dicts.encode(msg)
+            if len(encoded) < len(old) and dicts.decode(encoded) == msg:
+                self.conn.execute(f"UPDATE {table} SET data = ? WHERE rowid = ?", (encoded, rowid))
+                saved += len(old) - len(encoded)
+        return saved
 
     def get_snapshot_path(self, version: int) -> Path:
         """Get path for a snapshot manifest file by version number."""

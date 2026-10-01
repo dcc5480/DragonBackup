@@ -3254,6 +3254,45 @@ public class BackupProcess {
             }
         }
 
+        /** Runs a copy command; logs its output on failure when {@code logFailure}. */
+        private boolean runCopyCommand(List<String> command, boolean logFailure) throws IOException, InterruptedException {
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            Process copyProcess = pb.start();
+            StringBuilder copyOutput = new StringBuilder();
+            // Drain output so the copy process doesn't block
+            Thread reader = new Thread(() -> {
+                try (Scanner sc = new Scanner(copyProcess.getInputStream())) {
+                    while (sc.hasNextLine()) {
+                        String line = sc.nextLine();
+                        synchronized (copyOutput) {
+                            if (copyOutput.length() < 4000) {
+                                copyOutput.append(line).append('\n');
+                            }
+                        }
+                    }
+                }
+            }, "McBackup-CopyOutputReader");
+            reader.setDaemon(true);
+            reader.start();
+            boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
+            if (!finished) {
+                copyProcess.destroyForcibly();
+            }
+            if (finished && copyProcess.exitValue() == 0) {
+                return true;
+            }
+            if (logFailure) {
+                Log.error("World copy failed (finished={}, exitCode={})", finished, finished ? copyProcess.exitValue() : "timeout");
+                synchronized (copyOutput) {
+                    if (copyOutput.length() > 0) {
+                        Log.error("World copy output: {}", copyOutput.toString().trim());
+                    }
+                }
+            }
+            return false;
+        }
+
         private boolean createTempWorldCopy() {
             try {
                 String timestamp = String.valueOf(Instant.now().getEpochSecond());
@@ -3277,54 +3316,36 @@ public class BackupProcess {
 
                 Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
 
-                // Copy world using system command (cp on Unix, xcopy on Windows)
-                ProcessBuilder pb = new ProcessBuilder();
+                // Copy the world with a system command. Copy-on-write clones (APFS, Btrfs,
+                // XFS) take well under a second and no extra space, which keeps saving paused
+                // only briefly; a plain copy is the fallback (other filesystems, Windows, or
+                // a temp folder on another drive).
+                String source = worldRoot.toAbsolutePath().toString();
                 String os = System.getProperty("os.name").toLowerCase();
-
+                List<List<String>> attempts = new ArrayList<>();
                 if (os.contains("win")) {
-                    pb.command(
-                        "xcopy",
-                        worldRoot.toAbsolutePath().toString() + "\\*",
-                        tempCopyPath,
-                        "/I",
-                        "/E",
-                        "/Y"
-                    );
+                    attempts.add(Arrays.asList("xcopy", source + "\\*", tempCopyPath, "/I", "/E", "/Y", "/H", "/Q"));
                 } else {
-                    // Unix: copy directory contents (including dotfiles)
-                    pb.command("cp", "-a", worldRoot.toAbsolutePath().toString() + "/.", tempCopyPath);
+                    if (os.contains("mac")) {
+                        attempts.add(Arrays.asList("cp", "-c", "-a", source + "/.", tempCopyPath));
+                    } else {
+                        attempts.add(Arrays.asList("cp", "-a", "--reflink=auto", source + "/.", tempCopyPath));
+                    }
+                    attempts.add(Arrays.asList("cp", "-a", source + "/.", tempCopyPath));
                 }
-
-                pb.redirectErrorStream(true);
-                Process copyProcess = pb.start();
-
-                StringBuilder copyOutput = new StringBuilder();
-
-                // Drain output so the copy process doesn't block
-                new Thread(() -> {
-                    try (Scanner sc = new Scanner(copyProcess.getInputStream())) {
-                        while (sc.hasNextLine()) {
-                            String line = sc.nextLine();
-                            synchronized (copyOutput) {
-                                if (copyOutput.length() < 4000) {
-                                    copyOutput.append(line).append('\n');
-                                }
-                            }
-                        }
+                long copyStart = System.nanoTime();
+                boolean copied = false;
+                for (int i = 0; i < attempts.size() && !copied; i++) {
+                    boolean last = i == attempts.size() - 1;
+                    copied = runCopyCommand(attempts.get(i), last);
+                    if (!copied && !last) {
+                        Log.info("Fast world copy unavailable here, using a plain copy");
                     }
-                }, "McBackup-CopyOutputReader").start();
-
-                boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
-                if (!finished || copyProcess.exitValue() != 0) {
-                    Log.error("World copy failed (finished={}, exitCode={})",
-                        finished, finished ? copyProcess.exitValue() : "timeout");
-                    synchronized (copyOutput) {
-                        if (copyOutput.length() > 0) {
-                            Log.error("World copy output: {}", copyOutput.toString().trim());
-                        }
-                    }
+                }
+                if (!copied) {
                     return false;
                 }
+                Log.info("World copy took {} ms", (System.nanoTime() - copyStart) / 1_000_000);
 
                 logWorldFlushDiagnostics("temp-copy-ready", tempCopyDir.toPath());
                 Log.info("Temp world copy created at: {}", tempCopyPath);

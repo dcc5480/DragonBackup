@@ -22,7 +22,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -138,9 +137,30 @@ def payload(store, version):
     return manifest, data
 
 
+def dictionaries(store):
+    """The store's diff dictionaries (DiffDictionaries) and their raw rows."""
+    from mcbackup.chunk_diff import DiffDictionaries
+    conn = sqlite3.connect(store / 'store.db')
+    try:
+        try:
+            rows = conn.execute('SELECT dict_id, data, created_version, data_version FROM diff_dictionaries ORDER BY dict_id').fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+    finally:
+        conn.close()
+    dicts = DiffDictionaries()
+    for dict_id, data, _, data_version in rows:
+        dicts.add(dict_id, data, data_version)
+    return dicts, [(i, bytes(d), c, v) for i, d, c, v in rows]
+
+
 def compare_stores(py_store, java_store, versions):
     problems = []
     counts = {}
+    (dicts_a, rows_a), (dicts_b, rows_b) = dictionaries(py_store), dictionaries(java_store)
+    if rows_a != rows_b:
+        problems.append(f'diff dictionaries differ: python {[(i, len(d), c, v) for i, d, c, v in rows_a]}, '
+                        f'java {[(i, len(d), c, v) for i, d, c, v in rows_b]}')
     for table in ('chunks', 'files'):
         counts[table] = 0
         for key, va, vb in merged(rows(py_store, table), rows(java_store, table)):
@@ -154,7 +174,7 @@ def compare_stores(py_store, java_store, versions):
             elif ha != hb:
                 problems.append(f'{table} {key}: content hash differs')
             elif da:
-                if zlib.decompress(xa) != zlib.decompress(xb):
+                if dicts_a.decode(xa) != dicts_b.decode(xb):
                     problems.append(f'{table} {key}: diff payload differs ({len(xa)} vs {len(xb)} bytes)')
             elif xa != xb:
                 problems.append(f'{table} {key}: full data differs')
@@ -166,6 +186,9 @@ def compare_stores(py_store, java_store, versions):
                 for key in sorted(set(pa[section]) | set(pb[section])):
                     if pa[section].get(key) != pb[section].get(key):
                         problems.append(f'manifest v{v} {section}/{key}: {str(pa[section].get(key))[:120]} != {str(pb[section].get(key))[:120]}')
+        for field in ('minecraft_version', 'data_version'):
+            if ma.get(field) != mb.get(field):
+                problems.append(f'manifest v{v} {field}: python {ma.get(field)!r}, java {mb.get(field)!r}')
         va, vb = ma['stats'].get('diff_verify'), mb['stats'].get('diff_verify')
         if va != vb:
             problems.append(f'manifest v{v} diff_verify: python {va}, java {vb}')

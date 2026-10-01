@@ -27,7 +27,7 @@ Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and an
 
 ## How it is enforced during backup
 
-1. **Change detection.** A chunk is "unchanged" when its uncompressed NBT has the same 64-bit content hash as the version the previous snapshot references; a file, when its bytes do. Anything else is stored as a new version.
+1. **Change detection.** A chunk is "unchanged" when its compressed bytes have the same 64-bit hash as the version the previous snapshot references. Only if the bytes differ is the chunk decompressed and compared by its uncompressed NBT, so a chunk that was recompressed differently (another zlib build, or LZ4 from a client using the native library) is still unchanged. New chunks are stored without being decompressed at all. A file is unchanged when its bytes have the same hash. Anything else is stored as a new version.
 2. **Verify-on-write.** Every diff is serialized, deserialized, and applied to its base exactly the way a restore will do it, and the result must equal the new bytes. If it does not, the full version is stored instead of the diff. The outcome counts are recorded in each snapshot manifest under `stats.diff_verify`:
    - `verified`: diffs that reproduced the new version exactly
    - `mismatch`: diffs rejected because they did not (the full version was stored)
@@ -35,7 +35,16 @@ Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and an
    - `error`: diffs that raised an error (the full version was stored)
 
    A non-zero `mismatch` count is not data loss, but it points at a case the diff engine does not handle yet and is worth reporting.
-3. **Content hashes.** Each stored chunk version records a 64-bit hash of its uncompressed NBT, and each stored file version a hash of its bytes (column `content_hash` in `store.db`). Hashes are stored once per stored version, not per snapshot, so they add 8 bytes per changed chunk or file.
+3. **Hashes.** Each stored version records one 64-bit hash, once per stored version rather than per snapshot (8 bytes per changed chunk or file):
+   - full chunk versions: the hash of their compressed bytes, as stored (`blob_hash` in `store.db`);
+   - diffs: the hash of the uncompressed NBT they rebuild (`content_hash`);
+   - files: the hash of their bytes (`content_hash`).
+
+   Stores written before format 3 hash full chunk versions by their uncompressed NBT; both kinds are read.
+
+   A false "unchanged" needs a chunk's new hash to equal the hash of *that same chunk's* previous version by chance: about one in 2^64 per comparison. A world of a million chunks backed up hourly for a century makes under 10^12 comparisons, so the chance of any false match over that time is below one in ten million. Longer hashes would add bytes to every stored version for no practical gain.
+
+Restores check every chunk or file rebuilt from diffs against its recorded hash and refuse to write one that does not match. Diffs compressed with a store dictionary carry no checksum of their own, so this is what catches a damaged diff during a restore.
 
 ## Checking a snapshot against the world: `validate`
 
@@ -48,7 +57,7 @@ python -m mcbackup --store <store> validate <snapshot> <world>
 
 Java engine (the mods' default):
 - **New versions** (everything the snapshot itself wrote) are read back from the store and compared with the world: stored chunks byte for byte, diff chains by rebuilding the uncompressed NBT.
-- **Carried-over versions** (unchanged since an earlier snapshot) are compared through their recorded content hash. They were validated when they were written.
+- **Carried-over versions** (unchanged since an earlier snapshot) are compared through their recorded hash: full versions by the hash of the world's compressed bytes, without decompressing them, and diffs by the hash of the world's uncompressed NBT. They were validated when they were written.
 - **Region fast path.** A region file whose size and hash equal the manifest's, and that holds no new versions, is accepted without reading its chunks.
 - **Files** are compared byte for byte.
 - `--full-validate` rebuilds carried-over versions too.
@@ -72,7 +81,7 @@ python -m mcbackup --store <store> verify <snapshot> --deep
 python -m mcbackup --store <store> verify all --deep
 ```
 
-`verify --deep` needs no source world. It rebuilds every chunk and file version a snapshot references (following diff chains) and compares each with the content hash recorded when it was backed up. It detects corrupted store data, broken diff chains, and restore bugs. With `all`, each stored version is rebuilt once even if many snapshots reference it.
+`verify --deep` needs no source world. It rebuilds every chunk and file version a snapshot references (following diff chains) and compares each with the hash recorded when it was backed up; full chunk versions are checked by hashing their stored bytes. It detects corrupted store data, broken diff chains, and restore bugs. With `all`, each stored version is checked once even if many snapshots reference it.
 
 Without `--deep`, `verify` only checks that every referenced version exists in the store.
 

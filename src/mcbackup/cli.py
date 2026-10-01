@@ -1102,7 +1102,7 @@ def _resolve_chunk_diff_base_version(store: BackupStoreV2, region_key: str, cx: 
     from .chunk_diff import deserialize_diff
 
     try:
-        diff = deserialize_diff(chunk_data)
+        diff = deserialize_diff(chunk_data, store.diff_dicts)
     except Exception:
         return store.chunks.get_previous_version(region_key, cx, cz, version)
 
@@ -1123,7 +1123,7 @@ def _resolve_file_diff_base_version(store: BackupStoreV2, path: str, version: in
     from .chunk_diff import deserialize_diff
 
     try:
-        diff = deserialize_diff(file_data)
+        diff = deserialize_diff(file_data, store.diff_dicts)
     except Exception:
         return None
 
@@ -4327,8 +4327,12 @@ Examples:
         parser.print_help()
         return 1
     
+    from .store_v2 import StoreFormatError
     try:
         return args.func(args)
+    except StoreFormatError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
     finally:
         from .logging_config import close_logging
         close_logging()

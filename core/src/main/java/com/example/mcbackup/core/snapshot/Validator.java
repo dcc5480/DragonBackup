@@ -29,8 +29,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>In quick mode (the default), versions written by this snapshot are rebuilt and
  * compared byte for byte, while versions carried over from earlier snapshots are checked
- * through their recorded content hash (they were validated when written; {@code verify
- * --deep} re-checks stored data). Full mode rebuilds everything, like the Python engine.
+ * through their recorded hash: of the compressed bytes for full versions, of the
+ * uncompressed NBT for diffs (they were validated when written; {@code verify --deep}
+ * re-checks stored data). Full mode rebuilds everything, like the Python engine.
  */
 public final class Validator {
     /** Validation result, with the same keys as the Python engine's result dict. */
@@ -283,6 +284,11 @@ public final class Validator {
                 if (v.version == ref.version) {
                     info = v;
                 }
+            }
+            if (!full && ref.version != snapshotVersion && info != null && info.blobHash != null
+                    && Arrays.equals(XXHash.xxh3Digest(orig), info.blobHash)) {
+                result.chunksValid.incrementAndGet();
+                continue;
             }
             if (!full && ref.version != snapshotVersion && info != null && info.contentHash != null) {
                 byte[] origRaw = Compression.decompressChunk(orig);
