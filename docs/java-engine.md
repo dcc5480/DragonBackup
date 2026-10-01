@@ -203,6 +203,25 @@ Alternatives measured on the same diffs:
   than zlib with a dictionary, and it would need a native library in the mods and an extra
   Python package.
 
+Possible improvements to a future dictionary (it would ship under id 2; id 1 stays
+readable). zlib can copy any string that appears anywhere in the dictionary, so near
+duplicates waste space:
+- **Near-duplicate paths.** The trainer kept many variants that differ only in an index,
+  such as `Level.TileTicks[54]` and `Level.TileTicks[35]`, or
+  `Level.Sections[Y=4].Palette[9].Properties.facing` and
+  `...Palette[13].Properties.distance`. One copy of each shared prefix would do.
+- **Missing common values.** Some very common block names, such as `minecraft:dirt`, are
+  absent while rarer ones, such as `minecraft:deepslate_lapis_ore`, are present.
+  The trainer only sees the sample diffs; seeding the dictionary with tag names and
+  block ids ranked by how often they occur across versions would fix this.
+- **Better samples.** Weight real played worlds more than generated ones, and add more
+  versions and mods.
+- **Order.** Strings near the end of the dictionary cost slightly fewer bits to copy, so
+  the most common strings should go last.
+
+A custom builder could do all of these. With diffs already at about 43% of their
+format 2 size, the remaining gain is probably modest.
+
 Full chunks stay in their original zlib form: zstd 19 or LZMA would make them only 15–18%
 smaller, at 5–12 MB/s (hours of CPU for a large world), and every restore would have to
 recompress them.

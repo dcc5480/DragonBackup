@@ -1,7 +1,6 @@
 package com.example.mcbackup.platform;
 
 import java.nio.file.Path;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -13,6 +12,7 @@ import java.util.List;
  * {@link #execute} from other threads.
  */
 public interface ServerPlatform {
+    // No default methods: the Forge 1.5.2/1.6.4 builds turn these classes into Java 7 class files.
     /** "fabric", "forge", "neoforge", "bukkit": passed to the engine as --mod-loader. */
     String loaderName();
 
@@ -31,14 +31,10 @@ public interface ServerPlatform {
      * across directories (Bukkit: each loaded world's own folder, e.g. the nether).
      * Empty for loaders that keep every dimension inside {@link #worldRoot()}.
      */
-    default List<Path> additionalWorldRoots() {
-        return Collections.emptyList();
-    }
+    List<Path> additionalWorldRoots();
 
     /** Folders to leave out of environment backups (all world folders the server uses). */
-    default List<Path> worldFoldersToExcludeFromEnvironment() {
-        return Collections.emptyList();
-    }
+    List<Path> worldFoldersToExcludeFromEnvironment();
 
     /** Integrated (singleplayer or LAN) server, as opposed to a dedicated one. */
     boolean isSingleplayer();

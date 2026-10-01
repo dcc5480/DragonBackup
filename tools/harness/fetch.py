@@ -195,13 +195,44 @@ def forge_server_dir(forge_version: str) -> Path:
                             capture_output=True, text=True, timeout=1800)
     if result.returncode != 0:
         raise RuntimeError(f'Forge installer failed:\n{result.stdout[-2000:]}{result.stderr[-2000:]}')
+    if mc_version == '1.5.2':
+        _prepare_fml_152_server(target)
     marker.write_text('ok\n')
     return target
 
 
+# FML for 1.5.2 checks lib/ for these files (by SHA-1) and downloads missing ones from
+# files.minecraftforge.net/fmllibs, which no longer exists. The installer fetched the jars
+# into libraries/; the deobfuscation data survives on the Internet Archive, and its SHA-1
+# is the one pinned in Forge's own fmlversion.properties.
+_FML_152_LIBS = {
+    'argo-small-3.2.jar': 'net/sourceforge/argo/argo/3.2-small/argo-3.2-small.jar',
+    'guava-14.0-rc3.jar': 'com/google/guava/guava/14.0-rc3/guava-14.0-rc3.jar',
+    'asm-all-4.1.jar': 'org/ow2/asm/asm-all/4.1/asm-all-4.1.jar',
+    'bcprov-jdk15on-148.jar': 'org/bouncycastle/bcprov-jdk15on/148/bcprov-jdk15on-148.jar',
+    'scala-library.jar': 'org/scala-lang/scala-library/2.10.0-custom/scala-library-2.10.0-custom.jar',
+}
+_FML_152_DEOBF_URL = ('https://web.archive.org/web/20140626042316id_/'
+                      'http://files.minecraftforge.net/fmllibs/deobfuscation_data_1.5.2.zip')
+_FML_152_DEOBF_SHA1 = '446e55cd986582c70fcf12cb27bc00114c5adfd9'
+
+
+def _prepare_fml_152_server(target: Path) -> None:
+    lib = target / 'lib'
+    lib.mkdir(exist_ok=True)
+    for name, path in _FML_152_LIBS.items():
+        shutil.copy2(target / 'libraries' / path, lib / name)
+    shutil.copy2(download(_FML_152_DEOBF_URL, CACHE / 'forge' / 'deobfuscation_data_1.5.2.zip', _FML_152_DEOBF_SHA1),
+                 lib / 'deobfuscation_data_1.5.2.zip')
+    # The Forge jar's manifest puts minecraft_server.jar on its class path.
+    shutil.copy2(target / 'minecraft_server.1.5.2.jar', target / 'minecraft_server.jar')
+
+
 def forge_server_jar(install_dir: Path) -> str:
     """Name of the jar that starts an installed Forge server."""
-    candidates = sorted(p.name for p in install_dir.glob('forge-*.jar') if 'installer' not in p.name)
+    # 1.7.10+: forge-<version>.jar; 1.5.2/1.6.4: minecraftforge-universal-<version>.jar.
+    candidates = sorted(p.name for pattern in ('forge-*.jar', 'minecraftforge-universal-*.jar')
+                        for p in install_dir.glob(pattern) if 'installer' not in p.name)
     if not candidates:
         raise FileNotFoundError(f'No Forge server jar in {install_dir}')
     return candidates[0]

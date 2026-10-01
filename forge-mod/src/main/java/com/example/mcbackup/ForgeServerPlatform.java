@@ -71,6 +71,16 @@ final class ForgeServerPlatform implements ServerPlatform {
     }
 
     @Override
+    public java.util.List<Path> additionalWorldRoots() {
+        return Collections.emptyList();  // every dimension lives inside the world folder
+    }
+
+    @Override
+    public java.util.List<Path> worldFoldersToExcludeFromEnvironment() {
+        return Collections.emptyList();
+    }
+
+    @Override
     public boolean isSingleplayer() {
         return server.isSinglePlayer();
     }

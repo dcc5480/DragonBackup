@@ -76,7 +76,7 @@ Matching `entities/` and `poi/` chunks (1.17+) are restored along with the block
 
 ## Supported world formats
 
-The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+) and LZ4 chunk compression (1.20.5+). The mods currently exist for Forge 1.7.10 and Fabric 1.14 - 1.21.11.
+The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+) and LZ4 chunk compression (1.20.5+). The mods currently exist for Forge 1.5.2, 1.6.4 and 1.7.10 and Fabric 1.14 - 1.21.11.
 
 ## Environment Backups
 
@@ -172,6 +172,7 @@ minecraft-compression/
 ├── core/                   # Java engine and CLI (embedded in the mods)
 ├── fabric-mod/             # Fabric mod (1.14+)
 ├── forge-mod/              # Forge 1.7.10 mod
+├── forge-legacy/           # Forge 1.6.4 and 1.5.2 mods
 ├── src/mcbackup/           # Python engine and CLI (reference implementation)
 ├── tests/                  # unit, end-to-end (real servers/clients) tests
 ├── tools/                  # test harness, benchmarks, parity checks
@@ -193,7 +194,7 @@ Additional documentation lives under `docs/`:
 - Mods: nothing beyond Minecraft (the engine runs on the game's Java 8+)
 - Java CLI: Java 8+ to run, JDK 17+ to build
 - Python CLI: Python 3.10+ and `requirements.txt`
-- Building the mods: JDK 21 (Fabric/Loom, Forge 1.7.10 via RetroFuturaGradle)
+- Building the mods: JDK 21 (Fabric/Loom, Forge 1.7.10 via RetroFuturaGradle, Forge 1.6.4/1.5.2 via `forge-legacy`)
 
 ## License
 

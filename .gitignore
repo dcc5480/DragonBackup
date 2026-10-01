@@ -47,3 +47,6 @@ Thumbs.db
 chunk_store/
 mc_backups/
 *.db
+
+# Gradle
+.gradle/

@@ -68,6 +68,8 @@ Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API
 
 `tests/server/test_forge_server.py` runs the same scenario on a Forge 1.7.10 server (installed with the official Forge installer, cached per version). Blocks in pre-1.13 worlds are checked by numeric id.
 
+`tests/server/test_forge_legacy_server.py` runs Forge 1.6.4 and 1.5.2 servers with a custom `level-name`. These versions have no `/setblock`, so the unsaved change is the world time, which reaches `level.dat` only if the mod flushes the world. For 1.5.2 the harness puts FML's libraries in `lib/` itself (FML would try to download them from a site that no longer exists), including `deobfuscation_data_1.5.2.zip` from the Internet Archive, checked against the SHA-1 in Forge's own jar. There is no client test for these versions yet; their singleplayer restore code is the same as 1.7.10's.
+
 Before 1.15, Minecraft runs RCON commands on the RCON thread instead of the server thread (this corrupts saves and can crash the server), so the harness types commands into the server console for those versions.
 
 ## 3. Singleplayer client tests (on demand, opens a game window)

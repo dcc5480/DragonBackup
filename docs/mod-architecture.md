@@ -8,6 +8,7 @@ The mods for different loaders and Minecraft versions share almost all of their 
 | `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, deferred restore swaps, notifications, the `/mcbackup` command, the schedule, configuration. | none (Gson only) |
 | `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–1.21). | Fabric, Yarn names |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
+| `forge-legacy/` | Forge 1.6.4 and 1.5.2 adapter (one project, built per version). | Forge, MCP names |
 
 `mod-common` is compiled into each mod as an extra source directory
 (`sourceSets.main.java.srcDir '../mod-common/src/main/java'`), so it has no build of its
@@ -19,7 +20,36 @@ javac --release 8 -d /tmp/common -cp gson-2.2.4.jar $(find mod-common/src -name 
 ```
 
 Use Gson 2.2.4 (bundled with 1.7.10) for that check: newer Gson methods such as
-`JsonArray.add(String)` do not exist on old versions.
+`JsonArray.add(String)` do not exist on old versions. Minecraft 1.6.4 bundles Gson 2.2.2;
+1.5.2 has none, so its mod jar carries Gson 2.2.4 renamed to
+`com.example.mcbackup.shadow.gson`.
+
+**No interface default or static methods.** Forge 1.5.2 and 1.6.4 read every mod class with
+ASM 4, which rejects Java 8 class files, so `forge-legacy` rewrites the compiled classes
+as Java 7 class files. Lambdas survive that (Java 7 class files may use invokedynamic, and
+these servers run on Java 8), but interface methods with bodies do not; the build fails
+if one appears.
+
+## Building for Forge 1.5.2 and 1.6.4
+
+No maintained Gradle plugin supports these versions, so `forge-legacy/buildSrc` does
+the classic steps itself:
+
+1. Download the vanilla client jar (Mojang) and Forge's universal and source archives
+   (Forge's Maven), checking SHA-1s.
+2. Remap Minecraft and Forge from obfuscated to MCP names with the mappings in Forge's
+   source archive (`joined.srg`, `packages.csv`, `methods.csv`, `fields.csv`).
+3. Compile `mod-common` and the adapter against the result.
+4. Remap the compiled mod to the SRG names FML uses at run time (SpecialSource), and
+   write Java 7 class files.
+
+```bash
+cd forge-legacy && ./gradlew build                      # 1.6.4
+cd forge-legacy && ./gradlew build -Pmc_version=1.5.2
+```
+
+These versions have no server tick events, so the adapter uses FML's `ITickHandler`, and
+chat is a `ChatMessageComponent` (1.6.4) or a plain string (1.5.2).
 
 ## The platform interface
 

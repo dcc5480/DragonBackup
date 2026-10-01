@@ -73,6 +73,15 @@ def built_forge_1710_mod_jar() -> Path:
     return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
 
 
+def built_forge_legacy_mod_jar(mc_version: str) -> Path:
+    """Build (if needed) and return the Forge 1.5.2 or 1.6.4 mod jar."""
+    project = REPO / 'forge-legacy'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
+                   stdout=subprocess.DEVNULL)
+    tag = mc_version.replace('.', '')
+    return next(p for p in (project / 'build' / 'libs').glob(f'mcbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
+
+
 def built_fabric_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Fabric mod jar for mc_version."""
     jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-fabric.jar'

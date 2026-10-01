@@ -1,0 +1,128 @@
+// ─────────────────────────────────────────────────────────────────
+// McBackup — Forge 1.6.4 and 1.5.2 mods
+//
+//   ./gradlew build                      (1.6.4)
+//   ./gradlew build -Pmc_version=1.5.2
+//
+// No maintained Gradle plugin supports these versions, so the build does the classic
+// steps itself (see buildSrc/.../LegacyForge.java): it remaps Minecraft and Forge to MCP
+// names to compile against, then reobfuscates the mod to the SRG names FML uses at run
+// time and writes Java 7 class files, which is what these FML versions can read.
+// ─────────────────────────────────────────────────────────────────
+import mcbackup.legacy.LegacyForge
+
+plugins {
+    id 'java'
+}
+
+def mc = project.mc_version
+def forgeVersions = ['1.6.4': '1.6.4-9.11.1.1345', '1.5.2': '1.5.2-7.8.1.738']
+def forgeVersion = forgeVersions[mc]
+if (forgeVersion == null) {
+    throw new GradleException("mc_version must be one of ${forgeVersions.keySet()}")
+}
+def tag = mc.replace('.', '')
+version = project.mod_version
+base {
+    archivesName = "mcbackup-forge-${tag}"
+}
+
+def work = layout.buildDirectory.dir("minecraft-${mc}").get().asFile.toPath()
+def cache = file("${System.getProperty('user.home')}/.gradle/caches/mcbackup-forge-legacy").toPath()
+def minecraftMcp = work.resolve('minecraft-mcp.jar')
+
+repositories {
+    mavenCentral()
+}
+
+configurations {
+    specialSource
+    shaded
+}
+
+dependencies {
+    specialSource 'net.md-5:SpecialSource:1.11.4:shaded'
+    compileOnly files(minecraftMcp.toFile())
+    compileOnly 'com.google.code.gson:gson:2.2.4'
+    compileOnly 'com.google.guava:guava:14.0'
+    // Minecraft 1.5.2 does not ship Gson: bundle it, renamed so it cannot clash with other mods.
+    if (mc == '1.5.2') {
+        shaded 'com.google.code.gson:gson:2.2.4'
+    }
+}
+
+// Loader-independent mod code (shared with Fabric and Forge 1.7.10) plus this version's adapter.
+sourceSets.main.java.srcDirs = ['../mod-common/src/main/java', 'src/legacy/java', "src/v${mc.replace('.', '_')}/java"]
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 8
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:-options']
+}
+
+tasks.register('setupMinecraft') {
+    description = 'Downloads Minecraft and Forge and remaps them to MCP names'
+    inputs.property('forge', forgeVersion)
+    outputs.file(minecraftMcp.toFile())
+    outputs.file(work.resolve('mcp2srg.srg').toFile())
+    doLast {
+        LegacyForge.prepare(mc, forgeVersion, mc == '1.5.2' ? 'zip' : 'jar', work, cache,
+                configurations.specialSource.files.collect { it.toPath() })
+    }
+}
+compileJava.dependsOn 'setupMinecraft'
+
+// The backup engine (../core) runs as a separate Java process from a jar embedded in the mod.
+def coreDir = file('../core')
+def coreCliJar = file('../core/build/libs/mcbackup-cli.jar')
+tasks.register('buildCoreCli', Exec) {
+    workingDir coreDir
+    def windows = System.getProperty('os.name').toLowerCase().contains('win')
+    commandLine windows ? ['cmd', '/c', 'gradlew.bat', '-q', 'cliJar'] : ['./gradlew', '-q', 'cliJar']
+    inputs.dir(new File(coreDir, 'src/main'))
+    inputs.file(new File(coreDir, 'build.gradle'))
+    outputs.file(coreCliJar)
+}
+
+// Compiled classes (MCP names) plus the shaded library, before reobfuscation.
+tasks.named('jar') {
+    archiveClassifier = 'dev'
+    from(configurations.shaded.collect { zipTree(it) }) {
+        exclude 'META-INF/**'
+    }
+}
+
+def reobfJar = layout.buildDirectory.file("tmp/reobf/${tag}-reobf.jar")
+def java7Jar = layout.buildDirectory.file("tmp/reobf/${tag}-java7.jar")
+tasks.register('reobf') {
+    dependsOn 'jar'
+    inputs.file(tasks.named('jar').flatMap { it.archiveFile })
+    outputs.file(java7Jar)
+    doLast {
+        def relocations = mc == '1.5.2' ? ['com/google/gson/': 'com/example/mcbackup/shadow/gson/'] : [:]
+        LegacyForge.reobfuscate(configurations.specialSource.files.collect { it.toPath() }, minecraftMcp,
+                work.resolve('mcp2srg.srg'), relocations, tasks.named('jar').get().archiveFile.get().asFile.toPath(),
+                reobfJar.get().asFile.toPath(), work)
+        LegacyForge.toJava7(reobfJar.get().asFile.toPath(), java7Jar.get().asFile.toPath())
+    }
+}
+
+// The mod: reobfuscated classes, mcmod.info and the embedded engine.
+tasks.register('modJar', Jar) {
+    dependsOn 'reobf', 'buildCoreCli'
+    archiveClassifier = ''
+    from(zipTree(java7Jar)) {
+        exclude 'mcmod.info'
+    }
+    from('src/main/resources') {
+        include 'mcmod.info'
+        expand 'mod_version': project.mod_version, 'mc_version': mc
+    }
+    from(coreCliJar) {
+        into 'mcbackup'
+    }
+    manifest {
+        attributes 'Main-Class': 'com.example.mcbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
+    }
+}
+tasks.named('assemble') { dependsOn 'modJar' }

@@ -14,6 +14,8 @@ be selected; see [Python engine](#optional-python-engine).)
 |-----|-------------|----------|----------|
 | Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11 (one jar per version) | Fabric Loader + Fabric API | `mcbackup-0.1.0-mc.<version>-fabric.jar` |
 | Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `mcbackup-forge-1710-0.1.0.jar` |
+| Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `mcbackup-forge-164-0.1.0.jar` |
+| Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `mcbackup-forge-152-0.1.0.jar` |
 
 The mod works on dedicated servers and in singleplayer (which runs an integrated server
 inside the game). On a dedicated server, players do not need it on their clients.
@@ -35,6 +37,17 @@ inside the game). On a dedicated server, players do not need it on their clients
 2. Put `mcbackup-forge-1710-0.1.0.jar` in `mods/`.
 
 Forge 1.7.10 needs Java 8 to run.
+
+### Forge 1.6.4 and 1.5.2
+
+1. Install Forge 1.6.4 (build 9.11.1.1345) or 1.5.2 (build 7.8.1.738) with the installer
+   from https://files.minecraftforge.net (the "legacy" installers re-released by Forge).
+2. Put `mcbackup-forge-164-0.1.0.jar` or `mcbackup-forge-152-0.1.0.jar` in `mods/`.
+
+Run these on Java 8 (the engine needs it). A Forge 1.5.2 server still tries to download
+`deobfuscation_data_1.5.2.zip` from a site that no longer exists; put a copy in the
+server's `lib/` folder (the Internet Archive keeps one; Forge checks its SHA-1,
+`446e55cd986582c70fcf12cb27bc00114c5adfd9`).
 
 ### Where `mods/` is
 
