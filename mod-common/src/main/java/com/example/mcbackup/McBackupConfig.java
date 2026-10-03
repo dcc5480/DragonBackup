@@ -349,8 +349,10 @@ public class McBackupConfig {
     }
 
     /**
-     * Each backup and restore leaves a small JSON file here for the game to read; keep only
-     * the newest ones (the outcome of every run is also in the store log).
+     * Each backup and restore leaves a small JSON file here for the game to read. Keep the
+     * newest successful runs only; a failure's file (any other status, or unreadable) is
+     * kept for good, since nobody may notice the failure until much later. Every run's
+     * outcome is also in the store log.
      */
     static void pruneNotifyFiles(File notifyDir) {
         File[] files = notifyDir.listFiles((dir, name) -> name.endsWith(".json"));
@@ -358,8 +360,24 @@ public class McBackupConfig {
             return;
         }
         java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        for (int i = KEPT_NOTIFY_FILES; i < files.length; i++) {
-            files[i].delete();
+        int kept = 0;
+        for (File file : files) {
+            if (!isSuccessNotification(file)) {
+                continue;
+            }
+            if (++kept > KEPT_NOTIFY_FILES) {
+                file.delete();
+            }
+        }
+    }
+
+    private static boolean isSuccessNotification(File file) {
+        try (FileReader reader = new FileReader(file)) {
+            com.google.gson.JsonElement json = new com.google.gson.JsonParser().parse(reader);
+            return json.isJsonObject() && json.getAsJsonObject().has("status")
+                && "success".equals(json.getAsJsonObject().get("status").getAsString());
+        } catch (Exception e) {
+            return false;
         }
     }
 

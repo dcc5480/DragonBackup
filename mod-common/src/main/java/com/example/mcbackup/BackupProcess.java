@@ -2046,20 +2046,7 @@ public class BackupProcess {
                     }
                 }
 
-                CompletableFuture<Void> saveOff = new CompletableFuture<Void>();
-                server.execute(() -> {
-                    try {
-                        helper.pauseWorldSaving();
-                        helper.savePaused = true;
-                        Log.info("World saving paused (save-off) for restore");
-                    } catch (Exception e) {
-                        Log.error("Error during restore save-off", e);
-                        saveOff.completeExceptionally(e);
-                    } finally {
-                        saveOff.complete(null);
-                    }
-                });
-                saveOff.get(30, TimeUnit.SECONDS);
+                helper.pauseSavingAndWait("restore");
 
                 if (!helper.createTempWorldCopy()) {
                     helper.enableWorldSaving();
@@ -3105,20 +3092,8 @@ public class BackupProcess {
                         helper.startTime = System.currentTimeMillis();
                         helper.liveWorldRoot = target.worldRoot;
                         helper.backupWorldName = target.worldName;
-                        CompletableFuture<Void> saveOff = new CompletableFuture<Void>();
-                        server.execute(() -> {
-                            try {
-                                helper.pauseWorldSaving();
-                                helper.savePaused = true;
-                            } catch (Exception e) {
-                                Log.error("Error during all-world backup save-off", e);
-                                saveOff.completeExceptionally(e);
-                            } finally {
-                                saveOff.complete(null);
-                            }
-                        });
                         try {
-                            saveOff.get(30, TimeUnit.SECONDS);
+                            helper.pauseSavingAndWait("all-world backup");
                             if (!helper.createTempWorldCopy()) {
                                 result = StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy", false);
                             } else {
@@ -3346,6 +3321,9 @@ public class BackupProcess {
     }
 
     static class AbstractBackupTask extends Thread {
+        /** How long a backup or restore waits for the world save before it gives up. */
+        static final long SAVE_OFF_TIMEOUT_MINUTES = 10;
+
         private final ServerPlatform server;
         private final String defaultSnapshotName;
         private final boolean scheduledBackup;
@@ -3387,23 +3365,8 @@ public class BackupProcess {
                 announceTempCopyQueueSummary(tempCopyQueueSummary);
                 announceStart();
 
-                // Step 1: Save-off on main thread (flush and pause writes)
-                // Must run on server thread to avoid ConcurrentModificationExceptions
-                CompletableFuture<Void> saveOff = new CompletableFuture<>();
-                server.execute(() -> {
-                    try {
-                        pauseWorldSaving();
-                        savePaused = true;
-                        Log.info("World saving paused (save-off)");
-                    } catch (Exception e) {
-                        Log.error("Error during save-off", e);
-                        saveOff.completeExceptionally(e);
-                    } finally {
-                        saveOff.complete(null);
-                    }
-                });
-                // Wait for save-off to complete before proceeding
-                saveOff.get(30, TimeUnit.SECONDS);
+                // Step 1: Save-off on the server thread (flush and pause writes)
+                pauseSavingAndWait("backup");
 
                 // Step 2: Create temp world copy while saves are paused
                 if (!createTempWorldCopy()) {
@@ -4468,6 +4431,34 @@ public class BackupProcess {
         }
 
         /** Flush players, level data and all chunks to disk, then disable autosave (server thread). */
+        /**
+         * Flushes the world and pauses saving on the server thread, and waits for that. A
+         * full save of a large world can take minutes; if it never finishes, the save-on a
+         * caller queues on failure still runs after it, so saving is never left paused.
+         */
+        void pauseSavingAndWait(String purpose) throws Exception {
+            CompletableFuture<Void> saveOff = new CompletableFuture<Void>();
+            server.execute(() -> {
+                try {
+                    pauseWorldSaving();
+                    savePaused = true;
+                    Log.info("World saving paused (save-off) for {}", purpose);
+                    saveOff.complete(null);
+                } catch (Throwable e) {
+                    Log.error("Error during save-off for " + purpose, e);
+                    saveOff.completeExceptionally(e);
+                }
+            });
+            try {
+                saveOff.get(SAVE_OFF_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+            } catch (java.util.concurrent.TimeoutException e) {
+                throw new IOException("the world save did not finish within " + SAVE_OFF_TIMEOUT_MINUTES + " minutes");
+            } catch (java.util.concurrent.ExecutionException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                throw new IOException("the world could not be saved: " + cause, cause);
+            }
+        }
+
         private void pauseWorldSaving() throws Exception {
             Path worldRoot = resolveWorldRoot();
             logWorldFlushDiagnostics("before-save-off", worldRoot);
