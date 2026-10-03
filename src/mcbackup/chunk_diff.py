@@ -149,12 +149,19 @@ ARRAY_DIFF_DENSITY_THRESHOLD = 0.5
 # All list diffing now uses positional approach.
 
 
+EMPTY_KEY_ESCAPE = '\\0'
+
+
 def _escape_key(key: str) -> str:
     """Escape dots and backslashes in a key for use in diff paths.
     
     Keys in modded Minecraft NBT can contain dots (e.g., 'tile.denseores:block0').
     We escape dots as \\. and backslashes as \\\\ to avoid path separator conflicts.
     """
+    if key == '':
+        # The empty key (Minecraft 26.1 wraps strings in mixed lists as {'': value}) is
+        # written \\0; a backslash in a key is always escaped, so \\0 is never ambiguous.
+        return EMPTY_KEY_ESCAPE
     # Escape backslashes first, then dots
     return key.replace('\\', '\\\\').replace('.', '\\.')
 
@@ -592,13 +599,22 @@ def _hash_biome(biome: str) -> int:
     return _xxhash64(biome.encode('utf-8'))
 
 
-def _hash_block_state(entry: Dict) -> int:
+def _hash_block_state(entry: Union[Dict, str]) -> int:
     """
     Hash a block state entry to a 64-bit integer using xxhash64.
+
+    Minecraft 26.1 writes block states as {id, properties} rather than {Name, Properties},
+    and one without properties as just its name (a string); a list that mixes strings and
+    compounds stores each string wrapped as {'': name}. All forms of the same block state
+    hash alike.
     """
+    if isinstance(entry, dict) and len(entry) == 1 and '' in entry:
+        entry = entry['']
+    if isinstance(entry, str):
+        return _xxhash64(entry.encode('utf-8'))
     # Create canonical string representation
-    name = entry.get('Name', 'minecraft:air')
-    props = entry.get('Properties')
+    name = entry.get('Name', entry.get('id', 'minecraft:air'))
+    props = entry.get('Properties', entry.get('properties'))
     
     if props:
         # Sort properties for consistent ordering
@@ -2341,6 +2357,7 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
     """
     parts = []
     current = ''
+    empty_key = False  # \\0: the current part is the empty key
     i = 0
     
     while i < len(path):
@@ -2348,6 +2365,10 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
         if c == '\\' and i + 1 < len(path):
             # Escape sequence - handle \. and \\
             next_char = path[i + 1]
+            if next_char == '0' and not current:
+                empty_key = True
+                i += 2
+                continue
             if next_char == '.':
                 current += '.'
                 i += 2
@@ -2359,13 +2380,15 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
             # Unknown escape - treat backslash literally
             current += c
         elif c == '.':
-            if current:
+            if current or empty_key:
                 parts.append(current)
                 current = ''
+                empty_key = False
         elif c == '[':
-            if current:
+            if current or empty_key:
                 parts.append(current)
                 current = ''
+                empty_key = False
             j = i + 1
             while j < len(path) and path[j] != ']':
                 j += 1
@@ -2405,7 +2428,7 @@ def _parse_path(path: str) -> List[Union[str, int, 'YIndexedSection', 'IdentityI
             current += c
         i += 1
     
-    if current:
+    if current or empty_key:
         parts.append(current)
     
     return parts

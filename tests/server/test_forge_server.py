@@ -8,7 +8,7 @@ import sys
 import time
 
 from harness.server import REPO, TestServer, built_forge_1710_mod_jar
-from harness.world import block_at, level_data, read_chunk
+from harness.world import block_at, day_time, level_data, read_chunk
 
 FORGE_VERSION = '1.7.10-10.13.4.1614-1.7.10'
 GOLD_BLOCK, DIAMOND_BLOCK = '#41', '#57'
@@ -48,5 +48,5 @@ def test_forge_1710_backup_captures_unsaved_changes(tmp_path):
     chunk = read_chunk(restored, x >> 4, z >> 4)
     pigs = [e for e in chunk['Level'].get('Entities', []) if e.get('CustomName') == 'mcbackup_test']
     assert len(pigs) == 1 and type(pigs[0]['Rotation'][0]).__name__ == 'Float'
-    assert 1234 <= int(level_data(restored)['DayTime']) < 1234 + 20 * 120
+    assert 1234 <= day_time(restored) < 1234 + 20 * 120
     assert mcbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0

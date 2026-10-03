@@ -39,7 +39,16 @@ public final class DiffEngine {
     // Paths
     // ------------------------------------------------------------------------------
 
+    /**
+     * The empty key (Minecraft 26.1 wraps strings in mixed lists as {"": value}) is written
+     * \\0; a backslash in a key is always escaped, so \\0 is never ambiguous.
+     */
+    static final String EMPTY_KEY_ESCAPE = "\\0";
+
     static String escapeKey(String key) {
+        if (key.isEmpty()) {
+            return EMPTY_KEY_ESCAPE;
+        }
         if (key.indexOf('\\') < 0 && key.indexOf('.') < 0) {
             return key;
         }

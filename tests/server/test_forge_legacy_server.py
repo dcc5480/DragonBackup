@@ -14,7 +14,7 @@ import time
 import pytest
 
 from harness.server import REPO, TestServer, built_forge_legacy_mod_jar
-from harness.world import level_data
+from harness.world import day_time
 
 FORGE_VERSIONS = {'1.6.4': '1.6.4-9.11.1.1345', '1.5.2': '1.5.2-7.8.1.738'}
 
@@ -46,6 +46,6 @@ def test_legacy_forge_backup_captures_unsaved_changes(tmp_path, mc_version):
     restored = tmp_path / 'restored'
     proc = mcbackup_cli('--store', str(store), 'restore', '0', str(restored))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert 1234 <= int(level_data(restored)['DayTime']) < 1234 + 20 * 120
+    assert 1234 <= day_time(restored) < 1234 + 20 * 120
     assert (restored / 'region').is_dir()
     assert mcbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0

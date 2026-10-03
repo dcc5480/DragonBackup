@@ -15,7 +15,7 @@ import pytest
 from harness import fetch
 from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import REPO, TestServer, built_fabric_mod_jar
-from harness.world import block_at, level_data
+from harness.world import block_at, day_time
 
 FABRIC_API = {'1.14.1': '0.3.0-pre+build.157a', '1.21.11': '0.141.3+1.21.11'}
 WORLD = 'SpTest'
@@ -70,8 +70,8 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         assert client.process.poll() is None, 'the game closed during the restore'
         assert block_at(world, X, Y, Z) == 'minecraft:gold_block', 'restore did not swap in snapshot 0'
-        day_time = int(level_data(world)['DayTime'])
-        assert 1234 <= day_time < 1234 + 20 * 120, day_time
+        ticks = day_time(world)
+        assert 1234 <= ticks < 1234 + 20 * 120, ticks
         client.leave_world()
     finally:
         client.quit()

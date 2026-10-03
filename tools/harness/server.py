@@ -232,8 +232,7 @@ class TestServer:
     def uses_console(self) -> bool:
         """Before 1.15, RCON runs commands on the RCON thread instead of the server thread,
         which corrupts saves and can crash the server; use the console there instead."""
-        parts = [int(p) for p in self.mc_version.split('.')] + [0]
-        return parts[1] < 15
+        return fetch.release(self.mc_version)[0] < 15
 
     def _console_command(self, cmd: str) -> str:
         """Run a command via the server console; returns the log lines it produced."""

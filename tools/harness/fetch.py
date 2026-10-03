@@ -31,6 +31,15 @@ FABRIC_MAVEN = 'https://maven.fabricmc.net'
 USER_AGENT = 'mcbackup-test-harness (github.com/dcc5480/Minecraft-Compression)'
 
 
+def release(mc_version: str) -> tuple:
+    """(minor, patch) of a release for version comparisons: 1.21.11 -> (21, 11). Releases
+    from 2026 are numbered <year>.<drop> (26.3); they map past every 1.x: 26.3 -> (2603, 0)."""
+    parts = [int(p) if p.isdigit() else 0 for p in re.split(r'[.-]', mc_version)[:3]] + [0, 0]
+    if parts[0] == 1:
+        return parts[1], parts[2]
+    return parts[0] * 100 + parts[1], parts[2]
+
+
 def _get(url: str, attempts: int = 5) -> bytes:
     request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
     for attempt in range(attempts):
@@ -273,7 +282,7 @@ def portablemc_command(mc_version: str) -> list:
     arm64 macOS those clients run under Rosetta: portablemc itself must then run as
     x86_64 so it installs Intel natives to match the (Intel) Java 8.
     """
-    minor = int(mc_version.split('.')[1]) if mc_version.count('.') >= 1 and mc_version.split('.')[1].isdigit() else 99
+    minor = release(mc_version)[0]
     if not (platform.system() == 'Darwin' and platform.machine() == 'arm64' and minor <= 12):
         return [sys.executable, '-m', 'portablemc']
     venv = CACHE / 'portablemc-x86_64'
@@ -296,7 +305,7 @@ def portablemc_start_options(mc_version: str) -> list:
     Profiles that pin LWJGL 2.9.1 (e.g. Forge 1.7.10) only ship liblwjgl.jnilib for macOS,
     which Java 8 does not load; Mojang's own macOS profiles use 2.9.2-nightly's .dylib.
     """
-    minor = int(mc_version.split('.')[1]) if mc_version.split('.')[1].isdigit() else 99
+    minor = release(mc_version)[0]
     if platform.system() != 'Darwin' or minor > 12:
         return []
     if mc_version in ('1.5.2', '1.6.4'):

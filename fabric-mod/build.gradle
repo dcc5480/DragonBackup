@@ -9,7 +9,12 @@ buildscript {
     }
 }
 
-apply plugin: 'fabric-loom'
+// Minecraft 26.1 and later ship without obfuscation: Loom then neither maps nor remaps
+// (plugin net.fabricmc.fabric-loom), and the sources use Mojang's own names, so those
+// versions build from src/unobf (converted from src/main with Loom's migrateMappings).
+// Earlier versions use Yarn names; Mojang published no names for 1.14.1.
+def unobfuscated = (project.minecraft_version.tokenize('.')[0] as int) >= 26
+apply plugin: unobfuscated ? 'net.fabricmc.fabric-loom' : 'fabric-loom'
 apply plugin: 'maven-publish'
 
 def targetJavaRelease = (project.findProperty('java_release') ?: '17') as int
@@ -32,7 +37,11 @@ def compatVariants = [
     'singleplayer': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(19, 0) ? 'v119'
         : mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114',
 ]
-compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
+if (unobfuscated) {
+    sourceSets.main.java.srcDirs = ['src/unobf/java']
+} else {
+    compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
+}
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'
 
@@ -53,19 +62,20 @@ repositories {
 }
 
 dependencies {
-    // Minecraft + Yarn mappings
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    if ((project.findProperty('yarn_use_v2') ?: 'true').toString().toBoolean()) {
-        mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    if (unobfuscated) {
+        implementation "net.fabricmc:fabric-loader:${project.fabric_loader_version}"
+        implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     } else {
-        mappings "net.fabricmc:yarn:${project.yarn_mappings}"
+        // Yarn mappings
+        if ((project.findProperty('yarn_use_v2') ?: 'true').toString().toBoolean()) {
+            mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+        } else {
+            mappings "net.fabricmc:yarn:${project.yarn_mappings}"
+        }
+        modImplementation "net.fabricmc:fabric-loader:${project.fabric_loader_version}"
+        modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     }
-
-    // Fabric Loader
-    modImplementation "net.fabricmc:fabric-loader:${project.fabric_loader_version}"
-
-    // Fabric API
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 }
 
 // The backup engine (../core) runs as a separate Java process from a jar embedded in the
@@ -114,9 +124,10 @@ jar {
     }
 }
 
+def runtimeJar = unobfuscated ? 'jar' : 'remapJar'
 tasks.register("packageNamedRuntimeJar", Copy) {
-    dependsOn tasks.named("remapJar")
-    from(tasks.named("remapJar").flatMap { it.archiveFile })
+    dependsOn tasks.named(runtimeJar)
+    from(tasks.named(runtimeJar).flatMap { it.archiveFile })
     into(layout.buildDirectory.dir("dist"))
     rename { "mcbackup-${project.mod_version}-mc.${project.minecraft_version}-fabric.jar" }
 }

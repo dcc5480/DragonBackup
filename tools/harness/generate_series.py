@@ -45,8 +45,8 @@ ITEMS = ['diamond', 'iron_ingot', 'bread', 'apple', 'coal', 'stick']
 
 
 def parse_version(v: str):
-    parts = [int(p) for p in v.split('.')] + [0, 0]
-    return parts[1], parts[2]
+    from harness.fetch import release
+    return release(v)
 
 
 class Profile:

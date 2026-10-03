@@ -75,6 +75,24 @@ def test_underscore_keys_are_real_data():
     expect_exact({'_modData': Int(1)}, {'_modData': Int(2)})
 
 
+def test_empty_keys_in_paths():
+    """Minecraft 26.1 stores strings in mixed lists as {'': value}; diffs must address that
+    key (written \\0 in paths) without confusing it with a key that contains a backslash."""
+    expect_exact({'p': [{'': 'minecraft:lava'}, {'': 'minecraft:air'}]},
+                 {'p': [{'id': 'minecraft:lava', 'properties': {'level': '2'}}, {'': 'minecraft:stone'}]})
+    expect_exact({'': Int(1), 'k': {'': 'a'}}, {'': Int(2), 'k': {}})
+    expect_exact({'\\0': Int(1), '0': Int(1)}, {'\\0': Int(2), '0': Int(3)})
+
+
+def test_block_state_forms_hash_alike():
+    from mcbackup.chunk_diff import _hash_block_state
+    lava = _hash_block_state({'Name': 'minecraft:lava', 'Properties': {'level': '2'}})
+    assert _hash_block_state({'id': 'minecraft:lava', 'properties': {'level': '2'}}) == lava
+    air = _hash_block_state({'Name': 'minecraft:air'})
+    assert _hash_block_state('minecraft:air') == _hash_block_state({'': 'minecraft:air'}) == air
+    assert _hash_block_state({'id': 'minecraft:glow_lichen'}) != air
+
+
 def test_raw_strings_survive_diffs():
     expect_exact({'s': 'x'}, {'s': RawString(b'\xff\x00')})
 

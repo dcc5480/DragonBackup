@@ -7,7 +7,7 @@ import time
 
 from harness.client import TestClient, built_forge_1710_autopilot_jar, install_world
 from harness.server import TestServer, built_forge_1710_mod_jar
-from harness.world import block_at, level_data
+from harness.world import block_at, day_time, level_data
 
 FORGE = '1.7.10-10.13.4.1614'
 GOLD_BLOCK, DIAMOND_BLOCK = '#41', '#57'
@@ -51,7 +51,7 @@ def test_forge_1710_singleplayer_backup_and_restore(tmp_path):
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         assert client.process.poll() is None, 'the game closed during the restore'
         assert block_at(world, x, y, z) == GOLD_BLOCK, 'restore did not swap in snapshot 0'
-        assert 1234 <= int(level_data(world)['DayTime']) < 1234 + 20 * 120
+        assert 1234 <= day_time(world) < 1234 + 20 * 120
         client.leave_world()
     finally:
         client.quit()

@@ -8,6 +8,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -96,8 +97,23 @@ final class BukkitServerPlatform implements ServerPlatform {
         return new ArrayList<Path>(folders);
     }
 
+    /**
+     * The save folder holding a world: the nearest folder with a level.dat at or above the
+     * world's own folder. Before Minecraft 26.1 that is the world folder itself (Bukkit keeps
+     * the nether and the end in folders of their own); from 26.1 every dimension lives
+     * inside its save, in dimensions/minecraft/<dimension>, which Bukkit reports as the
+     * world folder.
+     */
     private static Path folder(World world) {
-        return world.getWorldFolder().toPath().toAbsolutePath().normalize();
+        Path own = world.getWorldFolder().toPath().toAbsolutePath().normalize();
+        File container = Bukkit.getWorldContainer();
+        Path stop = container == null ? null : container.toPath().toAbsolutePath().normalize();
+        for (Path p = own; p != null && !p.equals(stop); p = p.getParent()) {
+            if (Files.isRegularFile(p.resolve("level.dat"))) {
+                return p;
+            }
+        }
+        return own;
     }
 
     @Override

@@ -1,0 +1,26 @@
+package com.example.mcbackup;
+
+import com.example.mcbackup.compat.SingleplayerCompat;
+import net.minecraft.client.Minecraft;
+
+/** Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}). */
+public final class FabricClientHooks {
+    private FabricClientHooks() {
+    }
+
+    public static void clientTick(Minecraft client) {
+        if (SingleplayerRestoreFlow.takeLeaveRequest()) {
+            if (client.level != null) {
+                Log.info("Leaving the singleplayer world to swap in the restored world");
+                SingleplayerCompat.leaveToTitle(client);
+            }
+            return;
+        }
+        if (SingleplayerCompat.isAtTitleScreen(client)) {
+            String folder = SingleplayerRestoreFlow.takeWorldToReopen();
+            if (folder != null) {
+                SingleplayerCompat.openWorld(client, folder);
+            }
+        }
+    }
+}

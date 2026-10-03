@@ -2,10 +2,10 @@
 
     MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_bukkit_server.py -v
 
-Bukkit keeps each dimension in its own folder (<level-name>, <level-name>_nether,
-<level-name>_the_end). The plugin takes every folder from the server, backs them up as
-one snapshot and restores them together; a custom level-name makes sure no folder name
-is assumed.
+Before Minecraft 26.1, Bukkit keeps each dimension in its own folder (<level-name>,
+<level-name>_nether, <level-name>_the_end); from 26.1 all of them are inside <level-name>.
+The plugin takes every folder from the server, backs them up as one snapshot and restores
+them together; a custom level-name makes sure no folder name is assumed.
 """
 import glob
 import json
@@ -16,8 +16,9 @@ import time
 
 import pytest
 
+from harness.fetch import release
 from harness.server import REPO, TestServer, built_bukkit_plugin_jar
-from harness.world import block_at, level_data
+from harness.world import block_at, day_time, dimension
 
 LEVEL = 'survival'
 X, Y, Z = 3, 100, 5  # inside chunk 0,0 in every dimension
@@ -50,11 +51,26 @@ def set_blocks(server, block):
 
 
 def nether(world_folder):
+    if (world_folder / 'dimensions').is_dir():
+        return dimension(world_folder, 'the_nether')
     return world_folder.parent / f'{world_folder.name}_nether' / 'DIM-1'
 
 
-def test_paper_backs_up_and_restores_every_world_folder(tmp_path):
-    server = TestServer(tmp_path / 'server', '1.21.1', loader='paper', mods=[built_bukkit_plugin_jar()],
+def save_folders(mc_version):
+    if release(mc_version) >= (2601, 0):
+        return [LEVEL]
+    return [LEVEL, f'{LEVEL}_nether', f'{LEVEL}_the_end']
+
+
+def restored_world(restored, mc_version):
+    """A snapshot of one save folder restores to the output folder itself; several are
+    restored into subfolders by name."""
+    return restored if len(save_folders(mc_version)) == 1 else restored / LEVEL
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.1', '26.3'])
+def test_paper_backs_up_and_restores_every_world_folder(tmp_path, mc_version):
+    server = TestServer(tmp_path / 'server', mc_version, loader='paper', mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
     server.prepare()
     root = server.root
@@ -77,17 +93,19 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path):
         restored = tmp_path / 'restored'
         proc = mcbackup_cli('--store', str(store), 'restore', '0', str(restored))
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert sorted(p.name for p in restored.iterdir()) == [LEVEL, f'{LEVEL}_nether', f'{LEVEL}_the_end']
-        assert block_at(restored / LEVEL, X, Y, Z) == 'minecraft:gold_block'
-        assert block_at(nether(restored / LEVEL), X, Y, Z) == 'minecraft:gold_block'
-        assert 1234 <= int(level_data(restored / LEVEL)['DayTime']) < 1234 + 20 * 120
+        world = restored_world(restored, mc_version)
+        if world != restored:
+            assert sorted(p.name for p in restored.iterdir()) == save_folders(mc_version)
+        assert block_at(world, X, Y, Z) == 'minecraft:gold_block'
+        assert block_at(nether(world), X, Y, Z) == 'minecraft:gold_block'
+        assert 1234 <= day_time(world) < 1234 + 20 * 120
 
         env_store = next((root / 'mc_backups' / '_environments').iterdir())
         env = tmp_path / 'environment'
         proc = mcbackup_cli('--store', str(env_store), 'restore', '0', str(env))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env / 'plugins' / 'McBackup' / 'mcbackup.json').exists()
-        for folder in (LEVEL, f'{LEVEL}_nether', f'{LEVEL}_the_end', 'lobby', 'mc_backups'):
+        for folder in (*save_folders(mc_version), 'lobby', 'mc_backups'):
             assert not (env / folder).exists(), f'{folder} leaked into the environment snapshot'
 
         # Change both dimensions, then restore snapshot 0 in game: the server stops and a
@@ -106,7 +124,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path):
     assert mcbackup_cli('--store', str(root / 'mc_backups' / LEVEL), 'verify', 'all', '--deep').returncode == 0
 
     # The server starts again on the restored worlds.
-    restarted = TestServer(root, '1.21.1', loader='paper', properties=dict(server.properties))
+    restarted = TestServer(root, mc_version, loader='paper', properties=dict(server.properties))
     restarted.start()
     try:
         assert 'nknown' not in restarted.command('mcbackup list')
@@ -131,7 +149,7 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     restored = tmp_path / 'restored'
     proc = mcbackup_cli('--store', str(store), 'restore', '0', str(restored))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert sorted(p.name for p in restored.iterdir()) == [LEVEL, f'{LEVEL}_nether', f'{LEVEL}_the_end']
+    assert sorted(p.name for p in restored.iterdir()) == save_folders(mc_version)
     assert (restored / f'{LEVEL}_nether' / 'DIM-1').is_dir()
-    assert 1234 <= int(level_data(restored / LEVEL)['DayTime']) < 1234 + 20 * 120
+    assert 1234 <= day_time(restored / LEVEL) < 1234 + 20 * 120
     assert mcbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0

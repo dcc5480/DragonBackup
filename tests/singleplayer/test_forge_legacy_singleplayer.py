@@ -11,7 +11,7 @@ import pytest
 
 from harness.client import TestClient, built_forge_legacy_autopilot_jar, install_world
 from harness.server import TestServer, built_forge_legacy_mod_jar
-from harness.world import level_data
+from harness.world import day_time
 
 FORGE = {'1.6.4': '1.6.4-9.11.1.1345', '1.5.2': '1.5.2-7.8.1.738'}
 WORLD = 'SpLegacy'
@@ -52,7 +52,7 @@ def test_legacy_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
         client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         assert client.process.poll() is None, 'the game closed during the restore'
-        assert 1234 <= int(level_data(world)['DayTime']) < 1234 + 20 * 120
+        assert 1234 <= day_time(world) < 1234 + 20 * 120
         client.leave_world()
     finally:
         client.quit()

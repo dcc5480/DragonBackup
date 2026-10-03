@@ -184,10 +184,22 @@ public final class Level2 {
     }
 
     /** Hash of a block state compound: xxh64 of "Name[k=v,...]" (properties sorted). */
+    /**
+     * Minecraft 26.1 writes block states as {id, properties} rather than {Name, Properties},
+     * and one without properties as just its name (a string); a list that mixes strings
+     * and compounds stores each string wrapped as {"": name}. All forms of the same block
+     * state hash alike.
+     */
     static long hashBlockState(Object entryObj) {
+        if (entryObj instanceof Map && ((Map<?, ?>) entryObj).size() == 1 && ((Map<?, ?>) entryObj).containsKey("")) {
+            entryObj = ((Map<?, ?>) entryObj).get("");
+        }
+        if (entryObj instanceof String) {
+            return hashString((String) entryObj);
+        }
         Map<String, Object> entry = asMap(entryObj);
-        Object name = entry.containsKey("Name") ? entry.get("Name") : "minecraft:air";
-        Object props = entry.get("Properties");
+        Object name = entry.containsKey("Name") ? entry.get("Name") : entry.containsKey("id") ? entry.get("id") : "minecraft:air";
+        Object props = entry.containsKey("Properties") ? entry.get("Properties") : entry.get("properties");
         String canonical;
         if (truthy(props)) {
             Map<String, Object> p = asMap(props);

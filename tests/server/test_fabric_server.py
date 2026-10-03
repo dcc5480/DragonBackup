@@ -14,12 +14,13 @@ import pytest
 
 from harness import fetch
 from harness.server import REPO, TestServer, built_fabric_mod_jar
-from harness.world import block_at, entities_in_chunk, level_data
+from harness.world import block_at, day_time, entities_in_chunk
 
 # Minecraft version -> Fabric API build used at runtime (Modrinth version number).
 FABRIC_TARGETS = {
     '1.14.1': '0.3.0-pre+build.157a',  # the build used in the 1.14.1 test pack
     '1.21.11': '0.141.3+1.21.11',
+    '26.3': '0.161.0+26.3',  # the latest release; unobfuscated (built from fabric-mod/src/unobf)
 }
 
 MARKER = (3, 100, 3)  # x, y, z inside chunk (0, 0)
@@ -67,8 +68,8 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
     assert len(stands) == 1
     assert float(stands[0]['Rotation'][0]) == 33.0
     assert type(stands[0]['Rotation'][0]).__name__ == 'Float'
-    day_time = int(level_data(restored)['DayTime'])
-    assert 1234 <= day_time < 1234 + 20 * 120, day_time
+    ticks = day_time(restored)
+    assert 1234 <= ticks < 1234 + 20 * 120, ticks
 
     proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr

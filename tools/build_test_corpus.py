@@ -8,7 +8,8 @@ tests/fixtures/corpus/<label>/ and is used by the CI tests in tests/ci/.
 
 Only throwaway test worlds should be used here: fixtures end up in git.
 
-    python3 tools/build_test_corpus.py
+    python3 tools/build_test_corpus.py          # every version
+    python3 tools/build_test_corpus.py 26.3     # only these versions
 """
 import shutil
 import sys
@@ -32,6 +33,11 @@ SOURCES = {
     '1.17.1': ['1.17.1/Test-1_17_1-0'],
     '1.21.11': ['vanilla-1.21.11/ENT-0', 'vanilla-1.21.11/ENT-1'],
 }
+# Region folders kept: the overworld, nether and end, and (from Minecraft 26.1) every
+# dimension under dimensions/<namespace>/<name>/.
+REGION_PREFIXES = ('region/', 'DIM-1/region/', 'DIM1/region/', 'entities/', 'poi/', 'dimensions/')
+SERIES_PREFIXES = ('region/', 'entities/', 'dimensions/minecraft/overworld/region/',
+                   'dimensions/minecraft/overworld/entities/')
 # Generated 8-snapshot series (tools/harness/generate_series.py): chunks that change in
 # several consecutive snapshots are kept across all snapshots so tests exercise
 # multi-layer jump-diff chains (diff 3 is based on diff 2, diff 7 on 6 on 4).
@@ -111,7 +117,7 @@ def add_generated_series(label: str, dest: Path) -> int:
     snapshots = sorted(series_dir.glob('gen-*'), key=lambda p: int(p.name.split('-')[1])) if series_dir.exists() else []
     if len(snapshots) < 4:
         return 0
-    per_snapshot = [{(rel, x, z): blob for rel, x, z, blob in iter_chunks(s) if rel.startswith(('region/', 'entities/'))}
+    per_snapshot = [{(rel, x, z): blob for rel, x, z, blob in iter_chunks(s) if rel.startswith(SERIES_PREFIXES)}
                     for s in snapshots]
     common = set.intersection(*(set(chunks) for chunks in per_snapshot))
     scored = []
@@ -133,16 +139,21 @@ def add_generated_series(label: str, dest: Path) -> int:
 
 def main():
     add_generated_only_versions()
-    if OUT.exists():
+    only = set(sys.argv[1:])
+    if not only and OUT.exists():
         shutil.rmtree(OUT)
     total = 0
     for label, worlds in SOURCES.items():
+        if only and label not in only:
+            continue
         dest = OUT / label
+        if dest.exists():
+            shutil.rmtree(dest)
         (dest / 'chunks').mkdir(parents=True)
         last = world_path(worlds[-1])
         candidates = []
         for rel, x, z, blob in iter_chunks(last):
-            if not rel.startswith(('region/', 'DIM-1/region/', 'DIM1/region/', 'entities/', 'poi/')):
+            if not rel.startswith(REGION_PREFIXES):
                 continue
             try:
                 candidates.append(((rel, x, z), blob, chunk_features(blob)))

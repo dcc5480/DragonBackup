@@ -55,12 +55,18 @@ public final class DiffApply {
     static List<Object> parsePath(String path) {
         List<Object> parts = new ArrayList<>();
         StringBuilder current = new StringBuilder();
+        boolean emptyKey = false; // \0: the current part is the empty key
         int i = 0;
         int n = path.length();
         while (i < n) {
             char c = path.charAt(i);
             if (c == '\\' && i + 1 < n) {
                 char next = path.charAt(i + 1);
+                if (next == '0' && current.length() == 0) {
+                    emptyKey = true;
+                    i += 2;
+                    continue;
+                }
                 if (next == '.') {
                     current.append('.');
                     i += 2;
@@ -72,14 +78,16 @@ public final class DiffApply {
                 }
                 current.append(c);
             } else if (c == '.') {
-                if (current.length() > 0) {
+                if (current.length() > 0 || emptyKey) {
                     parts.add(current.toString());
                     current.setLength(0);
+                    emptyKey = false;
                 }
             } else if (c == '[') {
-                if (current.length() > 0) {
+                if (current.length() > 0 || emptyKey) {
                     parts.add(current.toString());
                     current.setLength(0);
+                    emptyKey = false;
                 }
                 int j = i + 1;
                 while (j < n && path.charAt(j) != ']') {
@@ -114,7 +122,7 @@ public final class DiffApply {
             }
             i++;
         }
-        if (current.length() > 0) {
+        if (current.length() > 0 || emptyKey) {
             parts.add(current.toString());
         }
         return parts;

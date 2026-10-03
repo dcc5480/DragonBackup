@@ -11,7 +11,22 @@ from mcbackup.nbt import decompress_nbt_container, parse_nbt
 from mcbackup.region import RegionFile
 
 
+def dimension(world: Path, name: str = 'overworld') -> Path:
+    """Folder holding a dimension's region/, entities/ and poi/ folders.
+
+    From Minecraft 26.1 every dimension is in <save>/dimensions/minecraft/<name>; before
+    that the overworld is the save folder itself, the nether DIM-1 and the end DIM1 (on
+    Bukkit, inside separate <save>_nether and <save>_the_end folders).
+    """
+    if (world / 'dimensions').is_dir():
+        return world / 'dimensions' / 'minecraft' / name
+    return world / {'overworld': '.', 'the_nether': 'DIM-1', 'the_end': 'DIM1'}[name]
+
+
 def read_chunk(world: Path, cx: int, cz: int, folder: str = 'region') -> Optional[Dict]:
+    """A chunk of the overworld of a save, or of the dimension folder given as world."""
+    if (world / 'dimensions').is_dir():
+        world = dimension(world)
     path = world / folder / f'r.{cx >> 5}.{cz >> 5}.mca'
     if not path.exists():
         return None
@@ -47,11 +62,30 @@ def block_at(world: Path, x: int, y: int, z: int) -> Optional[str]:
         if not palette:
             return None
         if data is None:
-            return palette[0]['Name']
+            return _block_name(palette[0])
         bits = max(4, (len(palette) - 1).bit_length())
         index = (y & 15) * 256 + (z & 15) * 16 + (x & 15)
-        return palette[int(_decode_palette_indices_array(data, bits, 4096, padded)[index])]['Name']
+        return _block_name(palette[int(_decode_palette_indices_array(data, bits, 4096, padded)[index])])
     return 'minecraft:air'
+
+
+def _block_name(entry) -> str:
+    """Palette entries are compounds with a Name; from 26.1 a block state without
+    properties is just its name."""
+    return entry if isinstance(entry, str) else entry['Name']
+
+
+def day_time(world: Path) -> int:
+    """Time of day of the overworld: level.dat's DayTime, or from 26.1 the overworld clock
+    in data/minecraft/world_clocks.dat (Paper keeps one in each dimension's data/)."""
+    for clocks in (dimension(world) / 'data' / 'minecraft' / 'world_clocks.dat',
+                   world / 'data' / 'minecraft' / 'world_clocks.dat'):
+        if not clocks.exists():
+            continue
+        raw, _ = decompress_nbt_container(clocks.read_bytes())
+        root = parse_nbt(raw, compressed=False)[1]
+        return int(root['data']['minecraft:overworld']['total_ticks'])
+    return int(level_data(world)['DayTime'])
 
 
 def entities_in_chunk(world: Path, cx: int, cz: int) -> List[Dict]:
