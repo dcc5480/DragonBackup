@@ -1,16 +1,19 @@
-"""End-to-end tests of the NeoForge mod on real headless NeoForge servers.
+"""End-to-end tests of the NeoForge mod and the Forge 1.20.1 mod (forge-modern) on real
+headless servers. Both use Mojang's names and share most of their code and test flow.
 
-    MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_neoforge_server.py -v
+    MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_forge_family_server.py -v
 
-Versions (and NeoForge builds) come from the CI matrix in .github/workflows/build.yml.
+Versions (and loader builds) come from the CI matrix in .github/workflows/build.yml.
 """
+import json
 import os
 import subprocess
 import sys
 
 import pytest
 
-from harness.server import REPO, TestServer, built_neoforge_mod_jar, neoforge_targets
+from harness.server import (REPO, TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar,
+                            forge_modern_targets, neoforge_targets)
 from harness.world import block_at, day_time, entities_in_chunk
 from test_fabric_server import wait_for_restore_state
 
@@ -30,12 +33,42 @@ def start_backup(server):
     return server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
 
 
-@pytest.mark.parametrize('mc_version', sorted(neoforge_targets()))
-def test_neoforge_backup_and_in_game_restore(tmp_path, mc_version):
-    server = TestServer(tmp_path / 'server', mc_version, loader='neoforge', mods=[built_neoforge_mod_jar(mc_version)],
-                        properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
+TARGETS = [('neoforge', v) for v in sorted(neoforge_targets())] + [('forge', v) for v in sorted(forge_modern_targets())]
+IDS = [f'{loader}-{version}' for loader, version in TARGETS]
+
+
+def make_server(path, loader, mc_version, **kwargs):
+    mod = built_neoforge_mod_jar(mc_version) if loader == 'neoforge' else built_forge_modern_mod_jar(mc_version)
+    return TestServer(path, mc_version, loader=loader, mods=[mod], **kwargs)
+
+
+def plant_notify_files(folder):
+    """Old status files from earlier runs: 30 successes and one failure older than all of them."""
+    folder.mkdir(parents=True)
+    for i in range(31):
+        status = 'backup_failed' if i == 0 else 'success'
+        path = folder / f'mcbackup_notify_{1000 + i}.json'
+        path.write_text(json.dumps({'status': status}))
+        os.utime(path, (1_000_000 + i, 1_000_000 + i))
+    return folder
+
+
+def check_notify_files(folder):
+    """Pruning keeps the newest 20 successful runs (plus the one written after pruning);
+    a failure's status file never goes."""
+    statuses = [json.loads(p.read_text()).get('status') for p in folder.glob('*.json')]
+    assert statuses.count('backup_failed') == 1, statuses
+    assert 20 <= statuses.count('success') <= 21, statuses
+    assert (folder / 'mcbackup_notify_1000.json').exists()
+
+
+@pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
+def test_backup_and_in_game_restore(tmp_path, loader, mc_version):
+    server = make_server(tmp_path / 'server', loader, mc_version,
+                         properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
     x, y, z = MARKER
     server.prepare()
+    notify = plant_notify_files(server.root / 'mc_backups' / LEVEL / 'logs' / 'notify')
     server.start()
     try:
         server.command('forceload add 0 0')
@@ -46,6 +79,7 @@ def test_neoforge_backup_and_in_game_restore(tmp_path, mc_version):
         # No save-all: the mod itself must flush this state before copying the world.
         result = start_backup(server)
         assert 'succeeded' in result, result
+        check_notify_files(notify)
 
         store = server.root / 'mc_backups' / LEVEL
         restored = tmp_path / 'restored'
@@ -57,7 +91,7 @@ def test_neoforge_backup_and_in_game_restore(tmp_path, mc_version):
         assert 1234 <= day_time(restored) < 1234 + 20 * 120
 
         # Restore snapshot 0 in game: the server stops, and the world is swapped once
-        # NeoForge reports the server stopped (worlds saved and closed).
+        # the loader reports the server stopped (worlds saved and closed).
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
         server.command('mcbackup restore 0')
         server.command('mcbackup restore confirm')
@@ -72,10 +106,63 @@ def test_neoforge_backup_and_in_game_restore(tmp_path, mc_version):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # The server starts again on the restored world.
-    restarted = TestServer(server.root, mc_version, loader='neoforge', properties=dict(server.properties))
+    restarted = TestServer(server.root, mc_version, loader=loader, properties=dict(server.properties))
     restarted.start()
     try:
         assert 'nknown' not in restarted.command('mcbackup list')
     finally:
         restarted.stop()
     assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
+
+
+@pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
+def test_environment_restore(tmp_path, loader, mc_version):
+    server = make_server(tmp_path / 'server', loader, mc_version,
+                         properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
+    server.prepare()
+    root = server.root
+    (root / 'config' / 'marker_a.txt').write_text('v1\n')
+    (root / 'mods' / 'extra-notes.txt').write_text('kept in snapshot 0\n')
+    x, y, z = MARKER
+    server.start()
+    try:
+        server.command('forceload add 0 0')
+        server.command(f'setblock {x} {y} {z} minecraft:gold_block')
+        mark = server.line_count()
+        server.command('mcbackup start env')
+        result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        assert 'fail' not in result.lower(), result
+        env_store = next((root / 'mc_backups' / '_environments').iterdir())
+        contents = tmp_path / 'env-snapshot-0'
+        proc = mcbackup_cli('--store', str(env_store), 'restore', '0', str(contents))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (contents / 'config' / 'marker_a.txt').exists()
+        assert not (contents / LEVEL).exists(), 'the world folder leaked into the environment snapshot'
+        # The installed libraries are part of the server directory, so they are too.
+        assert (contents / 'libraries').is_dir()
+
+        (root / 'config' / 'marker_a.txt').write_text('v2\n')
+        (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
+        (root / 'mods' / 'extra-notes.txt').unlink()
+        server.command('mcbackup restore env 0')
+        server.command('mcbackup restore confirm')
+        server.process.wait(timeout=900)
+        state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
+        assert state['status'] == 'swapped', state
+    finally:
+        server.stop()
+
+    assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
+    assert not (root / 'config' / 'marker_b.txt').exists()
+    assert (root / 'mods' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
+    assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
+    for store in (root / 'mc_backups' / LEVEL, env_store):
+        proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+        assert proc.returncode == 0, (store, proc.stdout + proc.stderr)
+
+    restarted = TestServer(root, mc_version, loader=loader, properties=dict(server.properties))
+    restarted.start()
+    try:
+        assert 'nknown' not in restarted.command('mcbackup list environment')
+    finally:
+        restarted.stop()

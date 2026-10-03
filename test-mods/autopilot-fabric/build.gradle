@@ -11,7 +11,10 @@ buildscript {
     }
 }
 
-apply plugin: 'fabric-loom'
+// 26.1 and later ship without obfuscation (as in fabric-mod): Mojang names, no remapping,
+// sources in src/unobf plus the mod's own singleplayer calls (../../mojang-compat).
+def unobfuscated = (project.minecraft_version.tokenize('.')[0] as int) >= 26
+apply plugin: unobfuscated ? 'net.fabricmc.fabric-loom' : 'fabric-loom'
 
 def targetJavaRelease = (project.findProperty('java_release') ?: '17') as int
 java {
@@ -26,7 +29,13 @@ def mcAtLeast = { int minor, int patch -> mcVersionParts[1] > minor || (mcVersio
 def compatVariants = [
     'client': mcAtLeast(21, 11) ? 'v12111' : 'v114',
 ]
-compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
+if (unobfuscated) {
+    sourceSets.main.java.srcDirs = ['src/unobf/java', '../../mojang-compat/singleplayer-v26/java']
+    // Compiled against, not packaged: the mod ships these classes.
+    jar { exclude 'com/example/mcbackup/compat/**' }
+} else {
+    compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
+}
 
 repositories {
     mavenCentral()
@@ -35,12 +44,16 @@ repositories {
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    if ((project.findProperty('yarn_use_v2') ?: 'true').toString().toBoolean()) {
-        mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    if (unobfuscated) {
+        implementation "net.fabricmc:fabric-loader:${project.fabric_loader_version}"
     } else {
-        mappings "net.fabricmc:yarn:${project.yarn_mappings}"
+        if ((project.findProperty('yarn_use_v2') ?: 'true').toString().toBoolean()) {
+            mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+        } else {
+            mappings "net.fabricmc:yarn:${project.yarn_mappings}"
+        }
+        modImplementation "net.fabricmc:fabric-loader:${project.fabric_loader_version}"
     }
-    modImplementation "net.fabricmc:fabric-loader:${project.fabric_loader_version}"
 }
 
 base { archivesName = 'mcbackup-autopilot' }

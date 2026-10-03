@@ -14,6 +14,7 @@ be selected; see [Python engine](#optional-python-engine).)
 |-----|-------------|----------|----------|
 | Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11, 26.3 (one jar per version) | Fabric Loader + Fabric API | `mcbackup-0.1.0-mc.<version>-fabric.jar` |
 | NeoForge mod | 1.21.1, 26.3 (one jar per version) | NeoForge 21.1.252+, 26.3 | `mcbackup-0.1.0-mc.<version>-neoforge.jar` |
+| Forge mod  | 1.20.1 | Minecraft Forge 47.4.10+ | `mcbackup-0.1.0-mc.1.20.1-forge.jar` |
 | Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `mcbackup-forge-1710-0.1.0.jar` |
 | Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `mcbackup-forge-164-0.1.0.jar` |
 | Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `mcbackup-forge-152-0.1.0.jar` |
@@ -36,6 +37,11 @@ inside the game). On a dedicated server, players do not need it on their clients
 
 1. Install NeoForge for your Minecraft version (https://neoforged.net).
 2. Put `mcbackup-0.1.0-mc.<version>-neoforge.jar` in `mods/`.
+
+### Forge 1.20.1
+
+1. Install Forge 1.20.1 (build 47.4.10 or newer, https://files.minecraftforge.net).
+2. Put `mcbackup-0.1.0-mc.1.20.1-forge.jar` in `mods/`.
 
 ### Forge 1.7.10
 
@@ -218,6 +224,16 @@ JDK 21 or newer (Gradle downloads JDK 25 for 26.x if it is missing):
 cd neoforge-mod
 ./gradlew build -Pminecraft_version=1.21.1 -Pneo_version=21.1.252 -Pjava_release=21
 # build/dist/mcbackup-0.1.0-mc.1.21.1-neoforge.jar
+```
+
+### Forge 1.20.1
+
+JDK 21 or newer (Gradle downloads JDK 17 if it is missing):
+
+```bash
+cd forge-modern
+./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
+# build/dist/mcbackup-0.1.0-mc.1.20.1-forge.jar
 ```
 
 ### Forge 1.7.10

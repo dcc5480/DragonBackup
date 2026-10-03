@@ -193,8 +193,9 @@ def forge_server_dir(forge_version: str) -> Path:
     marker = target / '.installed'
     if marker.exists():
         return target
-    installer = download(f'{FORGE_MAVEN}/{forge_version}/forge-{forge_version}-installer.jar',
-                         CACHE / 'forge' / f'forge-{forge_version}-installer.jar')
+    base = f'{FORGE_MAVEN}/{forge_version}/forge-{forge_version}-installer.jar'
+    sha1 = _get(base + '.sha1').decode().split()[0]
+    installer = download(base, CACHE / 'forge' / f'forge-{forge_version}-installer.jar', sha1=sha1)
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
@@ -269,6 +270,12 @@ def _prepare_fml_152_server(target: Path) -> None:
                  lib / 'deobfuscation_data_1.5.2.zip')
     # The Forge jar's manifest puts minecraft_server.jar on its class path.
     shutil.copy2(target / 'minecraft_server.1.5.2.jar', target / 'minecraft_server.jar')
+
+
+def forge_args_file(forge_version: str) -> str:
+    """Forge 1.17+: the installer's argument file for launching the server (relative to it)."""
+    name = 'win_args.txt' if platform.system() == 'Windows' else 'unix_args.txt'
+    return f'libraries/net/minecraftforge/forge/{forge_version}/{name}'
 
 
 def forge_server_jar(install_dir: Path) -> str:

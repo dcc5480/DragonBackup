@@ -83,6 +83,17 @@ def built_neoforge_autopilot_jar(mc_version: str) -> Path:
     return project / 'build' / 'libs' / f'mcbackup-autopilot-neoforge-{mc_version}-0.1.0.jar'
 
 
+def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
+    """Build the Forge 1.20.1 autopilot for mc_version (versions from the forge-modern CI matrix)."""
+    from .server import forge_modern_targets
+    entry = forge_modern_targets()[mc_version]
+    project = REPO / 'test-mods' / 'autopilot-forge-modern'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+                    f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
+                   cwd=project, check=True, stdout=subprocess.DEVNULL)
+    return project / 'build' / 'libs' / f'mcbackup-autopilot-forge-{mc_version}-0.1.0.jar'
+
+
 def built_forge_1710_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1710'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
@@ -119,6 +130,10 @@ class TestClient:
         self.loader_version = loader_version
         self.username = username
         self.loader = loader
+        if loader == 'forge' and loader_version is None:
+            from .server import forge_modern_targets
+            entry = forge_modern_targets().get(mc_version)
+            self.loader_version = f"{mc_version}-{entry['forge_version']}" if entry else None
         self.process: Optional[subprocess.Popen] = None
         self.lines: List[str] = []
         self._lock = threading.Lock()
@@ -199,8 +214,8 @@ class TestClient:
             log.close()
 
         threading.Thread(target=pump, daemon=True).start()
-        if self.loader == 'neoforge':
-            # NeoForge stops writing the game log to stdout once the game starts; follow
+        if self.loader == 'neoforge' or (self.loader == 'forge' and fetch.release(self.mc_version) >= (17, 0)):
+            # (Neo)Forge stops writing the game log to stdout once the game starts; follow
             # logs/latest.log (recreated at each start) as well.
             threading.Thread(target=self._follow_latest_log, args=(self.process, time.time()), daemon=True).start()
         if server is not None:

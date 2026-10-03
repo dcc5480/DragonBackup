@@ -17,7 +17,7 @@ from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import REPO, TestServer, built_fabric_mod_jar
 from harness.world import block_at, day_time
 
-FABRIC_API = {'1.14.1': '0.3.0-pre+build.157a', '1.21.11': '0.141.3+1.21.11'}
+FABRIC_API = {'1.14.1': '0.3.0-pre+build.157a', '1.21.11': '0.141.3+1.21.11', '26.3': '0.161.0+26.3'}
 WORLD = 'SpTest'
 X, Y, Z = 3, 100, 3
 

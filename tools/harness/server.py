@@ -25,6 +25,7 @@ from mcbackup.rcon import RconClient  # noqa: E402
 RCON_PASSWORD = 'mcbackup-test'
 DEFAULT_PROPERTIES = {
     'online-mode': 'false',
+    'white-list': 'false',  # on by default from Minecraft 26.1
     'enable-rcon': 'true',
     'rcon.password': RCON_PASSWORD,
     'level-name': 'world',
@@ -73,16 +74,26 @@ def built_forge_1710_mod_jar() -> Path:
     return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
 
 
-def neoforge_targets() -> Dict[str, Dict[str, str]]:
-    """Minecraft version -> CI matrix entry (neo_version, java_release) of the NeoForge mod."""
+def ci_targets(job: str) -> Dict[str, Dict[str, str]]:
+    """Minecraft version -> matrix entry of one CI build job in .github/workflows/build.yml."""
     import re
     text = (REPO / '.github' / 'workflows' / 'build.yml').read_text()
-    section = text.split('build-neoforge:', 1)[1].split('\n  build-', 1)[0]
+    section = text.split(f'{job}:', 1)[1].split('\n  build-', 1)[0]
     entries = {}
     for block in re.split(r'\n\s*- mc_version:', section)[1:]:
         entry = dict(re.findall(r'(\w+):\s*"?([^"\n]+?)"?\s*$', 'mc_version:' + block, re.M))
         entries[entry['mc_version']] = entry
     return entries
+
+
+def neoforge_targets() -> Dict[str, Dict[str, str]]:
+    """Minecraft version -> CI matrix entry (neo_version, java_release) of the NeoForge mod."""
+    return ci_targets('build-neoforge')
+
+
+def forge_modern_targets() -> Dict[str, Dict[str, str]]:
+    """Minecraft version -> CI matrix entry (forge_version, java_release) of forge-modern."""
+    return ci_targets('build-forge-modern')
 
 
 def built_neoforge_mod_jar(mc_version: str) -> Path:
@@ -92,6 +103,16 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=REPO / 'neoforge-mod', check=True)
+    return jar
+
+
+def built_forge_modern_mod_jar(mc_version: str) -> Path:
+    """Build (if needed) and return the Forge 1.20.1 mod jar (versions from the CI matrix)."""
+    entry = forge_modern_targets()[mc_version]
+    jar = REPO / 'forge-modern' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-forge.jar'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+                    f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
+                   cwd=REPO / 'forge-modern', check=True)
     return jar
 
 
@@ -139,6 +160,8 @@ class TestServer:
         self.mcbackup_config = mcbackup_config
         self.memory = memory
         self.fabric_loader_version = fabric_loader_version
+        if loader == 'forge' and forge_version is None and mc_version in forge_modern_targets():
+            forge_version = f"{mc_version}-{forge_modern_targets()[mc_version]['forge_version']}"
         self.forge_version = forge_version
         if loader == 'neoforge' and neoforge_version is None:
             neoforge_version = neoforge_targets()[mc_version]['neo_version']
@@ -169,7 +192,8 @@ class TestServer:
         if self.loader == 'forge':
             install = fetch.forge_server_dir(self.forge_version)
             subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
-            self._launch_jar = fetch.forge_server_jar(install)
+            if not (self.root / fetch.forge_args_file(self.forge_version)).exists():
+                self._launch_jar = fetch.forge_server_jar(install)
         if self.loader == 'neoforge':
             install = fetch.neoforge_server_dir(self.neoforge_version, self.mc_version)
             subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
@@ -223,6 +247,9 @@ class TestServer:
         extra = ['-DIReallyKnowWhatIAmDoingISwear=true'] if self.loader == 'paper' else []
         if self.loader == 'neoforge':
             cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.neoforge_args_file(self.neoforge_version)}', 'nogui']
+        elif self.loader == 'forge' and (self.root / fetch.forge_args_file(self.forge_version)).exists():
+            # Forge 1.17+ starts from the installer's argument file, not a jar.
+            cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.forge_args_file(self.forge_version)}', 'nogui']
         else:
             cmd = [str(self.java()), f'-Xmx{self.memory}', *extra, '-jar', jar, 'nogui']
         log = open(self.root / 'harness-server.log', 'w', encoding='utf-8', errors='replace')

@@ -10,7 +10,7 @@ from harness import fetch
 from harness.client import TestClient, built_autopilot_jar
 from harness.server import TestServer, built_fabric_mod_jar
 
-FABRIC_API = {'1.14.1': '0.3.0-pre+build.157a', '1.21.11': '0.141.3+1.21.11'}
+FABRIC_API = {'1.14.1': '0.3.0-pre+build.157a', '1.21.11': '0.141.3+1.21.11', '26.3': '0.161.0+26.3'}
 
 
 def chat_lines(client, mark):

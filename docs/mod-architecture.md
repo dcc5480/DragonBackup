@@ -8,7 +8,8 @@ The mods for different loaders and Minecraft versions share almost all of their 
 | `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, deferred restore swaps, notifications, the `/mcbackup` command, the schedule, configuration. | none (Gson only) |
 | `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–26.3): `src/main` in Yarn names up to 1.21.11, `src/unobf` in Mojang names from 26.1. | Fabric, Yarn or Mojang names |
 | `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version (1.21.1, 26.3). | NeoForge, Mojang names |
-| `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod` and the Fabric 26.x build. | Minecraft (Mojang names) |
+| `forge-modern/` | Forge 1.20.1 adapter. | Forge, Mojang names (reobfuscated to SRG names in the jar) |
+| `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod`, `forge-modern` and the Fabric 26.x build. | Minecraft (Mojang names) |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
 | `forge-legacy/` | Forge 1.6.4 and 1.5.2 adapter (one project, built per version). | Forge, MCP names |
 | `bukkit-plugin/` | Bukkit plugin (Spigot, Paper and forks), 1.8.8 and later. | Bukkit API |
@@ -95,9 +96,9 @@ intermediary.
 Minecraft 26.1 and later ship without obfuscation, so there are no Yarn names for them:
 the Fabric mod builds those versions from `src/unobf` (Mojang names, first converted from
 `src/main` with Loom's `migrateMappings`) with the non-remapping
-`net.fabricmc.fabric-loom` plugin. The NeoForge mod uses Mojang names for every version.
-Both take their version-specific calls from `mojang-compat/`, chosen per version in their
-build.gradle.
+`net.fabricmc.fabric-loom` plugin. The NeoForge and Forge 1.20.1 mods use Mojang names
+for every version. All three take their version-specific calls from `mojang-compat/`,
+chosen per version in their build.gradle.
 
 ## NeoForge
 
@@ -109,6 +110,16 @@ and `ClientTickEvent.Post` drives singleplayer restores. NeoForge's own API chan
 21.x and 26.x in one place the mod uses (`FMLEnvironment.dist` became `getDist()`), which
 `NeoForgeServerPlatform.runningOnClient` looks up reflectively; that is safe because
 NeoForge's classes are never renamed.
+
+## Forge 1.20.1
+
+`forge-modern/` is the NeoForge mod's structure on Forge's API (the event classes moved
+from `net.neoforged` to `net.minecraftforge`, and ticks are `TickEvent` with a phase). It
+builds with ModDevGradle's Forge plugin (`net.neoforged.moddev.legacyforge`), which
+compiles against Mojang names and reobfuscates the jar to Forge's runtime (SRG) names;
+`packageJar` ships that reobfuscated jar. Minecraft 1.20.1 opens and leaves worlds with
+the older calls in `mojang-compat/singleplayer-v119`. The build accepts 1.20 and 1.20.1
+only; other Forge versions need their own compat variants first.
 
 ## World folders
 

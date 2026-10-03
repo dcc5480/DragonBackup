@@ -1,4 +1,4 @@
-"""Singleplayer end-to-end tests on a real NeoForge client, driven by the test autopilot.
+"""Singleplayer end-to-end tests on real NeoForge and Forge 1.20.1 clients, driven by the test autopilot.
 
     MCBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v -s
 
@@ -9,11 +9,14 @@ import time
 
 import pytest
 
-from harness.client import TestClient, built_neoforge_autopilot_jar, install_world
-from harness.server import TestServer, built_neoforge_mod_jar, neoforge_targets
+from harness.client import TestClient, built_forge_modern_autopilot_jar, built_neoforge_autopilot_jar, install_world
+from harness.server import (TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar, forge_modern_targets,
+                            neoforge_targets)
 from harness.world import block_at, day_time
 
 WORLD = 'SpTest'
+TARGETS = [('neoforge', v) for v in sorted(neoforge_targets())] + [('forge', v) for v in sorted(forge_modern_targets())]
+IDS = [f'{loader}-{version}' for loader, version in TARGETS]
 X, Y, Z = 3, 100, 3
 
 
@@ -25,17 +28,22 @@ def fresh_world(tmp_path, mc_version):
     return server.world
 
 
+def client_mods(loader, mc_version):
+    if loader == 'neoforge':
+        return [built_neoforge_mod_jar(mc_version), built_neoforge_autopilot_jar(mc_version)]
+    return [built_forge_modern_mod_jar(mc_version), built_forge_modern_autopilot_jar(mc_version)]
+
+
 def chat_after(client, mark, pattern):
     with client._lock:
         lines = client.lines[mark:]
     return [l for l in lines if '[CHAT]' in l and re.search(pattern, l, re.I)]
 
 
-@pytest.mark.parametrize('mc_version', sorted(neoforge_targets()))
-def test_neoforge_singleplayer_backup_and_restore(tmp_path, mc_version):
-    mods = [built_neoforge_mod_jar(mc_version), built_neoforge_autopilot_jar(mc_version)]
-    client = TestClient(tmp_path / 'client', mc_version, mods, mcbackup_config=TestServer.engine_config(),
-                        loader='neoforge')
+@pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
+def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
+    client = TestClient(tmp_path / 'client', mc_version, client_mods(loader, mc_version),
+                        mcbackup_config=TestServer.engine_config(), loader=loader)
     client.prepare()
     install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
     world = client.saves / WORLD

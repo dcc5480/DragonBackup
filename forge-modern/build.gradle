@@ -1,0 +1,92 @@
+// McBackup for Forge 1.17-1.20.1, built per Minecraft version with ModDevGradle's Forge
+// plugin (Mojang names at compile time, reobfuscated to Forge's runtime names):
+//   ./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
+// The version-specific calls come from ../mojang-compat, shared with the NeoForge mod.
+// (Forge 1.7.10 is ../forge-mod; 1.5.2 and 1.6.4 are ../forge-legacy.)
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev.legacyforge' version '2.0.148'
+}
+
+def mcVersion = project.minecraft_version
+def javaRelease = (project.findProperty('java_release') ?: '17') as int
+def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
+while (parts.size() < 3) { parts << 0 }
+def release = parts[1] * 100 + parts[2]
+if (release < 2000) {
+    throw new GradleException("forge-modern has compat variants for Minecraft 1.20-1.20.1 only, not ${mcVersion}")
+}
+def compat = ['chat-v121', 'permission-legacy', 'singleplayer-v119', 'worldroot']
+
+version = project.mod_version
+group = project.maven_group
+base {
+    archivesName = 'mcbackup-forge'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
+}
+
+sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
+// Loader-independent mod code (backups, restores, commands), shared with the other loaders.
+sourceSets.main.java.srcDir '../mod-common/src/main/java'
+
+legacyForge {
+    version = "${mcVersion}-${project.forge_version}"
+    runs {
+        server {
+            server()
+        }
+    }
+    mods {
+        mcbackup {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+// The backup engine (../core) runs as a separate Java process from a jar embedded in the
+// mod (mcbackup/mcbackup-cli.jar); see EmbeddedEngine. Built with core's own Gradle wrapper.
+def coreDir = file('../core')
+def coreCliJar = file('../core/build/libs/mcbackup-cli.jar')
+tasks.register('buildCoreCli', Exec) {
+    workingDir coreDir
+    def windows = System.getProperty('os.name').toLowerCase().contains('win')
+    commandLine windows ? ['cmd', '/c', 'gradlew.bat', '-q', 'cliJar'] : ['./gradlew', '-q', 'cliJar']
+    inputs.dir(new File(coreDir, 'src/main'))
+    inputs.file(new File(coreDir, 'build.gradle'))
+    outputs.file(coreCliJar)
+}
+
+processResources {
+    dependsOn 'buildCoreCli'
+    from(coreCliJar) {
+        into 'mcbackup'
+    }
+    def props = [version: project.mod_version, minecraft_version: mcVersion, forge_version: project.forge_version]
+    inputs.properties props
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+
+jar {
+    from '../LICENSE'
+    // java -jar <mod jar> runs the embedded engine's command-line interface.
+    manifest {
+        attributes 'Main-Class': 'com.example.mcbackup.EmbeddedEngine'
+    }
+}
+
+// The reobfuscated jar (Forge's runtime names) is the one that runs outside a dev setup.
+tasks.register('packageJar', Copy) {
+    dependsOn 'reobfJar'
+    from(tasks.named('reobfJar').flatMap { it.archiveFile })
+    into layout.buildDirectory.dir('dist')
+    rename { "mcbackup-${project.mod_version}-mc.${mcVersion}-forge.jar" }
+}
+
+tasks.named('build') {
+    dependsOn 'packageJar'
+}
