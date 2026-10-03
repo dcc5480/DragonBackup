@@ -38,7 +38,9 @@ def compatVariants = [
         : mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114',
 ]
 if (unobfuscated) {
-    sourceSets.main.java.srcDirs = ['src/unobf/java']
+    // Version-specific calls in Mojang names, shared with the NeoForge mod (mojang-compat/).
+    sourceSets.main.java.srcDirs = ['src/unobf/java'] +
+        ['chat-v26', 'permission-v12111', 'singleplayer-v26', 'worldroot'].collect { "../mojang-compat/${it}/java" }
 } else {
     compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
 }
@@ -117,7 +119,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 jar {
-    from "LICENSE"
+    from "../LICENSE"
     // java -jar <mod jar> runs the embedded engine's command-line interface.
     manifest {
         attributes 'Main-Class': 'com.example.mcbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
