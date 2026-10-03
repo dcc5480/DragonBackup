@@ -49,7 +49,9 @@ def store_key_variants(path: str) -> List[str]:
 #   3: full chunk versions are identified by blob_hash (hash of their compressed bytes)
 #      instead of content_hash, so backups need not decompress them; diffs are compressed
 #      with a built-in dictionary and name their base by version only
-STORE_FORMAT_VERSION = 3
+#   4: diffs in the compact layout with dictionary 2 (mcbackup.chunk_diff); snapshot
+#      payloads may be deltas against an earlier full payload
+STORE_FORMAT_VERSION = 4
 
 
 class StoreFormatError(Exception):

@@ -1,6 +1,7 @@
-"""The built-in diff dictionary (store format 3): every new diff is compressed with it,
-both engines ship the same file, format 2 diffs stay readable, and damaged diffs are
-reported with the chunk and versions involved."""
+"""The built-in diff dictionaries and layouts: every new diff is in the compact layout of
+store format 4 compressed with dictionary 2, both engines ship the same files and write
+the same bytes, format 3 and format 2 diffs stay readable, and damaged diffs are reported
+with the chunk and versions involved."""
 import hashlib
 import shutil
 import sqlite3
@@ -12,13 +13,16 @@ import pytest
 from conftest import CORPUS
 
 from compare_worlds import compare
-from mcbackup.chunk_diff import (CURRENT_DIFF_DICTIONARY, decode_diff_payload, deserialize_diff, diff_dictionary,
-                                 encode_diff_payload, serialize_diff, uses_diff_dictionary)
+from mcbackup.chunk_diff import (CURRENT_COMPACT_DICTIONARY, CURRENT_DIFF_DICTIONARY, ChunkDiff, DiffOperation,
+                                 decode_diff_payload, deserialize_diff, diff_dictionary, encode_diff_payload,
+                                 pack_compact_diff, path_pieces, serialize_diff, serialize_diff_format3,
+                                 unpack_compact_diff, uses_diff_dictionary)
 from mcbackup.restore_v2 import RegionFileWriter
 from test_chunk_hashes import _cli, _engines
 
 # Shipped dictionaries never change (stored diffs name the one they use).
-DICTIONARY_SHA256 = {1: '0bc93fe98b6325d2d434106d2c567d7c67e8b0c009973740d85c1424ff7e44ea'}
+DICTIONARY_SHA256 = {1: '0bc93fe98b6325d2d434106d2c567d7c67e8b0c009973740d85c1424ff7e44ea',
+                     2: '133804ed2e88b283f6ecca3e9330988f2b025211d633831f9bdc3e3229c7f958'}
 
 
 def write_pairs_world(root, side):
@@ -64,7 +68,7 @@ def test_shipped_dictionaries_are_unchanged():
     for dict_id, digest in DICTIONARY_SHA256.items():
         assert hashlib.sha256(diff_dictionary(dict_id)).hexdigest() == digest, \
             f'diff dictionary {dict_id} changed: stored diffs would no longer decompress. Add a new id instead.'
-    assert CURRENT_DIFF_DICTIONARY in DICTIONARY_SHA256
+    assert CURRENT_DIFF_DICTIONARY in DICTIONARY_SHA256 and CURRENT_COMPACT_DICTIONARY in DICTIONARY_SHA256
 
 
 def test_java_engine_ships_the_same_dictionaries():
@@ -77,7 +81,7 @@ def test_java_engine_ships_the_same_dictionaries():
 
 
 @pytest.mark.parametrize('engine', _engines())
-def test_new_diffs_use_the_built_in_dictionary(tmp_path, engine):
+def test_new_diffs_use_the_compact_layout_and_dictionary_2(tmp_path, engine):
     cli = _cli(engine)
     store, world = tmp_path / 'store', tmp_path / 'world'
     _backup_series(cli, store, world)
@@ -85,11 +89,36 @@ def test_new_diffs_use_the_built_in_dictionary(tmp_path, engine):
     assert rows
     for _, version, data in rows:
         data = bytes(data)
-        assert data[:2] == bytes([1, CURRENT_DIFF_DICTIONARY])
-        base = msgpack.unpackb(decode_diff_payload(data), raw=False, strict_map_key=False, ext_hook=msgpack.ExtType)['base']
-        assert base.startswith(':') and int(base[1:]) < version, 'the base is named by version only'
+        assert data[:2] == bytes([2, CURRENT_COMPACT_DICTIONARY])
+        layout = msgpack.unpackb(decode_diff_payload(data), raw=False, strict_map_key=False, ext_hook=msgpack.ExtType)
+        assert isinstance(layout[0], int) and layout[0] < version, 'the base is the version number'
+        assert deserialize_diff(data).base_hash == f':{layout[0]}'
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     _restores_exactly(cli, store, tmp_path, engine)
+
+
+def _rewrite_diffs(store, rewrite):
+    conn = sqlite3.connect(store / 'store.db')
+    for rowid, _, data in _diff_rows(store):
+        conn.execute('UPDATE chunks SET data = ? WHERE rowid = ?', (rewrite(deserialize_diff(bytes(data))), rowid))
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_format_3_diffs_stay_readable(tmp_path, engine):
+    """Diffs as format 3 stored them (msgpack maps, dictionary 1), next to new ones."""
+    cli = _cli(engine)
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    _backup_series(_cli('python'), store, world)
+
+    def to_format3(diff):
+        diff.serialized = None
+        return serialize_diff_format3(diff)
+    _rewrite_diffs(store, to_format3)
+    assert all(bytes(d)[0] == 1 for _, _, d in _diff_rows(store))
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    _restores_exactly(cli, store, tmp_path, 'format3')
 
 
 def test_engines_write_the_same_diffs_and_read_each_others_stores(tmp_path):
@@ -110,15 +139,49 @@ def test_format_2_diffs_stay_readable(tmp_path, engine):
     cli = _cli(engine)
     store, world = tmp_path / 'store', tmp_path / 'world'
     _backup_series(_cli('python'), store, world)
-    conn = sqlite3.connect(store / 'store.db')
-    for rowid, _, data in _diff_rows(store):
-        obj = msgpack.unpackb(decode_diff_payload(bytes(data)), raw=False, strict_map_key=False, ext_hook=msgpack.ExtType)
+
+    def to_format2(diff):
+        diff.serialized = None
+        obj = msgpack.unpackb(decode_diff_payload(serialize_diff_format3(diff)), raw=False, strict_map_key=False,
+                              ext_hook=msgpack.ExtType)
         obj['base'] = 'region/r.0.0.mca:1,2' + obj['base']
-        conn.execute('UPDATE chunks SET data = ? WHERE rowid = ?', (zlib.compress(msgpack.packb(obj, use_bin_type=True)), rowid))
-    conn.commit()
-    conn.close()
+        return zlib.compress(msgpack.packb(obj, use_bin_type=True))
+    _rewrite_diffs(store, to_format2)
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     _restores_exactly(cli, store, tmp_path, 'format2')
+
+
+@pytest.mark.parametrize('path', [
+    '', 'LastUpdate', 'Level.Sections[Y=3].BlockStates', 'Entities[0].Motion[2]', 'a\\.b.c\\\\.d[1]',
+    '\\0.x', 'Level.TileTicks[54]', 'x[133,-17].y', 'data[uuid=1-2].z', '.lead', '[3]', '[07].a', 'a..b', 'a[', 'a]b',
+    'k[2147483648]', 'Items[slot=3].tag.display.Name', 'a[1]b', 'trailing\\'])
+def test_path_pieces_join_back_exactly(path):
+    assert ''.join(path_pieces(path)) == path
+
+
+def test_compact_layout_round_trips_ops_exactly():
+    ops = [
+        ('Level.Sections[Y=3].BlockLight', DiffOperation.ARRAY_PATCH, {'type': 'ByteArray', 'patches': [[5, -3], [9, 127], [2, 0]]}),
+        ('Level.Sections[Y=3].SkyLight', DiffOperation.ARRAY_PATCH, {'type': 'IntArray', 'patches': [[0, -70000]]}),
+        ('Level.Heightmaps.X', DiffOperation.ARRAY_PATCH, {'type': 'LongArray', 'patches': [[1, 2 ** 62], [3, -1]]}),
+        ('Level.Odd', DiffOperation.ARRAY_PATCH, {'type': 'ByteArray', 'patches': [[1, 300]]}),  # kept as a map
+        ('Level.Other', DiffOperation.ARRAY_PATCH, {'type': 'ByteArray', 'patches': [], 'extra': 1}),
+        ('Level.Sections[Y=3]', DiffOperation.DELETE, None),
+        ('Level.Entities[0].Pos[1]', DiffOperation.SET, 64.5),
+        ('Level.Entities[0].Pos[2]', DiffOperation.SET, 1.25),
+        ('x[133,-17].y', DiffOperation.SET, 'v'),
+        ('', DiffOperation.REPLACE, {'a': 1}),
+    ]
+    diff = ChunkDiff(base_hash=':12', operations=ops, file_meta={'root': '', 'container': 'gzip'})
+    base, decoded, file_meta = unpack_compact_diff(pack_compact_diff(diff))
+    assert base == ':12' and file_meta == {'root': '', 'container': 'gzip'}
+    assert [(p, o) for p, o, _ in decoded] == [(p, o) for p, o, _ in ops]
+    assert decoded[0][2] == {'type': 'ByteArray', 'patches': [[5, -3], [9, 127], [2, 0]]}
+    assert decoded[2][2] == {'type': 'LongArray', 'patches': [[1, 2 ** 62], [3, -1]]}
+    assert decoded[3][2] == {'type': 'ByteArray', 'patches': [[1, 300]]}
+    assert decoded[4][2] == {'type': 'ByteArray', 'patches': [], 'extra': 1}
+    other = ChunkDiff(base_hash='region/r.0.0.mca:1,2:3', operations=ops[:1])
+    assert unpack_compact_diff(pack_compact_diff(other))[0] == 'region/r.0.0.mca:1,2:3'
 
 
 def test_codec_round_trip():

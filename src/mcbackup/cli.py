@@ -1789,9 +1789,9 @@ def cmd_backup(args):
                 log_info(f"Environment snapshot version {environment_version} created successfully")
             except Exception as e:
                 log_exception(f"Environment backup failed: {e}")
-                if not args.quiet:
-                    print(f"Error: environment backup failed: {e}", file=sys.stderr)
-                    print(f"See log file: {get_log_file()}", file=sys.stderr)
+                # Errors are shown even with --quiet, which only silences progress.
+                print(f"Error: environment backup failed: {e}", file=sys.stderr)
+                print(f"See log file: {get_log_file()}", file=sys.stderr)
                 store.close()
                 environment_store.close()
                 return 1
@@ -1846,9 +1846,9 @@ def cmd_backup(args):
             )
     except Exception as e:
         log_exception(f"Backup failed: {e}")
-        if not args.quiet:
-            print(f"Error: {e}", file=sys.stderr)
-            print(f"See log file: {get_log_file()}", file=sys.stderr)
+        # Errors are shown even with --quiet, which only silences progress.
+        print(f"Error: {e}", file=sys.stderr)
+        print(f"See log file: {get_log_file()}", file=sys.stderr)
         store.close()
         if environment_store is not None:
             environment_store.close()
@@ -2749,9 +2749,9 @@ def cmd_restore(args):
         log_command_end("restore", success, version=version, output=str(args.output))
     except Exception as e:
         log_exception(f"Restore failed: {e}")
-        if not args.quiet:
-            print(f"Error: {e}", file=sys.stderr)
-            print(f"See log file: {get_log_file()}", file=sys.stderr)
+        # Errors are shown even with --quiet, which only silences progress.
+        print(f"Error: {e}", file=sys.stderr)
+        print(f"See log file: {get_log_file()}", file=sys.stderr)
         store.close()
         return 1
 
@@ -3340,9 +3340,9 @@ def cmd_restore_files(args):
         log_command_end('restore-files', success, version=version, output=str(args.output))
     except Exception as e:
         log_exception(f"Restore files failed: {e}")
-        if not args.quiet:
-            print(f"Error: {e}", file=sys.stderr)
-            print(f"See log file: {get_log_file()}", file=sys.stderr)
+        # Errors are shown even with --quiet, which only silences progress.
+        print(f"Error: {e}", file=sys.stderr)
+        print(f"See log file: {get_log_file()}", file=sys.stderr)
         store.close()
         return 1
 

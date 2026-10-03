@@ -195,7 +195,7 @@ restored_blob = apply_chunk_diff(base_blob, diff, use_level2=True)
 1. **Array diffing**: O(n) comparison, very fast for large arrays
 2. **Identity matching**: O(n) to build identity maps, O(1) lookups
 3. **Set fallback**: O(n log n) for canonicalization and hashing
-4. **Serialization**: msgpack, compressed with raw deflate and a built-in dictionary (see [java-engine.md](java-engine.md#diff-dictionary))
+4. **Serialization**: a compact msgpack layout (paths as shared pieces, numeric operation codes), compressed with raw deflate and a built-in dictionary (see [java-engine.md](java-engine.md#store-format-4))
 
 ## Future Enhancements
 

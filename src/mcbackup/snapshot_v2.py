@@ -446,34 +446,144 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes / 1024 / 1024:.2f}MB"
 
 
+# Store format 4: a snapshot's payload ("regions" and "other_files") may be a delta against
+# the most recent full payload: {"delta_of": <that payload, relative to snapshots/>,
+# "regions": {region: {key: value or null} or null}, "other_files": {path: value or null}},
+# null meaning removed. A delta always names a full payload (never another delta), so losing
+# one payload file affects at most the snapshots that share its base. A delta is written
+# only while it stays under PAYLOAD_DELTA_MAX_RATIO of the full payload's size; otherwise
+# the payload is full and becomes the base for the next ones. (Deleting a snapshot whose
+# payload is a base must first rewrite the deltas that name it as full payloads.)
+PAYLOAD_DELTA_MAX_RATIO = 0.5
+
+
+def _payload_json(payload: Dict[str, Any]) -> str:
+    return json.dumps(payload, separators=(',', ':'))
+
+
+def payload_delta(base: Dict[str, Any], new: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The delta turning payload base into new; None if new holds a null a delta cannot express."""
+    regions, base_regions = {}, base.get("regions", {})
+    for key, entry in new.get("regions", {}).items():
+        old = base_regions.get(key)
+        if entry is None:
+            return None
+        if isinstance(entry, dict) and isinstance(old, dict):
+            if any(v is None for v in entry.values()):
+                return None
+            patch = {k: v for k, v in entry.items() if k not in old or old[k] != v}
+            patch.update({k: None for k in old if k not in entry})
+            if patch:
+                regions[key] = patch
+        elif isinstance(entry, dict) and old is None:
+            if any(v is None for v in entry.values()):
+                return None
+            regions[key] = entry
+        elif old != entry:
+            return None  # a region entry that is not a dict: keep such payloads full
+    regions.update({key: None for key in base_regions if key not in new.get("regions", {})})
+    files, base_files = {}, base.get("other_files", {})
+    for key, entry in new.get("other_files", {}).items():
+        if entry is None:
+            return None
+        if key not in base_files or base_files[key] != entry:
+            files[key] = entry
+    files.update({key: None for key in base_files if key not in new.get("other_files", {})})
+    return {"regions": regions, "other_files": files}
+
+
+def apply_payload_delta(base: Dict[str, Any], delta: Dict[str, Any]) -> Dict[str, Any]:
+    regions = dict(base.get("regions", {}))
+    for key, patch in delta.get("regions", {}).items():
+        if patch is None:
+            regions.pop(key, None)
+            continue
+        entry = dict(regions.get(key) or {})
+        for k, v in patch.items():
+            if v is None:
+                entry.pop(k, None)
+            else:
+                entry[k] = v
+        regions[key] = entry
+    files = dict(base.get("other_files", {}))
+    for key, entry in delta.get("other_files", {}).items():
+        if entry is None:
+            files.pop(key, None)
+        else:
+            files[key] = entry
+    return {"regions": regions, "other_files": files}
+
+
+def _read_payload_file(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        raise ValueError(f"Snapshot payload file not found: {path}")
+    with gzip.open(path, 'rt', encoding='utf-8') as handle:
+        return json.load(handle)
+
+
+def load_payload_file(snapshots_path: Path, relative: str) -> Dict[str, Any]:
+    """A payload file's regions and other_files, applying it to its base if it is a delta."""
+    payload = _read_payload_file(snapshots_path / relative)
+    base_relative = payload.get("delta_of")
+    if base_relative is None:
+        return payload
+    base = _read_payload_file(snapshots_path / base_relative)
+    if "delta_of" in base:
+        raise ValueError(f"Snapshot payload {relative} is based on {base_relative}, which is itself a delta")
+    return apply_payload_delta(base, payload)
+
+
+def _payload_base_for_next(store: BackupStoreV2, prev_version: Optional[int]) -> Optional[str]:
+    """The full payload the next snapshot's delta may name: the previous snapshot's own
+    payload if full, or the payload it is based on."""
+    if prev_version is None:
+        return None
+    try:
+        prev = _load_snapshot_manifest(store, prev_version)
+    except (ValueError, OSError, json.JSONDecodeError):
+        return None
+    return prev.get("payload_delta_of") or prev.get("payload_file")
+
+
 def _write_snapshot_payload(
     store: BackupStoreV2,
     manifest_path: Path,
     regions: Dict[str, Any],
     other_files: Dict[str, Any],
-) -> Tuple[str, int]:
-    """Write large manifest sections to a gzipped JSON sidecar file."""
+    base_relative: Optional[str] = None,
+) -> Tuple[str, int, Optional[str]]:
+    """Write the large manifest sections to a gzipped JSON sidecar file, as a delta against
+    base_relative when that is small enough. Returns (relative path, size, delta base)."""
     payload_path = store.get_snapshot_payload_path(manifest_path)
     temp_payload_path = payload_path.with_name(payload_path.name + ".tmp")
     payload = {
         "regions": regions,
         "other_files": other_files,
     }
+    text = _payload_json(payload)
+    delta_of = None
+    if base_relative is not None:
+        try:
+            base = _read_payload_file(store.snapshots_path / base_relative)
+        except (ValueError, OSError, json.JSONDecodeError):
+            base = None
+        if base is not None and "delta_of" not in base:
+            delta = payload_delta(base, payload)
+            if delta is not None:
+                delta_text = _payload_json({"delta_of": base_relative, **delta})
+                if len(delta_text) < PAYLOAD_DELTA_MAX_RATIO * len(text):
+                    text, delta_of = delta_text, base_relative
     with gzip.open(temp_payload_path, 'wt', encoding='utf-8') as handle:
-        json.dump(payload, handle, indent=2)
+        handle.write(text)
     os.replace(temp_payload_path, payload_path)
     relative_path = payload_path.relative_to(store.snapshots_path).as_posix()
-    return relative_path, payload_path.stat().st_size
+    return relative_path, payload_path.stat().st_size, delta_of
 
 
 def _load_snapshot_payload(store: BackupStoreV2, manifest: Dict[str, Any]) -> Dict[str, Any]:
     """Load large manifest sections from their sidecar file when present."""
     if "payload_file" in manifest:
-        payload_path = store.snapshots_path / manifest["payload_file"]
-        if not payload_path.exists():
-            raise ValueError(f"Snapshot payload file not found: {payload_path}")
-        with gzip.open(payload_path, 'rt', encoding='utf-8') as handle:
-            return json.load(handle)
+        return load_payload_file(store.snapshots_path, manifest["payload_file"])
 
     # Compatibility for the previous regions-only sidecar format.
     if "regions_file" in manifest:
@@ -1440,9 +1550,12 @@ def create_snapshot_v2(
     regions_data = manifest.pop("regions")
     other_files_data = manifest.pop("other_files")
     region_errors = {k: v for k, v in regions_data.items() if isinstance(v, dict) and "_error" in v}
-    payload_file, payload_size = _write_snapshot_payload(store, manifest_path, regions_data, other_files_data)
+    payload_file, payload_size, payload_delta_of = _write_snapshot_payload(
+        store, manifest_path, regions_data, other_files_data, _payload_base_for_next(store, prev_version))
     manifest["payload_file"] = payload_file
     manifest["payload_format"] = "json.gz"
+    if payload_delta_of is not None:
+        manifest["payload_delta_of"] = payload_delta_of
     manifest["regions_count"] = len(regions_data)
     manifest["other_files_count"] = len(other_files_data)
     manifest_write_start = perf_counter()
@@ -1453,7 +1566,7 @@ def create_snapshot_v2(
         manifest["stats"]["manifest_write_time_sec"] = perf_counter() - manifest_write_start
         manifest["stats"]["snapshot_total_time_sec"] = perf_counter() - snapshot_start
         with open(temp_manifest_path, 'w') as f:
-            json.dump(manifest, f, indent=2)
+            json.dump(manifest, f, separators=(',', ':'))
         os.replace(temp_manifest_path, manifest_path)
         manifest_main_size = manifest_path.stat().st_size
         manifest["stats"]["manifest_main_size"] = manifest_main_size

@@ -19,14 +19,21 @@ import java.util.concurrent.ConcurrentHashMap;
  * dictionary, as in format 2) or {@code 0x01, dictionary id (LEB128), raw deflate stream};
  * a zlib stream never starts with 0x01.
  *
+ * <p>Store format 4 diffs use the compact layout ({@link DiffCodec}) and start with
+ * {@code 0x02, dictionary id (LEB128)}; dictionary 2 was trained on that layout.
+ *
  * <p>Shipped dictionaries never change. A better one is added under the next id and made
- * {@link #CURRENT}; older diffs keep naming the dictionary they were compressed with.
+ * current; older diffs keep naming the dictionary they were compressed with.
  */
 public final class DiffDictionaries {
     /** First byte of a diff compressed with a dictionary. */
     public static final int TAG = 0x01;
-    /** The dictionary new diffs are compressed with. */
+    /** The dictionary format 3 diffs were compressed with. */
     public static final int CURRENT = 1;
+    /** First byte of a diff in the compact layout (store format 4). */
+    public static final int COMPACT_TAG = 0x02;
+    /** The dictionary new (compact) diffs are compressed with. */
+    public static final int CURRENT_COMPACT = 2;
     private static final int LEVEL = 6;
     private static final Map<Integer, byte[]> LOADED = new ConcurrentHashMap<>();
 
@@ -70,7 +77,27 @@ public final class DiffDictionaries {
         return out;
     }
 
-    /** The msgpack of a stored diff in either format. */
+    /** Compresses compact diff msgpack for storage with the current compact dictionary. */
+    public static byte[] encodeCompact(byte[] msgpack) {
+        byte[] body;
+        try {
+            body = Compression.deflate(msgpack, LEVEL, true, dictionary(CURRENT_COMPACT));
+        } catch (IOException e) {
+            throw new IllegalStateException("The built-in diff dictionary is missing from the engine", e);
+        }
+        byte[] out = new byte[2 + body.length];
+        out[0] = (byte) COMPACT_TAG;
+        out[1] = (byte) CURRENT_COMPACT;  // ids below 128 take one byte
+        System.arraycopy(body, 0, out, 2, body.length);
+        return out;
+    }
+
+    /** Whether a stored diff is in the compact layout (store format 4). */
+    public static boolean isCompact(byte[] stored) {
+        return stored.length > 0 && (stored[0] & 0xFF) == COMPACT_TAG;
+    }
+
+    /** The msgpack of a stored diff in any format (the compact layout for 0x02 diffs). */
     public static byte[] decode(byte[] stored) throws IOException {
         if (!usesDictionary(stored)) {
             return Compression.zlibDecompress(stored, 0, stored.length);
@@ -94,6 +121,6 @@ public final class DiffDictionaries {
 
     /** Whether a stored diff uses a dictionary. */
     public static boolean usesDictionary(byte[] stored) {
-        return stored.length > 0 && (stored[0] & 0xFF) == TAG;
+        return stored.length > 0 && ((stored[0] & 0xFF) == TAG || (stored[0] & 0xFF) == COMPACT_TAG);
     }
 }

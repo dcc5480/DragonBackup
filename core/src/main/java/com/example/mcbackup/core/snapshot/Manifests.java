@@ -22,6 +22,14 @@ import java.util.zip.GZIPOutputStream;
  * <p>Chunk references: an int (full version), "D:v:base" (diff), "R:v" / "RD:v:base"
  * (removed since). File references are the same, optionally wrapped as
  * {"ref": ..., "mode": permissions}.
+ *
+ * <p>Store format 4: a payload may be a delta against the most recent full payload,
+ * {@code {"delta_of": <that payload, relative to snapshots/>, "regions": {region: {key:
+ * value or null} or null}, "other_files": {path: value or null}}}, null meaning removed. A
+ * delta always names a full payload, never another delta, and is written only while it
+ * stays under {@link #PAYLOAD_DELTA_MAX_RATIO} of the full payload's size. (Deleting a
+ * snapshot whose payload is a base must first rewrite the deltas naming it as full ones.)
+ * Python's mcbackup.snapshot_v2 implements the same format.
  */
 public final class Manifests {
     private Manifests() {
@@ -179,6 +187,223 @@ public final class Manifests {
         return Json.parseObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
     }
 
+    public static final double PAYLOAD_DELTA_MAX_RATIO = 0.5;
+
+    /** A payload file's sections, applied to its base when it is a delta. */
+    public static Map<String, Object> loadPayload(Path snapshotsDir, String relative) throws IOException {
+        Map<String, Object> payload = readGzipJson(snapshotsDir.resolve(relative));
+        Object baseRelative = payload.get("delta_of");
+        if (baseRelative == null) {
+            return payload;
+        }
+        Map<String, Object> base = readGzipJson(snapshotsDir.resolve((String) baseRelative));
+        if (base.containsKey("delta_of")) {
+            throw new IOException("Snapshot payload " + relative + " is based on " + baseRelative + ", which is itself a delta");
+        }
+        return applyDelta(base, payload);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> applyDelta(Map<String, Object> base, Map<String, Object> delta) {
+        Map<String, Object> regions = new LinkedHashMap<>(section(base, "regions"));
+        for (Map.Entry<String, Object> e : section(delta, "regions").entrySet()) {
+            if (e.getValue() == null) {
+                regions.remove(e.getKey());
+                continue;
+            }
+            Object old = regions.get(e.getKey());
+            Map<String, Object> entry = old instanceof Map ? new LinkedHashMap<>((Map<String, Object>) old) : new LinkedHashMap<>();
+            for (Map.Entry<String, Object> k : ((Map<String, Object>) e.getValue()).entrySet()) {
+                if (k.getValue() == null) {
+                    entry.remove(k.getKey());
+                } else {
+                    entry.put(k.getKey(), k.getValue());
+                }
+            }
+            regions.put(e.getKey(), entry);
+        }
+        Map<String, Object> files = new LinkedHashMap<>(section(base, "other_files"));
+        for (Map.Entry<String, Object> e : section(delta, "other_files").entrySet()) {
+            if (e.getValue() == null) {
+                files.remove(e.getKey());
+            } else {
+                files.put(e.getKey(), e.getValue());
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("regions", regions);
+        out.put("other_files", files);
+        return out;
+    }
+
+    /** The delta turning payload base into next, or null if next holds what a delta cannot express. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> delta(Map<String, Object> base, Map<String, Object> next) {
+        Map<String, Object> baseRegions = section(base, "regions");
+        Map<String, Object> nextRegions = section(next, "regions");
+        Map<String, Object> regions = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : nextRegions.entrySet()) {
+            Object entry = e.getValue();
+            Object old = baseRegions.get(e.getKey());
+            if (!(entry instanceof Map)) {
+                if (entry == null || !jsonEquals(old, entry)) {
+                    return null;  // a region entry that is not a map: keep such payloads full
+                }
+                continue;
+            }
+            Map<String, Object> m = (Map<String, Object>) entry;
+            if (m.containsValue(null)) {
+                return null;
+            }
+            if (old == null) {
+                regions.put(e.getKey(), m);
+                continue;
+            }
+            if (!(old instanceof Map)) {
+                return null;
+            }
+            Map<String, Object> o = (Map<String, Object>) old;
+            Map<String, Object> patch = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> k : m.entrySet()) {
+                if (!o.containsKey(k.getKey()) || !jsonEquals(o.get(k.getKey()), k.getValue())) {
+                    patch.put(k.getKey(), k.getValue());
+                }
+            }
+            for (String k : o.keySet()) {
+                if (!m.containsKey(k)) {
+                    patch.put(k, null);
+                }
+            }
+            if (!patch.isEmpty()) {
+                regions.put(e.getKey(), patch);
+            }
+        }
+        for (String k : baseRegions.keySet()) {
+            if (!nextRegions.containsKey(k)) {
+                regions.put(k, null);
+            }
+        }
+        Map<String, Object> baseFiles = section(base, "other_files");
+        Map<String, Object> nextFiles = section(next, "other_files");
+        Map<String, Object> files = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : nextFiles.entrySet()) {
+            if (e.getValue() == null) {
+                return null;
+            }
+            if (!baseFiles.containsKey(e.getKey()) || !jsonEquals(baseFiles.get(e.getKey()), e.getValue())) {
+                files.put(e.getKey(), e.getValue());
+            }
+        }
+        for (String k : baseFiles.keySet()) {
+            if (!nextFiles.containsKey(k)) {
+                files.put(k, null);
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("regions", regions);
+        out.put("other_files", files);
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> section(Map<String, Object> payload, String name) {
+        Object v = payload.get(name);
+        return v instanceof Map ? (Map<String, Object>) v : new LinkedHashMap<>();
+    }
+
+    /** JSON value equality (numbers by value, whatever their Java type). */
+    @SuppressWarnings("unchecked")
+    static boolean jsonEquals(Object a, Object b) {
+        if (a instanceof Number && b instanceof Number) {
+            boolean ia = !(a instanceof Double || a instanceof Float);
+            boolean ib = !(b instanceof Double || b instanceof Float);
+            if (ia && ib) {
+                return ((Number) a).longValue() == ((Number) b).longValue();
+            }
+            return ia == ib && ((Number) a).doubleValue() == ((Number) b).doubleValue();
+        }
+        if (a instanceof Map && b instanceof Map) {
+            Map<String, Object> ma = (Map<String, Object>) a;
+            Map<String, Object> mb = (Map<String, Object>) b;
+            if (ma.size() != mb.size()) {
+                return false;
+            }
+            for (Map.Entry<String, Object> e : ma.entrySet()) {
+                if (!mb.containsKey(e.getKey()) || !jsonEquals(e.getValue(), mb.get(e.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (a instanceof java.util.List && b instanceof java.util.List) {
+            java.util.List<Object> la = (java.util.List<Object>) a;
+            java.util.List<Object> lb = (java.util.List<Object>) b;
+            if (la.size() != lb.size()) {
+                return false;
+            }
+            for (int i = 0; i < la.size(); i++) {
+                if (!jsonEquals(la.get(i), lb.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return a == null ? b == null : a.equals(b);
+    }
+
+    /**
+     * The full payload the next snapshot's delta may name: the given snapshot's own payload
+     * if full, or the payload it is based on; null if there is none.
+     */
+    public static String payloadBaseForNext(BackupStore store, int version) {
+        try {
+            Map<String, Object> main = loadMain(store, version);
+            Object base = main.get("payload_delta_of");
+            if (base == null) {
+                base = main.get("payload_file");
+            }
+            return base instanceof String ? (String) base : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Writes a payload, as a delta against baseRelative when that is small enough. Returns
+     * the delta base used, or null for a full payload.
+     */
+    public static String writePayload(BackupStore store, Path path, Map<String, Object> payload, String baseRelative) throws IOException {
+        String text = Json.write(payload, false);
+        String deltaOf = null;
+        if (baseRelative != null) {
+            Map<String, Object> base = null;
+            try {
+                base = readGzipJson(store.snapshotsDir.resolve(baseRelative));
+            } catch (IOException | RuntimeException e) {
+                base = null;
+            }
+            if (base != null && !base.containsKey("delta_of")) {
+                Map<String, Object> d = delta(base, payload);
+                if (d != null) {
+                    Map<String, Object> withBase = new LinkedHashMap<>();
+                    withBase.put("delta_of", baseRelative);
+                    withBase.putAll(d);
+                    String deltaText = Json.write(withBase, false);
+                    if (deltaText.length() < PAYLOAD_DELTA_MAX_RATIO * text.length()) {
+                        text = deltaText;
+                        deltaOf = baseRelative;
+                    }
+                }
+            }
+        }
+        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+        try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(tmp), 1 << 16)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        return deltaOf;
+    }
+
     /** Loads a manifest with its "regions" and "other_files" sections. */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> load(BackupStore store, int version) throws IOException {
@@ -186,8 +411,7 @@ public final class Manifests {
         Map<String, Object> regions;
         Map<String, Object> otherFiles;
         if (manifest.containsKey("payload_file")) {
-            Path payload = store.snapshotsDir.resolve((String) manifest.get("payload_file"));
-            Map<String, Object> p = readGzipJson(payload);
+            Map<String, Object> p = loadPayload(store.snapshotsDir, (String) manifest.get("payload_file"));
             regions = (Map<String, Object>) p.getOrDefault("regions", new LinkedHashMap<>());
             otherFiles = (Map<String, Object>) p.getOrDefault("other_files", new LinkedHashMap<>());
         } else if (manifest.containsKey("regions_file")) {
@@ -250,9 +474,10 @@ public final class Manifests {
         return Files.size(path);
     }
 
+    /** Writes a manifest's main JSON file (compact: listing reads every one of them). */
     public static long writeJson(Path path, Object value) throws IOException {
         Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-        Files.write(tmp, Json.write(value, true).getBytes(StandardCharsets.UTF_8));
+        Files.write(tmp, Json.write(value, false).getBytes(StandardCharsets.UTF_8));
         Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return Files.size(path);
     }

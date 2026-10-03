@@ -231,22 +231,61 @@ The strings are not where a dictionary helps most: the trainer's segments also h
 binary framing around them (msgpack headers, operation codes, typed numbers and common
 values), which a list of strings misses, and the duplicate paths cost little. Dictionary 1
 also works on versions it never saw (26.3: 71.5%, against 72.2% for one trained with 26.3).
-So there is no dictionary 2 for now. A dictionary is tied to what diffs look like, so the
-time to make one is together with a change to the diff encoding; ideas there:
-- **Indexes outside the path strings.** Paths such as `Level.Sections[Y=4].Palette[9].Name`
-  repeat a long prefix with a different number each time; encoding the path as a list of
-  keys and integers would shrink diffs before any dictionary.
-- **Smaller operations.** Each operation is a three-element array with a text path and an
-  operation name; small integer codes would do.
-- **Better samples.** Weight real played worlds more than generated ones, and add more
-  versions and mods. `tools/compare_diff_dictionaries.py` repeats the comparison above.
-
-The remaining diff bytes on large played worlds are mostly light and block arrays, which
-no dictionary can predict.
+So dictionary 1 stayed as it was, and the next dictionary came with a change to the diff
+encoding ([store format 4](#store-format-4)).
 
 Full chunks stay in their original zlib form: zstd 19 or LZMA would make them only 15–18%
 smaller, at 5–12 MB/s (hours of CPU for a large world), and every restore would have to
 recompress them.
+
+## Store format 4
+
+Two changes, made in both engines; a format 3 store is upgraded in place like format 2
+was (older diffs and manifests stay readable).
+
+### Compact diff layout and dictionary 2
+
+The operations in a diff are unchanged; only their encoding is smaller. A diff is
+`[base, ops]` (the base version as an integer), and each operation is
+`[shared, code, piece, ..., value]`: the path is cut into pieces before each `.` and `[`,
+an operation lists only the pieces after those it shares with the previous operation's
+path, `[N]` pieces are integers, and the operation is a number instead of a name. Sparse
+array patches (mostly light arrays) store index gaps and, for byte arrays, the new values
+as one byte string. `mcbackup.chunk_diff` and `DiffCodec` describe the layout exactly;
+both engines write the same bytes, which the parity tests check. These diffs are
+compressed with dictionary 2 (`diff-dictionary-2.bin`), trained on the new layout from
+the same 20 worlds as the comparison above, and stored as `0x02`, the dictionary id and a
+raw deflate stream.
+
+Leave-one-out over those 20 worlds, stored diff bytes came to 82% of format 3 overall
+(70–95% on most worlds). The exception is superflat worlds, where almost every diff only
+sets `LastUpdate` and is a few bytes either way: there they grew by about 2 bytes each
+(up to 142% of format 3), next to the roughly 45 bytes of database row every diff costs.
+
+### Delta manifest payloads
+
+Each snapshot's payload (the reference for every chunk and file) used to be complete,
+which on an idle server made it most of each hourly backup: 19 KB per snapshot on the
+vanilla 1.14.1 series, 0.9 MB on LOTR. A payload may now be a delta against the most
+recent full payload: only the entries that differ from it, with `null` for removed ones.
+A delta always names a full payload, never another delta, so a lost payload file affects
+only the snapshots that share its base. A delta is written while it stays under half
+the size of the full payload; otherwise the payload is full and becomes the new base. The
+main manifest JSON is also written without indentation.
+
+### Effect on stored incrementals
+
+Stored bytes of every incremental (chunk and file data plus manifests) against format 3,
+same worlds and engine:
+
+| Series | Diff and file data | Manifests | Total |
+|---|---|---|---|
+| Generated 1.16.5, 1.21.11, 26.3 (8 snapshots each) | 75–78% | 69–70% | 74–76% |
+| vanilla 1.14.1 (3 snapshots, much new terrain) | 94% | 38% | 92% |
+| LOTR (7 snapshots) | about 99.6% | | |
+
+Worlds whose incrementals are mostly newly generated chunks (LOTR adds 4,000–69,000 new
+chunks per snapshot) gain least, because new chunks are stored whole.
 
 ## Validation after mod backups
 

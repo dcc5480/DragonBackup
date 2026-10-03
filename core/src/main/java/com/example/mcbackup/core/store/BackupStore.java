@@ -42,9 +42,11 @@ public final class BackupStore implements AutoCloseable {
      * Store format history: 1 original; 2 byte-exact restores, verified diffs, content
      * hashes; 3 full chunk versions are identified by blob_hash (the hash of their
      * compressed bytes) instead of content_hash, so backups need not decompress them; diffs
-     * are compressed with a built-in dictionary and name their base by version only.
+     * are compressed with a built-in dictionary and name their base by version only; 4
+     * diffs in the compact layout with dictionary 2 (see DiffCodec), snapshot payloads may
+     * be deltas against an earlier full payload.
      */
-    public static final int STORE_FORMAT_VERSION = 3;
+    public static final int STORE_FORMAT_VERSION = 4;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 

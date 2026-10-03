@@ -972,9 +972,8 @@ final class ModCommands {
             return 0;
         } catch (IOException | RuntimeException e) {
             Log.exception("Restore failed: " + e.getMessage(), e);
-            if (!quiet) {
-                err.println("Error: " + e.getMessage());
-            }
+            // Errors are shown even with -q, which only silences progress.
+            err.println("Error: " + e.getMessage());
             return 1;
         }
     }

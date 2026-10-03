@@ -203,9 +203,15 @@ public final class SnapshotCreator {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("regions", regions);
         payload.put("other_files", otherFiles);
-        long payloadSize = Manifests.writeGzipJson(store.payloadPath(manifestPath), payload);
-        manifest.put("payload_file", store.snapshotsDir.relativize(store.payloadPath(manifestPath)).toString().replace('\\', '/'));
+        Path payloadPath = store.payloadPath(manifestPath);
+        String payloadBase = prevRegions != null ? Manifests.payloadBaseForNext(store, version - 1) : null;
+        String payloadDeltaOf = Manifests.writePayload(store, payloadPath, payload, payloadBase);
+        long payloadSize = Files.size(payloadPath);
+        manifest.put("payload_file", store.snapshotsDir.relativize(payloadPath).toString().replace('\\', '/'));
         manifest.put("payload_format", "json.gz");
+        if (payloadDeltaOf != null) {
+            manifest.put("payload_delta_of", payloadDeltaOf);
+        }
         manifest.put("regions_count", (long) regions.size());
         manifest.put("other_files_count", (long) otherFiles.size());
         long writeStart = System.nanoTime();

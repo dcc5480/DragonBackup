@@ -128,8 +128,8 @@ def merged(a, b):
 def payload(store, version):
     manifest_path = next(iter(glob.glob(str(store / 'snapshots' / f'*_{version}.json'))))
     manifest = json.load(open(manifest_path))
-    with gzip.open(store / 'snapshots' / manifest['payload_file'], 'rt') as fh:
-        data = json.load(fh)
+    from mcbackup.snapshot_v2 import load_payload_file
+    data = load_payload_file(store / 'snapshots', manifest['payload_file'])
     for entry in data['regions'].values():
         if isinstance(entry, dict):
             entry.pop('_file_hash', None)

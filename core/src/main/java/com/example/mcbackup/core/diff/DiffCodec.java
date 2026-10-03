@@ -13,8 +13,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Stored diff format: msgpack, compressed with a built-in dictionary (or, in format 2
- * stores, plain zlib; see {@link DiffDictionaries}), of
+ * Stored diff formats (see {@link DiffDictionaries} for the compression around them).
+ *
+ * <p>Store format 4 (what this engine writes, tag 0x02): the compact layout
+ * {@code [base, ops]} or {@code [base, ops, file]}, base ":N" as the integer N, each op
+ * {@code [shared, code, piece, ..., value]}: the path cut before each '.' and '[' (a
+ * backslash escapes the next character), listing only the pieces after the first
+ * {@code shared} ones of the previous op's path; a piece [N] (canonical, below 2^31) is the
+ * integer N, a later piece .key the string "key", any other piece its text (a string when
+ * first, else extension 10); code numbers the operation ({@link Op.Kind} order); an
+ * array_patch value becomes {@code [type code, gaps, values]} (values as bytes for
+ * ByteArray). Python's mcbackup.chunk_diff has the same description and must agree byte for byte.
+ *
+ * <p>Store format 3 (tag 0x01) and 2 (zlib): msgpack of
  * {@code {"base": ..., "ops": [{"p": path, "o": op, "v": value}, ...], "file": {...}}}.
  *
  * <p>NBT scalars are msgpack extension types carrying their tag type (1-5, payload is the
@@ -61,9 +72,190 @@ public final class DiffCodec {
         return w.toByteArray();
     }
 
-    /** A diff as stored (compressed with the current built-in dictionary). */
+    /** A diff as stored: the compact layout, compressed with the current dictionary. */
     public static byte[] serialize(Diff diff) {
-        return DiffDictionaries.encode(packMsg(diff));
+        return DiffDictionaries.encodeCompact(packCompact(diff));
+    }
+
+    static final int EXT_PATH_PIECE = 10;
+    private static final String[] PATCH_TYPES = {"ByteArray", "IntArray", "LongArray"};
+
+    /** A diff path cut before each '.' and '[' (a backslash escapes the next character). */
+    public static List<String> pathPieces(String path) {
+        List<String> pieces = new ArrayList<>();
+        int start = 0;
+        int i = 0;
+        int n = path.length();
+        while (i < n) {
+            char c = path.charAt(i);
+            if (c == '\\' && i + 1 < n) {
+                i += 2;
+                continue;
+            }
+            if ((c == '.' || c == '[') && i > start) {
+                pieces.add(path.substring(start, i));
+                start = i;
+            }
+            i++;
+        }
+        if (start < n) {
+            pieces.add(path.substring(start));
+        }
+        return pieces;
+    }
+
+    /** N for a piece [N] written canonically, below 2^31; otherwise -1. */
+    private static long pieceIndex(String piece) {
+        int n = piece.length();
+        if (n < 3 || piece.charAt(0) != '[' || piece.charAt(n - 1) != ']') {
+            return -1;
+        }
+        if (n > 3 && piece.charAt(1) == '0') {
+            return -1;
+        }
+        if (n - 2 > 10) {
+            return -1;
+        }
+        long value = 0;
+        for (int i = 1; i < n - 1; i++) {
+            char c = piece.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            value = value * 10 + (c - '0');
+        }
+        return value < (1L << 31) ? value : -1;
+    }
+
+    /** The compact (store format 4) msgpack of a diff, before compression. */
+    public static byte[] packCompact(Diff diff) {
+        MsgPack.Writer w = new MsgPack.Writer();
+        w.arrayHeader(diff.hasFileMeta ? 3 : 2);
+        String base = diff.base;
+        if (base != null && canonicalVersionRef(base)) {
+            w.integer(Long.parseLong(base.substring(1)));
+        } else if (base == null) {
+            w.nil();
+        } else {
+            w.string(base);
+        }
+        w.arrayHeader(diff.ops.size());
+        List<String> previous = new ArrayList<>();
+        for (Op op : diff.ops) {
+            List<String> pieces = pathPieces(op.path);
+            int shared = 0;
+            int limit = Math.min(pieces.size(), previous.size());
+            while (shared < limit && pieces.get(shared).equals(previous.get(shared))) {
+                shared++;
+            }
+            w.arrayHeader(3 + pieces.size() - shared);
+            w.integer(shared);
+            w.integer(op.kind.ordinal());
+            for (int i = shared; i < pieces.size(); i++) {
+                writePiece(w, pieces.get(i), i);
+            }
+            if (op.kind == Op.Kind.ARRAY_PATCH && writeCompactPatch(w, op.value)) {
+                // written
+            } else if (op.kind.hasNbtValue()) {
+                writeNbt(w, op.value);
+            } else {
+                writeStructural(w, op.value);
+            }
+            previous = pieces;
+        }
+        if (diff.hasFileMeta) {
+            w.mapHeader(2);
+            w.string("root");
+            writeNbtString(w, diff.fileRoot);
+            w.string("container");
+            w.string(diff.fileContainer);
+        }
+        return w.toByteArray();
+    }
+
+    /** ":N" with N a canonical non-negative decimal that fits a long. */
+    private static boolean canonicalVersionRef(String base) {
+        int n = base.length();
+        if (n < 2 || n > 19 || base.charAt(0) != ':' || (n > 2 && base.charAt(1) == '0')) {
+            return false;
+        }
+        for (int i = 1; i < n; i++) {
+            char c = base.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void writePiece(MsgPack.Writer w, String piece, int position) {
+        long index = pieceIndex(piece);
+        if (index >= 0) {
+            w.integer(index);
+        } else if (position > 0 && piece.startsWith(".")) {
+            w.string(piece.substring(1));
+        } else if (position == 0) {
+            w.string(piece);
+        } else {
+            w.ext(EXT_PATH_PIECE, MsgPack.utf8Strict(piece));
+        }
+    }
+
+    /** Writes [type code, gaps, values] for a well-formed array_patch value; false if not. */
+    @SuppressWarnings("unchecked")
+    private static boolean writeCompactPatch(MsgPack.Writer w, Object value) {
+        if (!(value instanceof Map)) {
+            return false;
+        }
+        Map<String, Object> m = (Map<String, Object>) value;
+        if (m.size() != 2 || !(m.get("type") instanceof String) || !(m.get("patches") instanceof List)) {
+            return false;
+        }
+        int code = java.util.Arrays.asList(PATCH_TYPES).indexOf(m.get("type"));
+        if (code < 0) {
+            return false;
+        }
+        List<Object> patches = (List<Object>) m.get("patches");
+        long[] gaps = new long[patches.size()];
+        long[] values = new long[patches.size()];
+        long previous = 0;
+        for (int i = 0; i < gaps.length; i++) {
+            Object p = patches.get(i);
+            if (!(p instanceof List) || ((List<Object>) p).size() != 2) {
+                return false;
+            }
+            Object index = ((List<Object>) p).get(0);
+            Object item = ((List<Object>) p).get(1);
+            if (!(index instanceof Long) || !(item instanceof Long)) {
+                return false;
+            }
+            long v = (Long) item;
+            if (code == 0 && (v < -128 || v > 127)) {
+                return false;
+            }
+            gaps[i] = (Long) index - previous;
+            values[i] = v;
+            previous = (Long) index;
+        }
+        w.arrayHeader(3);
+        w.integer(code);
+        w.arrayHeader(gaps.length);
+        for (long g : gaps) {
+            w.integer(g);
+        }
+        if (code == 0) {
+            byte[] b = new byte[values.length];
+            for (int i = 0; i < b.length; i++) {
+                b[i] = (byte) values[i];
+            }
+            w.bin(b);
+        } else {
+            w.arrayHeader(values.length);
+            for (long v : values) {
+                w.integer(v);
+            }
+        }
+        return true;
     }
 
     private static void writeNbtString(MsgPack.Writer w, Object s) {
@@ -181,12 +373,123 @@ public final class DiffCodec {
     // Reading
     // ------------------------------------------------------------------------------
 
-    /** A stored diff, in either format. */
+    /** A stored diff, in any format. */
     public static Diff deserialize(byte[] stored) throws IOException {
         byte[] msg = DiffDictionaries.decode(stored);
-        Diff diff = unpackMsg(msg);
+        Diff diff = DiffDictionaries.isCompact(stored) ? unpackCompact(msg) : unpackMsg(msg);
         diff.serialized = stored;
         return diff;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Diff unpackCompact(byte[] msg) throws IOException {
+        Object top = MsgPack.unpack(msg);
+        if (!(top instanceof List) || (((List<Object>) top).size() != 2 && ((List<Object>) top).size() != 3)) {
+            throw new IOException("Compact diff is not [base, ops(, file)]");
+        }
+        List<Object> obj = (List<Object>) top;
+        Object rawBase = obj.get(0);
+        String base = rawBase instanceof Long ? ":" + rawBase : rawBase == null ? null : rawBase.toString();
+        if (!(obj.get(1) instanceof List)) {
+            throw new IOException("Compact diff has no operations list");
+        }
+        List<Op> ops = new ArrayList<>();
+        List<String> previous = new ArrayList<>();
+        Op.Kind[] kinds = Op.Kind.values();
+        for (Object item : (List<Object>) obj.get(1)) {
+            if (!(item instanceof List) || ((List<Object>) item).size() < 3) {
+                throw new IOException("Compact diff op is too short");
+            }
+            List<Object> entry = (List<Object>) item;
+            long shared = (Long) entry.get(0);
+            long code = (Long) entry.get(1);
+            if (shared < 0 || shared > previous.size()) {
+                throw new IOException("Compact diff shares more path than the previous op has");
+            }
+            if (code < 0 || code >= kinds.length) {
+                throw new IOException("Unknown diff operation code " + code);
+            }
+            List<String> pieces = new ArrayList<>(previous.subList(0, (int) shared));
+            StringBuilder path = new StringBuilder();
+            for (String p : pieces) {
+                path.append(p);
+            }
+            for (int i = 2; i < entry.size() - 1; i++) {
+                String piece = decodePiece(entry.get(i), pieces.size());
+                pieces.add(piece);
+                path.append(piece);
+            }
+            Op.Kind kind = kinds[(int) code];
+            Object value = entry.get(entry.size() - 1);
+            Object decoded;
+            if (kind == Op.Kind.ARRAY_PATCH && value instanceof List) {
+                decoded = expandPatch((List<Object>) value);
+            } else {
+                decoded = kind.hasNbtValue() ? toNbt(value) : toStructural(value);
+            }
+            ops.add(new Op(path.toString(), kind, decoded));
+            previous = pieces;
+        }
+        if (obj.size() == 3 && obj.get(2) instanceof Map) {
+            Map<Object, Object> f = (Map<Object, Object>) obj.get(2);
+            return new Diff(base, ops, true, f.get("root"), (String) f.get("container"));
+        }
+        return new Diff(base, ops);
+    }
+
+    private static String decodePiece(Object token, int position) throws IOException {
+        if (token instanceof Long) {
+            return "[" + token + "]";
+        }
+        if (token instanceof String) {
+            return position == 0 ? (String) token : "." + token;
+        }
+        if (token instanceof MsgPack.Ext && ((MsgPack.Ext) token).type == EXT_PATH_PIECE) {
+            return new String(((MsgPack.Ext) token).data, java.nio.charset.StandardCharsets.UTF_8);
+        }
+        throw new IOException("Bad path piece in diff");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> expandPatch(List<Object> value) throws IOException {
+        if (value.size() != 3 || !(value.get(0) instanceof Long) || !(value.get(1) instanceof List)) {
+            throw new IOException("Bad compact array patch");
+        }
+        long code = (Long) value.get(0);
+        if (code < 0 || code >= PATCH_TYPES.length) {
+            throw new IOException("Bad compact array patch type");
+        }
+        List<Object> gaps = (List<Object>) value.get(1);
+        long[] items;
+        if (code == 0) {
+            byte[] b = (byte[]) value.get(2);
+            items = new long[b.length];
+            for (int i = 0; i < b.length; i++) {
+                items[i] = b[i];
+            }
+        } else {
+            List<Object> l = (List<Object>) value.get(2);
+            items = new long[l.size()];
+            for (int i = 0; i < items.length; i++) {
+                items[i] = (Long) l.get(i);
+            }
+        }
+        if (items.length != gaps.size()) {
+            throw new IOException("Array patch gaps and values differ in length");
+        }
+        List<Object> patches = new ArrayList<>(items.length);
+        long index = 0;
+        for (int i = 0; i < items.length; i++) {
+            index += (Long) gaps.get(i);
+            List<Object> pair = new ArrayList<>(2);
+            pair.add(index);
+            pair.add(items[i]);
+            patches.add(pair);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("type", PATCH_TYPES[(int) code]);
+        out.put("patches", patches);
+        return out;
     }
 
     @SuppressWarnings("unchecked")

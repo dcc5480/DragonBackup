@@ -2500,7 +2500,7 @@ def diff_dictionary(dict_id: int) -> bytes:
 
 
 def uses_diff_dictionary(data: bytes) -> bool:
-    return bool(data) and data[0] == DIFF_DICTIONARY_TAG
+    return bool(data) and data[0] in (DIFF_DICTIONARY_TAG, DIFF_COMPACT_TAG)
 
 
 def encode_diff_payload(msgpack_bytes: bytes) -> bytes:
@@ -2511,7 +2511,7 @@ def encode_diff_payload(msgpack_bytes: bytes) -> bytes:
 
 
 def decode_diff_payload(data: bytes) -> bytes:
-    """The msgpack of a stored diff in either format."""
+    """The msgpack of a stored diff in any format (the compact layout for 0x02 diffs)."""
     if not uses_diff_dictionary(data):
         return zlib.decompress(data)
     dict_id, shift, p = 0, 0, 1
@@ -2531,55 +2531,227 @@ def decode_diff_payload(data: bytes) -> bytes:
     return out
 
 
+# Store format 4 diffs: the same operations in a compact msgpack layout, compressed with
+# dictionary 2 (trained on that layout) and stored as 0x02, dictionary id (LEB128), raw
+# deflate stream. The layout is [base, ops] or [base, ops, file] (a base ':N' is the
+# integer N), each op an array
+# [shared, code, piece, ..., value]:
+#   - the path is cut into pieces, before each '.' and '[' (a backslash escapes the next
+#     character), so joining the pieces gives it back exactly; the op lists only the
+#     pieces after the first `shared` ones of the previous op's path;
+#   - a piece [N] (N a canonical non-negative decimal below 2^31) is the integer N, a
+#     piece .key after the first is the string "key", and any other piece is its own text
+#     as a string (first piece) or as extension 10 (later pieces);
+#   - code numbers the operation (see _OP_CODES);
+#   - an array_patch value {'type': T, 'patches': [[i, v], ...]} becomes [T code, gaps, values]
+#     (gaps: the first index, then differences; values: bytes v & 0xFF for ByteArray, else
+#     integers); any other value is written as in the format 3 layout.
+DIFF_COMPACT_TAG = 0x02
+CURRENT_COMPACT_DICTIONARY = 2
+_EXT_PATH_PIECE = 10
+_OP_ORDER = (DiffOperation.SET, DiffOperation.DELETE, DiffOperation.INSERT, DiffOperation.REMOVE,
+             DiffOperation.REPLACE, DiffOperation.ARRAY_PATCH, DiffOperation.BLOCK_CHANGES,
+             DiffOperation.TRUNCATE, DiffOperation.ORDER, DiffOperation.ALIGN)
+_OP_CODES = {op: code for code, op in enumerate(_OP_ORDER)}
+_PATCH_TYPES = ('ByteArray', 'IntArray', 'LongArray')
+
+
+def path_pieces(path: str) -> List[str]:
+    """A diff path cut before each '.' and '[' (backslash escapes); ''.join gives it back."""
+    pieces = []
+    start = i = 0
+    n = len(path)
+    while i < n:
+        c = path[i]
+        if c == '\\' and i + 1 < n:
+            i += 2
+            continue
+        if (c == '.' or c == '[') and i > start:
+            pieces.append(path[start:i])
+            start = i
+        i += 1
+    if start < n:
+        pieces.append(path[start:])
+    return pieces
+
+
+def _piece_index(piece: str) -> Optional[int]:
+    """N for a piece [N] written canonically (no sign, no leading zeros), below 2^31."""
+    digits = piece[1:-1]
+    if len(piece) < 3 or piece[0] != '[' or piece[-1] != ']' or not digits.isascii() or not digits.isdigit():
+        return None
+    if len(digits) > 1 and digits[0] == '0':
+        return None
+    value = int(digits)
+    return value if value < 2 ** 31 else None
+
+
+def _encode_piece(piece: str, position: int) -> Any:
+    import msgpack
+    index = _piece_index(piece)
+    if index is not None:
+        return index
+    if position > 0 and piece.startswith('.'):
+        return piece[1:]
+    if position == 0:
+        return piece
+    return msgpack.ExtType(_EXT_PATH_PIECE, piece.encode('utf-8'))
+
+
+def _decode_piece(token: Any, position: int) -> str:
+    import msgpack
+    if isinstance(token, int) and not isinstance(token, bool):
+        return f'[{token}]'
+    if isinstance(token, str):
+        return token if position == 0 else '.' + token
+    if isinstance(token, msgpack.ExtType) and token.code == _EXT_PATH_PIECE:
+        return token.data.decode('utf-8')
+    raise ValueError(f"Bad path piece in diff: {token!r}")
+
+
+def _compact_patch(value: Any) -> Optional[list]:
+    """[type code, gaps, values] for a well-formed array_patch value, else None."""
+    if not isinstance(value, dict) or set(value) != {'type', 'patches'} or value['type'] not in _PATCH_TYPES:
+        return None
+    code = _PATCH_TYPES.index(value['type'])
+    gaps, values, previous = [], [], 0
+    for pair in value['patches']:
+        if len(pair) != 2:
+            return None
+        index, item = pair
+        if type(index) is not int or type(item) is not int:
+            return None
+        if code == 0 and not -128 <= item <= 127:
+            return None
+        gaps.append(index - previous)
+        values.append(item)
+        previous = index
+    if code == 0:
+        return [code, gaps, bytes(v & 0xFF for v in values)]
+    return [code, gaps, values]
+
+
+def _expand_patch(value: list) -> Dict[str, Any]:
+    code, gaps, values = value
+    if code == 0:
+        values = [v - 256 if v > 127 else v for v in values]
+    patches, index = [], 0
+    for gap, item in zip(gaps, values):
+        index += gap
+        patches.append([index, item])
+    if len(patches) != len(gaps) or len(gaps) != len(values):
+        raise ValueError("Array patch gaps and values differ in length")
+    return {'type': _PATCH_TYPES[code], 'patches': patches}
+
+
+def pack_compact_diff(diff: ChunkDiff) -> bytes:
+    """The compact (store format 4) msgpack of a diff, before compression."""
+    import msgpack
+    ops = []
+    previous: List[str] = []
+    for path, op, value in diff.operations:
+        pieces = path_pieces(path)
+        shared = 0
+        limit = min(len(pieces), len(previous))
+        while shared < limit and pieces[shared] == previous[shared]:
+            shared += 1
+        # The value comes last: the op code and path pieces before it repeat from diff to
+        # diff, so the dictionary can match them as one run.
+        entry = [shared, _OP_CODES[op]]
+        entry.extend(_encode_piece(pieces[i], i) for i in range(shared, len(pieces)))
+        patch = _compact_patch(value) if op == DiffOperation.ARRAY_PATCH else None
+        entry.append(patch if patch is not None else _serialize_value(value))
+        ops.append(entry)
+        previous = pieces
+    base = diff.base_hash
+    if isinstance(base, str) and 2 <= len(base) <= 19 and base[0] == ':' and base[1:].isascii() \
+            and base[1:].isdigit() and str(int(base[1:])) == base[1:]:
+        base = int(base[1:])
+    data = [base, ops]
+    if diff.file_meta:
+        data.append(diff.file_meta)
+    return msgpack.packb(data, use_bin_type=True, default=_pack_ext)
+
+
+def unpack_compact_diff(msgpack_bytes: bytes) -> Tuple[Any, List[Tuple[str, DiffOperation, Any]], Optional[Dict]]:
+    import msgpack
+    obj = msgpack.unpackb(msgpack_bytes, raw=False, ext_hook=_unpack_ext_compact, strict_map_key=False)
+    if not isinstance(obj, list) or len(obj) not in (2, 3):
+        raise ValueError("Compact diff is not [base, ops(, file)]")
+    operations = []
+    previous: List[str] = []
+    for entry in obj[1]:
+        if len(entry) < 3:
+            raise ValueError("Compact diff op is too short")
+        shared, code, value = entry[0], entry[1], entry[-1]
+        if not 0 <= shared <= len(previous):
+            raise ValueError("Compact diff shares more path than the previous op has")
+        pieces = previous[:shared] + [_decode_piece(t, shared + k) for k, t in enumerate(entry[2:-1])]
+        op = _OP_ORDER[code]
+        if op == DiffOperation.ARRAY_PATCH and isinstance(value, list):
+            value = _expand_patch(value)
+        else:
+            value = _deserialize_value(value)
+        operations.append((''.join(pieces), op, value))
+        previous = pieces
+    base = obj[0]
+    if isinstance(base, int) and not isinstance(base, bool):
+        base = f':{base}'
+    return base, operations, (obj[2] if len(obj) == 3 else None)
+
+
+def _unpack_ext_compact(code: int, payload: bytes) -> Any:
+    import msgpack
+    if code == _EXT_PATH_PIECE:
+        return msgpack.ExtType(code, payload)
+    return _unpack_ext(code, payload)
+
+
+def uses_compact_diff(data: bytes) -> bool:
+    return bool(data) and data[0] == DIFF_COMPACT_TAG
+
+
+def encode_compact_payload(msgpack_bytes: bytes) -> bytes:
+    co = zlib.compressobj(6, zlib.DEFLATED, -15, 8, zlib.Z_DEFAULT_STRATEGY,
+                          diff_dictionary(CURRENT_COMPACT_DICTIONARY))
+    return bytes([DIFF_COMPACT_TAG, CURRENT_COMPACT_DICTIONARY]) + co.compress(msgpack_bytes) + co.flush()
+
+
 def serialize_diff(diff: ChunkDiff) -> bytes:
-    """Serialize a ChunkDiff for storage: msgpack, compressed with the current built-in dictionary."""
-    # Return cached serialized form if available
+    """Serialize a ChunkDiff for storage (store format 4: compact layout, dictionary 2)."""
     if diff.serialized is not None:
         return diff.serialized
-    
+    return encode_compact_payload(pack_compact_diff(diff))
+
+
+def serialize_diff_format3(diff: ChunkDiff) -> bytes:
+    """A diff in the store format 3 layout (msgpack maps, dictionary 1); for tests and tools."""
     import msgpack
-    
-    ops_serializable = []
-    for path, op, value in diff.operations:
-        ops_serializable.append({
-            'p': path,
-            'o': op.value,
-            'v': _serialize_value(value)
-        })
-    
-    # The format version is recorded once per store (store_meta), not per diff.
-    data = {
-        'base': diff.base_hash,
-        'ops': ops_serializable
-    }
+    ops_serializable = [{'p': path, 'o': op.value, 'v': _serialize_value(value)}
+                        for path, op, value in diff.operations]
+    data = {'base': diff.base_hash, 'ops': ops_serializable}
     if diff.file_meta:
         data['file'] = diff.file_meta
-    
-    # msgpack handles binary data efficiently and is faster than JSON
-    msgpack_bytes = msgpack.packb(data, use_bin_type=True, default=_pack_ext)
-    return encode_diff_payload(msgpack_bytes)
+    return encode_diff_payload(msgpack.packb(data, use_bin_type=True, default=_pack_ext))
 
 
 def deserialize_diff(data: bytes) -> ChunkDiff:
-    """Deserialize a stored ChunkDiff (either format)."""
+    """Deserialize a stored ChunkDiff (any format)."""
     import msgpack
-    
     msgpack_bytes = decode_diff_payload(data)
-    obj = msgpack.unpackb(msgpack_bytes, raw=False, ext_hook=_unpack_ext, strict_map_key=False)
-    
-    operations = []
-    for op_data in obj['ops']:
-        path = op_data['p']
-        op = DiffOperation(op_data['o'])
-        value = _deserialize_value(op_data['v'])
-        operations.append((path, op, value))
-    
+    if uses_compact_diff(data):
+        base, operations, file_meta = unpack_compact_diff(msgpack_bytes)
+    else:
+        obj = msgpack.unpackb(msgpack_bytes, raw=False, ext_hook=_unpack_ext, strict_map_key=False)
+        operations = [(op_data['p'], DiffOperation(op_data['o']), _deserialize_value(op_data['v']))
+                      for op_data in obj['ops']]
+        base, file_meta = obj['base'], obj.get('file')
     return ChunkDiff(
-        base_hash=obj['base'],
+        base_hash=base,
         operations=operations,
         compressed_size=len(data),
         serialized=data,  # Cache the serialized form
-        file_meta=obj.get('file'),
+        file_meta=file_meta,
     )
 
 
