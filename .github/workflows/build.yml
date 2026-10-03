@@ -152,6 +152,9 @@ jobs:
           - mc_version: "1.20.1"
             forge_version: "47.4.10"
             java_release: "17"
+          - mc_version: "1.19.2"
+            forge_version: "43.5.0"
+            java_release: "17"
 
     steps:
       - uses: actions/checkout@v4
@@ -339,12 +342,11 @@ jobs:
             implemented: true
             experimental: false
 
-          # Planned targets (tracked in CI, implementation pending)
           - mc_version: "1.12.2"
-            project_dir: "forge-mod-1122"
-            java_version: "17"
-            implemented: false
-            experimental: true
+            project_dir: "forge-1122"
+            java_version: "25"
+            implemented: true
+            experimental: false
 
           # 1.6.4 and 1.5.2: one project, built per version (Gradle runs on 21, compiles
           # for Java 8, then writes Java 7 class files for FML's ASM 4).

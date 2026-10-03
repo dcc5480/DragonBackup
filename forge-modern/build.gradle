@@ -13,10 +13,10 @@ def javaRelease = (project.findProperty('java_release') ?: '17') as int
 def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
 while (parts.size() < 3) { parts << 0 }
 def release = parts[1] * 100 + parts[2]
-if (release < 2000) {
-    throw new GradleException("forge-modern has compat variants for Minecraft 1.20-1.20.1 only, not ${mcVersion}")
+if (release < 1900) {
+    throw new GradleException("forge-modern has compat variants for Minecraft 1.19-1.20.1 only, not ${mcVersion}")
 }
-def compat = ['chat-v121', 'permission-legacy', 'singleplayer-v119', 'worldroot']
+def compat = [release < 2000 ? 'chat-v119' : 'chat-v121', 'permission-legacy', 'singleplayer-v119', 'worldroot']
 
 version = project.mod_version
 group = project.maven_group
@@ -64,7 +64,8 @@ processResources {
     from(coreCliJar) {
         into 'mcbackup'
     }
-    def props = [version: project.mod_version, minecraft_version: mcVersion, forge_version: project.forge_version]
+    def props = [version: project.mod_version, minecraft_version: mcVersion, forge_version: project.forge_version,
+                 forge_major: project.forge_version.tokenize('.')[0]]
     inputs.properties props
     filesMatching('META-INF/mods.toml') {
         expand props

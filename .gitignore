@@ -54,3 +54,4 @@ mc_backups/
 
 # Eclipse / VS Code Java build output
 */bin/
+*/*/bin/

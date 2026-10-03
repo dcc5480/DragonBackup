@@ -1,4 +1,4 @@
-"""End-to-end tests of the Bukkit plugin on real Paper servers.
+"""End-to-end tests of the Bukkit plugin on real Paper and Purpur servers.
 
     MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_bukkit_server.py -v
 
@@ -68,9 +68,9 @@ def restored_world(restored, mc_version):
     return restored if len(save_folders(mc_version)) == 1 else restored / LEVEL
 
 
-@pytest.mark.parametrize('mc_version', ['1.21.1', '26.3'])
-def test_paper_backs_up_and_restores_every_world_folder(tmp_path, mc_version):
-    server = TestServer(tmp_path / 'server', mc_version, loader='paper', mods=[built_bukkit_plugin_jar()],
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11')])
+def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
+    server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
     server.prepare()
     root = server.root
@@ -124,7 +124,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, mc_version):
     assert mcbackup_cli('--store', str(root / 'mc_backups' / LEVEL), 'verify', 'all', '--deep').returncode == 0
 
     # The server starts again on the restored worlds.
-    restarted = TestServer(root, mc_version, loader='paper', properties=dict(server.properties))
+    restarted = TestServer(root, mc_version, loader=loader, properties=dict(server.properties))
     restarted.start()
     try:
         assert 'nknown' not in restarted.command('mcbackup list')
@@ -153,3 +153,67 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     assert (restored / f'{LEVEL}_nether' / 'DIM-1').is_dir()
     assert 1234 <= day_time(restored / LEVEL) < 1234 + 20 * 120
     assert mcbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+
+
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3')])
+def test_environment_restore(tmp_path, loader, mc_version):
+    """Restoring an environment snapshot in game puts plugins and configs back after the
+    server exits, and leaves every world folder (split ones before 26.1) alone."""
+    server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
+                        properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
+    server.prepare()
+    root = server.root
+    (root / 'config').mkdir(exist_ok=True)
+    (root / 'config' / 'marker_a.txt').write_text('v1\n')
+    (root / 'plugins' / 'extra-notes.txt').write_text('kept in snapshot 0\n')
+    (root / 'lobby' / 'region').mkdir(parents=True)  # a world the server does not load
+    (root / 'lobby' / 'level.dat').write_bytes(b'\x1f\x8b')
+    server.start()
+    try:
+        set_blocks(server, 'minecraft:gold_block')
+        mark = server.line_count()
+        server.command('mcbackup start env')
+        result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        assert 'fail' not in result.lower(), result
+        env_store = next((root / 'mc_backups' / '_environments').iterdir())
+        contents = tmp_path / 'env-snapshot-0'
+        proc = mcbackup_cli('--store', str(env_store), 'restore', '0', str(contents))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (contents / 'config' / 'marker_a.txt').exists()
+        assert (contents / 'plugins' / built_bukkit_plugin_jar().name).exists()
+        for folder in (*save_folders(mc_version), 'lobby', 'mc_backups'):
+            assert not (contents / folder).exists(), f'{folder} leaked into the environment snapshot'
+
+        (root / 'config' / 'marker_a.txt').write_text('v2\n')
+        (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
+        (root / 'plugins' / 'extra-notes.txt').unlink()
+        # A world change after the snapshot must survive the environment restore.
+        server.command('save-all flush')
+        set_blocks(server, 'minecraft:diamond_block')
+        server.command('mcbackup restore env 0')
+        server.command('mcbackup restore confirm')
+        server.process.wait(timeout=900)
+        state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
+        assert state['status'] == 'swapped', state
+    finally:
+        server.stop()
+
+    assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
+    assert not (root / 'config' / 'marker_b.txt').exists()
+    assert (root / 'plugins' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
+    assert block_at(server.world, X, Y, Z) == 'minecraft:diamond_block'
+    assert block_at(nether(server.world), X, Y, Z) == 'minecraft:diamond_block'
+    assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version)
+    assert (root / 'lobby' / 'level.dat').exists(), 'a world the server did not load was lost'
+    for store in (root / 'mc_backups' / LEVEL, env_store):
+        proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+        assert proc.returncode == 0, (store, proc.stdout + proc.stderr)
+    listing = mcbackup_cli('--store', str(root / 'mc_backups' / LEVEL), 'list').stdout
+    assert 'Pre-restore' in listing, listing
+
+    restarted = TestServer(root, mc_version, loader=loader, properties=dict(server.properties))
+    restarted.start()
+    try:
+        assert 'nknown' not in restarted.command('mcbackup list environment')
+    finally:
+        restarted.stop()

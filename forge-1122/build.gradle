@@ -1,0 +1,96 @@
+// ─────────────────────────────────────────────────────────────────
+// McBackup — Forge 1.12.2 mod
+//
+// Build system: RetroFuturaGradle (RFG) 2.x
+//   https://github.com/GTNewHorizons/RetroFuturaGradle
+//
+// RFG is a modern replacement for the old ForgeGradle 1.2/2.x toolchain and builds
+// both 1.7.10 (../forge-mod) and 1.12.2 mods.
+// It works with Gradle 7.6-9.x and Java 17/21/25, and uses a Java 8
+// toolchain (auto-downloaded by Gradle) to *compile* the mod source.
+// ─────────────────────────────────────────────────────────────────
+
+buildscript {
+    repositories {
+        mavenCentral()
+        maven {
+            name = 'GTNHNexusReleases'
+            url = 'https://nexus.gtnewhorizons.com/repository/releases/'
+        }
+    }
+    dependencies {
+        classpath 'com.gtnewhorizons:retrofuturagradle:2.0.2'
+    }
+}
+
+apply plugin: 'com.gtnewhorizons.retrofuturagradle'
+
+group   = project.maven_group
+version = project.mod_version
+
+base {
+    archivesName = project.archives_base_name
+}
+
+// Compile with Java 8 target (required for MC 1.12.2 Forge)
+// Gradle itself runs on whatever Java is available (17, 21, 25).
+// RFG uses toolchains to download/locate Java 8 for compilation.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(8)
+    }
+}
+
+minecraft {
+    mcVersion = '1.12.2'
+    // MCP stable_39 — the standard human-readable mappings for 1.12.2
+    mcpMappingChannel = 'stable'
+    mcpMappingVersion = '39'
+    username = 'DevPlayer'
+}
+
+repositories {
+    mavenCentral()
+}
+
+// Loader-independent mod code (backups, restores, commands), shared with the other loaders.
+sourceSets.main.java.srcDir '../mod-common/src/main/java'
+
+dependencies {
+    // Gson ships with Minecraft 1.12.2; declared for the IDE (mod-common only uses old Gson API).
+    compileOnly 'com.google.code.gson:gson:2.8.0'
+}
+
+// The backup engine (../core) runs as a separate Java process from a jar embedded in the
+// mod (mcbackup/mcbackup-cli.jar); see EmbeddedEngine. Built with core's own Gradle wrapper.
+def coreDir = file('../core')
+def coreCliJar = file('../core/build/libs/mcbackup-cli.jar')
+tasks.register('buildCoreCli', Exec) {
+    workingDir coreDir
+    def windows = System.getProperty('os.name').toLowerCase().contains('win')
+    commandLine windows ? ['cmd', '/c', 'gradlew.bat', '-q', 'cliJar'] : ['./gradlew', '-q', 'cliJar']
+    inputs.dir(new File(coreDir, 'src/main'))
+    inputs.file(new File(coreDir, 'build.gradle'))
+    outputs.file(coreCliJar)
+}
+
+processResources {
+    dependsOn 'buildCoreCli'
+    from(coreCliJar) {
+        into 'mcbackup'
+    }
+    inputs.property 'mod_version', project.mod_version
+    inputs.property 'mc_version', minecraft.mcVersion
+
+    filesMatching('mcmod.info') {
+        expand 'mod_version': project.mod_version,
+               'mc_version':  minecraft.mcVersion
+    }
+}
+
+// java -jar <mod jar> runs the embedded engine's command-line interface.
+jar {
+    manifest {
+        attributes 'Main-Class': 'com.example.mcbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
+    }
+}

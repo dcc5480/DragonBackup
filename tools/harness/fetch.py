@@ -312,6 +312,25 @@ def paper_server_jar(mc_version: str) -> Path:
     return dest
 
 
+PURPUR_API = 'https://api.purpurmc.org/v2/purpur'
+
+
+def purpur_server_jar(mc_version: str) -> Path:
+    """The newest successful Purpur build for mc_version (cached; MD5 checked, the only
+    checksum Purpur's API publishes)."""
+    cached = sorted((CACHE / 'purpur').glob(f'purpur-{mc_version}-*.jar')) if (CACHE / 'purpur').exists() else []
+    if cached:
+        return cached[-1]
+    build = _get_json(f'{PURPUR_API}/{mc_version}/latest')
+    data = _get(f"{PURPUR_API}/{mc_version}/{build['build']}/download")
+    if hashlib.md5(data).hexdigest() != build['md5']:
+        raise RuntimeError(f"MD5 mismatch for Purpur {mc_version} build {build['build']}")
+    dest = CACHE / 'purpur' / f"purpur-{mc_version}-{build['build']}.jar"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return dest
+
+
 # ---------------------------------------------------------------------------
 # Client launcher
 # ---------------------------------------------------------------------------

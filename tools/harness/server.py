@@ -74,11 +74,19 @@ def built_forge_1710_mod_jar() -> Path:
     return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
 
 
+def built_forge_1122_mod_jar() -> Path:
+    """Build (if needed) and return the Forge 1.12.2 mod jar."""
+    project = REPO / 'forge-1122'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1122-*.jar') if not p.name.endswith('-dev.jar'))
+
+
 def ci_targets(job: str) -> Dict[str, Dict[str, str]]:
     """Minecraft version -> matrix entry of one CI build job in .github/workflows/build.yml."""
     import re
     text = (REPO / '.github' / 'workflows' / 'build.yml').read_text()
     section = text.split(f'{job}:', 1)[1].split('\n  build-', 1)[0]
+    section = section.split('\n    steps:', 1)[0]  # the matrix only
     entries = {}
     for block in re.split(r'\n\s*- mc_version:', section)[1:]:
         entry = dict(re.findall(r'(\w+):\s*"?([^"\n]+?)"?\s*$', 'mc_version:' + block, re.M))
@@ -174,6 +182,11 @@ class TestServer:
     # -- setup ---------------------------------------------------------------
 
     @property
+    def is_bukkit(self) -> bool:
+        """A Bukkit-family server (plugins/ instead of mods/)."""
+        return self.loader in ('paper', 'purpur')
+
+    @property
     def world(self) -> Path:
         return self.root / self.properties['level-name']
 
@@ -202,14 +215,16 @@ class TestServer:
             subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
         if self.loader == 'paper':
             shutil.copy2(fetch.paper_server_jar(self.mc_version), self.root / 'paper.jar')
+        if self.loader == 'purpur':
+            shutil.copy2(fetch.purpur_server_jar(self.mc_version), self.root / 'paper.jar')
         if self.mods:
-            mods_dir = self.root / ('plugins' if self.loader == 'paper' else 'mods')
+            mods_dir = self.root / ('plugins' if self.is_bukkit else 'mods')
             mods_dir.mkdir(exist_ok=True)
             for mod in self.mods:
                 shutil.copy2(mod, mods_dir / mod.name)
         if self.mcbackup_config is not None:
             # The Bukkit plugin keeps its files in its data folder.
-            config_dir = self.root / 'plugins' / 'McBackup' if self.loader == 'paper' else self.root / 'config' / 'mcbackup'
+            config_dir = self.root / 'plugins' / 'McBackup' if self.is_bukkit else self.root / 'config' / 'mcbackup'
             config_dir.mkdir(parents=True, exist_ok=True)
             (config_dir / 'mcbackup.json').write_text(json.dumps(self.mcbackup_config, indent=2))
 
@@ -241,10 +256,13 @@ class TestServer:
         return fetch.java_for(fetch.required_java(self.mc_version))
 
     def start(self, timeout: float = 900) -> None:
+        if self.loader == 'forge' and not hasattr(self, '_launch_jar') and \
+                not (self.root / fetch.forge_args_file(self.forge_version)).exists():
+            self._launch_jar = fetch.forge_server_jar(self.root)  # restarting a prepared server
         jar = {'fabric': 'fabric-server-launch.jar', 'forge': getattr(self, '_launch_jar', None),
-               'paper': 'paper.jar'}.get(self.loader) or 'server.jar'
-        # Paper waits 20 s at startup when its build is "outdated"; skip that in tests.
-        extra = ['-DIReallyKnowWhatIAmDoingISwear=true'] if self.loader == 'paper' else []
+               'paper': 'paper.jar', 'purpur': 'paper.jar'}.get(self.loader) or 'server.jar'
+        # Paper (and its forks) waits 20 s at startup when its build is "outdated"; skip that.
+        extra = ['-DIReallyKnowWhatIAmDoingISwear=true'] if self.is_bukkit else []
         if self.loader == 'neoforge':
             cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.neoforge_args_file(self.neoforge_version)}', 'nogui']
         elif self.loader == 'forge' and (self.root / fetch.forge_args_file(self.forge_version)).exists():

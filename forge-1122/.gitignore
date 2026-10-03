@@ -1,0 +1,22 @@
+# Gradle
+.gradle/
+build/
+bin/
+
+# Eclipse / IntelliJ
+.idea/
+.vscode/
+*.iml
+eclipse/
+run/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Java
+*.class
+*.log
+
+# Keep the wrapper jar
+!gradle/wrapper/gradle-wrapper.jar

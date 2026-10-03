@@ -2839,8 +2839,22 @@ public class BackupProcess {
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, worldStoreDir);
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, environmentStoreDir);
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, tempBaseDir);
+            // Everything environment backups leave out stays as it is, including the other
+            // folders of a split world (Bukkit's <level>_nether) and worlds the server has not loaded.
+            for (Path excluded : helper.environmentExcludePaths(liveWorldRoot)) {
+                addRelativeExcludePath(excludePaths, liveEnvironmentRoot, excluded);
+            }
             state.add("environment_preserve_exclude_relpaths", excludePaths);
             writeRestoreState(server, state);
+        }
+
+        private static boolean containsString(JsonArray values, String value) {
+            for (com.google.gson.JsonElement element : values) {
+                if (value.equals(element.getAsString())) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void addRelativeExcludePath(JsonArray values, Path root, Path candidate) {
@@ -2848,7 +2862,7 @@ public class BackupProcess {
                 Path relative = root.toAbsolutePath().normalize().relativize(candidate.toAbsolutePath().normalize());
                 if (!relative.toString().startsWith("..")) {
                     String value = relative.toString().replace(File.separatorChar, '/');
-                    if (!value.isEmpty()) {
+                    if (!value.isEmpty() && !containsString(values, value)) {
                         values.add(new com.google.gson.JsonPrimitive(value));
                     }
                 }
@@ -3707,7 +3721,7 @@ public class BackupProcess {
         }
 
         /** Directories environment backups leave out: world folders, the backup store, temporary copies. */
-        private List<Path> environmentExcludePaths(Path worldRoot) {
+        List<Path> environmentExcludePaths(Path worldRoot) {
             java.util.LinkedHashSet<Path> paths = new java.util.LinkedHashSet<Path>();
             if (worldRoot != null) {
                 paths.add(worldRoot.toAbsolutePath().normalize());

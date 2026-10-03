@@ -100,6 +100,12 @@ def built_forge_1710_autopilot_jar() -> Path:
     return next(p for p in (project / 'build' / 'libs').glob('*.jar') if not p.name.endswith('-dev.jar'))
 
 
+def built_forge_1122_autopilot_jar() -> Path:
+    project = REPO / 'test-mods' / 'autopilot-forge-1122'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    return next(p for p in (project / 'build' / 'libs').glob('*.jar') if not p.name.endswith('-dev.jar'))
+
+
 def install_world(source: Path, saves: Path, name: str, cheats: bool = True) -> Path:
     """Copy a world into a client's saves directory, optionally enabling cheats."""
     dest = saves / name

@@ -80,7 +80,7 @@ public final class Autopilot {
                     SingleplayerCompat.openWorld(client, argument);
                     break;
                 case "command":
-                    client.player.connection.sendCommand(argument.startsWith("/") ? argument.substring(1) : argument);
+                    CommandSender.send(client, argument.startsWith("/") ? argument.substring(1) : argument);
                     break;
                 case "leave_world":
                     SingleplayerCompat.leaveToTitle(client);

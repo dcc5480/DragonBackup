@@ -1,27 +1,38 @@
-"""Singleplayer end-to-end test on a real Forge 1.7.10 client (test autopilot).
+"""Singleplayer end-to-end tests on real Forge 1.7.10 and 1.12.2 clients (test autopilot).
 
     MCBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_forge_singleplayer.py -v -s
 """
+import platform
 import re
 import time
 
-from harness.client import TestClient, built_forge_1710_autopilot_jar, install_world
-from harness.server import TestServer, built_forge_1710_mod_jar
+import pytest
+
+from harness.client import TestClient, built_forge_1122_autopilot_jar, built_forge_1710_autopilot_jar, install_world
+from harness.server import TestServer, built_forge_1122_mod_jar, built_forge_1710_mod_jar
 from harness.world import block_at, day_time, level_data
 
-FORGE = '1.7.10-10.13.4.1614'
+TARGETS = {
+    '1.7.10': ('1.7.10-10.13.4.1614', built_forge_1710_mod_jar, built_forge_1710_autopilot_jar),
+    '1.12.2': ('1.12.2-14.23.5.2860', built_forge_1122_mod_jar, built_forge_1122_autopilot_jar),
+}
 GOLD_BLOCK, DIAMOND_BLOCK = '#41', '#57'
 WORLD = 'SpForge'
 
 
-def test_forge_1710_singleplayer_backup_and_restore(tmp_path):
-    gen = TestServer(tmp_path / 'gen', '1.7.10', loader='vanilla')
+@pytest.mark.parametrize('mc_version', sorted(TARGETS))
+def test_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
+    if mc_version == '1.12.2' and platform.system() == 'Darwin' and platform.machine() == 'arm64':
+        # Forge 1.12.2 itself (no mods installed) crashes at startup under Rosetta with
+        # "glGenLists returned an ID of 0"; vanilla 1.12.2 and Forge 1.7.10 start fine.
+        pytest.skip('Forge 1.12.2 clients do not start under Rosetta on Apple Silicon')
+    forge, mod, autopilot = TARGETS[mc_version]
+    gen = TestServer(tmp_path / 'gen', mc_version, loader='vanilla')
     with gen:
         gen.command('save-all')
         time.sleep(3)
-    client = TestClient(tmp_path / 'client', '1.7.10',
-                        [built_forge_1710_mod_jar(), built_forge_1710_autopilot_jar()],
-                        mcbackup_config=TestServer.engine_config(), loader='forge', loader_version=FORGE)
+    client = TestClient(tmp_path / 'client', mc_version, [mod(), autopilot()],
+                        mcbackup_config=TestServer.engine_config(), loader='forge', loader_version=forge)
     client.prepare()
     world = install_world(gen.world, client.saves, WORLD, cheats=True)
     spawn = level_data(world)
