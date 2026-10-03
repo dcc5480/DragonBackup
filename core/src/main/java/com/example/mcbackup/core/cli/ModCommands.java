@@ -126,7 +126,7 @@ final class ModCommands {
 
     private static long storeTotalSize(BackupStore store) throws IOException {
         store.flush();
-        long total = store.countAndSize("chunks")[1] + store.countAndSize("files")[1];
+        long total = store.countAndSize("chunks")[1] + store.countAndSize("files")[1] + Log.storeLogsSize(store.root);
         for (int v : store.snapshotVersions()) {
             try {
                 Object s = Manifests.loadMain(store, v).get("stats");

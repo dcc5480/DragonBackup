@@ -568,7 +568,19 @@ def _store_total_size(store: BackupStoreV2) -> int:
     store.flush_pending_writes()
     stats = store.stats()
     manifest_total = sum(snapshot.get('manifest_size', 0) for snapshot in list_snapshots_v2(store))
-    return stats['chunks_size'] + stats.get('files_size', 0) + manifest_total
+    return stats['chunks_size'] + stats.get('files_size', 0) + manifest_total + _store_logs_size(store.store_path)
+
+
+def _store_logs_size(store_path: Path) -> int:
+    """Bytes of everything under <store>/logs (logs and the mod's notification files)."""
+    total = 0
+    for path in _store_logs_dir(Path(store_path)).rglob('*'):
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            pass  # removed while counting
+    return total
 
 
 def _write_mod_notification(path: Path | None, payload: dict[str, object], *, verbose: bool) -> None:
@@ -3612,18 +3624,20 @@ def cmd_stats(args):
     snapshots = list_snapshots_v2(store)
     total_manifest_size = sum(s.get('manifest_size', 0) for s in snapshots)
     stats['manifests_size'] = total_manifest_size
+    stats['logs_size'] = _store_logs_size(args.store)
     store.close()
     
     if args.json:
         print(json.dumps(stats, indent=2))
     else:
-        total_size = stats['chunks_size'] + stats.get('files_size', 0) + total_manifest_size
+        total_size = stats['chunks_size'] + stats.get('files_size', 0) + total_manifest_size + stats['logs_size']
         print(f"Backup Store: {args.store}")
         print(f"  Snapshots: {stats['snapshots']}")
         print(f"  Regions: {stats['regions']}")
         print(f"  Chunk versions: {stats['chunk_versions']} ({format_size(stats['chunks_size'])})")
         print(f"  File versions: {stats['file_versions']} ({format_size(stats['files_size'])})")
         print(f"  Manifests: {format_size(total_manifest_size)}")
+        print(f"  Logs: {format_size(stats['logs_size'])}")
         print(f"  Total store size: {format_size(total_size)}")
     
     return 0

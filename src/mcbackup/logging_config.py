@@ -1,10 +1,17 @@
 """
 Logging configuration for mcbackup.
 
-Provides file-based error logging for backup, restore, and validate commands.
+Every command appends to one log per month in the store, {store}/logs/mcbackup-YYYY-MM.log
+(the Java engine uses the same layout). Earlier months are compressed into
+mcbackup-YYYY-MM.log.gz, together with per-command logs from older versions, so frequent
+backups cost a few hundred bytes of log each rather than a file (and a disk block) per run.
 """
 
+import gzip
 import logging
+import os
+import re
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -25,16 +32,58 @@ class _ClosingFileHandler(logging.FileHandler):
         self.close()
 
 
+_MONTHLY = re.compile(r'mcbackup-(\d{4}-\d{2})\.log')
+_PER_COMMAND = re.compile(r'.+_(\d{4})(\d{2})\d{2}_\d{6}\.log')
+
+
+def log_month(file_name: str) -> Optional[str]:
+    """Month (YYYY-MM) of a plain log file in logs/, or None for other files."""
+    match = _MONTHLY.fullmatch(file_name)
+    if match:
+        return match.group(1)
+    match = _PER_COMMAND.fullmatch(file_name)
+    return f'{match.group(1)}-{match.group(2)}' if match else None
+
+
+def archive_logs(log_dir: Path, current_month: str) -> None:
+    """Compress the plain logs of months before current_month into one gzip file per month.
+
+    The archive is rewritten through a temporary file and renamed into place before the
+    plain logs are deleted, so an interrupted run loses nothing; two processes doing this
+    at once write the same content.
+    """
+    by_month: dict[str, list[Path]] = {}
+    for path in log_dir.glob('*.log'):
+        month = log_month(path.name)
+        if month is not None and month < current_month and path.is_file():
+            by_month.setdefault(month, []).append(path)
+    for month, sources in sorted(by_month.items()):
+        sources.sort(key=lambda p: p.name)
+        archive = log_dir / f'mcbackup-{month}.log.gz'
+        temp = log_dir / f'{archive.name}.tmp{os.getpid()}'
+        with gzip.open(temp, 'wb') as out:
+            if archive.exists():
+                with gzip.open(archive, 'rb') as existing:
+                    shutil.copyfileobj(existing, out)
+            for source in sources:
+                if not _MONTHLY.fullmatch(source.name):
+                    out.write(f'### {source.name}{os.linesep}'.encode('utf-8'))
+                with open(source, 'rb') as handle:
+                    shutil.copyfileobj(handle, out)
+        os.replace(temp, archive)
+        for source in sources:
+            source.unlink(missing_ok=True)
+
+
 def setup_logging(store_path: Path, command: str = "mcbackup") -> logging.Logger:
     """
-    Set up logging to a file in the store directory.
-    
-    Creates a log file at: {store_path}/logs/{command}_{timestamp}.log
-    
+    Set up logging to this month's log in the store directory,
+    {store_path}/logs/mcbackup-YYYY-MM.log, and compress the logs of earlier months.
+
     Args:
         store_path: Path to the backup store directory
-        command: Command name for the log file prefix
-        
+        command: Command name written on each line
+
     Returns:
         Configured logger instance
     """
@@ -44,9 +93,12 @@ def setup_logging(store_path: Path, command: str = "mcbackup") -> logging.Logger
     log_dir = Path(store_path) / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     
-    # Generate timestamped log filename
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    _log_file = log_dir / f"{command}_{timestamp}.log"
+    month = datetime.now().strftime("%Y-%m")
+    _log_file = log_dir / f"mcbackup-{month}.log"
+    try:
+        archive_logs(log_dir, month)
+    except (OSError, EOFError):
+        pass  # an old log that cannot be compressed now is tried again next time
     
     # Create logger
     _logger = logging.getLogger("mcbackup")
@@ -60,7 +112,7 @@ def setup_logging(store_path: Path, command: str = "mcbackup") -> logging.Logger
     file_handler = _ClosingFileHandler(_log_file, mode='a', encoding='utf-8', delay=True)
     file_handler.setLevel(logging.DEBUG)
     file_format = logging.Formatter(
-        '%(asctime)s [%(levelname)s] %(message)s',
+        f'%(asctime)s [%(levelname)s] [{command} {os.getpid()}] %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
     file_handler.setFormatter(file_format)
@@ -134,5 +186,3 @@ def log_command_end(command: str, success: bool, **stats) -> None:
     logger.info(f"=== {command.upper()} {status} ===")
     for key, value in stats.items():
         logger.info(f"  {key}: {value}")
-    if _log_file:
-        logger.info(f"Log file: {_log_file}")

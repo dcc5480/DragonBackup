@@ -307,6 +307,11 @@ public final class Main {
         String name = a.one("--name") != null ? a.one("--name") : a.one("-n");
         Files.createDirectories(storePath);
         Path storeReal = storePath.toRealPath();
+        Log.setup(storeReal, "backup");
+        Map<String, Object> logArgs = new LinkedHashMap<>();
+        logArgs.put("world", world);
+        logArgs.put("store", storeReal);
+        Log.commandStart("backup", logArgs);
 
         Integer environmentVersion = null;
         Path environmentStorePath = null;
@@ -372,6 +377,7 @@ public final class Main {
             if (!quiet) {
                 out.println("Snapshot version: " + version);
             }
+            Log.commandEnd("backup", true, Collections.singletonMap("version", version));
             return 0;
         } finally {
             if (environmentStore != null) {
@@ -589,6 +595,7 @@ public final class Main {
             out.println("Chunk versions: " + chunks[0] + " (" + human(chunks[1]) + ")");
             out.println("File versions:  " + files[0] + " (" + human(files[1]) + ")");
             out.println("Database size:  " + human(dbSize));
+            out.println("Logs:           " + human(Log.storeLogsSize(store.root)));
             return 0;
         }
     }

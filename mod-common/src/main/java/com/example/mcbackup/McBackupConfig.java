@@ -336,12 +336,31 @@ public class McBackupConfig {
         return logsDir;
     }
 
+    /** Notification and progress files kept per store; older ones are deleted. */
+    static final int KEPT_NOTIFY_FILES = 20;
+
     public File getNotifyDirectory(String worldName) {
         File notifyDir = new File(getStoreLogsDir(worldName), "notify");
         if (!notifyDir.exists()) {
             notifyDir.mkdirs();
         }
+        pruneNotifyFiles(notifyDir);
         return notifyDir;
+    }
+
+    /**
+     * Each backup and restore leaves a small JSON file here for the game to read; keep only
+     * the newest ones (the outcome of every run is also in the store log).
+     */
+    static void pruneNotifyFiles(File notifyDir) {
+        File[] files = notifyDir.listFiles((dir, name) -> name.endsWith(".json"));
+        if (files == null || files.length <= KEPT_NOTIFY_FILES) {
+            return;
+        }
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        for (int i = KEPT_NOTIFY_FILES; i < files.length; i++) {
+            files[i].delete();
+        }
     }
 
     public static boolean shouldAutoSetupVenv() {
