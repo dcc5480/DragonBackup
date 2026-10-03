@@ -50,3 +50,6 @@ mc_backups/
 
 # Gradle
 .gradle/
+
+# Eclipse / VS Code Java build output
+*/bin/
