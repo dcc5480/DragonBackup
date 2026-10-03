@@ -5,7 +5,7 @@
   "name": "Minecraft Backup Mod",
   "description": "Automated world backups with chunk-level deduplication for dedicated and integrated servers",
   "authors": [
-    "Backup Team"
+    "David C. Chew (dcc5480)"
   ],
   "contact": {
     "issues": "https://github.com/dcc5480/Minecraft-Compression/issues"
