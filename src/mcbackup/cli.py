@@ -3279,7 +3279,7 @@ def cmd_complete_restore_swap(args):
 
 
 def cmd_restore_chunks(args):
-    from .chunk_restore import ChunkRestoreError, restore_chunks_v2
+    from .chunk_restore import REFUSED_EXIT_CODE, ChunkRestoreError, ChunkRestoreRefused, resolve_region_dir, restore_chunks_v2
 
     def corner(text):
         x, z = (int(v) for v in text.split(','))
@@ -3287,10 +3287,16 @@ def cmd_restore_chunks(args):
 
     store = BackupStoreV2(args.store)
     try:
+        world = args.world.resolve()
+        regions = load_snapshot_v2(store, int(args.snapshot)).get('regions', {})
         report = restore_chunks_v2(
-            store, int(args.snapshot), args.world.resolve(), corner(args.corner1), corner(args.corner2),
-            region_dir=args.dimension, include_related=not args.no_related, force=args.force, dry_run=args.dry_run,
+            store, int(args.snapshot), world, corner(args.corner1), corner(args.corner2),
+            region_dir=resolve_region_dir(regions, world, args.dimension), include_related=not args.no_related,
+            force=args.force, dry_run=args.dry_run,
         )
+    except ChunkRestoreRefused as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return REFUSED_EXIT_CODE
     except (ChunkRestoreError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -4226,8 +4232,9 @@ Examples:
     p_restore_chunks.add_argument('--from', dest='corner1', required=True, help='First corner "X,Z" (chunk coordinates)')
     p_restore_chunks.add_argument('--to', dest='corner2', required=True, help='Opposite corner "X,Z" (inclusive)')
     p_restore_chunks.add_argument('--blocks', action='store_true', help='Corners are block coordinates instead of chunks')
-    p_restore_chunks.add_argument('--dimension', default='region',
-                                  help='Region folder relative to the world, e.g. region, DIM-1/region, DIM1/region')
+    p_restore_chunks.add_argument('--dimension', default='overworld',
+                                  help='overworld, the_nether, the_end, a dimension id (mymod:mining), or a region '
+                                       'folder relative to the world, e.g. DIM-1/region')
     p_restore_chunks.add_argument('--no-related', action='store_true',
                                   help='Do not also restore matching entities/ and poi/ chunks (1.17+)')
     p_restore_chunks.add_argument('--dry-run', action='store_true', help='Only report what would change')

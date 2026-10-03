@@ -54,7 +54,7 @@ public final class Main {
             return 2;
         } catch (ChunkRestorer.RefusedException e) {
             err.println("Error: " + e.getMessage());
-            return 1;
+            return ChunkRestorer.REFUSED_EXIT_CODE;
         } catch (IOException | RuntimeException e) {
             err.println("Error: " + e.getMessage());
             if (System.getenv("MCBACKUP_DEBUG") != null) {
@@ -456,8 +456,17 @@ public final class Main {
                 c1 = new int[]{c1[0] >> 4, c1[1] >> 4};
                 c2 = new int[]{c2[0] >> 4, c2[1] >> 4};
             }
-            String dimension = a.one("--dimension") != null ? a.one("--dimension") : "region";
-            ChunkRestorer.Report report = ChunkRestorer.restore(store, version, world, c1[0], c1[1], c2[0], c2[1], dimension,
+            String dimension = a.one("--dimension") != null ? a.one("--dimension") : "overworld";
+            @SuppressWarnings("unchecked")
+            Map<String, Object> regions = (Map<String, Object>) Manifests.load(store, version).get("regions");
+            String regionDir;
+            try {
+                regionDir = ChunkRestorer.resolveRegionDir(regions, world, dimension);
+            } catch (IllegalArgumentException e) {
+                err.println("Error: " + e.getMessage());
+                return 1;
+            }
+            ChunkRestorer.Report report = ChunkRestorer.restore(store, version, world, c1[0], c1[1], c2[0], c2[1], regionDir,
                     !a.flag("--no-related"), a.flag("--force"), a.flag("--dry-run"), null);
             for (String w : report.warnings) {
                 err.println("Warning: " + w);

@@ -68,7 +68,7 @@ def test_refuses_chunks_from_newer_minecraft(tmp_path, mcbackup):
     store, world, _ = backed_up_worlds(tmp_path, mcbackup)
     set_level(world, DataVersion=Int(100))  # pretend the world is older than the snapshot
     proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '1,0')
-    assert proc.returncode != 0 and 'newer Minecraft version' in proc.stderr
+    assert proc.returncode == 3 and 'newer Minecraft version' in proc.stderr  # 3: refused, --force overrides
     assert mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '1,0',
                     '--force').returncode == 0
 
@@ -85,4 +85,67 @@ def test_refuses_conflicting_forge_id_maps(tmp_path, mcbackup):
     root['FML'] = {'ItemData': [{'K': '\x01othermod:pipe', 'V': Int(900)}]}
     (world / 'level.dat').write_bytes(compress_nbt_container(serialize_nbt(name, root, compress=False), container))
     proc = mcbackup('--store', str(store), 'restore-chunks', '2', str(world), '--from', '0,0', '--to', '0,0')
-    assert proc.returncode != 0 and 'id maps differ' in proc.stderr
+    assert proc.returncode == 3 and 'id maps differ' in proc.stderr
+
+
+def _move_to_26_layout(world):
+    """Minecraft 26.1 keeps the overworld in dimensions/minecraft/overworld/."""
+    target = world / 'dimensions' / 'minecraft' / 'overworld'
+    target.mkdir(parents=True)
+    for folder in ('region', 'entities', 'poi'):
+        if (world / folder).exists():
+            shutil.move(str(world / folder), str(target / folder))
+
+
+def test_dimension_names_find_the_26_layout(tmp_path, mcbackup):
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    _move_to_26_layout(world)
+    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    shutil.rmtree(world)
+    write_world(world, VERSION, 'b')
+    _move_to_26_layout(world)
+    old = tmp_path / 'old'
+    write_world(old, VERSION, 'a')
+    region = world / 'dimensions' / 'minecraft' / 'overworld' / 'region' / 'r.0.0.mca'
+    before = _chunks(region)
+    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '0,0')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    after = _chunks(region)
+    assert after.get((0, 0)) == _chunks(old / 'region' / 'r.0.0.mca').get((0, 0))
+    assert all(after.get(c) == before.get(c) for c in set(after) | set(before) if c != (0, 0))
+    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '0,0',
+                    '--dimension', 'the_nether')
+    assert proc.returncode == 1 and 'no chunks of dimension the_nether' in proc.stderr
+
+
+def test_version_check_uses_the_level_dat_of_each_save_folder(tmp_path, mcbackup):
+    """In a multi-folder snapshot (Bukkit) there is no level.dat at the top: the check must
+    read the one in the save folder that holds the dimension."""
+    store, bundle = tmp_path / 'store', tmp_path / 'bundle'
+    write_world(bundle / 'survival', VERSION, 'a')
+    assert mcbackup('--store', str(store), 'backup', str(bundle), '--no-environment').returncode == 0
+    set_level(bundle / 'survival', DataVersion=Int(100))
+    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(bundle), '--from', '0,0', '--to', '0,0')
+    assert proc.returncode != 0 and 'newer Minecraft version' in proc.stderr, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize('dimension, keys, expected', [
+    ('overworld', ['region/r.0.0.mca', 'DIM-1/region/r.0.0.mca'], 'region'),
+    ('the_nether', ['region/r.0.0.mca', 'DIM-1/region/r.0.0.mca'], 'DIM-1/region'),
+    ('minecraft:the_end', ['dimensions/minecraft/the_end/region/r.0.0.mca'], 'dimensions/minecraft/the_end/region'),
+    ('mymod:mining', ['dimensions/mymod/mining/region/r.1.0.mca'], 'dimensions/mymod/mining/region'),
+    # Bukkit before 26.1: one save folder per dimension
+    ('the_nether', ['survival/region/r.0.0.mca', 'survival_nether/DIM-1/region/r.0.0.mca'], 'survival_nether/DIM-1/region'),
+    ('overworld', ['survival/region/r.0.0.mca', 'survival_nether/DIM-1/region/r.0.0.mca'], 'survival/region'),
+    ('DIM7/region', [], 'DIM7/region'),
+])
+def test_dimension_resolution(tmp_path, dimension, keys, expected):
+    from mcbackup.chunk_restore import resolve_region_dir
+    assert resolve_region_dir({k: {} for k in keys}, tmp_path, dimension) == expected
+
+
+def test_ambiguous_dimension_is_refused(tmp_path):
+    from mcbackup.chunk_restore import ChunkRestoreError, resolve_region_dir
+    with pytest.raises(ChunkRestoreError, match='several world folders'):
+        resolve_region_dir({'survival/region/r.0.0.mca': {}, 'lobby/region/r.0.0.mca': {}}, tmp_path, 'overworld')

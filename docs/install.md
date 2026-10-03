@@ -12,11 +12,11 @@ be selected; see [Python engine](#optional-python-engine).)
 
 | Mod | Minecraft versions | Loader | Jar |
 |-----|-------------|----------|----------|
-| Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11 (one jar per version) | Fabric Loader + Fabric API | `mcbackup-0.1.0-mc.<version>-fabric.jar` |
+| Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11, 26.3 (one jar per version) | Fabric Loader + Fabric API | `mcbackup-0.1.0-mc.<version>-fabric.jar` |
 | Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `mcbackup-forge-1710-0.1.0.jar` |
 | Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `mcbackup-forge-164-0.1.0.jar` |
 | Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `mcbackup-forge-152-0.1.0.jar` |
-| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1) | Spigot, Paper or a fork | `mcbackup-bukkit-0.1.0.jar` |
+| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1, 26.3) | Spigot, Paper or a fork | `mcbackup-bukkit-0.1.0.jar` |
 
 The mod works on dedicated servers and in singleplayer (which runs an integrated server
 inside the game). On a dedicated server, players do not need it on their clients.
@@ -86,6 +86,7 @@ is opened to LAN).
 /mcbackup restore help <page>        read this first
 /mcbackup restore <world snapshot> [environment snapshot]
 /mcbackup restore environment <environment snapshot>
+/mcbackup restore chunks <snapshot> <x1> <z1> <x2> <z2> [dimension] [force]
 /mcbackup restore confirm
 /mcbackup schedule ...               scheduled backups
 ```
@@ -107,6 +108,22 @@ and swaps it into place once the world is closed:
   loaded, so the game or server closes completely and the swap happens after it exits.
 
 The old copy is kept until the world starts successfully after the swap.
+
+### Restoring part of a world
+
+`/mcbackup restore chunks <snapshot> <x1> <z1> <x2> <z2> [dimension]` puts back the chunks
+between two corners (block coordinates, as on the F3 screen) from a snapshot and keeps the
+rest of the world as it is now. The dimension is `overworld` (the default), `the_nether`,
+`the_end`, or a modded dimension id such as `mymod:mining`. The request is checked first
+and shows how many chunks would change; then `/mcbackup restore confirm` runs it like a
+world restore (a backup of the current world first, then the world closes while the chunks
+go back).
+
+The check refuses chunks saved by a newer Minecraft version than the world (the game
+cannot read them), and on 1.7.10 Forge, chunks whose block ids mean different blocks in
+the current world. Add `force` at the end to restore them anyway, for example across
+versions; the backup taken first can undo it. Chunks from an older version need no
+override: Minecraft upgrades them when it loads them.
 
 ---
 
@@ -228,6 +245,12 @@ The temporary copy is kept for inspection, and the failure is written to
 `<tempCopyBase>/mcbackup_notify_<timestamp>.json`. The engine log is in
 `<backupStore>/<world>/logs/`. Please report it: a failed validation means the snapshot
 would not restore the world exactly.
+
+### Logs
+
+Each store keeps one log per month, `<backupStore>/<world>/logs/mcbackup-YYYY-MM.log`;
+earlier months are compressed (`.log.gz`, a few kilobytes each). `stats` shows how much
+space they take. They are never deleted automatically.
 
 ### Forge: `java.lang.UnsupportedClassVersionError`
 

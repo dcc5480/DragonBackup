@@ -21,7 +21,17 @@ core/mcbackup --store ./store verify all --deep
 core/mcbackup --store ./store validate 3 /path/to/world
 core/mcbackup --store ./store restore 3 /path/to/output
 core/mcbackup --store ./store restore-chunks 3 /path/to/world --from -4,-4 --to 3,3
+core/mcbackup --store ./store restore-chunks 3 /path/to/world --from -64,-64 --to 63,63 --blocks --dimension the_nether
 ```
+
+`restore-chunks` puts a rectangle of chunks back into an existing (closed) world.
+`--dimension` takes `overworld` (the default), `the_nether`, `the_end`, a dimension id such
+as `mymod:mining`, or a region folder such as `DIM7/region`; names are looked up in the
+snapshot, so they work for every world layout (the 26.1+ `dimensions/minecraft/<name>`
+folders, and Bukkit worlds kept in several folders). It refuses chunks saved by a newer
+Minecraft version than the world, and 1.7.10 Forge worlds whose block id maps conflict,
+with exit code 3; `--force` restores anyway. Chunks from an older version are restored and
+upgraded by Minecraft when it loads them.
 
 The commands and options are those of the Python CLI (`python -m mcbackup`).
 
@@ -203,24 +213,36 @@ Alternatives measured on the same diffs:
   than zlib with a dictionary, and it would need a native library in the mods and an extra
   Python package.
 
-Possible improvements to a future dictionary (it would ship under id 2; id 1 stays
-readable). zlib can copy any string that appears anywhere in the dictionary, so near
-duplicates waste space:
-- **Near-duplicate paths.** The trainer kept many variants that differ only in an index,
-  such as `Level.TileTicks[54]` and `Level.TileTicks[35]`, or
-  `Level.Sections[Y=4].Palette[9].Properties.facing` and
-  `...Palette[13].Properties.distance`. One copy of each shared prefix would do.
-- **Missing common values.** Some very common block names, such as `minecraft:dirt`, are
-  absent while rarer ones, such as `minecraft:deepslate_lapis_ore`, are present.
-  The trainer only sees the sample diffs; seeding the dictionary with tag names and
-  block ids ranked by how often they occur across versions would fix this.
-- **Better samples.** Weight real played worlds more than generated ones, and add more
-  versions and mods.
-- **Order.** Strings near the end of the dictionary cost slightly fewer bits to copy, so
-  the most common strings should go last.
+Dictionary 1 has visible flaws: the trainer kept many paths that differ only in an index
+(`Level.TileTicks[54]` and `Level.TileTicks[35]`), and some very common block names such as
+`minecraft:dirt` are missing while rarer ones such as `minecraft:deepslate_lapis_ore` are
+present. A builder that fixes this was tried (October 2026, 20 worlds including 26.3 and two
+modded 1.7.10 worlds, each measured with a dictionary built without it, relative to no
+dictionary):
 
-A custom builder could do all of these. With diffs already at about 43% of their
-format 2 size, the remaining gain is probably modest.
+| Dictionary built by | Mean | Worst |
+|---|---|---|
+| zstd's trainer (how dictionary 1 was made) | 50.2% | 77.7% |
+| Strings only: every string in the diffs, with indexes cut out (`Level.TileTicks[`), scored by the share of each world's diffs containing it, without substrings of chosen strings, most valuable last | 71.2% | 84.4% |
+| 8 KiB of those strings after 24 KiB from the trainer | 50.1% | 77.6% |
+| 16 KiB of those strings after 16 KiB from the trainer | 52.0% | 77.2% |
+
+The strings are not where a dictionary helps most: the trainer's segments also hold the
+binary framing around them (msgpack headers, operation codes, typed numbers and common
+values), which a list of strings misses, and the duplicate paths cost little. Dictionary 1
+also works on versions it never saw (26.3: 71.5%, against 72.2% for one trained with 26.3).
+So there is no dictionary 2 for now. A dictionary is tied to what diffs look like, so the
+time to make one is together with a change to the diff encoding; ideas there:
+- **Indexes outside the path strings.** Paths such as `Level.Sections[Y=4].Palette[9].Name`
+  repeat a long prefix with a different number each time; encoding the path as a list of
+  keys and integers would shrink diffs before any dictionary.
+- **Smaller operations.** Each operation is a three-element array with a text path and an
+  operation name; small integer codes would do.
+- **Better samples.** Weight real played worlds more than generated ones, and add more
+  versions and mods. `tools/compare_diff_dictionaries.py` repeats the comparison above.
+
+The remaining diff bytes on large played worlds are mostly light and block arrays, which
+no dictionary can predict.
 
 Full chunks stay in their original zlib form: zstd 19 or LZMA would make them only 15–18%
 smaller, at 5–12 MB/s (hours of CPU for a large world), and every restore would have to

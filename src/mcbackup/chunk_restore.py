@@ -13,6 +13,7 @@ Cross-environment safety checks (skipped with force=True):
 """
 from __future__ import annotations
 
+import re
 import shutil
 import struct
 import time
@@ -38,6 +39,78 @@ RELATED_CHUNK_FOLDERS = ('entities', 'poi')
 
 class ChunkRestoreError(RuntimeError):
     pass
+
+
+class ChunkRestoreRefused(ChunkRestoreError):
+    """A safety check failed (newer Minecraft version, conflicting block ids); force=True
+    restores anyway. The command line exits with code 3 for these."""
+
+
+REFUSED_EXIT_CODE = 3
+
+
+# Region folders of the vanilla dimensions: before Minecraft 26.1, and from 26.1.
+DIMENSION_REGION_FOLDERS = {
+    'overworld': ('region', 'dimensions/minecraft/overworld/region'),
+    'the_nether': ('DIM-1/region', 'dimensions/minecraft/the_nether/region'),
+    'the_end': ('DIM1/region', 'dimensions/minecraft/the_end/region'),
+}
+DIMENSION_ALIASES = {'nether': 'the_nether', 'end': 'the_end'}
+
+
+def dimension_region_folders(dimension: str) -> Tuple[str, ...]:
+    """Region folders (relative to a save folder) that hold a dimension: overworld,
+    the_nether, the_end, or a namespaced id such as mymod:mining."""
+    namespace, _, name = dimension.rpartition(':')
+    name = DIMENSION_ALIASES.get(name, name)
+    if namespace in ('', 'minecraft') and name in DIMENSION_REGION_FOLDERS:
+        return DIMENSION_REGION_FOLDERS[name]
+    return (f'dimensions/{namespace or "minecraft"}/{name}/region',)
+
+
+def _is_save_folder_name(prefix: str) -> bool:
+    return '/' not in prefix and re.fullmatch(r'DIM-?\d+', prefix) is None
+
+
+def resolve_region_dir(regions, world: Path, dimension: str) -> str:
+    """The region folder (store key prefix) that restore_chunks_v2 should use.
+
+    A value containing '/' (or plain 'region') is a folder and used as given. Otherwise it
+    names a dimension, found in the snapshot either at the top level or inside one save
+    folder of a multi-folder snapshot (Bukkit keeps <world>_nether/DIM-1/region before 26.1).
+    """
+    if '/' in dimension or dimension == 'region':
+        return normalize_store_key(dimension).rstrip('/')
+    candidates = dimension_region_folders(dimension)
+
+    def matches(folder: str) -> bool:
+        # A prefix is one save folder of a multi-folder snapshot; DIM<n> folders are
+        # dimensions of a single save (DIM-1/region is the nether, not an overworld).
+        return any(folder == c or (folder.endswith('/' + c) and _is_save_folder_name(folder[:-len(c) - 1]))
+                   for c in candidates)
+
+    found = sorted({k.rsplit('/', 1)[0] for k in (normalize_store_key(k) for k in regions) if matches(k.rsplit('/', 1)[0])})
+    if not found:
+        found = [c for c in candidates if (Path(world) / c).is_dir()]
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise ChunkRestoreError(f'The snapshot has no chunks of dimension {dimension} (looked for {", ".join(candidates)}); '
+                                'give the region folder instead')
+    raise ChunkRestoreError(f'Dimension {dimension} is in several world folders ({", ".join(found)}); '
+                            'give the region folder instead')
+
+
+def _level_dat_key(region_dir: str, other_files) -> str:
+    """level.dat of the save folder holding region_dir (in a multi-folder snapshot, the
+    save folder's own level.dat rather than one at the top)."""
+    parts = region_dir.split('/')[:-1]
+    keys = {normalize_store_key(k) for k in other_files}
+    for i in range(len(parts), 0, -1):
+        key = '/'.join(parts[:i] + ['level.dat'])
+        if key in keys:
+            return key
+    return 'level.dat'
 
 
 def _read_level(data: Optional[bytes]) -> Optional[dict]:
@@ -106,13 +179,15 @@ def restore_chunks_v2(
     wanted = [(cx, cz) for cx in range(x1, x2 + 1) for cz in range(z1, z2 + 1)]
 
     # --- safety checks -------------------------------------------------------
-    target_level = _read_level((world / 'level.dat').read_bytes() if (world / 'level.dat').exists() else None)
+    level_key = _level_dat_key(region_dir.rstrip('/'), manifest.get('other_files', {}))
+    target_level_path = world / store_key_to_path(level_key)
+    target_level = _read_level(target_level_path.read_bytes() if target_level_path.exists() else None)
     snapshot_level = None
-    level_ref = manifest.get('other_files', {}).get('level.dat')
+    level_ref = manifest.get('other_files', {}).get(level_key)
     if level_ref is not None:
         level_version, is_diff, removed, _, _, _ = parse_file_manifest_ref(level_ref)
         if level_version is not None and not removed:
-            data = _resolve_file_diff(store, 'level.dat', level_version) if is_diff else store.files.get('level.dat', level_version)
+            data = _resolve_file_diff(store, level_key, level_version) if is_diff else store.files.get(level_key, level_version)
             snapshot_level = _read_level(data)
     problems = []
     target_ids, snapshot_ids = _fml_id_map(target_level), _fml_id_map(snapshot_level)
@@ -148,7 +223,7 @@ def restore_chunks_v2(
             region_plan[(lx, lz)] = blob
         plan[key] = region_plan
     if problems and not force:
-        raise ChunkRestoreError('Refusing chunk restore (use --force to override): ' + '; '.join(problems[:10]))
+        raise ChunkRestoreRefused('Refusing chunk restore (use --force to override): ' + '; '.join(problems[:10]))
 
     report = {'chunks_restored': 0, 'chunks_removed': 0, 'regions_written': [], 'warnings': problems,
               'backup_dir': None}

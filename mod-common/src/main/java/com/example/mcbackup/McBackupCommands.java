@@ -82,6 +82,9 @@ public final class McBackupCommands {
                     if (args.length == 2 && args[1].equalsIgnoreCase("confirm")) {
                         return confirmRestore(server, source);
                     }
+                    if (args.length >= 2 && args[1].equalsIgnoreCase("chunks")) {
+                        return prepareChunkRestore(server, source, args);
+                    }
                     if (args.length == 3 && isEnvironmentWord(args[1])) {
                         return prepareEnvironmentRestore(server, source, integer(args[2], 0, Integer.MAX_VALUE));
                     }
@@ -92,7 +95,8 @@ public final class McBackupCommands {
                         return prepareRestore(server, source, integer(args[1], 0, Integer.MAX_VALUE),
                             Integer.valueOf(integer(args[2], 0, Integer.MAX_VALUE)));
                     }
-                    return usage(source, "/mcbackup restore help [page] | <world snapshot> [environment snapshot] | environment <snapshot> | confirm");
+                    return usage(source, "/mcbackup restore help [page] | <world snapshot> [environment snapshot] | environment <snapshot> | "
+                        + CHUNKS_USAGE + " | confirm");
                 case "schedule":
                     if (args.length == 1) {
                         return showSchedule(server, source);
@@ -134,7 +138,9 @@ public final class McBackupCommands {
             } else if (args.length == 2 && sub.equals("list")) {
                 options = Collections.singletonList("environment");
             } else if (args.length == 2 && sub.equals("restore")) {
-                options = Arrays.asList("help", "confirm", "environment");
+                options = Arrays.asList("help", "confirm", "environment", "chunks");
+            } else if (args.length >= 8 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
+                options = Arrays.asList("overworld", "the_nether", "the_end", "force");
             } else if (args.length == 2 && sub.equals("schedule")) {
                 options = Collections.singletonList("off");
             } else if (args.length == 2 && sub.equals("prune")) {
@@ -186,6 +192,7 @@ public final class McBackupCommands {
         source.sendMessage("§e/mcbackup list [environment] [page]");
         source.sendMessage("§e/mcbackup restore help [page]");
         source.sendMessage("§e/mcbackup restore <world snapshot> [environment snapshot] | environment <snapshot> | confirm");
+        source.sendMessage("§e" + CHUNKS_USAGE);
         source.sendMessage("§e/mcbackup schedule [off | <hours> [minutes]]");
         source.sendMessage("§e/mcbackup prune orphaned <tempcopies|all>");
         return 1;
@@ -419,6 +426,92 @@ public final class McBackupCommands {
         return 1;
     }
 
+    static final String CHUNKS_USAGE = "/mcbackup restore chunks <snapshot> <x1> <z1> <x2> <z2> [dimension] [force]";
+
+    /**
+     * Restore of a rectangle of chunks (block coordinates, as on the F3 screen) from a world
+     * snapshot, keeping the rest of the world as it is. The engine first checks the request
+     * against the live world; if it refuses (chunks saved by a newer Minecraft version,
+     * conflicting block ids), adding force restores anyway.
+     */
+    private static int prepareChunkRestore(ServerPlatform server, CommandSender source, String[] args) {
+        if (args.length < 7 || args.length > 9) {
+            return usage(source, CHUNKS_USAGE);
+        }
+        int snapshot = integer(args[2], 0, Integer.MAX_VALUE);
+        int x1 = integer(args[3], Integer.MIN_VALUE, Integer.MAX_VALUE);
+        int z1 = integer(args[4], Integer.MIN_VALUE, Integer.MAX_VALUE);
+        int x2 = integer(args[5], Integer.MIN_VALUE, Integer.MAX_VALUE);
+        int z2 = integer(args[6], Integer.MIN_VALUE, Integer.MAX_VALUE);
+        String dimension = "overworld";
+        boolean force = false;
+        boolean dimensionGiven = false;
+        for (int i = 7; i < args.length; i++) {
+            if (args[i].equalsIgnoreCase("force")) {
+                force = true;
+            } else if (!dimensionGiven) {
+                dimension = args[i];
+                dimensionGiven = true;
+            } else {
+                return usage(source, CHUNKS_USAGE);
+            }
+        }
+        if (!McBackupWorldSettings.areBackupsAllowed(server)) {
+            source.sendMessage("§cBackups are disabled for this hardcore world by config.");
+            return 0;
+        }
+        if (BackupProcess.isOperationRunning()) {
+            String label = BackupProcess.getRunningOperationLabel();
+            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            return 0;
+        }
+        String envIssue = BackupProcess.getEnvironmentIssue();
+        if (envIssue != null) {
+            sendEnvironmentIssueMessages(source, envIssue);
+            return 0;
+        }
+
+        BackupProcess.ChunkRestoreRequest request = new BackupProcess.ChunkRestoreRequest(snapshot, x1, z1, x2, z2, dimension, force);
+        source.sendMessage("§6[McBackup] Checking " + request.describe() + " in snapshot #" + snapshot + "...");
+        Thread check = new Thread(() -> {
+            BackupProcess.ChunkRestoreCheck result = BackupProcess.checkChunkRestore(server, request);
+            server.execute(() -> reportChunkRestoreCheck(source, request, result));
+        }, "McBackup-ChunkRestoreCheck");
+        check.setDaemon(true);
+        check.start();
+        return 1;
+    }
+
+    private static void reportChunkRestoreCheck(CommandSender source, BackupProcess.ChunkRestoreRequest request,
+                                                BackupProcess.ChunkRestoreCheck result) {
+        int shown = 0;
+        for (String line : result.messages) {
+            String text = line.trim();
+            if (text.isEmpty() || shown >= 6) {
+                continue;
+            }
+            boolean problem = text.startsWith("Error") || text.contains("Warning");
+            source.sendMessage((problem ? "§c" : "§a") + "[McBackup] " + text);
+            shown++;
+        }
+        if (result.refused) {
+            source.sendMessage("§e[McBackup] To restore anyway (for example across Minecraft versions), run the same command with "
+                + "'force' at the end. Chunks from a newer Minecraft version may fail to load or be regenerated, and "
+                + "conflicting block ids turn blocks into other blocks; the pre-restore backup can undo it.");
+            return;
+        }
+        if (!result.ok) {
+            return;
+        }
+        PendingRestoreRequest pending = new PendingRestoreRequest(Integer.valueOf(request.snapshotVersion), null, source.name(),
+            System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
+        pending.chunks = request;
+        pendingRestoreRequest = pending;
+        source.sendMessage("§6[McBackup] The rest of the world stays as it is now. Like a world restore, this backs up the "
+            + "world first, then closes it to put the chunks back.");
+        source.sendMessage("§6[McBackup] Run /mcbackup restore confirm within 10m to begin.");
+    }
+
     private static int confirmRestore(ServerPlatform server, CommandSender source) {
 
         PendingRestoreRequest request = pendingRestoreRequest;
@@ -435,6 +528,15 @@ public final class McBackupCommands {
         }
 
         pendingRestoreRequest = null;
+        if (request.chunks != null) {
+            if (!BackupProcess.startChunkRestore(server, request.chunks)) {
+                source.sendMessage("§eCould not start the restore because another operation is already in progress.");
+                return 0;
+            }
+            source.sendMessage("§a[McBackup] Starting restore of " + request.chunks.describe() + " from snapshot #"
+                + request.chunks.snapshotVersion + "...");
+            return 1;
+        }
         boolean started = request.snapshotVersion != null
             ? BackupProcess.startRestore(server, request.snapshotVersion.intValue(), request.environmentSnapshotVersion)
             : BackupProcess.startEnvironmentRestore(server, request.environmentSnapshotVersion.intValue());
@@ -459,6 +561,9 @@ public final class McBackupCommands {
         lines.add("Syntax:");
         lines.add("/mcbackup restore <world snapshot> [environment snapshot]");
         lines.add("/mcbackup restore environment <environment snapshot>");
+        lines.add(CHUNKS_USAGE);
+        lines.add("  Puts back chunks x1,z1 to x2,z2 (block coordinates) of a dimension (overworld, the_nether, the_end, or a dimension id) from a snapshot; the rest of the world stays as it is now.");
+        lines.add("  If the snapshot's chunks were saved by a newer Minecraft version than the world (or block ids conflict), the restore is refused unless you add force.");
         lines.add("/mcbackup restore confirm");
         lines.add("/mcbackup restore help <page>");
         lines.add("A restore always runs a pre-restore backup of the current world and environment first.");
@@ -522,6 +627,7 @@ public final class McBackupCommands {
         private final Integer environmentSnapshotVersion;
         private final String requesterName;
         private final long expiresAtMs;
+        private BackupProcess.ChunkRestoreRequest chunks;
 
         private PendingRestoreRequest(Integer snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
             this.snapshotVersion = snapshotVersion;

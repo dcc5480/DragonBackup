@@ -13,6 +13,8 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,98 @@ public final class ChunkRestorer {
 
     public static final String[] RELATED_FOLDERS = {"entities", "poi"};
 
+    /** Region folders of a dimension relative to a save folder: before Minecraft 26.1, and from 26.1. */
+    static List<String> dimensionRegionFolders(String dimension) {
+        int colon = dimension.lastIndexOf(':');
+        String namespace = colon < 0 ? "" : dimension.substring(0, colon);
+        String name = dimension.substring(colon + 1);
+        if (name.equals("nether")) {
+            name = "the_nether";
+        } else if (name.equals("end")) {
+            name = "the_end";
+        }
+        if (namespace.isEmpty() || namespace.equals("minecraft")) {
+            switch (name) {
+                case "overworld":
+                    return Arrays.asList("region", "dimensions/minecraft/overworld/region");
+                case "the_nether":
+                    return Arrays.asList("DIM-1/region", "dimensions/minecraft/the_nether/region");
+                case "the_end":
+                    return Arrays.asList("DIM1/region", "dimensions/minecraft/the_end/region");
+                default:
+                    break;
+            }
+        }
+        return Collections.singletonList("dimensions/" + (namespace.isEmpty() ? "minecraft" : namespace) + "/" + name + "/region");
+    }
+
+    /**
+     * The region folder (store key prefix) to restore. A value containing '/' (or plain
+     * "region") is a folder and used as given. Otherwise it names a dimension, found in the
+     * snapshot either at the top level or inside one save folder of a multi-folder snapshot
+     * (Bukkit keeps {@code <world>_nether/DIM-1/region} before 26.1). Same as the Python engine.
+     */
+    public static String resolveRegionDir(Map<String, Object> regions, Path world, String dimension) {
+        if (dimension.contains("/") || dimension.equals("region")) {
+            return BackupStore.normalizeKey(dimension).replaceAll("/+$", "");
+        }
+        List<String> candidates = dimensionRegionFolders(dimension);
+        java.util.TreeSet<String> found = new java.util.TreeSet<>();
+        for (String key : regions.keySet()) {
+            String k = BackupStore.normalizeKey(key);
+            int slash = k.lastIndexOf('/');
+            String folder = slash < 0 ? "" : k.substring(0, slash);
+            for (String c : candidates) {
+                // A prefix is one save folder of a multi-folder snapshot; DIM<n> folders are
+                // dimensions of a single save (DIM-1/region is the nether, not an overworld).
+                if (folder.equals(c) || (folder.endsWith("/" + c)
+                        && isSaveFolderName(folder.substring(0, folder.length() - c.length() - 1)))) {
+                    found.add(folder);
+                }
+            }
+        }
+        if (found.isEmpty()) {
+            for (String c : candidates) {
+                if (Files.isDirectory(world.resolve(c))) {
+                    found.add(c);
+                }
+            }
+        }
+        if (found.size() == 1) {
+            return found.first();
+        }
+        if (found.isEmpty()) {
+            throw new IllegalArgumentException("The snapshot has no chunks of dimension " + dimension + " (looked for "
+                    + String.join(", ", candidates) + "); give the region folder instead");
+        }
+        throw new IllegalArgumentException("Dimension " + dimension + " is in several world folders (" + String.join(", ", found)
+                + "); give the region folder instead");
+    }
+
+    private static boolean isSaveFolderName(String prefix) {
+        return prefix.indexOf('/') < 0 && !prefix.matches("DIM-?\\d+");
+    }
+
+    /** level.dat of the save folder holding regionDir (in a multi-folder snapshot, that folder's own). */
+    static String levelDatKey(String regionDir, Map<String, Object> otherFiles) {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String k : otherFiles.keySet()) {
+            keys.add(BackupStore.normalizeKey(k));
+        }
+        String[] parts = regionDir.split("/");
+        for (int i = parts.length - 1; i > 0; i--) {
+            String key = String.join("/", Arrays.copyOfRange(parts, 0, i)) + "/level.dat";
+            if (keys.contains(key)) {
+                return key;
+            }
+        }
+        return "level.dat";
+    }
+
+    /** Exit code of restore-chunks when a safety check refuses the restore (same as Python). */
+    public static final int REFUSED_EXIT_CODE = 3;
+
+    /** A safety check failed (newer Minecraft version, conflicting block ids); force restores anyway. */
     public static class RefusedException extends IOException {
         private static final long serialVersionUID = 1L;
 
@@ -106,14 +200,16 @@ public final class ChunkRestorer {
         int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
         int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
 
-        Path levelPath = world.resolve("level.dat");
+        Map<String, Object> otherFiles = (Map<String, Object>) manifest.get("other_files");
+        String levelKey = levelDatKey(regionDir.replaceAll("/+$", ""), otherFiles);
+        Path levelPath = world.resolve(levelKey);
         Map<String, Object> targetLevel = level(Files.exists(levelPath) ? Files.readAllBytes(levelPath) : null);
         Map<String, Object> snapshotLevel = null;
-        Object levelRef = ((Map<String, Object>) manifest.get("other_files")).get("level.dat");
+        Object levelRef = otherFiles.get(levelKey);
         if (levelRef != null) {
             Manifests.Ref ref = Manifests.parseFileRef(levelRef);
             if (ref.version != null && !ref.removed) {
-                snapshotLevel = level(Chains.fileData(store, "level.dat", ref.version));
+                snapshotLevel = level(Chains.fileData(store, levelKey, ref.version));
             }
         }
         List<String> problems = new ArrayList<>();

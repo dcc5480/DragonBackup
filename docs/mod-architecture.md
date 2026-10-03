@@ -96,10 +96,13 @@ The world folder always comes from the server (`ServerPlatform.worldRoot`), neve
 folder name such as `world/`, because `level-name` can be anything (and Bukkit's world
 container can be moved with `--world-container`).
 
-Bukkit keeps each dimension in its own folder (`<level-name>`, `<level-name>_nether`,
-`<level-name>_the_end`), and plugins such as Multiverse add more. The Bukkit adapter
-reports them from `Bukkit.getWorlds()`: the first world is `worldRoot`, every other
-loaded world's folder is an `additionalWorldRoots` entry. For such servers the mod:
+Before Minecraft 26.1, Bukkit keeps each dimension in its own folder (`<level-name>`,
+`<level-name>_nether`, `<level-name>_the_end`), and plugins such as Multiverse add more.
+From 26.1 every dimension is inside its save folder (`<save>/dimensions/minecraft/<name>`),
+and Bukkit reports that dimension folder as the world's folder. The Bukkit adapter takes
+each world from `Bukkit.getWorlds()` and uses the save folder holding it (the nearest
+folder with a `level.dat`): the first world's is `worldRoot`, every other distinct one is
+an `additionalWorldRoots` entry. When there is more than one, the mod:
 
 1. copies every folder into one temporary bundle, `worlds/<folder name>/...`;
 2. runs `mod-backup --additional-world-path <folder> ...` on the bundle, so all folders

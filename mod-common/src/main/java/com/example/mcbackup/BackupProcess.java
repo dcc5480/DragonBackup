@@ -209,6 +209,101 @@ public class BackupProcess {
         return true;
     }
 
+    /**
+     * A rectangle of chunks to put back from a world snapshot, leaving the rest of the world
+     * as it is now. Corners are block coordinates; dimension is overworld, the_nether,
+     * the_end, a dimension id or a region folder (the engine resolves it). force skips the
+     * engine's safety checks (chunks saved by a newer Minecraft version, conflicting block
+     * ids), for restoring across versions anyway.
+     */
+    public static final class ChunkRestoreRequest {
+        public final int snapshotVersion;
+        public final int fromX;
+        public final int fromZ;
+        public final int toX;
+        public final int toZ;
+        public final String dimension;
+        public final boolean force;
+
+        public ChunkRestoreRequest(int snapshotVersion, int fromX, int fromZ, int toX, int toZ, String dimension, boolean force) {
+            this.snapshotVersion = snapshotVersion;
+            this.fromX = fromX;
+            this.fromZ = fromZ;
+            this.toX = toX;
+            this.toZ = toZ;
+            this.dimension = dimension;
+            this.force = force;
+        }
+
+        public int chunkCount() {
+            return (Math.abs((toX >> 4) - (fromX >> 4)) + 1) * (Math.abs((toZ >> 4) - (fromZ >> 4)) + 1);
+        }
+
+        public String describe() {
+            return "blocks " + fromX + "," + fromZ + " to " + toX + "," + toZ + " (" + chunkCount() + " chunk"
+                + (chunkCount() == 1 ? "" : "s") + ") of " + dimension;
+        }
+
+        List<String> engineArguments(Path world, boolean dryRun) {
+            List<String> args = new ArrayList<String>(Arrays.asList("restore-chunks", String.valueOf(snapshotVersion),
+                world.toAbsolutePath().toString(), "--from", fromX + "," + fromZ, "--to", toX + "," + toZ, "--blocks",
+                "--dimension", dimension));
+            if (force) {
+                args.add("--force");
+            }
+            if (dryRun) {
+                args.add("--dry-run");
+            }
+            return args;
+        }
+    }
+
+    /** Outcome of a chunk restore dry run against the live world. */
+    public static final class ChunkRestoreCheck {
+        /** The engine refused because of a safety check that force overrides. */
+        public final boolean refused;
+        public final boolean ok;
+        public final List<String> messages;
+
+        ChunkRestoreCheck(int exitCode, List<String> messages) {
+            this.ok = exitCode == 0;
+            this.refused = exitCode == CHUNK_RESTORE_REFUSED_EXIT_CODE;
+            this.messages = messages;
+        }
+    }
+
+    /** Exit code of the engine's restore-chunks when a safety check refuses. */
+    static final int CHUNK_RESTORE_REFUSED_EXIT_CODE = 3;
+
+    /**
+     * Dry run of a chunk restore against the live world (blocking; run it off the server
+     * thread): what it would change, or why the engine refuses.
+     */
+    public static ChunkRestoreCheck checkChunkRestore(ServerPlatform server, ChunkRestoreRequest request) {
+        AbstractBackupTask helper = new AbstractBackupTask(server);
+        try {
+            Path worldRoot = helper.resolveWorldRoot();
+            String worldName = helper.resolveWorldName(worldRoot);
+            Path storeDir = new File(McBackupConfig.getBackupStore(), worldName).toPath();
+            List<String> output = new ArrayList<String>();
+            int exitCode = helper.runEngine(storeDir, request.engineArguments(helper.chunkRestoreTarget(worldRoot), true), output);
+            return new ChunkRestoreCheck(exitCode, output);
+        } catch (Exception e) {
+            Log.error("Chunk restore check failed", e);
+            return new ChunkRestoreCheck(1, Collections.singletonList("Error: " + e.getMessage()));
+        }
+    }
+
+    public static synchronized boolean startChunkRestore(ServerPlatform server, ChunkRestoreRequest request) {
+        if (isOperationRunning()) {
+            return false;
+        }
+        currentRestoreTask = new RestoreTask(server, Integer.valueOf(request.snapshotVersion), null);
+        currentRestoreTask.chunks = request;
+        currentRestoreTask.start();
+        return true;
+    }
+
     public static void announceBackupStart(ServerPlatform server) {
         AbstractBackupTask task = currentBackupTask;
         if (task == null || !task.isRunning()) {
@@ -1903,6 +1998,8 @@ public class BackupProcess {
         private Path restoredWorldRoot;
         private Path restoredEnvironmentRoot;
         private Path progressFilePath;
+        /** Set for a chunk restore: the rest of the prepared world is the world as it is now. */
+        ChunkRestoreRequest chunks;
 
         RestoreTask(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
             super("McBackup-RestoreTask");
@@ -1992,7 +2089,10 @@ public class BackupProcess {
                 }
 
                 helper.recordSuccessfulBackup();
-                if (snapshotVersion != null) {
+                if (chunks != null) {
+                    announceRestorePhase("Pre-restore backup complete. Restoring " + chunks.describe() + " from snapshot #"
+                        + snapshotVersion + " now...");
+                } else if (snapshotVersion != null) {
                     announceRestorePhase("Pre-restore backup complete. Restoring snapshot #" + snapshotVersion + " now...");
                 } else {
                     announceRestorePhase("Pre-restore backup complete. Restoring environment snapshot #" + environmentSnapshotVersion + " now...");
@@ -2062,12 +2162,23 @@ public class BackupProcess {
                         return;
                     }
                 } else {
-                    if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
+                    // A chunk restore prepares the world as it is now (the pre-restore
+                    // backup just taken) and puts the chunks back into that.
+                    Integer rebuild = chunks != null ? preRestoreSnapshotVersion() : snapshotVersion;
+                    if (rebuild == null || !runRestoreProcess(liveWorldRoot, restoredWorldRoot, rebuild.intValue())) {
+                        if (rebuild == null) {
+                            helper.notifyOps("Restore failed: the pre-restore backup's snapshot number is unknown.");
+                        }
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
                     }
                     restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
+                    if (chunks != null && !runChunkRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
                     if (!verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
@@ -2100,6 +2211,9 @@ public class BackupProcess {
         }
 
         private String buildCurrentWorldPreRestoreBackupName() {
+            if (chunks != null) {
+                return "Pre-restore chunks " + snapshotVersion;
+            }
             return buildPreRestoreBackupName(snapshotVersion, environmentSnapshotVersion, true);
         }
 
@@ -2189,6 +2303,44 @@ public class BackupProcess {
         }
 
         private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath) {
+            return runRestoreProcess(liveWorldRoot, outputPath, snapshotVersion.intValue());
+        }
+
+        /** Snapshot written by the pre-restore backup (from its notification file). */
+        private Integer preRestoreSnapshotVersion() {
+            JsonObject notify = helper.readNotificationFile();
+            if (notify == null || !notify.has("latest_snapshot_version") || notify.get("latest_snapshot_version").isJsonNull()) {
+                return null;
+            }
+            return Integer.valueOf(notify.get("latest_snapshot_version").getAsInt());
+        }
+
+        /** Puts the requested chunks from the snapshot into the prepared world. */
+        private boolean runChunkRestoreProcess(Path liveWorldRoot, Path preparedRoot) {
+            try {
+                String worldName = helper.resolveWorldName(liveWorldRoot);
+                Path storeDir = new File(McBackupConfig.getBackupStore(), worldName).toPath();
+                List<String> output = new ArrayList<String>();
+                int exitCode = helper.runEngine(storeDir, chunks.engineArguments(preparedRoot, false), output);
+                if (exitCode != 0) {
+                    String reason = output.isEmpty() ? "exit code " + exitCode : output.get(output.size() - 1);
+                    helper.notifyOps("Chunk restore failed: " + reason);
+                    return false;
+                }
+                for (String line : output) {
+                    if (line.startsWith("Restored") || line.contains("Warning")) {
+                        helper.notifyOps(line.trim());
+                    }
+                }
+                return true;
+            } catch (Exception e) {
+                Log.error("Failed to run chunk restore process", e);
+                helper.notifyOps("Chunk restore failed: " + e.getMessage());
+                return false;
+            }
+        }
+
+        private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath, int version) {
             try {
                 McBackupConfig cfg = McBackupConfig.load();
                 List<String> enginePrefix = helper.engineCommand(cfg);
@@ -2205,7 +2357,7 @@ public class BackupProcess {
                 command.add("--store");
                 command.add(storeDir.toAbsolutePath().toString());
                 command.add("restore");
-                command.add(String.valueOf(snapshotVersion));
+                command.add(String.valueOf(version));
                 command.add(outputPath.toAbsolutePath().toString());
                 command.add("--progress-file");
                 command.add(progressFilePath.toAbsolutePath().toString());
@@ -2221,7 +2373,7 @@ public class BackupProcess {
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess, progressFilePath);
                 if (exitCode != 0) {
-                    helper.notifyOps("Restore failed while rebuilding snapshot #" + snapshotVersion + " (exit code " + exitCode + ").");
+                    helper.notifyOps("Restore failed while rebuilding snapshot #" + version + " (exit code " + exitCode + ").");
                     return false;
                 }
 
@@ -3372,6 +3524,44 @@ public class BackupProcess {
         }
 
         /** The server's further world folders, other than the main one (empty for most loaders). */
+        /**
+         * Folder a chunk restore works in: the world folder, or for a world kept in several
+         * folders (Bukkit before 26.1) the folder holding them, as the snapshot bundles them.
+         */
+        Path chunkRestoreTarget(Path worldRoot) {
+            return additionalWorldRoots(worldRoot).isEmpty() ? worldRoot : worldRoot.getParent();
+        }
+
+        /** Runs an engine command on a store and collects its output lines; returns the exit code. */
+        int runEngine(Path storeDir, List<String> arguments, List<String> output) throws IOException, InterruptedException {
+            McBackupConfig cfg = McBackupConfig.load();
+            List<String> enginePrefix = engineCommand(cfg);
+            if (enginePrefix == null || enginePrefix.isEmpty()) {
+                output.add("Error: the backup engine is unavailable");
+                return 1;
+            }
+            List<String> command = new ArrayList<String>(enginePrefix);
+            command.add("--store");
+            command.add(storeDir.toAbsolutePath().toString());
+            command.addAll(arguments);
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            String pythonPath = resolvePythonPath(cfg);
+            if (pythonPath != null && !pythonPath.isEmpty()) {
+                pb.environment().put("PYTHONPATH", pythonPath);
+            }
+            Log.info("Running engine: {}", String.join(" ", command));
+            Process process = pb.start();
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                for (String line; (line = reader.readLine()) != null; ) {
+                    output.add(line);
+                    Log.info("[engine] {}", line);
+                }
+            }
+            return process.waitFor();
+        }
+
         private List<Path> additionalWorldRoots(Path worldRoot) {
             List<Path> out = new ArrayList<Path>();
             Path main = worldRoot.toAbsolutePath().normalize();
