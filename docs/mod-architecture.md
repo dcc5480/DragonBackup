@@ -6,7 +6,9 @@ The mods for different loaders and Minecraft versions share almost all of their 
 |---|---|---|
 | `core/` | The backup engine and its command-line interface. Built as `mcbackup-cli.jar` and embedded in every mod jar. | none |
 | `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, deferred restore swaps, notifications, the `/mcbackup` command, the schedule, configuration. | none (Gson only) |
-| `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–1.21). | Fabric, Yarn names |
+| `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–26.3): `src/main` in Yarn names up to 1.21.11, `src/unobf` in Mojang names from 26.1. | Fabric, Yarn or Mojang names |
+| `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version (1.21.1, 26.3). | NeoForge, Mojang names |
+| `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod` and the Fabric 26.x build. | Minecraft (Mojang names) |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
 | `forge-legacy/` | Forge 1.6.4 and 1.5.2 adapter (one project, built per version). | Forge, MCP names |
 | `bukkit-plugin/` | Bukkit plugin (Spigot, Paper and forks), 1.8.8 and later. | Bukkit API |
@@ -89,6 +91,24 @@ signatures changed live in `fabric-mod/src/compat/<feature>-<variant>/`, and
 `fabric-mod/build.gradle` picks one variant per feature by version. Calls are direct, so
 Loom remaps them. Reflection by Yarn name does not work in production, where names are
 intermediary.
+
+Minecraft 26.1 and later ship without obfuscation, so there are no Yarn names for them:
+the Fabric mod builds those versions from `src/unobf` (Mojang names, first converted from
+`src/main` with Loom's `migrateMappings`) with the non-remapping
+`net.fabricmc.fabric-loom` plugin. The NeoForge mod uses Mojang names for every version.
+Both take their version-specific calls from `mojang-compat/`, chosen per version in their
+build.gradle.
+
+## NeoForge
+
+`neoforge-mod/` builds with ModDevGradle, per version with `-Pminecraft_version`,
+`-Pneo_version` and `-Pjava_release` (the versions are in the CI matrix). It needs no
+mixins: NeoForge's `ServerStoppedEvent` fires after `MinecraftServer.stopServer()` has
+saved and closed every world, which is where a deferred restore swaps the world folder,
+and `ClientTickEvent.Post` drives singleplayer restores. NeoForge's own API changed between
+21.x and 26.x in one place the mod uses (`FMLEnvironment.dist` became `getDist()`), which
+`NeoForgeServerPlatform.runningOnClient` looks up reflectively; that is safe because
+NeoForge's classes are never renamed.
 
 ## World folders
 

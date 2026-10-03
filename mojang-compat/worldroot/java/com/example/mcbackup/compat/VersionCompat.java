@@ -4,13 +4,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
 import java.nio.file.Path;
 
-/**
- * Minecraft 1.16+ implementations of APIs that changed between versions.
- *
- * Gradle compiles exactly one compat source folder per target version (see build.gradle),
- * so these are direct calls that Loom remaps. Never look these members up by name with
- * reflection: at runtime every Minecraft member has an intermediary name (method_NNNN).
- */
+/** The running world's folder (Minecraft 1.16+, Mojang names). */
 public final class VersionCompat {
     private VersionCompat() {
     }

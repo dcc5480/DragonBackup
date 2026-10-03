@@ -14,7 +14,7 @@ import time
 import pytest
 
 from harness import fetch
-from harness.server import REPO, TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar
+from harness.server import REPO, TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, built_neoforge_mod_jar
 from harness.world import block_at, dimension
 from test_fabric_server import FABRIC_TARGETS, wait_for_restore_state
 
@@ -59,10 +59,13 @@ def confirm_when_checked(server, timeout=300):
     ('fabric', '26.3', 'the_nether'),
     ('paper', '1.21.1', 'the_nether'),
     ('paper', '26.3', 'overworld'),
+    ('neoforge', '1.21.1', 'the_nether'),
 ])
 def test_chunk_restore_in_game(tmp_path, loader, mc_version, dim):
     if loader == 'fabric':
         mods = [built_fabric_mod_jar(mc_version), fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])]
+    elif loader == 'neoforge':
+        mods = [built_neoforge_mod_jar(mc_version)]
     else:
         mods = [built_bukkit_plugin_jar()]
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=mods,

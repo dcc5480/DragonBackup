@@ -4,7 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 
-/** Singleplayer client actions for Minecraft 1.21.6+ (see build.gradle for the version rule). */
+/** Singleplayer client actions for Minecraft 26.1+ in Mojang names. */
 public final class SingleplayerCompat {
     private SingleplayerCompat() {
     }

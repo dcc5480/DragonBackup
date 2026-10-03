@@ -5,7 +5,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
-/** Chat and command-source calls for Minecraft 1.20+ (see build.gradle for the version rule). */
+/** Chat and command-source calls for Minecraft 26.1+ in Mojang names. */
 public final class ChatCompat {
     private ChatCompat() {
     }

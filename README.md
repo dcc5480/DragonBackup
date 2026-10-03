@@ -76,7 +76,7 @@ Matching `entities/` and `poi/` chunks (1.17+) are restored along with the block
 
 ## Supported world formats
 
-The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+), LZ4 chunk compression (1.20.5+) and the 26.1+ layout (every dimension under `dimensions/`, compact block states). The mods currently exist for Forge 1.5.2, 1.6.4 and 1.7.10 and Fabric 1.14 - 26.3, and a plugin for Bukkit servers (Spigot, Paper) 1.8.8 and later.
+The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+), LZ4 chunk compression (1.20.5+) and the 26.1+ layout (every dimension under `dimensions/`, compact block states). The mods currently exist for Forge 1.5.2, 1.6.4 and 1.7.10, NeoForge 1.21.1 and 26.3, and Fabric 1.14 - 26.3, and a plugin for Bukkit servers (Spigot, Paper) 1.8.8 and later.
 
 ## Environment Backups
 

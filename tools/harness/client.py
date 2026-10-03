@@ -72,6 +72,17 @@ def built_forge_legacy_autopilot_jar(mc_version: str) -> Path:
     return project / 'build' / 'libs' / f'mcbackup-autopilot-forge-{mc_version.replace(".", "")}.jar'
 
 
+def built_neoforge_autopilot_jar(mc_version: str) -> Path:
+    """Build the NeoForge autopilot for mc_version (versions from the NeoForge CI matrix)."""
+    from .server import neoforge_targets
+    entry = neoforge_targets()[mc_version]
+    project = REPO / 'test-mods' / 'autopilot-neoforge'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+                    f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}"],
+                   cwd=project, check=True, stdout=subprocess.DEVNULL)
+    return project / 'build' / 'libs' / f'mcbackup-autopilot-neoforge-{mc_version}-0.1.0.jar'
+
+
 def built_forge_1710_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1710'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
@@ -153,6 +164,9 @@ class TestClient:
         java = fetch.java_for(fetch.required_java(self.mc_version))
         if self.loader == 'forge':
             version = f'forge:{self.loader_version or self.mc_version}'
+        elif self.loader == 'neoforge':
+            from .server import neoforge_targets
+            version = f"neoforge:{self.loader_version or neoforge_targets()[self.mc_version]['neo_version']}"
         else:
             version = f'fabric:{self.mc_version}' + (f':{self.loader_version}' if self.loader_version else '')
         cmd = fetch.portablemc_command(self.mc_version) + ['--main-dir', str(fetch.CACHE / 'portablemc'),
@@ -185,6 +199,10 @@ class TestClient:
             log.close()
 
         threading.Thread(target=pump, daemon=True).start()
+        if self.loader == 'neoforge':
+            # NeoForge stops writing the game log to stdout once the game starts; follow
+            # logs/latest.log (recreated at each start) as well.
+            threading.Thread(target=self._follow_latest_log, args=(self.process, time.time()), daemon=True).start()
         if server is not None:
             self.wait_log(r'\[Autopilot\] event joined', timeout=timeout)
             # Vanilla 1.14 clients sometimes crash a moment after joining (render races).
@@ -193,6 +211,23 @@ class TestClient:
                 raise RuntimeError('client exited right after joining the server')
         else:
             self.wait_log(r'\[Autopilot\] event title_screen', timeout=timeout)
+
+    def _follow_latest_log(self, process, started: float) -> None:
+        path = self.root / 'logs' / 'latest.log'
+        while process.poll() is None and not (path.exists() and path.stat().st_mtime >= started - 1):
+            time.sleep(0.5)
+        if not path.exists():
+            return
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            while True:
+                line = handle.readline()
+                if line:
+                    with self._lock:
+                        self.lines.append(line.rstrip('\n'))
+                elif process.poll() is not None:
+                    return
+                else:
+                    time.sleep(0.2)
 
     def line_count(self) -> int:
         with self._lock:

@@ -73,6 +73,28 @@ def built_forge_1710_mod_jar() -> Path:
     return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
 
 
+def neoforge_targets() -> Dict[str, Dict[str, str]]:
+    """Minecraft version -> CI matrix entry (neo_version, java_release) of the NeoForge mod."""
+    import re
+    text = (REPO / '.github' / 'workflows' / 'build.yml').read_text()
+    section = text.split('build-neoforge:', 1)[1].split('\n  build-', 1)[0]
+    entries = {}
+    for block in re.split(r'\n\s*- mc_version:', section)[1:]:
+        entry = dict(re.findall(r'(\w+):\s*"?([^"\n]+?)"?\s*$', 'mc_version:' + block, re.M))
+        entries[entry['mc_version']] = entry
+    return entries
+
+
+def built_neoforge_mod_jar(mc_version: str) -> Path:
+    """Build (if needed) and return the NeoForge mod jar for mc_version (versions from the CI matrix)."""
+    entry = neoforge_targets()[mc_version]
+    jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-neoforge.jar'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+                    f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}"],
+                   cwd=REPO / 'neoforge-mod', check=True)
+    return jar
+
+
 def built_forge_legacy_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Forge 1.5.2 or 1.6.4 mod jar."""
     project = REPO / 'forge-legacy'
@@ -107,7 +129,8 @@ class TestServer:
     def __init__(self, root: Path, mc_version: str, loader: str = 'fabric',
                  mods: Sequence[Path] = (), properties: Optional[Dict[str, str]] = None,
                  mcbackup_config: Optional[Dict] = None, memory: str = '2G',
-                 fabric_loader_version: Optional[str] = None, forge_version: Optional[str] = None):
+                 fabric_loader_version: Optional[str] = None, forge_version: Optional[str] = None,
+                 neoforge_version: Optional[str] = None):
         self.root = Path(root)
         self.mc_version = mc_version
         self.loader = loader
@@ -117,6 +140,9 @@ class TestServer:
         self.memory = memory
         self.fabric_loader_version = fabric_loader_version
         self.forge_version = forge_version
+        if loader == 'neoforge' and neoforge_version is None:
+            neoforge_version = neoforge_targets()[mc_version]['neo_version']
+        self.neoforge_version = neoforge_version
         self.process: Optional[subprocess.Popen] = None
         self.lines: List[str] = []
         self._rcon: Optional[RconClient] = None
@@ -144,6 +170,9 @@ class TestServer:
             install = fetch.forge_server_dir(self.forge_version)
             subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
             self._launch_jar = fetch.forge_server_jar(install)
+        if self.loader == 'neoforge':
+            install = fetch.neoforge_server_dir(self.neoforge_version, self.mc_version)
+            subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
         if self.loader == 'fabric':
             install = fetch.fabric_server_dir(self.mc_version, self.fabric_loader_version)
             subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
@@ -192,7 +221,10 @@ class TestServer:
                'paper': 'paper.jar'}.get(self.loader) or 'server.jar'
         # Paper waits 20 s at startup when its build is "outdated"; skip that in tests.
         extra = ['-DIReallyKnowWhatIAmDoingISwear=true'] if self.loader == 'paper' else []
-        cmd = [str(self.java()), f'-Xmx{self.memory}', *extra, '-jar', jar, 'nogui']
+        if self.loader == 'neoforge':
+            cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.neoforge_args_file(self.neoforge_version)}', 'nogui']
+        else:
+            cmd = [str(self.java()), f'-Xmx{self.memory}', *extra, '-jar', jar, 'nogui']
         log = open(self.root / 'harness-server.log', 'w', encoding='utf-8', errors='replace')
         self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,

@@ -210,6 +210,40 @@ def forge_server_dir(forge_version: str) -> Path:
     return target
 
 
+NEOFORGE_MAVEN = 'https://maven.neoforged.net/releases/net/neoforged/neoforge'
+
+
+def neoforge_server_dir(neoforge_version: str, mc_version: str) -> Path:
+    """A NeoForge server installed with the official installer (SHA-1 checked, cached).
+
+    Returns the install directory: libraries/ and the launch argument files
+    (libraries/net/neoforged/neoforge/<version>/unix_args.txt, win_args.txt).
+    """
+    target = CACHE / 'neoforge' / neoforge_version
+    marker = target / '.installed'
+    if marker.exists():
+        return target
+    base = f'{NEOFORGE_MAVEN}/{neoforge_version}/neoforge-{neoforge_version}-installer.jar'
+    sha1 = _get(base + '.sha1').decode().split()[0]
+    installer = download(base, CACHE / 'neoforge' / f'neoforge-{neoforge_version}-installer.jar', sha1=sha1)
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    java = java_for(required_java(mc_version))
+    result = subprocess.run([str(java), '-jar', str(installer), '--install-server', str(target)], cwd=target,
+                            capture_output=True, text=True, timeout=1800)
+    if result.returncode != 0:
+        raise RuntimeError(f'NeoForge installer failed:\n{result.stdout[-2000:]}{result.stderr[-2000:]}')
+    marker.write_text('ok\n')
+    return target
+
+
+def neoforge_args_file(neoforge_version: str) -> str:
+    """The installer's argument file for launching the server (relative to the server)."""
+    name = 'win_args.txt' if platform.system() == 'Windows' else 'unix_args.txt'
+    return f'libraries/net/neoforged/neoforge/{neoforge_version}/{name}'
+
+
 # FML for 1.5.2 checks lib/ for these files (by SHA-1) and downloads missing ones from
 # files.minecraftforge.net/fmllibs, which no longer exists. The installer fetched the jars
 # into libraries/; the deobfuscation data survives on the Internet Archive, and its SHA-1
@@ -284,7 +318,7 @@ def portablemc_command(mc_version: str) -> list:
     """
     minor = release(mc_version)[0]
     if not (platform.system() == 'Darwin' and platform.machine() == 'arm64' and minor <= 12):
-        return [sys.executable, '-m', 'portablemc']
+        return [sys.executable, str(Path(__file__).with_name('portablemc_run.py'))]
     venv = CACHE / 'portablemc-x86_64'
     python = venv / 'bin' / 'python3'
     if not python.exists():
