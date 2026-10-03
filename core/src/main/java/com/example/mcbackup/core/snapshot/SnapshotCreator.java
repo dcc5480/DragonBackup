@@ -7,6 +7,7 @@ import com.example.mcbackup.core.io.Compression;
 import com.example.mcbackup.core.io.RegionFile;
 import com.example.mcbackup.core.nbt.Nbt;
 import com.example.mcbackup.core.store.BackupStore;
+import com.example.mcbackup.core.util.Log;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -540,8 +541,12 @@ public final class SnapshotCreator {
                         replayed = replayOrNull(reader, rr.key, x, z, base);
                     }
                     if (replayed != null) {
+                        int mismatches = rr.verify.mismatch;
                         diff = ChunkDiffs.computeChunkDiff(replayed.state, replayed.chain.baseBlob, blob, raw,
                                 ":" + base, rr.verify);
+                        if (rr.verify.mismatch > mismatches) {
+                            rr.verify.sampleMismatch(rr.key + ":" + coord + " (base v" + base + ")");
+                        }
                     }
                 }
                 if (diff != null && diff.serialized.length < blob.length * opt.diffThreshold) {
@@ -926,6 +931,10 @@ public final class SnapshotCreator {
             verify.put("unsupported", (long) verifyStats.unsupported);
         }
         m.put("diff_verify", verify);
+        if (!verifyStats.mismatchSamples.isEmpty()) {
+            Log.warning("Verify-on-write: " + verifyStats.mismatch + " chunk(s) or file(s) stored whole because their diff"
+                    + " did not rebuild them exactly, for example " + String.join(", ", verifyStats.mismatchSamples));
+        }
         m.put("total_files", s.totalFiles);
         m.put("added_files", s.addedFiles);
         m.put("added_files_size", s.addedFilesSize);

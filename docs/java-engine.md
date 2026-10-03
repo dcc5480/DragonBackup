@@ -262,6 +262,17 @@ Leave-one-out over those 20 worlds, stored diff bytes came to 82% of format 3 ov
 sets `LastUpdate` and is a few bytes either way: there they grew by about 2 bytes each
 (up to 142% of format 3), next to the roughly 45 bytes of database row every diff costs.
 
+### Duplicate palette entries
+
+Minecraft's upgrade of pre-1.18 chunks can write a palette that names the same biome or
+block state twice, with cells using both entries. The diff engine compares sections as
+hashes of each cell's block state or biome, which cannot say which of two equal entries a
+cell used, so such a chunk's diff never rebuilt it exactly and the chunk was stored whole.
+In format 4 chains a section
+with a duplicate entry keeps its packed data instead, and its diffs verify. A chain that
+contains a format 3 diff still replays the old way, exactly as its diffs were written and
+verified.
+
 ### Delta manifest payloads
 
 Each snapshot's payload (the reference for every chunk and file) used to be complete,

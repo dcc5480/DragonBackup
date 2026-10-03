@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import re
 import struct
 import zlib
 from dataclasses import dataclass
@@ -37,6 +38,12 @@ class CompressionType(IntEnum):
     LZ4 = 4
 
 
+# A chunk too large for its region file is stored in c.<x>.<z>.mcc beside it; its entry
+# holds only the compression byte, with this bit set. Backups keep that entry and the .mcc
+# file (an ordinary file) exactly as they are.
+EXTERNAL_CHUNK_FLAG = 0x80
+
+
 @dataclass
 class ChunkData:
     """
@@ -54,6 +61,7 @@ class ChunkData:
     compression: CompressionType
     compressed_data: bytes
     timestamp: int
+    external: bool = False  # the data is in the chunk's .mcc file (see EXTERNAL_CHUNK_FLAG)
     
     def decompress(self) -> bytes:
         """Decompress the chunk data."""
@@ -111,7 +119,8 @@ class ChunkData:
             Bytes in region file format: 4-byte length + 1-byte compression + data
         """
         length = len(self.compressed_data) + 1  # +1 for compression byte
-        return struct.pack('>I', length) + bytes([self.compression]) + self.compressed_data
+        flag = EXTERNAL_CHUNK_FLAG if self.external else 0
+        return struct.pack('>I', length) + bytes([self.compression | flag]) + self.compressed_data
 
 
 class RegionFile:
@@ -218,12 +227,18 @@ class RegionFile:
             blob, compression = self._read_chunk_blob_at(f, byte_offset, x, z)
             if blob is None or compression is None:
                 return None
-        
+        data = blob[5:]
+        if blob[4] & EXTERNAL_CHUNK_FLAG:
+            external = self.external_chunk_path(x, z)
+            if external is None or not external.exists():
+                raise ValueError(f"Chunk ({x}, {z}) is in a missing external file {external}")
+            data = external.read_bytes()
+
         return ChunkData(
             x=x,
             z=z,
             compression=compression,
-            compressed_data=blob[5:],
+            compressed_data=data,
             timestamp=self.timestamps[idx]
         )
     
@@ -275,6 +290,7 @@ class RegionFile:
                         compression=compression,
                         compressed_data=blob[5:],
                         timestamp=self.timestamps[idx],
+                        external=bool(blob[4] & EXTERNAL_CHUNK_FLAG),
                     )
     
     def chunk_count(self) -> int:
@@ -300,12 +316,19 @@ class RegionFile:
             return None, None
 
         length = struct.unpack('>I', header[:4])[0]
-        compression = CompressionType(header[4])
+        compression = CompressionType(header[4] & ~EXTERNAL_CHUNK_FLAG)
         handle.seek(byte_offset)
         blob = handle.read(4 + length)
         if len(blob) < 4 + length:
             raise ValueError(f"Truncated chunk data at ({x}, {z})")
         return blob, compression
+
+    def external_chunk_path(self, x: int, z: int) -> Optional[Path]:
+        """The c.<x>.<z>.mcc file of local chunk (x, z) (None if the name is not r.<x>.<z>.mc?)."""
+        m = re.match(r'r\.(-?\d+)\.(-?\d+)\.mc[ar]$', Path(self.path).name)
+        if not m:
+            return None
+        return Path(self.path).parent / f'c.{int(m.group(1)) * 32 + x}.{int(m.group(2)) * 32 + z}.mcc'
 
 
 class RegionFileWriter:

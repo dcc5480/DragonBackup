@@ -5,6 +5,7 @@ import com.example.mcbackup.core.nbt.Nbt;
 import com.example.mcbackup.core.nbt.NbtCopy;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -19,16 +20,30 @@ public final class ChunkDiffs {
 
     /** Outcome counters of verify-on-write (per snapshot). */
     public static final class VerifyStats {
+        static final int MAX_SAMPLES = 20;
         public int verified;
         public int mismatch;
         public int error;
         public int unsupported;
+        /** Some of the chunks or files whose diff did not rebuild them exactly. */
+        public final List<String> mismatchSamples = new ArrayList<>();
 
         public synchronized void add(VerifyStats other) {
             verified += other.verified;
             mismatch += other.mismatch;
             error += other.error;
             unsupported += other.unsupported;
+            for (String s : other.mismatchSamples) {
+                if (mismatchSamples.size() < MAX_SAMPLES) {
+                    mismatchSamples.add(s);
+                }
+            }
+        }
+
+        public void sampleMismatch(String where) {
+            if (mismatchSamples.size() < MAX_SAMPLES) {
+                mismatchSamples.add(where);
+            }
         }
     }
 
@@ -42,12 +57,16 @@ public final class ChunkDiffs {
         final Map<String, Object> state;
         final byte[] baseRawIfNoDiffs;
         public final int compressionType;
+        /** The palettes mode the chain replays with (see {@link #exactPalettes}). */
+        final boolean exactPalettes;
 
-        ChainState(Object rootName, Map<String, Object> state, byte[] baseRawIfNoDiffs, int compressionType) {
+        ChainState(Object rootName, Map<String, Object> state, byte[] baseRawIfNoDiffs, int compressionType,
+                   boolean exactPalettes) {
             this.rootName = rootName;
             this.state = state;
             this.baseRawIfNoDiffs = baseRawIfNoDiffs;
             this.compressionType = compressionType;
+            this.exactPalettes = exactPalettes;
         }
 
         /** Uncompressed NBT of the version this chain ends at. */
@@ -60,6 +79,20 @@ public final class ChunkDiffs {
         }
     }
 
+    /**
+     * Whether a chain replays with exact palettes (Level2.canonicalize): only when every diff
+     * in it is in the store format 4 layout. Older diffs were computed and verified without
+     * them and must replay exactly as they were written.
+     */
+    public static boolean exactPalettes(List<Diff> diffs) {
+        for (Diff d : diffs) {
+            if (!d.compact) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Parses and canonicalizes a full base blob, then applies diffs (oldest first). */
     public static ChainState replay(byte[] baseBlob, List<Diff> diffs) throws IOException {
         byte[] baseRaw = Compression.decompressChunk(baseBlob);
@@ -70,11 +103,12 @@ public final class ChunkDiffs {
         if (root.lossyKeys) {
             throw new IOException("Chunk has compound keys that are not valid modified UTF-8");
         }
-        Map<String, Object> state = Level2.canonicalize(root.value);
+        boolean exact = exactPalettes(diffs);
+        Map<String, Object> state = Level2.canonicalize(root.value, exact);
         for (Diff diff : diffs) {
             DiffApply.apply(state, diff.ops);
         }
-        return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF);
+        return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF, exact);
     }
 
     /** Uncompressed NBT rebuilt from a base blob and diffs (rebuild_chunk_raw). */
@@ -84,7 +118,7 @@ public final class ChunkDiffs {
             throw new IOException("Cannot decompress chunk");
         }
         Nbt.Root root = Nbt.parse(baseRaw);
-        Map<String, Object> state = Level2.canonicalize(root.value);
+        Map<String, Object> state = Level2.canonicalize(root.value, exactPalettes(diffs));
         for (Diff diff : diffs) {
             DiffApply.apply(state, diff.ops);
         }
@@ -134,8 +168,8 @@ public final class ChunkDiffs {
                 stats.unsupported++;
                 return null;
             }
-            Map<String, Object> oldC = Level2.canonicalize(oldRoot.value);
-            Map<String, Object> newC = Level2.canonicalize(newRoot.value);
+            Map<String, Object> oldC = Level2.canonicalize(oldRoot.value, chain.exactPalettes);
+            Map<String, Object> newC = Level2.canonicalize(newRoot.value, chain.exactPalettes);
             List<Op> ops = DiffEngine.diff(oldC, newC);
             Diff diff = new Diff(baseRef, ops);
             byte[] serialized = DiffCodec.serialize(diff);

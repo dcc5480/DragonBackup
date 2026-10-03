@@ -378,8 +378,18 @@ public final class Level2 {
     }
 
     /** Canonicalizes a freshly parsed chunk in place (canonicalize_chunk_level2). */
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> canonicalize(Map<String, Object> nbt) {
+        return canonicalize(nbt, false);
+    }
+
+    /**
+     * With exactPalettes, a section whose palette names the same block state or biome twice
+     * (Minecraft's upgrade of pre-1.18 chunks can write one) keeps its packed data: hashes do
+     * not say which of the two entries a cell used. Only store format 4 chains replay this
+     * way (see ChunkDiffs.exactPalettes); mcbackup.chunk_diff does the same.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> canonicalize(Map<String, Object> nbt, boolean exactPalettes) {
         if (!chunkUsesLevel2(nbt)) {
             return nbt;
         }
@@ -403,17 +413,19 @@ public final class Level2 {
             if (truthy(palette) && truthy(data)) {
                 boolean[] collision = new boolean[1];
                 long[] hashes = decodeBlockHashes(palette, data, collision, isNew || paddedLegacy);
-                section.put(BLOCK_HASHES, hashes);
-                if (collision[0]) {
-                    section.put(BLOCK_COLLISION, Boolean.TRUE);
-                }
-                if (isNew) {
-                    Map<String, Object> bsc = asMap(section.get("block_states"));
-                    if (bsc.containsKey("data")) {
-                        bsc.put("data", new long[0]);
+                if (!(collision[0] && exactPalettes)) {
+                    section.put(BLOCK_HASHES, hashes);
+                    if (collision[0]) {
+                        section.put(BLOCK_COLLISION, Boolean.TRUE);
                     }
-                } else if (section.containsKey("BlockStates")) {
-                    section.put("BlockStates", new long[0]);
+                    if (isNew) {
+                        Map<String, Object> bsc = asMap(section.get("block_states"));
+                        if (bsc.containsKey("data")) {
+                            bsc.put("data", new long[0]);
+                        }
+                    } else if (section.containsKey("BlockStates")) {
+                        section.put("BlockStates", new long[0]);
+                    }
                 }
             }
             Object biomes = section.get("biomes");
@@ -425,11 +437,13 @@ public final class Level2 {
                     if (truthy(bp) && truthy(bd)) {
                         boolean[] collision = new boolean[1];
                         long[] hashes = decodeBiomeHashes(bp, bd, collision);
-                        section.put(BIOME_HASHES, hashes);
-                        if (collision[0]) {
-                            section.put(BIOME_COLLISION, Boolean.TRUE);
+                        if (!(collision[0] && exactPalettes)) {
+                            section.put(BIOME_HASHES, hashes);
+                            if (collision[0]) {
+                                section.put(BIOME_COLLISION, Boolean.TRUE);
+                            }
+                            bc.put("data", new long[0]);
                         }
-                        bc.put("data", new long[0]);
                     }
                 }
             }

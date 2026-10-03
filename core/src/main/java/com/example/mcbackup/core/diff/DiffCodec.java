@@ -378,6 +378,7 @@ public final class DiffCodec {
         byte[] msg = DiffDictionaries.decode(stored);
         Diff diff = DiffDictionaries.isCompact(stored) ? unpackCompact(msg) : unpackMsg(msg);
         diff.serialized = stored;
+        diff.compact = DiffDictionaries.isCompact(stored);
         return diff;
     }
 

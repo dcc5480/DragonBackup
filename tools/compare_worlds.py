@@ -31,7 +31,8 @@ def _chunks(path: Path):
             raw = region.get_chunk_raw(x, z)
             if raw:
                 blob = raw[0] if isinstance(raw, tuple) else raw
-                result[(x, z)] = decompress_chunk_blob(blob)
+                # An oversized chunk's entry points at its .mcc file, compared as a file.
+                result[(x, z)] = blob if blob[4] & 0x80 else decompress_chunk_blob(blob)
     return result
 
 

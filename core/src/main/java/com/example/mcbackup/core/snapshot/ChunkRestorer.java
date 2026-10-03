@@ -135,6 +135,26 @@ public final class ChunkRestorer {
     }
 
     /** What a restore did (or would do, for a dry run). */
+    /** A chunk too large for its region file lives in c.<x>.<z>.mcc beside it; its entry's compression byte has this bit. */
+    static final int EXTERNAL_CHUNK_FLAG = 0x80;
+    private static final java.util.regex.Pattern REGION_NAME = java.util.regex.Pattern.compile("r\\.(-?\\d+)\\.(-?\\d+)\\.mc[ar]");
+
+    static boolean isExternal(byte[] blob) {
+        return blob != null && blob.length > 4 && (blob[4] & EXTERNAL_CHUNK_FLAG) != 0;
+    }
+
+    /** The store key of the .mcc file for local chunk (lx, lz) of a region, or null. */
+    static String externalChunkKey(String regionKey, int lx, int lz) {
+        int slash = regionKey.lastIndexOf('/');
+        java.util.regex.Matcher m = REGION_NAME.matcher(regionKey.substring(slash + 1));
+        if (!m.matches()) {
+            return null;
+        }
+        int cx = Integer.parseInt(m.group(1)) * 32 + lx;
+        int cz = Integer.parseInt(m.group(2)) * 32 + lz;
+        return regionKey.substring(0, slash + 1) + "c." + cx + "." + cz + ".mcc";
+    }
+
     public static final class Report {
         public int chunksRestored;
         public int chunksRemoved;
@@ -270,6 +290,14 @@ public final class ChunkRestorer {
                             if (blob == null) {
                                 throw new IOException("Could not rebuild " + key + ":" + local[0] + "," + local[1] + " from the store");
                             }
+                            if (isExternal(blob)) {
+                                String mccKey = externalChunkKey(key, local[0], local[1]);
+                                Manifests.Ref mccRef = mccKey == null ? null : Manifests.parseFileRef(otherFiles.get(mccKey));
+                                if (mccRef == null || mccRef.version == null || mccRef.removed) {
+                                    throw new IOException("Chunk " + key + ":" + local[0] + "," + local[1]
+                                            + " is stored in an external .mcc file the snapshot does not have");
+                                }
+                            }
                             Long chunkDv = chunkDataVersion(blob);
                             if (targetDataVersion != null && chunkDv != null && chunkDv > targetDataVersion) {
                                 problems.add(key + ":" + local[0] + "," + local[1] + " was saved by a newer Minecraft version (DataVersion "
@@ -363,8 +391,41 @@ public final class ChunkRestorer {
             Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
             writer.write(tmp);
             Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            syncExternalChunks(store, world, key, regionPlan, otherFiles, backupDir, report);
             report.regionsWritten.add(key);
         }
         return report;
+    }
+
+    /**
+     * Puts each restored chunk's .mcc file in place (or removes a stale one, as Minecraft
+     * does when it writes a chunk back into the region file). Existing files are backed up.
+     */
+    private static void syncExternalChunks(BackupStore store, Path world, String key, Map<Integer, byte[]> regionPlan,
+                                           Map<String, Object> otherFiles, Path backupDir, Report report) throws IOException {
+        for (Map.Entry<Integer, byte[]> c : regionPlan.entrySet()) {
+            String mccKey = externalChunkKey(key, c.getKey() % 32, c.getKey() / 32);
+            if (mccKey == null) {
+                return;
+            }
+            Path mcc = world.resolve(mccKey);
+            boolean external = isExternal(c.getValue());
+            if (Files.exists(mcc)) {
+                Path copy = backupDir.resolve(mccKey);
+                Files.createDirectories(copy.getParent());
+                Files.copy(mcc, copy, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                report.backupDir = backupDir;
+                if (!external) {
+                    Files.delete(mcc);
+                }
+            }
+            if (external) {
+                Manifests.Ref ref = Manifests.parseFileRef(otherFiles.get(mccKey));
+                byte[] data = Chains.fileData(store, mccKey, ref.version);
+                Path tmp = mcc.resolveSibling(mcc.getFileName() + ".tmp");
+                Files.write(tmp, data);
+                Files.move(tmp, mcc, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+        }
     }
 }

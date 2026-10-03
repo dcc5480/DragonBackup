@@ -99,7 +99,8 @@ class ChunkDiff:
     compressed_size: int = 0          # Size when serialized and compressed
     serialized: Optional[bytes] = None  # Cached serialized form
     file_meta: Optional[Dict[str, Any]] = None  # NBT files: root name and container of the result
-    
+    compact: bool = True              # stored in the compact layout (store format 4); see exact_palettes
+
     def is_efficient(self, full_chunk_size: int, threshold: float = 0.5) -> bool:
         """Check if using this diff is more efficient than storing full chunk."""
         return self.compressed_size < full_chunk_size * threshold
@@ -965,9 +966,22 @@ def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: Union
     return result
 
 
-def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = False) -> Dict[str, Any]:
+def exact_palettes(diffs) -> bool:
+    """Whether a diff chain replays with exact palettes: only when every diff in it is in the
+    store format 4 layout. Older diffs were computed (and verified) without them, and must
+    replay exactly as they were written."""
+    return all(getattr(d, 'compact', True) for d in diffs)
+
+
+def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = False,
+                              exact_palettes: bool = False) -> Dict[str, Any]:
     """
     Apply Level 2 canonicalization for block/biome comparison.
+
+    exact_palettes: a palette that names the same block state or biome twice (Minecraft's
+    upgrade of pre-1.18 chunks can write one) cannot be rebuilt from hashes, which do not say
+    which of the two entries a cell used; with exact_palettes such a section keeps its packed
+    data instead (store format 4 chains; see exact_palettes()).
     
     Note: By default, this modifies nbt_data in place for performance.
     All current callers use the pattern `nbt = func(nbt)` so the original is discarded.
@@ -1019,19 +1033,20 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
             # Enable collision detection - if collision found, diff will use REPLACE
             hashed_blocks, has_block_collision = decode_block_states_hashed(
                 palette, block_states_data, check_collision=True, padded=is_new_format or padded_legacy)
-            section['block_hashes'] = hashed_blocks
-            if has_block_collision:
-                section['_block_hash_collision'] = True
-            
-            # Keep Palette as-is (will be diffed positionally). Replace the packed array
-            # with an empty placeholder instead of deleting it so the key keeps its
-            # position; _reencode_blocks fills it back in.
-            if is_new_format:
-                if 'data' in section['block_states']:
-                    section['block_states']['data'] = LongArray([])
-            else:
-                if 'BlockStates' in section:
-                    section['BlockStates'] = LongArray([])
+            if not (has_block_collision and exact_palettes):
+                section['block_hashes'] = hashed_blocks
+                if has_block_collision:
+                    section['_block_hash_collision'] = True
+
+                # Keep Palette as-is (will be diffed positionally). Replace the packed array
+                # with an empty placeholder instead of deleting it so the key keeps its
+                # position; _reencode_blocks fills it back in.
+                if is_new_format:
+                    if 'data' in section['block_states']:
+                        section['block_states']['data'] = LongArray([])
+                else:
+                    if 'BlockStates' in section:
+                        section['BlockStates'] = LongArray([])
         
         # Handle biome palettes (1.18+ only)
         biomes = section.get('biomes')
@@ -1043,12 +1058,13 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
                 # Enable collision detection
                 biome_hashes, has_biome_collision = _decode_biome_hashed(
                     biome_palette, biome_data, check_collision=True, padded=True)
-                section['biome_hashes'] = biome_hashes
-                if has_biome_collision:
-                    section['_biome_hash_collision'] = True
-                
-                # Keep palette as-is; placeholder keeps the data key's position
-                section['biomes']['data'] = LongArray([])
+                if not (has_biome_collision and exact_palettes):
+                    section['biome_hashes'] = biome_hashes
+                    if has_biome_collision:
+                        section['_biome_hash_collision'] = True
+
+                    # Keep palette as-is; placeholder keeps the data key's position
+                    section['biomes']['data'] = LongArray([])
     
     return result
 
@@ -2752,6 +2768,7 @@ def deserialize_diff(data: bytes) -> ChunkDiff:
         compressed_size=len(data),
         serialized=data,  # Cache the serialized form
         file_meta=file_meta,
+        compact=uses_compact_diff(data),
     )
 
 
@@ -2859,7 +2876,7 @@ def compress_chunk_payload(raw: bytes, compression_type: int) -> Optional[bytes]
 def rebuild_chunk_raw(base_raw: bytes, diffs: List['ChunkDiff']) -> bytes:
     """Apply diffs (oldest first) to uncompressed base chunk NBT; returns uncompressed NBT."""
     name, nbt_data = parse_nbt(base_raw, compressed=False)
-    nbt_data = canonicalize_chunk_level2(nbt_data)
+    nbt_data = canonicalize_chunk_level2(nbt_data, exact_palettes=exact_palettes(diffs))
     for diff in diffs:
         nbt_data = apply_nbt_diff(nbt_data, diff.operations)
     nbt_data = _reencode_blocks(nbt_data)
@@ -2909,9 +2926,11 @@ def compute_chunk_diff(
             return None
         
         if use_level2:
-            # Keep original NBT for section storage, create canonicalized versions for diffing
-            old_nbt = canonicalize_chunk_level2(old_nbt_original, deepcopy='shallow')
-            new_nbt = canonicalize_chunk_level2(new_nbt_original, deepcopy='shallow')
+            # Keep original NBT for section storage, create canonicalized versions for diffing.
+            # The palettes mode must be the one a restore will replay this chain with.
+            exact = verify_chain is None or exact_palettes(verify_chain[1])
+            old_nbt = canonicalize_chunk_level2(old_nbt_original, deepcopy='shallow', exact_palettes=exact)
+            new_nbt = canonicalize_chunk_level2(new_nbt_original, deepcopy='shallow', exact_palettes=exact)
             # Pass originals for section storage
             operations = compute_nbt_diff(old_nbt, new_nbt, '', old_nbt_original, new_nbt_original)
         else:

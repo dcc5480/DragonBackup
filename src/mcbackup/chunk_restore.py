@@ -155,6 +155,35 @@ def _region_keys_for(region_dir: str, chunks: List[Tuple[int, int]], related: bo
     return keys
 
 
+# A chunk too large for its region file lives in c.<x>.<z>.mcc beside it; its entry's
+# compression byte has this bit.
+EXTERNAL_CHUNK_FLAG = 0x80
+_REGION_NAME = re.compile(r'r\.(-?\d+)\.(-?\d+)\.mc[ar]$')
+
+
+def _is_external(blob: Optional[bytes]) -> bool:
+    return blob is not None and len(blob) > 4 and bool(blob[4] & EXTERNAL_CHUNK_FLAG)
+
+
+def external_chunk_key(region_key: str, lx: int, lz: int) -> Optional[str]:
+    """The store key of the .mcc file for local chunk (lx, lz) of a region, or None."""
+    folder, _, name = region_key.rpartition('/')
+    m = _REGION_NAME.match(name)
+    if not m:
+        return None
+    cx, cz = int(m.group(1)) * 32 + lx, int(m.group(2)) * 32 + lz
+    return (folder + '/' if folder else '') + f'c.{cx}.{cz}.mcc'
+
+
+def _file_ref_data(store: BackupStoreV2, key: str, ref) -> Optional[bytes]:
+    if ref is None:
+        return None
+    file_version, is_diff, removed, _, _, _ = parse_file_manifest_ref(ref)
+    if file_version is None or removed:
+        return None
+    return _resolve_file_diff(store, key, file_version) if is_diff else store.files.get(key, file_version)
+
+
 def restore_chunks_v2(
     store: BackupStoreV2,
     version: int,
@@ -216,6 +245,12 @@ def restore_chunks_v2(
                     blob = _get_chunk_blob_v2(store, key, lx, lz, chunk_version)
                     if blob is None:
                         raise ChunkRestoreError(f'Could not rebuild {key}:{lx},{lz} from the store')
+                    if _is_external(blob):
+                        mcc_key = external_chunk_key(key, lx, lz)
+                        mcc_ref = manifest.get('other_files', {}).get(mcc_key) if mcc_key else None
+                        if mcc_ref is None or parse_file_manifest_ref(mcc_ref)[0] is None or parse_file_manifest_ref(mcc_ref)[2]:
+                            raise ChunkRestoreError(f'Chunk {key}:{lx},{lz} is stored in an external .mcc file '
+                                                    'the snapshot does not have')
                     chunk_dv = _chunk_data_version(blob)
                     if target_data_version is not None and chunk_dv is not None and chunk_dv > target_data_version:
                         problems.append(f'{key}:{lx},{lz} was saved by a newer Minecraft version '
@@ -262,8 +297,31 @@ def restore_chunks_v2(
             report['chunks_restored'] += 1
         writer.finalize()
         path.with_name(path.name + '.tmp').replace(path)
+        _sync_external_chunks(store, world, key, region_plan, manifest.get('other_files', {}), backup_dir, report)
         report['regions_written'].append(key)
     return report
+
+
+def _sync_external_chunks(store, world: Path, key: str, region_plan, other_files, backup_dir: Path, report) -> None:
+    """Put each restored chunk's .mcc file in place, or remove a stale one (as Minecraft does
+    when it writes a chunk back into the region file). Existing files are backed up."""
+    for (lx, lz), blob in region_plan.items():
+        mcc_key = external_chunk_key(key, lx, lz)
+        if mcc_key is None:
+            return
+        mcc = world / store_key_to_path(mcc_key)
+        external = _is_external(blob)
+        if mcc.exists():
+            (backup_dir / store_key_to_path(mcc_key)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(mcc, backup_dir / store_key_to_path(mcc_key))
+            report['backup_dir'] = str(backup_dir)
+            if not external:
+                mcc.unlink()
+        if external:
+            data = _file_ref_data(store, mcc_key, other_files.get(mcc_key))
+            tmp = mcc.with_name(mcc.name + '.tmp')
+            tmp.write_bytes(data)
+            tmp.replace(mcc)
 
 
 def _snapshot_timestamps(store: BackupStoreV2, regions: dict, key: str):

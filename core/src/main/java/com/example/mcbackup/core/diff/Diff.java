@@ -20,6 +20,8 @@ public final class Diff {
     public final boolean hasFileMeta;
     /** Serialized (stored) form, when known. */
     public byte[] serialized;
+    /** In the compact layout of store format 4 (new diffs are); see ChunkDiffs.exactPalettes. */
+    public boolean compact = true;
 
     public Diff(String base, List<Op> ops) {
         this(base, ops, false, null, null);

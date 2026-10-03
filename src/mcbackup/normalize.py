@@ -173,6 +173,8 @@ def normalize_chunk_blob(
     if len(raw_blob) < 5:
         return raw_blob
     
+    if raw_blob[4] & 0x80:  # an oversized chunk kept in its .mcc file: nothing to normalize here
+        return raw_blob
     length = struct.unpack('>I', raw_blob[:4])[0]
     compression = CompressionType(raw_blob[4])
     compressed_data = raw_blob[5:4 + length]

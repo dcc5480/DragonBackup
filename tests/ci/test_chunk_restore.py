@@ -149,3 +149,87 @@ def test_ambiguous_dimension_is_refused(tmp_path):
     from mcbackup.chunk_restore import ChunkRestoreError, resolve_region_dir
     with pytest.raises(ChunkRestoreError, match='several world folders'):
         resolve_region_dir({'survival/region/r.0.0.mca': {}, 'lobby/region/r.0.0.mca': {}}, tmp_path, 'overworld')
+
+
+def _make_external(region_path, x, z):
+    """Move chunk (x, z) of a region into c.<x>.<z>.mcc, as Minecraft does with chunks too
+    large for the region file; returns the .mcc path and its content."""
+    from mcbackup.region import RegionFile
+    from mcbackup.restore_v2 import RegionFileWriter
+    region = RegionFile(region_path)
+    blobs = {}
+    for cx in range(32):
+        for cz in range(32):
+            raw = region.get_chunk_raw(cx, cz)
+            if raw:
+                blobs[(cx, cz)] = (raw[0], region.timestamps[cx + cz * 32])
+    blob, stamp = blobs[(x, z)]
+    mcc = region_path.parent / f'c.{x}.{z}.mcc'  # region r.0.0: absolute = local coordinates
+    mcc.write_bytes(blob[5:])
+    blobs[(x, z)] = (b'\x00\x00\x00\x01' + bytes([blob[4] | 0x80]), stamp)
+    writer = RegionFileWriter(region_path)
+    for (cx, cz), (b, ts) in blobs.items():
+        writer.add_chunk(cx, cz, b, timestamp=ts)
+    writer.finalize()
+    return mcc, blob[5:]
+
+
+def test_oversized_chunks_bring_back_their_mcc_file(tmp_path, mcbackup):
+    """Chunks too large for the region file live in c.<x>.<z>.mcc; restoring one puts its
+    file back, and restoring a normal chunk over one removes the stale file."""
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    region = world / 'region' / 'r.0.0.mca'
+    mcc, content = _make_external(region, 2, 0)
+    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    snapshot_entry = _chunks(region)[(2, 0)]
+
+    # The live world wrote the chunk back into the region file and dropped the .mcc.
+    shutil.rmtree(world)
+    write_world(world, VERSION, 'a')
+    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '2,0', '--to', '2,0')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _chunks(region)[(2, 0)] == snapshot_entry
+    assert mcc.read_bytes() == content
+
+    # Now the other way: a snapshot with the chunk in the region file, a world with an .mcc.
+    store2 = tmp_path / 'store2'
+    shutil.rmtree(world)
+    write_world(world, VERSION, 'a')
+    assert mcbackup('--store', str(store2), 'backup', str(world), '--no-environment').returncode == 0
+    normal = _chunks(region)[(2, 0)]
+    _make_external(region, 2, 0)
+    proc = mcbackup('--store', str(store2), 'restore-chunks', '0', str(world), '--from', '2,0', '--to', '2,0')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _chunks(region)[(2, 0)] == normal
+    assert not mcc.exists()
+    assert list(tmp_path.glob('world.chunk-restore-backup-*/region/c.2.0.mcc')), 'the stale file is backed up'
+
+    # A full restore and deep verification handle the external chunk too.
+    assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    out = tmp_path / 'restored'
+    assert mcbackup('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    assert (out / 'region' / 'c.2.0.mcc').read_bytes() == content
+
+
+def test_chunks_moving_in_and_out_of_mcc_files_back_up_exactly(tmp_path, mcbackup):
+    from compare_worlds import compare
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    expected = []
+    for index, external in enumerate((False, True, True, False)):
+        if world.exists():
+            shutil.rmtree(world)
+        write_world(world, VERSION, 'ab'[index % 2])
+        if external:
+            _make_external(world / 'region' / 'r.0.0.mca', 2, 0)
+        snap = tmp_path / f'expected-{index}'
+        shutil.copytree(world, snap)
+        expected.append(snap)
+        proc = mcbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index, snap in enumerate(expected):
+        out = tmp_path / f'restored-{index}'
+        assert mcbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        problems, summary = compare(snap, out)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
