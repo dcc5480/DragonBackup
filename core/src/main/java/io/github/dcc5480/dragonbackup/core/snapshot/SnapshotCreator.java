@@ -61,6 +61,8 @@ public final class SnapshotCreator {
         public String snapshotKind = "world";
         public String name;
         public String worldName;
+        /** When the world was saved, if not now (imported archives keep their own time). */
+        public ZonedDateTime createdAt;
         public Map<String, Object> metadata = new LinkedHashMap<>();
         public ScanPolicy policy;
         /** Where to read level.dat for version info (defaults to the source). */
@@ -153,7 +155,8 @@ public final class SnapshotCreator {
         manifest.put("minecraft_version", mcVersion);
         manifest.put("data_version", dataVersion);
         manifest.put("world_name", opt.worldName != null ? opt.worldName : source.getFileName().toString());
-        manifest.put("created_at", ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+        manifest.put("created_at", (opt.createdAt != null ? opt.createdAt : ZonedDateTime.now(ZoneOffset.UTC))
+                .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         manifest.put("normalize_profile", "strict");
         manifest.put("enable_diffs", opt.enableDiffs);
         manifest.put("diff_chain_mode", opt.diffChainMode);

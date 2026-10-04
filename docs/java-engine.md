@@ -33,7 +33,51 @@ Minecraft version than the world, and 1.7.10 Forge worlds whose block id maps co
 with exit code 3; `--force` restores anyway. Chunks from an older version are restored and
 upgraded by Minecraft when it loads them.
 
-The commands and options are those of the Python CLI (`python -m dragonbackup`).
+### Importing existing backups
+
+`import` turns copies of a world that already exist (a folder of daily backups, archives,
+or links to them) into snapshots of one store, oldest first:
+
+```bash
+core/dragonbackup --store ./store import /backups/monthly.2 /backups/monthly.1 /backups/daily.0.zip
+core/dragonbackup --store ./store import --sources-file links.txt --restore-check --report import.jsonl
+core/dragonbackup --store ./store import /backups/* --sort last-played
+```
+
+- **Sources:**
+  - world folders, or folders holding one (a server folder);
+  - archives (`.zip`, `.tar`, `.tar.gz` read by Java; `.7z`, `.rar`, `.tar.xz` and others
+    through the system's `tar` or 7-Zip);
+  - `http(s)` URLs of either;
+  - `--sources-file` lists one per line (`#` starts a comment).
+- **Finding the world:** the world is the shallowest folder holding `level.dat`; if several
+  are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world PATH`
+  picks one, and the others are imported into their own stores.
+- **Order:** sources are imported in the order given. `--sort last-played` orders local
+  folders and zips by the time each world was saved (`LastPlayed` in `level.dat`). A world
+  saved earlier than the one before it gets a warning.
+- **Snapshots:** each is named after its source (`monthly.2`) and dated when its world was
+  saved, not when it was imported.
+- **Checks:**
+  - Each snapshot is validated against its source before the next one starts (the check
+    the mods run after every backup).
+  - `--restore-check` also restores it and compares every file, region files chunk by
+    chunk, byte for byte.
+  - At the end, `verify all --deep` checks the whole store.
+  - The first failure stops the import with exit code 1, and a failed download is kept.
+- **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example)
+  and sources out of order go to stderr and the store's log; `--include` and `--policy-file`
+  change the rules as for `backup`.
+- **Files:**
+  - Local sources are only read.
+  - Downloads and extracted copies go to `--temp-base` (by default
+    `.<store name>-import` next to the store) and are deleted once their snapshot is valid.
+- **Resuming:** running the same command again skips sources already imported, so an
+  interrupted import continues where it stopped.
+- **Report:** `--report` appends one JSON line per snapshot (sizes, timings, ignored
+  paths, backup statistics).
+
+The other commands and options are those of the Python CLI (`python -m dragonbackup`).
 
 - **Global options**:
   - `--store`
@@ -41,7 +85,7 @@ The commands and options are those of the Python CLI (`python -m dragonbackup`).
   - `--threads N`: worker threads; the default is the core count, up to 8. The mods pass
     their `backupThreads` setting here.
 - **Commands for general use**: `backup`, `restore`, `restore-chunks`, `verify`, `validate`,
-  `list`, `info`, `stats`.
+  `list`, `info`, `stats`, and `import` (Java only).
 - **Commands the mods call**: `mod-backup`, `mod-backup-environment`, `snapshot-counts`,
   `restore-files`, `restore-preserve-ignored`, `complete-restore-swap`, `prune`,
   `advance-tempcopy-queue`, `estimate-size`.

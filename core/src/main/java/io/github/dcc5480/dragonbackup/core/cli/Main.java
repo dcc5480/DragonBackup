@@ -83,6 +83,9 @@ public final class Main {
         err.println("  restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [--blocks] [--dimension DIR]");
         err.println("         [--no-related] [--dry-run] [--force]");
         err.println("  verify SNAPSHOT|all [--deep]");
+        err.println("  import SOURCE... [--sources-file F] [--sort given|last-played] [--world PATH] [--world-name N]");
+        err.println("         [--restore-check] [--report F] [--temp-base DIR] [--exclude P]... [--include P]... [--policy-file F]");
+        err.println("         (sources: world folders, archives or URLs, oldest first)");
         err.println("  validate SNAPSHOT WORLD [--full-validate]");
         err.println("  mod-backup, mod-backup-environment, snapshot-counts, restore-files, restore-preserve-ignored,");
         err.println("  complete-restore-swap, prune, advance-tempcopy-queue (used by the mods; same options as the Python CLI)");
@@ -134,7 +137,7 @@ public final class Main {
             "--environment-path", "--environment-store-path", "--environment-restore-path", "--project-root", "--mod-loader",
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
-            "--state-file", "--wait-pid", "--temp-base", "--path");
+            "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report");
 
     private static Args parse(List<String> argv) {
         Args a = new Args();
@@ -223,6 +226,8 @@ public final class Main {
                 return backup(a);
             case "restore":
                 return mod.restore(a, storePath);
+            case "import":
+                return new ImportCommand(out, err, quiet, threads).run(a, storePath);
             case "restore-chunks":
                 return restoreChunks(a);
             case "verify":

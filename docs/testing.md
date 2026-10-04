@@ -17,6 +17,7 @@ python -m pytest
 - **Block storage codec** (`test_codec.py`): palette packing matches a reference implementation for every bit width; packing follows `DataVersion` (continuous before 1.16, padded from 1.16).
 - **Diff engine** (`test_diff.py`): real chunk pairs from consecutive snapshots, diffs between unrelated chunks (worst case), and targeted edge cases (type changes, key reordering, `-0.0`, NBT file containers).
 - **End to end** (`test_end_to_end.py`): builds two world versions from the corpus, backs both up through the CLI, restores each snapshot and requires a byte-exact match, validates, and checks that `verify --deep` catches a corrupted store. A second test backs up all 8 snapshots of each series fixture and requires multi-layer diff chains to exist and restore exactly.
+- **Import** (`test_import_command.py`): the Java CLI's `import` takes a server folder, a zip written with Windows separators and a tar.gz served over HTTP, with `--restore-check`. The sources must be untouched, the temporary copies gone, the ignored `backup/` folder reported, and every snapshot must restore exactly. It also checks that a rerun imports only new sources, that a snapshot whose source no longer matches stops the import, and that a source holding two worlds needs `--world`.
 - **Chunk hashes** (`test_chunk_hashes.py`, both engines): full chunk versions carry the hash of their compressed bytes and diffs the hash of their NBT; chunks recompressed with the same NBT count as unchanged; undecompressable chunks are kept; `verify --deep` catches a changed byte; a store from a newer format is refused.
 - **Diff dictionary** (`test_diff_dictionaries.py`): every new diff uses the built-in dictionary and names its base by version; the shipped dictionary file is unchanged (pinned hash) and the Java jar carries the same bytes; both engines write the same diffs and restore each other's stores; format 2 diffs stay readable; a restore refuses a diff that no longer matches its hash and names the chunk and versions.
 - **Re-saved chunks** (`test_resaved_chunks.py`, both engines): chunks saved again with only `LastUpdate`/`InhabitedTime` changed keep their stored version and get one row per region and snapshot (top-level and `Level` chunk layouts, on top of full versions and of diffs, values carried over unchanged snapshots); every snapshot validates and restores exactly with either engine reading the store; a damaged or missing row fails `verify` and the restore; `restore-chunks` writes a re-saved chunk's values. `test_chunk_restore.py` checks that oversized chunks (`.mcc` files) are stored as chunks and diffed, not as file copies.
@@ -115,7 +116,8 @@ at a time: each is downloaded (the next one in the background; Google Drive link
 extracted, backed up with the Java engine, validated quickly and fully, restored and
 compared with the original including the compressed chunk bytes, then deleted. Only the
 store stays, and it can restore any snapshot later. Rerunning resumes after the snapshots
-already in the store.
+already in the store. (The CLI's `import` command does the same for users, without the
+download-site handling and the per-snapshot statistics this script records.)
 
 ```bash
 python3 tools/ingest_series.py --name NAME URL_OR_ARCHIVE_OR_DIR ...   # oldest first; store in Sample Worlds/Tests/NAME

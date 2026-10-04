@@ -300,7 +300,7 @@ public final class Json {
                     sb.append(',');
                 }
                 first = false;
-                newline(sb, level + 1);
+                newline(sb, level >= 0 ? level + 1 : -1);
                 quote(sb, String.valueOf(e.getKey()));
                 sb.append(level >= 0 ? ": " : ":");
                 write(sb, e.getValue(), level >= 0 ? level + 1 : -1);
@@ -320,7 +320,7 @@ public final class Json {
                     sb.append(',');
                 }
                 first = false;
-                newline(sb, level + 1);
+                newline(sb, level >= 0 ? level + 1 : -1);
                 write(sb, item, level >= 0 ? level + 1 : -1);
             }
             newline(sb, level);
