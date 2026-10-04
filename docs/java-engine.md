@@ -90,24 +90,42 @@ Mixing engines on one store works, but there is no reason to do it.
 ## Speed
 
 Measured on the LOTR series: 7 snapshots of a 5.5 GB modded 1.7.10 world with 1.18
-million chunks, on a 12-core Apple M-series Mac with JDK 26, one run at a time. Every
-engine and thread count stores exactly the same data.
+million chunks, on a 12-core Apple M-series Mac with JDK 21, one run at a time (store
+format 5, 2026-10-04). Every engine and thread count stores exactly the same data.
 
 | | Python | Java, 1 thread | 2 | 4 | 8 |
 |---|---|---|---|---|---|
-| First (full) backup | 33 s | 18 s | 18 s | 18 s | 17 s |
-| 6 incremental backups (total) | 139 s | 44 s | 34 s | 27 s | 25 s |
-| Slowest incremental | 42 s | 12 s | 8 s | 6 s | 6 s |
-| Validation of an incremental (what the mods run) | — | 4–11 s | 3–6 s | 2–4 s | 2–3 s |
-| `verify all --deep` | 122 s | 44 s | 25 s | 18 s | 16 s |
-| Restore | 79 s | 48 s | 32 s | 16 s | 11 s |
+| First (full) backup | 23 s | 9–11 s | 10 s | 9 s | 9–10 s |
+| 6 incremental backups (total) | 128 s | 51–53 s | 34 s | 33 s | 31–36 s |
+| Slowest incremental | 44 s | 14–15 s | 9 s | 8 s | 7–9 s |
+| Validation of an incremental (what the mods run) | — | 4–10 s | 3–6 s | 2–4 s | 2–4 s |
+| `verify all --deep` | 96 s | 44–47 s | 24 s | 25 s | 17–18 s |
+| Restore | 81 s | 58–60 s | 30 s | 22 s | 13 s |
 
-Times vary by a few seconds between runs.
+Totals vary by up to 15% between identical runs on this machine (ranges are repeated
+runs), so engine versions are compared back to back: against the format 3 engine of
+2026-10-01, run alternately on the same day, the 6 incremental backups took the same time
+(1 thread: 50.5–51.2 s before, 51.1 s now; 8 threads: 30.1 s before, 30.6 s now), the first
+backup half as long, and verification and restores the same.
+
+Other modded 1.7.10 series, Java engine with 8 threads:
+
+| | the-1710-pack (server, 7 snapshots, 4.1-9.2 GB) |
+|---|---|
+| First backup | 8 s |
+| Incremental backups | 9–39 s each (141 s total) |
+| Validation (quick / full, newest) | 4–20 s / 30 s |
+| `verify all --deep` | 46 s |
+| Restore newest | 83 s |
+| Store / all snapshots | 7.1 GB / 50.6 GB |
+
+Restores of these long-played worlds take longer per gigabyte than LOTR's because most of
+their chunks are stored as diffs, and each is rebuilt and recompressed.
 
 - **The first backup** no longer decompresses anything (see
   [store format 3](#store-format-3)). It is bound by reading the world and writing
   3.5 GB into the store, so more threads do not help.
-- **Incremental backups** are 3× faster than Python on one thread. Only chunks in
+- **Incremental backups** are 2.5× faster than Python on one thread. Only chunks in
   changed region files whose bytes changed are decompressed and diffed. Beyond about 4
   threads the fixed per-backup work dominates: reading and hashing every region file, and
   the single writer. That is why the mods default to half the CPU cores.
