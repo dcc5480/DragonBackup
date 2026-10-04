@@ -316,6 +316,7 @@ def main():
     verify_seconds = cli('verify', 'all', '--deep')
     out(f'verify all --deep: OK ({verify_seconds:.1f} s); store size {dir_size(store) / 1e6:.1f} MB')
     remove(world.parent)
+    remove(downloads)
     if args.discard_store:
         remove(store)
 
