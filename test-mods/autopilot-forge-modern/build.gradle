@@ -1,4 +1,4 @@
-// Test-only Forge 1.19.2-1.20.1 mod that lets the harness drive a singleplayer client (see Autopilot).
+// Test-only Forge 1.18.2-1.20.1 mod that lets the harness drive a singleplayer client (see Autopilot).
 // Built per version like forge-modern: -Pminecraft_version, -Pforge_version, -Pjava_release.
 plugins {
     id 'java'
@@ -16,9 +16,11 @@ java {
     toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
 }
 // Opening and leaving worlds: the same calls the mod uses (../../mojang-compat).
-sourceSets.main.java.srcDir '../../mojang-compat/singleplayer-v119/java'
-// Sending commands changed in 1.19.3.
-sourceSets.main.java.srcDir(mcVersion.startsWith('1.19.') && mcVersion.tokenize('.')[2] as int < 3 ? 'src/command-v119/java' : 'src/command-v120/java')
+def mcParts = mcVersion.tokenize('.').collect { it as int } + [0]
+def mcRelease = mcParts[1] * 100 + mcParts[2]
+sourceSets.main.java.srcDir(mcRelease < 1900 ? '../../mojang-compat/singleplayer-v118/java' : '../../mojang-compat/singleplayer-v119/java')
+// Sending commands changed in 1.19 and again in 1.19.3.
+sourceSets.main.java.srcDir(mcRelease < 1900 ? 'src/command-v118/java' : mcRelease < 1903 ? 'src/command-v119/java' : 'src/command-v120/java')
 
 legacyForge {
     version = "${mcVersion}-${project.forge_version}"

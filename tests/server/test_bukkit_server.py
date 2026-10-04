@@ -1,4 +1,4 @@
-"""End-to-end tests of the Bukkit plugin on real Paper and Purpur servers.
+"""End-to-end tests of the Bukkit plugin on real Paper, Purpur and Spigot servers.
 
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_bukkit_server.py -v
 
@@ -68,7 +68,7 @@ def restored_world(restored, mc_version):
     return restored if len(save_folders(mc_version)) == 1 else restored / LEVEL
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.21.1')])
 def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
@@ -156,7 +156,7 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     assert dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3'), ('spigot', '1.21.1')])
 def test_environment_restore(tmp_path, loader, mc_version):
     """Restoring an environment snapshot in game puts plugins and configs back after the
     server exits, and leaves every world folder (split ones before 26.1) alone."""

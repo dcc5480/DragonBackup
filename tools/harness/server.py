@@ -184,7 +184,7 @@ class TestServer:
     @property
     def is_bukkit(self) -> bool:
         """A Bukkit-family server (plugins/ instead of mods/)."""
-        return self.loader in ('paper', 'purpur')
+        return self.loader in ('paper', 'purpur', 'spigot')
 
     @property
     def world(self) -> Path:
@@ -217,6 +217,8 @@ class TestServer:
             shutil.copy2(fetch.paper_server_jar(self.mc_version), self.root / 'paper.jar')
         if self.loader == 'purpur':
             shutil.copy2(fetch.purpur_server_jar(self.mc_version), self.root / 'paper.jar')
+        if self.loader == 'spigot':
+            shutil.copy2(fetch.spigot_server_jar(self.mc_version), self.root / 'paper.jar')
         if self.mods:
             mods_dir = self.root / ('plugins' if self.is_bukkit else 'mods')
             mods_dir.mkdir(exist_ok=True)
@@ -260,7 +262,7 @@ class TestServer:
                 not (self.root / fetch.forge_args_file(self.forge_version)).exists():
             self._launch_jar = fetch.forge_server_jar(self.root)  # restarting a prepared server
         jar = {'fabric': 'fabric-server-launch.jar', 'forge': getattr(self, '_launch_jar', None),
-               'paper': 'paper.jar', 'purpur': 'paper.jar'}.get(self.loader) or 'server.jar'
+               'paper': 'paper.jar', 'purpur': 'paper.jar', 'spigot': 'paper.jar'}.get(self.loader) or 'server.jar'
         # Paper (and its forks) waits 20 s at startup when its build is "outdated"; skip that.
         extra = ['-DIReallyKnowWhatIAmDoingISwear=true'] if self.is_bukkit else []
         if self.loader == 'neoforge':

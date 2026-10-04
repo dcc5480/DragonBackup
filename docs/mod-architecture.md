@@ -8,7 +8,7 @@ The mods for different loaders and Minecraft versions share almost all of their 
 | `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, deferred restore swaps, notifications, the `/dragonbackup` command, the schedule, configuration. | none (Gson only) |
 | `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–26.3): `src/main` in Yarn names up to 1.21.11, `src/unobf` in Mojang names from 26.1. | Fabric, Yarn or Mojang names |
 | `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version (1.21.1, 26.3). | NeoForge, Mojang names |
-| `forge-modern/` | Forge 1.19.2 and 1.20.1 adapter, one jar per version. | Forge, Mojang names (reobfuscated to SRG names in the jar) |
+| `forge-modern/` | Forge 1.18.2, 1.19.2 and 1.20.1 adapter, one jar per version. | Forge, Mojang names (reobfuscated to SRG names in the jar) |
 | `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod`, `forge-modern` and the Fabric 26.x build. | Minecraft (Mojang names) |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
 | `forge-1122/` | Forge 1.12.2 adapter (the 1.7.10 one with 1.12's renamed packages, chat and command classes). | Forge, MCP names |
@@ -112,7 +112,7 @@ and `ClientTickEvent.Post` drives singleplayer restores. NeoForge's own API chan
 `NeoForgeServerPlatform.runningOnClient` looks up reflectively; that is safe because
 NeoForge's classes are never renamed.
 
-## Forge 1.19.2 and 1.20.1
+## Forge 1.18.2, 1.19.2 and 1.20.1
 
 `forge-modern/` is the NeoForge mod's structure on Forge's API (the event classes moved
 from `net.neoforged` to `net.minecraftforge`, and ticks are `TickEvent` with a phase). It
@@ -120,9 +120,11 @@ builds with ModDevGradle's Forge plugin (`net.neoforged.moddev.legacyforge`), wh
 compiles against Mojang names and reobfuscates the jar to Forge's runtime (SRG) names;
 `packageJar` ships that reobfuscated jar. Minecraft 1.20.1 opens and leaves worlds with
 the older calls in `mojang-compat/singleplayer-v119`; 1.19.x also takes `chat-v119`
-(`sendSuccess` takes the message itself rather than a supplier). `mods.toml` requires the
-FML language provider of the Forge version built against (43 for 1.19.2, 47 for 1.20.1).
-The build accepts 1.19-1.20.1; other Forge versions need their own compat variants first.
+(`sendSuccess` takes the message itself rather than a supplier), and 1.18.x `chat-v118`
+and `singleplayer-v118` (chat components before `Component.literal`, `loadLevel` to open
+a world). `mods.toml` requires the FML language provider of the Forge version built
+against (40, 43, 47). The build accepts 1.18-1.20.1; other Forge versions need their own
+compat variants first.
 
 ## Forge 1.12.2
 

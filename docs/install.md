@@ -14,12 +14,12 @@ be selected; see [Python engine](#optional-python-engine).)
 |-----|-------------|----------|----------|
 | Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11, 26.3 (one jar per version) | Fabric Loader + Fabric API | `dragonbackup-0.1.0-mc.<version>-fabric.jar` |
 | NeoForge mod | 1.21.1, 26.3 (one jar per version) | NeoForge 21.1.252+, 26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
-| Forge mod  | 1.19.2, 1.20.1 (one jar per version) | Minecraft Forge 43.5.0+, 47.4.10+ | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
+| Forge mod  | 1.18.2, 1.19.2, 1.20.1 (one jar per version) | Minecraft Forge 40.3.0+, 43.5.0+, 47.4.10+ | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
 | Forge mod  | 1.12.2 | Minecraft Forge 14.23.5.2860 | `dragonbackup-forge-1122-0.1.0.jar` |
 | Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `dragonbackup-forge-1710-0.1.0.jar` |
 | Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `dragonbackup-forge-164-0.1.0.jar` |
 | Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `dragonbackup-forge-152-0.1.0.jar` |
-| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1, 26.3 and Purpur 1.21.11, 26.3) | Spigot, Paper or a fork (not Folia yet; see [future work](future-work.md)) | `dragonbackup-bukkit-0.1.0.jar` |
+| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1, 26.3, Purpur 1.21.11, 26.3 and Spigot 1.21.1) | Spigot, Paper or a fork (not Folia yet; see [future work](future-work.md)) | `dragonbackup-bukkit-0.1.0.jar` |
 
 The mod works on dedicated servers and in singleplayer (which runs an integrated server
 inside the game). On a dedicated server, players do not need it on their clients.

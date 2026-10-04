@@ -331,6 +331,29 @@ def purpur_server_jar(mc_version: str) -> Path:
     return dest
 
 
+BUILDTOOLS_URL = 'https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar'
+
+
+def spigot_server_jar(mc_version: str) -> Path:
+    """Spigot for mc_version, built with SpigotMC's BuildTools (Spigot publishes no server
+    jars; BuildTools downloads Mojang's server and compiles Spigot locally). Cached; the
+    first build of a version takes several minutes and needs git."""
+    dest = CACHE / 'spigot' / f'spigot-{mc_version}.jar'
+    if dest.exists():
+        return dest
+    work = CACHE / 'spigot' / 'buildtools'
+    work.mkdir(parents=True, exist_ok=True)
+    tools = work / 'BuildTools.jar'
+    if not tools.exists():
+        tools.write_bytes(_get(BUILDTOOLS_URL))
+    java = java_for(required_java(mc_version))
+    result = subprocess.run([str(java), '-jar', str(tools), '--rev', mc_version, '--output-dir', str(dest.parent),
+                             '--disable-java-check'], cwd=work, capture_output=True, text=True, timeout=3600)
+    if result.returncode != 0 or not dest.exists():
+        raise RuntimeError(f'BuildTools failed for Spigot {mc_version}:\n{result.stdout[-3000:]}{result.stderr[-2000:]}')
+    return dest
+
+
 # ---------------------------------------------------------------------------
 # Client launcher
 # ---------------------------------------------------------------------------
@@ -366,6 +389,11 @@ def portablemc_start_options(mc_version: str) -> list:
     which Java 8 does not load; Mojang's own macOS profiles use 2.9.2-nightly's .dylib.
     """
     minor = release(mc_version)[0]
+    if platform.system() == 'Darwin' and platform.machine() == 'arm64' and 13 <= minor <= 18 \
+            and required_java(mc_version) >= 16:
+        # Java 16+ runs natively on Apple Silicon, but these versions' LWJGL 3.2 has no
+        # arm64 natives; portablemc swaps in LWJGL 3.3.1 (the version 1.19 ships).
+        return ['--lwjgl', '3.3.1']
     if platform.system() != 'Darwin' or minor > 12:
         return []
     if mc_version in ('1.5.2', '1.6.4'):
