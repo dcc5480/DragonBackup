@@ -1,8 +1,7 @@
 """Singleplayer end-to-end tests on real Forge 1.7.10 and 1.12.2 clients (test autopilot).
 
-    MCBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_forge_singleplayer.py -v -s
+    DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_forge_singleplayer.py -v -s
 """
-import platform
 import re
 import time
 
@@ -22,17 +21,13 @@ WORLD = 'SpForge'
 
 @pytest.mark.parametrize('mc_version', sorted(TARGETS))
 def test_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
-    if mc_version == '1.12.2' and platform.system() == 'Darwin' and platform.machine() == 'arm64':
-        # Forge 1.12.2 itself (no mods installed) crashes at startup under Rosetta with
-        # "glGenLists returned an ID of 0"; vanilla 1.12.2 and Forge 1.7.10 start fine.
-        pytest.skip('Forge 1.12.2 clients do not start under Rosetta on Apple Silicon')
     forge, mod, autopilot = TARGETS[mc_version]
     gen = TestServer(tmp_path / 'gen', mc_version, loader='vanilla')
     with gen:
         gen.command('save-all')
         time.sleep(3)
     client = TestClient(tmp_path / 'client', mc_version, [mod(), autopilot()],
-                        mcbackup_config=TestServer.engine_config(), loader='forge', loader_version=forge)
+                        dragonbackup_config=TestServer.engine_config(), loader='forge', loader_version=forge)
     client.prepare()
     world = install_world(gen.world, client.saves, WORLD, cheats=True)
     spawn = level_data(world)
@@ -45,7 +40,7 @@ def test_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
         client.command(f'setblock {x} {y} {z} minecraft:gold_block')
         client.command('time set 1234')
         time.sleep(1)
-        mark = client.command('mcbackup start')
+        mark = client.command('dragonbackup start')
         result = client.wait_log(r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED', timeout=900, start=mark)
         assert 'complete' in result, result
         time.sleep(2)
@@ -55,8 +50,8 @@ def test_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
         # The world closes to the title screen, the restored world is swapped in and opened
         # again; the game itself stays open.
         client.command(f'setblock {x} {y} {z} minecraft:diamond_block')
-        client.command('mcbackup restore 0')
-        mark = client.command('mcbackup restore confirm')
+        client.command('dragonbackup restore 0')
+        mark = client.command('dragonbackup restore confirm')
         client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
         client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)

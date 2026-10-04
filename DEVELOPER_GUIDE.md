@@ -448,7 +448,7 @@ To restore version 7 with jump diffs available, the optimal path uses the larges
 
 In the general case this achieves O(log N) diff applications instead of O(N). The storage overhead is bounded: each new jump diff is at most as large as the full chunk, and in practice it will often be smaller because the combined diff compresses better than individual diffs applied sequentially. At most, total diff storage doubles.
 
-Jump diffs are **optional and off by default**. They can be added to an existing store incrementally without rewriting history. A future `mcbackup reindex --jump-diffs` command would compute and store jump diffs for all eligible chains.
+Jump diffs are **optional and off by default**. They can be added to an existing store incrementally without rewriting history. A future `dragonbackup reindex --jump-diffs` command would compute and store jump diffs for all eligible chains.
 
 Jump diffs are distinct from **materialized checkpoints** (periodically storing a new full chunk). Checkpoints reduce chain depth but increase backup size more aggressively. Jump diffs keep extra storage proportional to the number of changed versions and don't affect historical restoration semantics. Materialized checkpoints are a separate optional feature that is also off by default.
 
@@ -464,12 +464,12 @@ Jump diffs are distinct from **materialized checkpoints** (periodically storing 
 
 ## CLI Commands
 
-All commands share a global `--store` option pointing at the backup store directory (default: `./mc_backups`) and a `-q`/`--quiet` flag for minimal output. Machine-readable output can be requested with `--json` on most commands.
+All commands share a global `--store` option pointing at the backup store directory (default: `./dragon_backups`) and a `-q`/`--quiet` flag for minimal output. Machine-readable output can be requested with `--json` on most commands.
 
 ### backup
 
 ```
-mcbackup backup <world> [options]
+dragonbackup backup <world> [options]
 ```
 
 | Option | Type | Default | Description |
@@ -490,7 +490,7 @@ mcbackup backup <world> [options]
 ### restore
 
 ```
-mcbackup restore <snapshot> <output> [--region r.X.Z.mca ...]
+dragonbackup restore <snapshot> <output> [--region r.X.Z.mca ...]
 ```
 
 Reconstructs the full world directory at `output` by walking diff chains for all chunks in the snapshot manifest. `--region` (repeatable) limits restoration to specific `.mca` files.
@@ -498,7 +498,7 @@ Reconstructs the full world directory at `output` by walking diff chains for all
 ### list
 
 ```
-mcbackup list [--verbose]
+dragonbackup list [--verbose]
 ```
 
 Prints a table of all snapshots: version, name, chunk counts (new/updated/diff/unchanged), and total stored size. `--verbose` includes the raw manifest JSON.
@@ -506,7 +506,7 @@ Prints a table of all snapshots: version, name, chunk counts (new/updated/diff/u
 ### verify
 
 ```
-mcbackup verify <snapshot>
+dragonbackup verify <snapshot>
 ```
 
 Confirms that every blob hash referenced in the snapshot manifest exists in the store. Does not check semantic correctness, only structural completeness.
@@ -514,7 +514,7 @@ Confirms that every blob hash referenced in the snapshot manifest exists in the 
 ### validate
 
 ```
-mcbackup validate <snapshot> <world> [--max-errors N] [--track-tags file] [--tag-depth N]
+dragonbackup validate <snapshot> <world> [--max-errors N] [--track-tags file] [--tag-depth N]
 ```
 
 Semantically validates the stored snapshot against the original world directory by restoring each chunk and comparing block-by-block. Reports hash mismatches and structural differences. More thorough than `verify`.
@@ -522,7 +522,7 @@ Semantically validates the stored snapshot against the original world directory 
 ### info
 
 ```
-mcbackup info <snapshot>
+dragonbackup info <snapshot>
 ```
 
 Prints detailed metadata for a single snapshot.
@@ -530,7 +530,7 @@ Prints detailed metadata for a single snapshot.
 ### stats
 
 ```
-mcbackup stats
+dragonbackup stats
 ```
 
 Prints aggregate statistics about the store: total snapshots, total chunk blobs, full vs. diff ratio, store sizes.
@@ -538,7 +538,7 @@ Prints aggregate statistics about the store: total snapshots, total chunk blobs,
 ### dump-chunk
 
 ```
-mcbackup dump-chunk <region> <x> <z> [--from-store] [--version N] [--max-array N] [--output file] [--show-types]
+dragonbackup dump-chunk <region> <x> <z> [--from-store] [--version N] [--max-array N] [--output file] [--show-types]
 ```
 
 Dumps the NBT structure of a single chunk as human-readable JSON. With `--from-store` reads from the V2 SQLite store (requires `--version`); without it reads directly from a region file. `x` and `z` are coordinates **within** the region file (0–31).
@@ -546,7 +546,7 @@ Dumps the NBT structure of a single chunk as human-readable JSON. With `--from-s
 ### recompress-v2
 
 ```
-mcbackup recompress-v2 [--decompress]
+dragonbackup recompress-v2 [--decompress]
 ```
 
 Toggles per-chunk internal compression in the SQLite database. `--decompress` strips inner compression from all full chunk blobs, making the store optimal for whole-database compressors (e.g., zstd on the `.db` file).
@@ -554,7 +554,7 @@ Toggles per-chunk internal compression in the SQLite database. `--decompress` st
 ### migrate
 
 ```
-mcbackup migrate <source> <dest> [--to-sqlite]
+dragonbackup migrate <source> <dest> [--to-sqlite]
 ```
 
 Migrates a store between the legacy file-based format and the current SQLite format. The V1 file-based format is no longer written, but this command can import old stores.
@@ -573,7 +573,7 @@ Migrates a store between the legacy file-based format and the current SQLite for
 
 An LRU cache (`_chunk_parse_cache`, 256 entries) avoids re-parsing the same compressed blob during a single run.
 
-Use `mcbackup validate <version> <world>` to invoke this from the CLI, or pass `--validate` to `backup` to run it automatically after creation.
+Use `dragonbackup validate <version> <world>` to invoke this from the CLI, or pass `--validate` to `backup` to run it automatically after creation.
 
 ### Debug and Analysis Scripts
 
@@ -595,15 +595,15 @@ The `tests/` directory contains standalone scripts for targeted investigation. T
 
 ```bash
 # Create a test backup
-python -m mcbackup backup "Sample Worlds/Tests/vanilla-1141/world" \
+python -m dragonbackup backup "Sample Worlds/Tests/vanilla-1141/world" \
     --store tmp/test_store --name baseline
 
 # Take a second snapshot (simulating an in-game change)
-python -m mcbackup backup "Sample Worlds/Tests/vanilla-1141/world" \
+python -m dragonbackup backup "Sample Worlds/Tests/vanilla-1141/world" \
     --store tmp/test_store --name incremental --validate
 
 # Restore and compare
-python -m mcbackup restore 2 tmp/test_restore --store tmp/test_store
+python -m dragonbackup restore 2 tmp/test_restore --store tmp/test_store
 ```
 
 ---
@@ -620,10 +620,10 @@ Allow a running Minecraft server to automatically trigger backups without manual
  Minecraft Server Process
  ┌────────────────────────────┐
  │  Thin Mod (Fabric/Forge)   │
- │  - /mcbackup command       │
+ │  - /dragonbackup command       │
  │  - Pause saves (save-off)  │
  │  - Spawn backup process    │──── fork/exec ────► Python backup process
- │  - Resume saves (save-on)  │                     (src/mcbackup/...)
+ │  - Resume saves (save-on)  │                     (src/dragonbackup/...)
  │  - Scheduler (optional)    │◄─── completion ─────
  └────────────────────────────┘
 ```
@@ -635,7 +635,7 @@ The mod is intentionally thin: it handles only the lifecycle contract (pause/res
 1. Mod receives backup trigger (manual command or scheduler).
 2. Mod runs `/save-off` to flush and pause chunk writes.
 3. Mod waits for the server to report the save is complete.
-4. Mod spawns the Python backup process (full path to `mcbackup backup <world> --store <store>`).
+4. Mod spawns the Python backup process (full path to `dragonbackup backup <world> --store <store>`).
 5. Mod monitors the process; on completion, runs `/save-on`.
 6. Mod posts completion message to the configured channel (in-game chat, RCON log, etc.).
 
@@ -648,7 +648,7 @@ Future iterations may add a lightweight socket or file-based status channel so t
 ### Implementation Slices
 
 **Slice A** — Minimum viable: commands + lifecycle (no scheduler)
-- `/mcbackup start` command
+- `/dragonbackup start` command
 - `save-off` → spawn → wait → `save-on` flow
 - Success/failure message in chat
 
@@ -680,7 +680,7 @@ Write a spec document (`docs/mod-interface.md`) describing the exact command-lin
 
 ### 3. Build Thin Fabric Mod Prototype (Slice A)
 
-Implement `/mcbackup start`, the save-off/save-on lifecycle, and process spawning. Test against a live server. No scheduler yet.
+Implement `/dragonbackup start`, the save-off/save-on lifecycle, and process spawning. Test against a live server. No scheduler yet.
 
 ### 4. Normalization Dead Code Removal
 
@@ -696,4 +696,4 @@ Add `--chunk` / `--coordinate-range` options to `restore` so operators can resto
 
 ### 6. Scheduling & Retention Policies
 
-Add a `schedule` subcommand or config file support so `mcbackup` can be invoked by a system scheduler with an automatically-managed retention window (e.g., keep last 24 hourly + 7 daily + 4 weekly snapshots).
+Add a `schedule` subcommand or config file support so `dragonbackup` can be invoked by a system scheduler with an automatically-managed retention window (e.g., keep last 24 hourly + 7 daily + 4 weekly snapshots).

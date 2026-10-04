@@ -1,6 +1,6 @@
 [{
-  "modid": "mcbackup_autopilot",
-  "name": "McBackup test autopilot",
+  "modid": "dragonbackup_autopilot",
+  "name": "DragonBackup test autopilot",
   "description": "Test-only: lets the test harness drive a singleplayer client. Never install in a real game.",
   "version": "${mod_version}",
   "mcversion": "${mc_version}"

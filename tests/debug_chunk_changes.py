@@ -11,8 +11,8 @@ import hashlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.region import RegionFile
-from mcbackup.hashing import hash_chunk_canonical
+from dragonbackup.region import RegionFile
+from dragonbackup.hashing import hash_chunk_canonical
 
 BASE_PATH = os.path.join(os.path.dirname(__file__), '..', 'Sample Worlds/Tests/vanilla-1.14.1')
 WORLD_0 = os.path.join(BASE_PATH, 'Test-1_14_1-0')

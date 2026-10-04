@@ -65,7 +65,7 @@ def main():
     parser.add_argument('--keep', action='store_true', help='keep the store and restored world afterwards')
     parser.add_argument('--src', type=Path, default=REPO / 'src', help='Python source tree to test (default: this checkout)')
     parser.add_argument('--engine', choices=['python', 'java'], default='python',
-                        help='Engine to run (java uses core/mcbackup; build it with ./gradlew cliJar)')
+                        help='Engine to run (java uses core/dragonbackup; build it with ./gradlew cliJar)')
     parser.add_argument('--threads', type=int, default=None, help='Java engine worker threads')
     parser.add_argument('--validate', action='store_true',
                         help='time a quick validation (what the mods run) of each snapshot against its world')
@@ -90,7 +90,7 @@ def main():
         env = java_env()
         base_cmd = [*java_command(), '-q'] + (['--threads', str(args.threads)] if args.threads else [])
     else:
-        base_cmd = [sys.executable, '-m', 'mcbackup', '-q']
+        base_cmd = [sys.executable, '-m', 'dragonbackup', '-q']
 
     def cli(*cli_args):
         start = time.perf_counter()

@@ -7,9 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import load_snapshot, resolve_snapshot_hashes
-from mcbackup.hashing import decompress_chunk_blob
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import load_snapshot, resolve_snapshot_hashes
+from dragonbackup.hashing import decompress_chunk_blob
 
 def main():
     store_path = Path("src/test_backups_agg")

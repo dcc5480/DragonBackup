@@ -6,15 +6,15 @@ import copy
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.nbt import parse_nbt, serialize_nbt
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.chunk_diff import (
+from dragonbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2,
     _reencode_blocks,
     decode_block_states_hashed,
     _hash_block_state
 )
-from mcbackup.region import RegionFile
+from dragonbackup.region import RegionFile
 
 BASE_PATH = os.path.join(os.path.dirname(__file__), '..', 'Sample Worlds/Tests/vanilla-1.14.1')
 WORLD_0 = os.path.join(BASE_PATH, 'Test-1_14_1-0')

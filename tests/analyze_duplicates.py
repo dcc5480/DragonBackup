@@ -8,8 +8,8 @@ from collections import Counter
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import load_snapshot_v2
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import load_snapshot_v2
 
 
 def analyze_duplicates(store_path):

@@ -45,12 +45,12 @@ def dir_size(path: Path) -> int:
 def run(src: Path, args, log):
     env = dict(os.environ, PYTHONPATH=str(src))
     start = time.perf_counter()
-    proc = subprocess.run([sys.executable, '-m', 'mcbackup', *args], env=env,
+    proc = subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     elapsed = time.perf_counter() - start
-    log.write(f"$ mcbackup {' '.join(args)}\n{proc.stdout}\n")
+    log.write(f"$ dragonbackup {' '.join(args)}\n{proc.stdout}\n")
     if proc.returncode != 0:
-        raise RuntimeError(f"mcbackup {args[:3]} failed ({proc.returncode}); see log")
+        raise RuntimeError(f"dragonbackup {args[:3]} failed ({proc.returncode}); see log")
     return elapsed
 
 
@@ -97,7 +97,7 @@ def compare(old_path, new_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--src', default=str(REPO / 'src'), help='Python source tree containing mcbackup')
+    parser.add_argument('--src', default=str(REPO / 'src'), help='Python source tree containing dragonbackup')
     parser.add_argument('--series', nargs='*', default=DEFAULT_SERIES, choices=sorted(SERIES))
     parser.add_argument('--out', help='Write results JSON here')
     parser.add_argument('--compare', nargs=2, metavar=('OLD', 'NEW'))
@@ -108,7 +108,7 @@ def main():
 
     src = Path(args.src).resolve()
     results = {}
-    with tempfile.TemporaryDirectory(prefix='mcbackup-bench-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='dragonbackup-bench-') as tmp:
         work = Path(tmp)
         log_path = Path(args.out).with_suffix('.log') if args.out else work / 'bench.log'
         with open(log_path, 'w') as log:

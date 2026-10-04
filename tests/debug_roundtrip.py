@@ -6,16 +6,16 @@ import copy
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.nbt import parse_nbt, LongArray
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.chunk_diff import (
+from dragonbackup.nbt import parse_nbt, LongArray
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2,
     _reencode_blocks,
     _hash_block_state,
     decode_block_states_hashed,
     encode_block_states
 )
-from mcbackup.region import RegionFile
+from dragonbackup.region import RegionFile
 
 BASE_PATH = os.path.join(os.path.dirname(__file__), '..', 'Sample Worlds/Tests/vanilla-1.14.1')
 WORLD_0 = os.path.join(BASE_PATH, 'Test-1_14_1-0')
@@ -146,7 +146,7 @@ def check_hash_collisions():
 
 def test_semantic_equivalence(region_path: str, chunk_x: int, chunk_z: int, section_y: int):
     """Test if blocks are semantically equivalent after roundtrip."""
-    from mcbackup.chunk_diff import decode_block_states
+    from dragonbackup.chunk_diff import decode_block_states
     
     rf = RegionFile(region_path)
     result = rf.get_chunk_raw(chunk_x, chunk_z)

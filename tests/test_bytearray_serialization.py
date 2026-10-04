@@ -4,8 +4,8 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.nbt import ByteArray
-from mcbackup.chunk_diff import _serialize_value
+from dragonbackup.nbt import ByteArray
+from dragonbackup.chunk_diff import _serialize_value
 import msgpack
 import zlib
 

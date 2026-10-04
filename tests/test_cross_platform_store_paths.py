@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mcbackup.restore_v2 import restore_snapshot_v2
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.validate import validate_snapshot_v2
+from dragonbackup.restore_v2 import restore_snapshot_v2
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.validate import validate_snapshot_v2
 
 
 def _write_manifest(store: BackupStoreV2, version: int, manifest: dict) -> None:

@@ -4,12 +4,12 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
-from mcbackup.region import RegionFile
-from mcbackup.hashing import decompress_chunk_blob, hash_chunk_canonical
-from mcbackup.nbt import parse_nbt
-from mcbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks, deserialize_diff, apply_nbt_diff
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
+from dragonbackup.region import RegionFile
+from dragonbackup.hashing import decompress_chunk_blob, hash_chunk_canonical
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks, deserialize_diff, apply_nbt_diff
 import copy
 
 STORE_PATH = 'tmp/test_1710_strict'
@@ -185,14 +185,14 @@ for region_key, cx, cz, snap_id, world_path in TEST_CHUNKS:
         if not diffs:
             print("  (No NBT differences found - issue is in serialization)")
             # Check raw serialization
-            from mcbackup.nbt import serialize_nbt
+            from dragonbackup.nbt import serialize_nbt
             orig_reserialized = serialize_nbt('', orig_nbt, compress=False)
             rest_reserialized = serialize_nbt('', restored_nbt, compress=False)
             print(f"  Original re-serialized: {len(orig_reserialized)} bytes")
             print(f"  Restored re-serialized: {len(rest_reserialized)} bytes")
             
             # Check canonical serialization
-            from mcbackup.nbt import serialize_nbt_canonical
+            from dragonbackup.nbt import serialize_nbt_canonical
             orig_canonical = serialize_nbt_canonical('', orig_nbt)
             rest_canonical = serialize_nbt_canonical('', restored_nbt)
             print(f"  Original canonical: {len(orig_canonical)} bytes")
@@ -200,7 +200,7 @@ for region_key, cx, cz, snap_id, world_path in TEST_CHUNKS:
             print(f"  Canonical match: {orig_canonical == rest_canonical}")
             
             # Check with Level2 canonicalization (what validation actually uses)
-            from mcbackup.chunk_diff import canonicalize_chunk_level2_for_hash
+            from dragonbackup.chunk_diff import canonicalize_chunk_level2_for_hash
             orig_l2 = canonicalize_chunk_level2_for_hash(copy.deepcopy(orig_nbt))
             rest_l2 = canonicalize_chunk_level2_for_hash(copy.deepcopy(restored_nbt))
             orig_l2_canon = serialize_nbt_canonical('', orig_l2)

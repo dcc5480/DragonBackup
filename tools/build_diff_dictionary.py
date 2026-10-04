@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a diff dictionary from backup stores (how src/mcbackup/data/diff-dictionary-<id>.bin were made).
+"""Build a diff dictionary from backup stores (how src/dragonbackup/data/diff-dictionary-<id>.bin were made).
 
     python3 tools/build_diff_dictionary.py --out NEW.bin STORE [STORE ...]
 
@@ -11,7 +11,7 @@ version only. Each store contributes equally: up to 200 KB of diff msgpack (the 
 its content (where it puts the best ones) becomes the zlib preset dictionary.
 
 Shipped dictionaries never change: stored diffs name the dictionary they were compressed
-with. A better dictionary is added under the next id (see mcbackup.chunk_diff), and both
+with. A better dictionary is added under the next id (see dragonbackup.chunk_diff), and both
 engines keep reading the old ones.
 
 Dictionary 1 (format 3 layout) was built from 18 series: the 12 generated series (Alpha
@@ -40,7 +40,7 @@ PREFIX = 2048
 
 def store_samples(store: Path, layout: int = 4) -> list:
     """The msgpack payloads of every stored diff in the given layout, base named by version only."""
-    from mcbackup.chunk_diff import decode_diff_payload, deserialize_diff, pack_compact_diff, uses_compact_diff
+    from dragonbackup.chunk_diff import decode_diff_payload, deserialize_diff, pack_compact_diff, uses_compact_diff
     conn = sqlite3.connect(store / 'store.db')
     try:
         rows = [bytes(d) for (d,) in conn.execute('SELECT data FROM chunks WHERE is_diff = 1')]
@@ -60,7 +60,7 @@ def store_samples(store: Path, layout: int = 4) -> list:
 
 def format3_msgpack(diff) -> bytes:
     import msgpack
-    from mcbackup.chunk_diff import _pack_ext, _serialize_value
+    from dragonbackup.chunk_diff import _pack_ext, _serialize_value
     data = {'base': diff.base_hash, 'ops': [{'p': p, 'o': o.value, 'v': _serialize_value(v)} for p, o, v in diff.operations]}
     if diff.file_meta:
         data['file'] = diff.file_meta

@@ -1,9 +1,9 @@
 import time
 import tempfile
 from pathlib import Path
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import create_snapshot_v2
-from mcbackup.validate import validate_snapshot_v2
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import create_snapshot_v2
+from dragonbackup.validate import validate_snapshot_v2
 
 worlds = [
     'Sample Worlds/Tests/vanilla-1.14.1/Test-1_14_1-0',

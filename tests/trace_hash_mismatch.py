@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Trace hash mismatches for chunk (21,16) in DIM-1/r.-1.-1.mca snapshot 1."""
 
-from mcbackup.chunk_diff import (
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, _reencode_blocks, compute_nbt_diff, apply_nbt_diff,
     canonicalize_chunk_level2_for_hash
 )
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt, serialize_nbt, serialize_nbt_canonical
-from mcbackup.normalize import decompress_chunk, normalize_chunk_nbt
-from mcbackup.hashing import hash_chunk_canonical, hash_bytes
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt, serialize_nbt, serialize_nbt_canonical
+from dragonbackup.normalize import decompress_chunk, normalize_chunk_nbt
+from dragonbackup.hashing import hash_chunk_canonical, hash_bytes
 import copy
 
 def hash_nbt(nbt):

@@ -5,8 +5,8 @@ import struct
 import pytest
 from conftest import corpus_chunks, corpus_files, ids
 
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import (
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.nbt import (
     Byte, EmptyList, Float, Int, Long, RawString, Short, TagType,
     decode_mutf8, decompress_nbt_container, compress_nbt_container, encode_mutf8,
     nbt_equals, parse_nbt, serialize_nbt,

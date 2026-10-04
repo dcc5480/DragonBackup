@@ -4,7 +4,7 @@ The backup engine exists in two implementations that share one store format:
 
 - **Java** (`core/`): the engine the mods use. It is compiled for Java 8, so it runs with
   the game's own Java on every supported Minecraft version.
-- **Python** (`src/mcbackup`): the original implementation. It stays as the reference
+- **Python** (`src/dragonbackup`): the original implementation. It stays as the reference
   engine and as test tooling.
 
 Each can read, restore and verify stores written by the other.
@@ -14,14 +14,14 @@ Each can read, restore and verify stores written by the other.
 The CLI works on stores and worlds without running Minecraft:
 
 ```bash
-(cd core && ./gradlew cliJar)            # builds core/build/libs/mcbackup-cli.jar
-core/mcbackup --store ./store backup /path/to/world --no-environment
-core/mcbackup --store ./store list
-core/mcbackup --store ./store verify all --deep
-core/mcbackup --store ./store validate 3 /path/to/world
-core/mcbackup --store ./store restore 3 /path/to/output
-core/mcbackup --store ./store restore-chunks 3 /path/to/world --from -4,-4 --to 3,3
-core/mcbackup --store ./store restore-chunks 3 /path/to/world --from -64,-64 --to 63,63 --blocks --dimension the_nether
+(cd core && ./gradlew cliJar)            # builds core/build/libs/dragonbackup-cli.jar
+core/dragonbackup --store ./store backup /path/to/world --no-environment
+core/dragonbackup --store ./store list
+core/dragonbackup --store ./store verify all --deep
+core/dragonbackup --store ./store validate 3 /path/to/world
+core/dragonbackup --store ./store restore 3 /path/to/output
+core/dragonbackup --store ./store restore-chunks 3 /path/to/world --from -4,-4 --to 3,3
+core/dragonbackup --store ./store restore-chunks 3 /path/to/world --from -64,-64 --to 63,63 --blocks --dimension the_nether
 ```
 
 `restore-chunks` puts a rectangle of chunks back into an existing (closed) world.
@@ -33,7 +33,7 @@ Minecraft version than the world, and 1.7.10 Forge worlds whose block id maps co
 with exit code 3; `--force` restores anyway. Chunks from an older version are restored and
 upgraded by Minecraft when it loads them.
 
-The commands and options are those of the Python CLI (`python -m mcbackup`).
+The commands and options are those of the Python CLI (`python -m dragonbackup`).
 
 - **Global options**:
   - `--store`
@@ -48,18 +48,18 @@ The commands and options are those of the Python CLI (`python -m mcbackup`).
 
 ## How the mods run it
 
-The CLI jar is embedded in each mod jar as `mcbackup/mcbackup-cli.jar`; the mod builds
+The CLI jar is embedded in each mod jar as `dragonbackup/dragonbackup-cli.jar`; the mod builds
 produce it automatically.
 
-1. On first use, `EmbeddedEngine` extracts the jar to `config/mcbackup/cli/`. The file
+1. On first use, `EmbeddedEngine` extracts the jar to `config/dragonbackup/cli/`. The file
    name includes a checksum, so a mod update extracts the new engine next to the old one.
-2. The mod runs it with the game's Java: `java -jar mcbackup-cli-<crc>.jar <command> ...`.
+2. The mod runs it with the game's Java: `java -jar dragonbackup-cli-<crc>.jar <command> ...`.
 
 Running the engine in a separate process keeps its classes and its SQLite native library
 out of the game, and a failing backup cannot affect the server. The mods' arguments,
 progress files and notification files are unchanged from the Python engine.
 
-`backupEngine` in `config/mcbackup/mcbackup.json` selects the engine:
+`backupEngine` in `config/dragonbackup/dragonbackup.json` selects the engine:
 - `"java"` (the default).
 - `"python"`: uses the existing Python settings (`pythonExecutable`, `pythonPath`, ...).
 
@@ -141,7 +141,7 @@ in rowid order, so large pages pack them densely. Only the small primary-key ind
 scattered inserts. The cost is about 0.5 MB once per store.
 
 A store's page size is fixed when it is created, so existing stores keep theirs.
-Override the page size with `-Dmcbackup.pageSize=N`.
+Override the page size with `-Ddragonbackup.pageSize=N`.
 
 ## Store format 3
 
@@ -169,7 +169,7 @@ bundled zlib inflates about 3× more slowly than JDK 26, the saving is about 2 m
 Diffs are small (often under 200 bytes of msgpack) and repeat the same keys, NBT paths,
 tag names and block names from chunk to chunk. zlib cannot exploit that within a single
 diff. Both engines therefore compress diffs with one built-in 32 KiB dictionary,
-`src/mcbackup/data/diff-dictionary-1.bin`, which the Java build bundles into the jar.
+`src/dragonbackup/data/diff-dictionary-1.bin`, which the Java build bundles into the jar.
 It was trained on diffs from 18 series covering Alpha to 1.21.11, modded and vanilla, by
 `tools/build_diff_dictionary.py`. About half of it is readable text, for example:
 - op paths: `Level.LastUpdate`, `Level.Entities`, `sections[Y=-3].block_states.palette[5]`;
@@ -251,7 +251,7 @@ The operations in a diff are unchanged; only their encoding is smaller. A diff i
 an operation lists only the pieces after those it shares with the previous operation's
 path, `[N]` pieces are integers, and the operation is a number instead of a name. Sparse
 array patches (mostly light arrays) store index gaps and, for byte arrays, the new values
-as one byte string. `mcbackup.chunk_diff` and `DiffCodec` describe the layout exactly;
+as one byte string. `dragonbackup.chunk_diff` and `DiffCodec` describe the layout exactly;
 both engines write the same bytes, which the parity tests check. These diffs are
 compressed with dictionary 2 (`diff-dictionary-2.bin`), trained on the new layout from
 the same 20 worlds as the comparison above, and stored as `0x02`, the dictionary id and a
@@ -327,4 +327,4 @@ verify-on-write and `verify --deep`.
   sample series: `--preset lotr-1710` and `--preset the-1710-pack`.
 - `python3 tools/run_series.py --preset lotr-1710 --engine java` times a large series.
 - The end-to-end tests (`tests/server`, `tests/singleplayer`) use the Java engine by
-  default. Set `MCBACKUP_TEST_ENGINE=python` to run them with the Python engine.
+  default. Set `DRAGONBACKUP_TEST_ENGINE=python` to run them with the Python engine.

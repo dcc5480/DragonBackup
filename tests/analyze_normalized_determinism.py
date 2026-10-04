@@ -18,9 +18,9 @@ from collections import Counter
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.region import RegionFile
-from mcbackup.hashing import hash_bytes, decompress_chunk_blob
-from mcbackup.nbt import parse_nbt
+from dragonbackup.region import RegionFile
+from dragonbackup.hashing import hash_bytes, decompress_chunk_blob
+from dragonbackup.nbt import parse_nbt
 
 
 def normalize_chunk_nbt(nbt):

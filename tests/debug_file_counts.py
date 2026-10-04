@@ -10,10 +10,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import load_snapshot_v2
-from mcbackup.nbt import parse_nbt
-from mcbackup.chunk_diff import is_nbt_file, is_nbt_data
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import load_snapshot_v2
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.chunk_diff import is_nbt_file, is_nbt_data
 
 STORE_PATH = 'tmp/test_1710_strict'
 WORLD_PATH = Path('Sample Worlds/Tests/the-1710-pack/world-monthly.11')
@@ -96,8 +96,8 @@ print("\n\n" + "="*60)
 print("FULL VALIDATION SIMULATION")
 print("="*60)
 
-from mcbackup.snapshot_v2 import _resolve_file_diff
-from mcbackup.validate import is_nbt_data, validate_file
+from dragonbackup.snapshot_v2 import _resolve_file_diff
+from dragonbackup.validate import is_nbt_data, validate_file
 
 files_valid = 0
 files_invalid = 0
@@ -169,7 +169,7 @@ for f, reason in files_error[:3]:  # Just check first 3
     # Check actual key format in original NBT
     orig_file = WORLD_PATH / f
     if orig_file.exists():
-        from mcbackup.nbt import parse_nbt
+        from dragonbackup.nbt import parse_nbt
         with open(orig_file, 'rb') as fp:
             _, orig_nbt = parse_nbt(fp.read(), compressed=True)
         features = orig_nbt.get('data', {}).get('Features', {})
@@ -186,7 +186,7 @@ for f, reason in files_error[:3]:  # Just check first 3
                 
                 # If it's a diff, try to deserialize and apply it
                 if is_diff_flag:
-                    from mcbackup.chunk_diff import deserialize_diff, apply_nbt_file_diff
+                    from dragonbackup.chunk_diff import deserialize_diff, apply_nbt_file_diff
                     try:
                         diff = deserialize_diff(data)
                         print(f"        base_hash: {diff.base_hash}")
@@ -209,8 +209,8 @@ for f, reason in files_error[:3]:  # Just check first 3
                                     print(f"        apply_nbt_file_diff: returned None")
                                     # Try to get more details
                                     import gzip
-                                    from mcbackup.nbt import parse_nbt
-                                    from mcbackup.chunk_diff import apply_nbt_diff
+                                    from dragonbackup.nbt import parse_nbt
+                                    from dragonbackup.chunk_diff import apply_nbt_diff
                                     _, base_nbt = parse_nbt(base_data, compressed=True)
                                     print(f"        base_nbt parsed OK, keys: {list(base_nbt.keys())[:5]}")
                                     result_nbt = apply_nbt_diff(base_nbt, diff.operations)

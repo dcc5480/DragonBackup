@@ -55,14 +55,14 @@ The Java engine (`core/`, see `docs/java-engine.md`) must write exactly what the
 ## 2. Headless server tests (on demand)
 
 ```bash
-MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
+DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 ```
 
-The mod under test uses its embedded Java engine; `MCBACKUP_TEST_ENGINE=python` switches the end-to-end tests to the Python engine.
+The mod under test uses its embedded Java engine; `DRAGONBACKUP_TEST_ENGINE=python` switches the end-to-end tests to the Python engine.
 
-`tools/harness/` downloads and caches (in `~/.cache/mcbackup-harness`, or `$MCBACKUP_HARNESS_CACHE`) everything a server needs: the vanilla server jar from Mojang's version manifest, the Fabric server launcher, Fabric API from Modrinth (the bundled jar players install), and the exact JDK version Minecraft declares (a local one if available, otherwise from Adoptium). It builds the mod for the target version, starts a real dedicated server with RCON, and asserts on the world files directly (`harness/world.py`).
+`tools/harness/` downloads and caches (in `~/.cache/dragonbackup-harness`, or `$DRAGONBACKUP_HARNESS_CACHE`) everything a server needs: the vanilla server jar from Mojang's version manifest, the Fabric server launcher, Fabric API from Modrinth (the bundled jar players install), and the exact JDK version Minecraft declares (a local one if available, otherwise from Adoptium). It builds the mod for the target version, starts a real dedicated server with RCON, and asserts on the world files directly (`harness/world.py`).
 
-`tests/server/test_fabric_server.py` makes changes without saving, runs `/mcbackup start`, changes the world again, stops the server, restores the snapshot, and checks that the restored world has exactly the pre-backup state (block, entity rotation and its tag type, time of day), on 1.14.1, 1.21.11 and 26.3. This checks that the mod really flushed the world before copying it, which is the class of bug behind stale 1.14.1 restores.
+`tests/server/test_fabric_server.py` makes changes without saving, runs `/dragonbackup start`, changes the world again, stops the server, restores the snapshot, and checks that the restored world has exactly the pre-backup state (block, entity rotation and its tag type, time of day), on 1.14.1, 1.21.11 and 26.3. This checks that the mod really flushed the world before copying it, which is the class of bug behind stale 1.14.1 restores.
 
 Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API build).
 
@@ -74,7 +74,7 @@ Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API
 
 `tests/server/test_forge_family_server.py` runs the NeoForge mod on NeoForge servers and the Forge 1.20.1 mod on Forge servers (both installed with the official installers, SHA-1 checked), for every version in the CI matrix (NeoForge 1.21.1 and 26.3, Forge 1.19.2 and 1.20.1): backup of unsaved changes, in-game world restore (the swap runs when the loader reports the server stopped), a restart on the restored world, and an environment backup and restore. The backup test also plants old status files and checks that only the newest 20 successful ones are kept while a failure's file stays. `tests/singleplayer/test_forge_family_singleplayer.py` does the singleplayer flow on NeoForge and Forge 1.19.2 and 1.20.1 clients with their autopilots (`test-mods/autopilot-neoforge`, `test-mods/autopilot-forge-modern`); both loaders write the game log only to `logs/latest.log`, which the harness follows. Clients start through `tools/harness/portablemc_run.py`, which supplies the `{ROOT}` installer variable NeoForge 26.x needs and portablemc lacks.
 
-`tests/server/test_chunk_restore_server.py` changes a chunk inside and one outside a range after a backup, runs `/mcbackup restore chunks` and `confirm`, and checks that only the chunk in the range went back: Fabric 1.21.11 (overworld) and 26.3 (nether, `dimensions/minecraft/the_nether`), Paper 1.21.1 (nether in its own `survival_nether` folder) and 26.3 (overworld), NeoForge 1.21.1 (nether) and Forge 1.20.1 (overworld).
+`tests/server/test_chunk_restore_server.py` changes a chunk inside and one outside a range after a backup, runs `/dragonbackup restore chunks` and `confirm`, and checks that only the chunk in the range went back: Fabric 1.21.11 (overworld) and 26.3 (nether, `dimensions/minecraft/the_nether`), Paper 1.21.1 (nether in its own `survival_nether` folder) and 26.3 (overworld), NeoForge 1.21.1 (nether) and Forge 1.20.1 (overworld).
 
 Before 1.15, Minecraft runs RCON commands on the RCON thread instead of the server thread (this corrupts saves and can crash the server), so the harness types commands into the server console for those versions.
 
@@ -82,20 +82,20 @@ Before 1.15, Minecraft runs RCON commands on the RCON thread instead of the serv
 
 ```bash
 python -m pip install -r requirements-dev.txt   # includes portablemc
-MCBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v
+DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v
 ```
 
 `tools/harness/client.py` launches a real Fabric client with portablemc (offline account; downloads are cached) and drives it through `test-mods/autopilot-fabric`, a test-only mod that opens a world, types commands as the player, and leaves or quits on request. The test harness reads everything else from the client log (including `[CHAT]` lines the player sees) and from the world files. Never install the autopilot in a real game.
 
-`tests/singleplayer/test_fabric_singleplayer.py` backs up unsaved changes and checks that the player saw the messages, restores snapshot 0 with `/mcbackup restore` and `confirm` (pre-restore backup, automatic shutdown, swap), checks the restored world on disk, then relaunches, opens the restored world and saves and quits (catches hangs and chunk-load errors). It passes on 1.14.1, 1.21.11 and 26.3. Adding a version means adding a `ClientCompat` variant to the autopilot (world opening, sending commands, leaving differ between versions); for 26.x the autopilot builds from `src/unobf` in Mojang names with the mod's own `mojang-compat` calls.
+`tests/singleplayer/test_fabric_singleplayer.py` backs up unsaved changes and checks that the player saw the messages, restores snapshot 0 with `/dragonbackup restore` and `confirm` (pre-restore backup, automatic shutdown, swap), checks the restored world on disk, then relaunches, opens the restored world and saves and quits (catches hangs and chunk-load errors). It passes on 1.14.1, 1.21.11 and 26.3. Adding a version means adding a `ClientCompat` variant to the autopilot (world opening, sending commands, leaving differ between versions); for 26.x the autopilot builds from `src/unobf` in Mojang names with the mod's own `mojang-compat` calls.
 
-`tests/singleplayer/test_forge_singleplayer.py` runs the same scenario on Forge 1.7.10 and 1.12.2 clients (`test-mods/autopilot-forge-1710`, `test-mods/autopilot-forge-1122`). Forge 1.12.2 clients crash at startup under Rosetta on Apple Silicon (Forge itself, with no mods: `glGenLists returned an ID of 0`), so that case is skipped there and needs an Intel Mac, Linux or Windows.
+`tests/singleplayer/test_forge_singleplayer.py` runs the same scenario on Forge 1.7.10 and 1.12.2 clients (`test-mods/autopilot-forge-1710`, `test-mods/autopilot-forge-1122`). On macOS the harness starts 1.8-1.12 clients through a small Java wrapper that drops `-XstartOnFirstThread`, which portablemc passes for every version: with it, Forge 1.12.2 (LWJGL 2) has no usable OpenGL context (`glGenLists returned an ID of 0`).
 
-`tests/singleplayer/test_fabric_multiplayer.py` starts a dedicated server and joins it with a real client as a normal player: `/mcbackup` must be refused until the player is made an operator (1.14.1, 1.21.11, 26.3; the harness turns off the whitelist that 26.x servers enable by default).
+`tests/singleplayer/test_fabric_multiplayer.py` starts a dedicated server and joins it with a real client as a normal player: `/dragonbackup` must be refused until the player is made an operator (1.14.1, 1.21.11, 26.3; the harness turns off the whitelist that 26.x servers enable by default).
 
 ### Environment restores
 
-`tests/server/test_fabric_server.py::test_environment_restore_on_dedicated_server` backs up a server's environment, changes a config file, deletes a file from `mods/` and adds a new file, runs `/mcbackup restore env 0` + `confirm`, and checks after the deferred swap that the environment matches snapshot 0, the world and the backup stores survived (both stores must pass `verify all --deep`, including the pre-restore backup), and the server starts again (Fabric 1.14.1, 1.21.11 and 26.3; NeoForge and Forge 1.20.1 in `test_forge_family_server.py`; Forge 1.7.10 and 1.12.2 in `test_forge_server.py`; Paper and Purpur in `test_bukkit_server.py`).
+`tests/server/test_fabric_server.py::test_environment_restore_on_dedicated_server` backs up a server's environment, changes a config file, deletes a file from `mods/` and adds a new file, runs `/dragonbackup restore env 0` + `confirm`, and checks after the deferred swap that the environment matches snapshot 0, the world and the backup stores survived (both stores must pass `verify all --deep`, including the pre-restore backup), and the server starts again (Fabric 1.14.1, 1.21.11 and 26.3; NeoForge and Forge 1.20.1 in `test_forge_family_server.py`; Forge 1.7.10 and 1.12.2 in `test_forge_server.py`; Paper and Purpur in `test_bukkit_server.py`).
 
 `tests/singleplayer/test_environment_singleplayer.py` does the same in singleplayer on Fabric 1.21.11 and 26.3, NeoForge 1.21.1 and 26.3, and Forge 1.20.1: the game closes completely for the restore, a helper swaps the files after the process exits, the world is backed up first (`backupAllWorldsBeforeEnvironmentRestore`), and the game starts again and opens the world.
 
@@ -122,4 +122,4 @@ Still useful for anything the scripts don't cover yet: pause behavior, hardcore/
 | `tools/compare_worlds.py A B` | Compare two worlds at the level restores guarantee (chunk NBT, timestamp tables, file bytes). |
 | `tools/bench.py` | Backup/validate/restore timing and store size on the sample series; `--compare OLD NEW` prints a before/after table. Run it before and after changes to the engine. |
 | `tools/build_fabric_matrix.py [versions]` | Compile or build the Fabric mod for any entries of the CI matrix. |
-| `python -m mcbackup verify all --deep` | Rebuild every stored version and check its content hash. |
+| `python -m dragonbackup verify all --deep` | Rebuild every stored version and check its content hash. |

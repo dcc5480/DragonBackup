@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "package": "io.github.dcc5480.dragonbackup.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "mixins": ["MinecraftServerMixin"],
+  "client": ["MinecraftClientMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

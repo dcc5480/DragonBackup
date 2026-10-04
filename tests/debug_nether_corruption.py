@@ -5,12 +5,12 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.region import RegionFile
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
-from mcbackup.hashing import decompress_chunk_blob, hash_chunk_canonical
-from mcbackup.nbt import parse_nbt
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
+from dragonbackup.hashing import decompress_chunk_blob, hash_chunk_canonical
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, 
     canonicalize_chunk_level2_for_hash,
     decode_block_states

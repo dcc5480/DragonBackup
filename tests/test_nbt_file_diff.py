@@ -3,11 +3,11 @@ import gzip
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.chunk_diff import (
+from dragonbackup.chunk_diff import (
     compute_nbt_file_diff, apply_nbt_file_diff, is_nbt_file,
     serialize_diff, deserialize_diff
 )
-from mcbackup.nbt import serialize_nbt, parse_nbt
+from dragonbackup.nbt import serialize_nbt, parse_nbt
 
 
 def test_is_nbt_file():

@@ -7,9 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.region import RegionFile
-from mcbackup.hashing import hash_bytes, decompress_chunk_blob
-from mcbackup.nbt import parse_nbt
+from dragonbackup.region import RegionFile
+from dragonbackup.hashing import hash_bytes, decompress_chunk_blob
+from dragonbackup.nbt import parse_nbt
 
 def analyze_biome_diffs(world1, world2):
     """Find and analyze all chunks where Biomes differ."""

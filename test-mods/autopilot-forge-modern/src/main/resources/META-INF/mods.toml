@@ -3,20 +3,20 @@ loaderVersion = "[${forge_major},)"
 license = "MIT"
 
 [[mods]]
-modId = "mcbackup_autopilot"
+modId = "dragonbackup_autopilot"
 version = "0.1.0"
-displayName = "McBackup test autopilot"
+displayName = "DragonBackup test autopilot"
 description = "Test-only: lets the test harness drive a singleplayer client. Never install in a real game."
 
-[[dependencies.mcbackup_autopilot]]
+[[dependencies.dragonbackup_autopilot]]
 modId = "minecraft"
 mandatory = true
 versionRange = "[${minecraft_version}]"
 ordering = "NONE"
 side = "CLIENT"
 
-[[dependencies.mcbackup_autopilot]]
-modId = "mcbackup"
+[[dependencies.dragonbackup_autopilot]]
+modId = "dragonbackup"
 mandatory = true
 versionRange = "[0,)"
 ordering = "AFTER"

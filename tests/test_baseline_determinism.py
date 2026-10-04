@@ -25,14 +25,14 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.baseline_gen import (
+from dragonbackup.baseline_gen import (
     detect_environment, generate_baseline, ServerConfig,
     setup_baseline_server, HeadlessServer, _count_region_files
 )
-from mcbackup.chunk_ordering import spiral_chunk_order
-from mcbackup.region import RegionFile
-from mcbackup.hashing import hash_bytes, decompress_chunk_blob
-from mcbackup.nbt import parse_nbt
+from dragonbackup.chunk_ordering import spiral_chunk_order
+from dragonbackup.region import RegionFile
+from dragonbackup.hashing import hash_bytes, decompress_chunk_blob
+from dragonbackup.nbt import parse_nbt
 
 
 def compare_worlds(world1_dir: str, world2_dir: str, verbose: bool = False):

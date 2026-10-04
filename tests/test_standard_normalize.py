@@ -7,11 +7,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import create_snapshot, load_snapshot
-from mcbackup.restore import restore_snapshot
-from mcbackup.region import RegionFile
-from mcbackup.normalize import NormalizeProfile
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import create_snapshot, load_snapshot
+from dragonbackup.restore import restore_snapshot
+from dragonbackup.region import RegionFile
+from dragonbackup.normalize import NormalizeProfile
 
 world_path = Path('Sample Worlds/Tests/vanilla-1.14.1/Test-1_14_1')
 

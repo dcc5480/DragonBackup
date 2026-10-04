@@ -3,14 +3,14 @@
 
 import sys
 import json
-from mcbackup.region import RegionFile
-from mcbackup.normalize import decompress_chunk
-from mcbackup.nbt import parse_nbt, serialize_nbt
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.normalize import decompress_chunk
+from dragonbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, _reencode_blocks, 
     compute_nbt_diff, apply_nbt_diff
 )
-from mcbackup.store import ChunkStore
+from dragonbackup.store import ChunkStore
 import copy
 import traceback
 

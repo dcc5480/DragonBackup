@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Test the new palette-based approach for block reconstruction."""
 
-from mcbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt
-from mcbackup.normalize import decompress_chunk
+from dragonbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.normalize import decompress_chunk
 import copy
 
 # Load a test chunk

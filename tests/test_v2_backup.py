@@ -8,10 +8,10 @@ from pathlib import Path
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import create_snapshot_v2, list_snapshots_v2
-from mcbackup.restore_v2 import restore_snapshot_v2, verify_snapshot_v2
-from mcbackup.normalize import NormalizeProfile
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import create_snapshot_v2, list_snapshots_v2
+from dragonbackup.restore_v2 import restore_snapshot_v2, verify_snapshot_v2
+from dragonbackup.normalize import NormalizeProfile
 
 
 def main():

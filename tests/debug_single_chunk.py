@@ -7,10 +7,10 @@ import json
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt, serialize_nbt
-from mcbackup.hashing import hash_chunk_canonical, decompress_chunk_blob
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.hashing import hash_chunk_canonical, decompress_chunk_blob
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2,
     canonicalize_chunk_level2_for_hash,
     compute_nbt_diff,

@@ -7,10 +7,10 @@ import random
 sys.path.insert(0, 'src')
 
 from pathlib import Path
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt
-from mcbackup.hashing import decompress_chunk_blob, hash_bytes
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.hashing import decompress_chunk_blob, hash_bytes
+from dragonbackup.chunk_diff import (
     compute_chunk_diff, canonicalize_chunk_level2, 
     decode_block_states_hashed, is_nbt_data, serialize_diff, DiffOperation
 )
@@ -187,7 +187,7 @@ def analyze_region_changes(region_path1: str, region_path2: str, max_chunks: int
             op_sizes = {}
             
             import msgpack
-            from mcbackup.chunk_diff import _serialize_value
+            from dragonbackup.chunk_diff import _serialize_value
             
             for path, op_type, value in diff.operations:
                 op_name = op_type.value

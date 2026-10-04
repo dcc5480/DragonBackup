@@ -10,7 +10,7 @@ def javaRelease = (project.findProperty('java_release') ?: '17') as int
 
 version = '0.1.0'
 base {
-    archivesName = "mcbackup-autopilot-forge-${mcVersion}"
+    archivesName = "dragonbackup-autopilot-forge-${mcVersion}"
 }
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
@@ -27,10 +27,10 @@ legacyForge {
 // Compiled against, not packaged: the mod ships these classes, and Forge refuses two mods
 // with the same package. The autopilot is only ever installed next to the mod.
 tasks.named('reobfJar') {
-    exclude 'com/example/mcbackup/compat/**'
+    exclude 'io/github/dcc5480/dragonbackup/compat/**'
 }
 jar {
-    exclude 'com/example/mcbackup/compat/**'
+    exclude 'io/github/dcc5480/dragonbackup/compat/**'
 }
 
 processResources {

@@ -46,7 +46,7 @@ Thumbs.db
 
 # Chunk store and backup data (generated)
 chunk_store/
-mc_backups/
+dragon_backups/
 *.db
 
 # Gradle

@@ -6,13 +6,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import load_snapshot, resolve_snapshot_hashes
-from mcbackup.chunk_diff import (
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import load_snapshot, resolve_snapshot_hashes
+from dragonbackup.chunk_diff import (
     compute_chunk_diff, apply_chunk_diff, serialize_diff, deserialize_diff,
     DiffOperation
 )
-from mcbackup.hashing import decompress_chunk_blob
+from dragonbackup.hashing import decompress_chunk_blob
 
 def main():
     store = BackupStore(Path("src/test_backups_agg"))
@@ -90,7 +90,7 @@ def main():
             print(f"Bytes differ - original: {len(raw2)}, result: {len(raw_result)}")
             
             # Check semantic equivalence (NBT content)
-            from mcbackup.nbt import parse_nbt
+            from dragonbackup.nbt import parse_nbt
             _, nbt2 = parse_nbt(raw2, compressed=False)
             _, nbt_result = parse_nbt(raw_result, compressed=False)
             

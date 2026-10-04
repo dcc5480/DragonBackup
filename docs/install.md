@@ -1,8 +1,8 @@
-# McBackup — Installation Guide
+# DragonBackup — Installation Guide
 
 ## Overview
 
-McBackup is a mod that backs up Minecraft worlds into a deduplicated store: each backup
+DragonBackup is a mod that backs up Minecraft worlds into a deduplicated store: each backup
 stores only the chunks and files that changed, mostly as small NBT diffs, and every
 restore is byte-exact.
 
@@ -12,14 +12,14 @@ be selected; see [Python engine](#optional-python-engine).)
 
 | Mod | Minecraft versions | Loader | Jar |
 |-----|-------------|----------|----------|
-| Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11, 26.3 (one jar per version) | Fabric Loader + Fabric API | `mcbackup-0.1.0-mc.<version>-fabric.jar` |
-| NeoForge mod | 1.21.1, 26.3 (one jar per version) | NeoForge 21.1.252+, 26.3 | `mcbackup-0.1.0-mc.<version>-neoforge.jar` |
-| Forge mod  | 1.19.2, 1.20.1 (one jar per version) | Minecraft Forge 43.5.0+, 47.4.10+ | `mcbackup-0.1.0-mc.<version>-forge.jar` |
-| Forge mod  | 1.12.2 | Minecraft Forge 14.23.5.2860 | `mcbackup-forge-1122-0.1.0.jar` |
-| Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `mcbackup-forge-1710-0.1.0.jar` |
-| Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `mcbackup-forge-164-0.1.0.jar` |
-| Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `mcbackup-forge-152-0.1.0.jar` |
-| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1, 26.3 and Purpur 1.21.11, 26.3) | Spigot, Paper or a fork | `mcbackup-bukkit-0.1.0.jar` |
+| Fabric mod | 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1, 1.21.11, 26.3 (one jar per version) | Fabric Loader + Fabric API | `dragonbackup-0.1.0-mc.<version>-fabric.jar` |
+| NeoForge mod | 1.21.1, 26.3 (one jar per version) | NeoForge 21.1.252+, 26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
+| Forge mod  | 1.19.2, 1.20.1 (one jar per version) | Minecraft Forge 43.5.0+, 47.4.10+ | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
+| Forge mod  | 1.12.2 | Minecraft Forge 14.23.5.2860 | `dragonbackup-forge-1122-0.1.0.jar` |
+| Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `dragonbackup-forge-1710-0.1.0.jar` |
+| Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `dragonbackup-forge-164-0.1.0.jar` |
+| Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `dragonbackup-forge-152-0.1.0.jar` |
+| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1, 26.3 and Purpur 1.21.11, 26.3) | Spigot, Paper or a fork (not Folia yet; see [future work](future-work.md)) | `dragonbackup-bukkit-0.1.0.jar` |
 
 The mod works on dedicated servers and in singleplayer (which runs an integrated server
 inside the game). On a dedicated server, players do not need it on their clients.
@@ -32,23 +32,23 @@ inside the game). On a dedicated server, players do not need it on their clients
 
 1. Set up Fabric for your Minecraft version (https://fabricmc.net/use/installer/).
 2. Put the Fabric API jar for the same Minecraft version (https://modrinth.com/mod/fabric-api)
-   and `mcbackup-0.1.0-mc.<version>-fabric.jar` in `mods/`.
+   and `dragonbackup-0.1.0-mc.<version>-fabric.jar` in `mods/`.
 
 ### NeoForge
 
 1. Install NeoForge for your Minecraft version (https://neoforged.net).
-2. Put `mcbackup-0.1.0-mc.<version>-neoforge.jar` in `mods/`.
+2. Put `dragonbackup-0.1.0-mc.<version>-neoforge.jar` in `mods/`.
 
 ### Forge 1.20.1
 
 1. Install Forge 1.20.1 (build 47.4.10 or newer, https://files.minecraftforge.net).
-2. Put `mcbackup-0.1.0-mc.1.20.1-forge.jar` in `mods/`.
+2. Put `dragonbackup-0.1.0-mc.1.20.1-forge.jar` in `mods/`.
 
 ### Forge 1.7.10
 
 1. Install Forge 1.7.10 (https://files.minecraftforge.net/net/minecraftforge/forge/index_1.7.10.html,
    recommended build 10.13.4.1614).
-2. Put `mcbackup-forge-1710-0.1.0.jar` in `mods/`.
+2. Put `dragonbackup-forge-1710-0.1.0.jar` in `mods/`.
 
 Forge 1.7.10 needs Java 8 to run.
 
@@ -56,7 +56,7 @@ Forge 1.7.10 needs Java 8 to run.
 
 1. Install Forge 1.6.4 (build 9.11.1.1345) or 1.5.2 (build 7.8.1.738) with the installer
    from https://files.minecraftforge.net (the "legacy" installers re-released by Forge).
-2. Put `mcbackup-forge-164-0.1.0.jar` or `mcbackup-forge-152-0.1.0.jar` in `mods/`.
+2. Put `dragonbackup-forge-164-0.1.0.jar` or `dragonbackup-forge-152-0.1.0.jar` in `mods/`.
 
 Run these on Java 8 (the engine needs it). A Forge 1.5.2 server still tries to download
 `deobfuscation_data_1.5.2.zip` from a site that no longer exists; put a copy in the
@@ -65,10 +65,10 @@ server's `lib/` folder (the Internet Archive keeps one; Forge checks its SHA-1,
 
 ### Paper, Spigot and other Bukkit servers
 
-1. Put `mcbackup-bukkit-0.1.0.jar` in the server's `plugins/` folder.
-2. Start the server. The configuration is `plugins/McBackup/mcbackup.json`.
+1. Put `dragonbackup-bukkit-0.1.0.jar` in the server's `plugins/` folder.
+2. Start the server. The configuration is `plugins/DragonBackup/dragonbackup.json`.
 
-`/mcbackup` needs the `mcbackup.use` permission (operators have it by default). The plugin
+`/dragonbackup` needs the `dragonbackup.use` permission (operators have it by default). The plugin
 backs up every world the server has loaded (the main world, its nether and end folders,
 and worlds added by plugins such as Multiverse) as one snapshot, and restores them
 together. A world restore stops the server; the restored folders are put in place once
@@ -82,7 +82,7 @@ the server process has exited, so restart the server as usual afterwards.
   - macOS: `~/Library/Application Support/minecraft/mods`
   - Windows: `%APPDATA%\.minecraft\mods`
 
-In singleplayer, `/mcbackup` needs cheats enabled (or operator permission when the world
+In singleplayer, `/dragonbackup` needs cheats enabled (or operator permission when the world
 is opened to LAN).
 
 ---
@@ -90,18 +90,18 @@ is opened to LAN).
 ## Use
 
 ```text
-/mcbackup start                      back up this world
-/mcbackup start environment          back up the game directory (mods, configs), not the world
-/mcbackup start all                  back up every world in saves/ (asks for confirmation)
-/mcbackup status
-/mcbackup list [page]
-/mcbackup list environment [page]
-/mcbackup restore help <page>        read this first
-/mcbackup restore <world snapshot> [environment snapshot]
-/mcbackup restore environment <environment snapshot>
-/mcbackup restore chunks <snapshot> <x1> <z1> <x2> <z2> [dimension] [force]
-/mcbackup restore confirm
-/mcbackup schedule ...               scheduled backups
+/dragonbackup start                      back up this world
+/dragonbackup start environment          back up the game directory (mods, configs), not the world
+/dragonbackup start all                  back up every world in saves/ (asks for confirmation)
+/dragonbackup status
+/dragonbackup list [page]
+/dragonbackup list environment [page]
+/dragonbackup restore help <page>        read this first
+/dragonbackup restore <world snapshot> [environment snapshot]
+/dragonbackup restore environment <environment snapshot>
+/dragonbackup restore chunks <snapshot> <x1> <z1> <x2> <z2> [dimension] [force]
+/dragonbackup restore confirm
+/dragonbackup schedule ...               scheduled backups
 ```
 
 A backup briefly pauses world saving, copies the world to a temporary folder, and backs up
@@ -124,11 +124,11 @@ The old copy is kept until the world starts successfully after the swap.
 
 ### Restoring part of a world
 
-`/mcbackup restore chunks <snapshot> <x1> <z1> <x2> <z2> [dimension]` puts back the chunks
+`/dragonbackup restore chunks <snapshot> <x1> <z1> <x2> <z2> [dimension]` puts back the chunks
 between two corners (block coordinates, as on the F3 screen) from a snapshot and keeps the
 rest of the world as it is now. The dimension is `overworld` (the default), `the_nether`,
 `the_end`, or a modded dimension id such as `mymod:mining`. The request is checked first
-and shows how many chunks would change; then `/mcbackup restore confirm` runs it like a
+and shows how many chunks would change; then `/dragonbackup restore confirm` runs it like a
 world restore (a backup of the current world first, then the world closes while the chunks
 go back).
 
@@ -142,13 +142,13 @@ override: Minecraft upgrades them when it loads them.
 
 ## Configuration
 
-The mod creates `config/mcbackup/mcbackup.json` on first start. Relative paths are
+The mod creates `config/dragonbackup/dragonbackup.json` on first start. Relative paths are
 relative to the server directory, or in singleplayer to the game directory.
 
 | Field | Default | Description |
 |---|---|---|
 | `backupEnabled` | `true` | Allow backups. |
-| `backupStore` | `"./mc_backups"` | Where backups are stored (one store per world). |
+| `backupStore` | `"./dragon_backups"` | Where backups are stored (one store per world). |
 | `tempCopyBase` | `null` (`<backupStore>/.temp-copies`) | Where the temporary world copy is made. On the world's drive, APFS (macOS), Btrfs and XFS make it as an instant copy-on-write clone that takes no extra space; elsewhere it is a full copy. |
 | `validate` | `true` | After each backup, check that the snapshot reproduces the copied world (see [validation](validation.md)). |
 | `diffChain` | `"jump"` | How diffs chain across snapshots: `"jump"` keeps restore time bounded as snapshots accumulate; `"linear"` diffs against the previous snapshot. |
@@ -160,12 +160,12 @@ relative to the server directory, or in singleplayer to the game directory.
 | `autoPruneTempCopies` | `true` | Clean up temporary copies kept from failed backups automatically, after later backups. |
 | `backupAllWorldsBeforeEnvironmentRestore` | `true` | Before an environment restore, back up every world in `saves/`. |
 | `allowBackupsInHardcore` | `false` | Allow backups (and so restores) of hardcore worlds. |
-| `schedulerEnabled`, `schedulerIntervalHours` | `false`, `6` | Scheduled backups (also set with `/mcbackup schedule`). |
+| `schedulerEnabled`, `schedulerIntervalHours` | `false`, `6` | Scheduled backups (also set with `/dragonbackup schedule`). |
 | `backupEngine` | `"java"` | `"java"`: the engine built into the mod. `"python"`: the Python engine (below). |
 
 ### Optional: Python engine
 
-With `"backupEngine": "python"` the mod runs `python -m mcbackup` from a checkout of this
+With `"backupEngine": "python"` the mod runs `python -m dragonbackup` from a checkout of this
 repository instead of the built-in engine. Both engines write the same store format.
 Settings used only by the Python engine:
 
@@ -185,9 +185,9 @@ Each mod jar is also the backup engine's command-line tool, so stores can be lis
 verified and restored without Minecraft:
 
 ```bash
-java -jar mcbackup-0.1.0-mc.1.21.11-fabric.jar --store mc_backups/<world> list
-java -jar mcbackup-0.1.0-mc.1.21.11-fabric.jar --store mc_backups/<world> verify all --deep
-java -jar mcbackup-0.1.0-mc.1.21.11-fabric.jar --store mc_backups/<world> restore 3 /path/to/output
+java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar --store dragon_backups/<world> list
+java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar --store dragon_backups/<world> verify all --deep
+java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar --store dragon_backups/<world> restore 3 /path/to/output
 ```
 
 See [java-engine.md](java-engine.md) for all commands.
@@ -211,7 +211,7 @@ Other versions take the values from the CI matrix in `.github/workflows/build.ym
 
 ```bash
 python3 tools/build_fabric_matrix.py --task build 1.21.11
-# fabric-mod/build/dist/mcbackup-0.1.0-mc.1.21.11-fabric.jar
+# fabric-mod/build/dist/dragonbackup-0.1.0-mc.1.21.11-fabric.jar
 ```
 
 Version-specific API calls live in `fabric-mod/src/compat/<feature>-<variant>/`; the
@@ -224,7 +224,7 @@ JDK 21 or newer (Gradle downloads JDK 25 for 26.x if it is missing):
 ```bash
 cd neoforge-mod
 ./gradlew build -Pminecraft_version=1.21.1 -Pneo_version=21.1.252 -Pjava_release=21
-# build/dist/mcbackup-0.1.0-mc.1.21.1-neoforge.jar
+# build/dist/dragonbackup-0.1.0-mc.1.21.1-neoforge.jar
 ```
 
 ### Forge 1.20.1
@@ -234,7 +234,7 @@ JDK 21 or newer (Gradle downloads JDK 17 if it is missing):
 ```bash
 cd forge-modern
 ./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
-# build/dist/mcbackup-0.1.0-mc.1.20.1-forge.jar
+# build/dist/dragonbackup-0.1.0-mc.1.20.1-forge.jar
 ```
 
 ### Forge 1.7.10 and 1.12.2
@@ -244,11 +244,11 @@ JDK 21 or newer (RetroFuturaGradle downloads a Java 8 toolchain for compiling):
 ```bash
 cd forge-mod      # 1.7.10
 ./gradlew build
-# build/libs/mcbackup-forge-1710-0.1.0.jar
+# build/libs/dragonbackup-forge-1710-0.1.0.jar
 
 cd forge-1122     # 1.12.2
 ./gradlew build
-# build/libs/mcbackup-forge-1122-0.1.0.jar
+# build/libs/dragonbackup-forge-1122-0.1.0.jar
 ```
 
 The first build downloads about 400 MB of Minecraft files.
@@ -257,10 +257,10 @@ The first build downloads about 400 MB of Minecraft files.
 
 ## Troubleshooting
 
-### `/mcbackup` is missing
+### `/dragonbackup` is missing
 
 1. The jar must match your exact Minecraft version, and Fabric API for that version must be installed.
-2. Search `logs/latest.log` for `mcbackup`.
+2. Search `logs/latest.log` for `dragonbackup`.
 3. In singleplayer, enable cheats.
 
 ### The temporary copy fails
@@ -279,13 +279,13 @@ scanning and cloud sync.
 ### Validation failed
 
 The temporary copy is kept for inspection, and the failure is written to
-`<tempCopyBase>/mcbackup_notify_<timestamp>.json`. The engine log is in
+`<tempCopyBase>/dragonbackup_notify_<timestamp>.json`. The engine log is in
 `<backupStore>/<world>/logs/`. Please report it: a failed validation means the snapshot
 would not restore the world exactly.
 
 ### Logs
 
-Each store keeps one log per month, `<backupStore>/<world>/logs/mcbackup-YYYY-MM.log`;
+Each store keeps one log per month, `<backupStore>/<world>/logs/dragonbackup-YYYY-MM.log`;
 earlier months are compressed (`.log.gz`, a few kilobytes each). `stats` shows how much
 space they take. They are never deleted automatically.
 

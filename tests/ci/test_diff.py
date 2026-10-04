@@ -4,12 +4,12 @@ import itertools
 import pytest
 from conftest import corpus_chunks, corpus_files, corpus_pairs, corpus_versions, ids, CORPUS
 
-from mcbackup.chunk_diff import (
+from dragonbackup.chunk_diff import (
     DIFF_VERIFY_STATS, ChunkDiff, apply_chunk_diff, apply_nbt_diff, apply_nbt_file_diff,
     compute_chunk_diff, compute_nbt_diff, compute_nbt_file_diff, deserialize_diff,
     reset_diff_verify_stats, serialize_diff,
 )
-from mcbackup.nbt import (
+from dragonbackup.nbt import (
     Byte, EmptyList, Float, Int, Long, RawString, TagType, compress_nbt_container,
     parse_nbt, serialize_nbt,
 )
@@ -85,7 +85,7 @@ def test_empty_keys_in_paths():
 
 
 def test_block_state_forms_hash_alike():
-    from mcbackup.chunk_diff import _hash_block_state
+    from dragonbackup.chunk_diff import _hash_block_state
     lava = _hash_block_state({'Name': 'minecraft:lava', 'Properties': {'level': '2'}})
     assert _hash_block_state({'id': 'minecraft:lava', 'properties': {'level': '2'}}) == lava
     air = _hash_block_state({'Name': 'minecraft:air'})
@@ -132,7 +132,7 @@ def test_python_written_gzip_files_rebuild_exactly():
 
 
 def _entity(uuid, x, name='minecraft:pig'):
-    from mcbackup.nbt import IntArray
+    from dragonbackup.nbt import IntArray
     return {'id': name, 'UUID': IntArray([uuid, 0, 0, 1]), 'Pos': [float(x), 64.0, 0.0], 'Health': Float(10.0)}
 
 

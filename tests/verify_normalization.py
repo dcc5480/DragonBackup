@@ -5,11 +5,11 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import load_snapshot
-from mcbackup.hashing import decompress_chunk_blob, hash_chunk_canonical
-from mcbackup.nbt import parse_nbt
-from mcbackup.normalize import normalize_chunk_nbt, NormalizeProfile
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import load_snapshot
+from dragonbackup.hashing import decompress_chunk_blob, hash_chunk_canonical
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.normalize import normalize_chunk_nbt, NormalizeProfile
 
 store = BackupStore(Path("src/test_backups_agg"))
 snapshots = sorted(store.list_snapshots())

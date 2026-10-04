@@ -13,11 +13,11 @@ import pytest
 from conftest import CORPUS
 
 from compare_worlds import compare
-from mcbackup.chunk_diff import (CURRENT_COMPACT_DICTIONARY, CURRENT_DIFF_DICTIONARY, ChunkDiff, DiffOperation,
+from dragonbackup.chunk_diff import (CURRENT_COMPACT_DICTIONARY, CURRENT_DIFF_DICTIONARY, ChunkDiff, DiffOperation,
                                  decode_diff_payload, deserialize_diff, diff_dictionary, encode_diff_payload,
                                  pack_compact_diff, path_pieces, serialize_diff, serialize_diff_format3,
                                  unpack_compact_diff, uses_diff_dictionary)
-from mcbackup.restore_v2 import RegionFileWriter
+from dragonbackup.restore_v2 import RegionFileWriter
 from test_chunk_hashes import _cli, _engines
 
 # Shipped dictionaries never change (stored diffs name the one they use).
@@ -77,7 +77,7 @@ def test_java_engine_ships_the_same_dictionaries():
         pytest.skip('Java CLI not built')
     with zipfile.ZipFile(CLI_JAR) as jar:
         for dict_id in DICTIONARY_SHA256:
-            assert jar.read(f'mcbackup/diff-dictionary-{dict_id}.bin') == diff_dictionary(dict_id)
+            assert jar.read(f'dragonbackup/diff-dictionary-{dict_id}.bin') == diff_dictionary(dict_id)
 
 
 @pytest.mark.parametrize('engine', _engines())

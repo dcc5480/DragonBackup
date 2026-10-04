@@ -4,9 +4,9 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt
-from mcbackup.chunk_diff import compute_chunk_diff, serialize_diff
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.chunk_diff import compute_chunk_diff, serialize_diff
 import msgpack
 import zlib
 
@@ -30,7 +30,7 @@ if chunk1 and chunk2:
     print(f"Blob2 length: {len(blob2)}")
     
     # Compute the diff
-    from mcbackup.hashing import hash_bytes
+    from dragonbackup.hashing import hash_bytes
     old_hash = hash_bytes(blob1)
     
     print(f"\nAttempting to compute diff...")
@@ -82,7 +82,7 @@ if chunk1 and chunk2:
                     
                 elif op.value == 'replace':
                     # Serialize the replacement value
-                    from mcbackup.chunk_diff import _serialize_value
+                    from dragonbackup.chunk_diff import _serialize_value
                     serialized_val = _serialize_value(value)
                     test_data = {'v': serialized_val}
                     serialized = msgpack.packb(test_data, use_bin_type=True)

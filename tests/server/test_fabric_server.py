@@ -3,7 +3,7 @@
 Each test downloads (and caches) the server, loader, Fabric API and a JDK, builds the
 mod for that version, and drives the server over RCON. Run with:
 
-    MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
+    DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 """
 import os
 import subprocess
@@ -26,31 +26,31 @@ FABRIC_TARGETS = {
 MARKER = (3, 100, 3)  # x, y, z inside chunk (0, 0)
 
 
-def mcbackup_cli(*args):
+def dragonbackup_cli(*args):
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'mcbackup', *args], env=env, capture_output=True, text=True)
+    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
 
 
 def start_backup(server: TestServer) -> str:
     mark = server.line_count()
-    response = server.command('mcbackup start')
-    assert 'nknown' not in response and 'ncorrect' not in response, f'/mcbackup not available: {response!r}'
+    response = server.command('dragonbackup start')
+    assert 'nknown' not in response and 'ncorrect' not in response, f'/dragonbackup not available: {response!r}'
     return server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
 
 
 @pytest.mark.parametrize('mc_version', sorted(FABRIC_TARGETS))
 def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_version):
-    # MCBACKUP_TEST_MOD_JAR tests a prebuilt jar instead (e.g. an older release; use -k to pick the version).
-    mod = os.environ.get('MCBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
+    # DRAGONBACKUP_TEST_MOD_JAR tests a prebuilt jar instead (e.g. an older release; use -k to pick the version).
+    mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
     api = fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
-                        mcbackup_config=TestServer.engine_config())
+                        dragonbackup_config=TestServer.engine_config())
     x, y, z = MARKER
     with server:
         server.command('forceload add 0 0')
         server.command(f'setblock {x} {y} {z} minecraft:gold_block')
         server.command(f'summon minecraft:armor_stand {x + 0.5} {y + 1} {z + 0.5} '
-                       '{NoGravity:1b,Tags:["mcbackup_test"],Rotation:[33.0f,0.0f]}')
+                       '{NoGravity:1b,Tags:["dragonbackup_test"],Rotation:[33.0f,0.0f]}')
         server.command('time set 1234')
         # No save-all: the mod itself must flush this state before copying the world.
         result = start_backup(server)
@@ -58,20 +58,20 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
         # Changes after the backup must not appear in the restored snapshot.
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
 
-    store = server.root / 'mc_backups' / 'world'
+    store = server.root / 'dragon_backups' / 'world'
     restored = tmp_path / 'restored'
-    proc = mcbackup_cli('--store', str(store), 'restore', '0', str(restored))
+    proc = dragonbackup_cli('--store', str(store), 'restore', '0', str(restored))
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     assert block_at(restored, x, y, z) == 'minecraft:gold_block'
-    stands = [e for e in entities_in_chunk(restored, 0, 0) if 'mcbackup_test' in e.get('Tags', [])]
+    stands = [e for e in entities_in_chunk(restored, 0, 0) if 'dragonbackup_test' in e.get('Tags', [])]
     assert len(stands) == 1
     assert float(stands[0]['Rotation'][0]) == 33.0
     assert type(stands[0]['Rotation'][0]).__name__ == 'Float'
     ticks = day_time(restored)
     assert 1234 <= ticks < 1234 + 20 * 120, ticks
 
-    proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+    proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -80,7 +80,7 @@ def wait_for_restore_state(root, statuses, timeout=600):
     import glob as _glob
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        for path in _glob.glob(str(root.parent / 'mcbackup_restore_state_*.json')):
+        for path in _glob.glob(str(root.parent / 'dragonbackup_restore_state_*.json')):
             try:
                 state = json.loads(open(path).read())
             except (OSError, ValueError):
@@ -93,12 +93,12 @@ def wait_for_restore_state(root, statuses, timeout=600):
 
 @pytest.mark.parametrize('mc_version', sorted(FABRIC_TARGETS))
 def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
-    mod = os.environ.get('MCBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
+    mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
     api = fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])
     # A custom level-name: the mod must use the server's real world folder, both to back it
     # up and to keep it out of environment snapshots.
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
-                        properties={'level-name': 'survival'}, mcbackup_config=TestServer.engine_config())
+                        properties={'level-name': 'survival'}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
     root = server.root
     (root / 'config' / 'marker_a.txt').write_text('v1\n')
@@ -109,12 +109,12 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
         server.command('forceload add 0 0')
         server.command(f'setblock {x} {y} {z} minecraft:gold_block')
         mark = server.line_count()
-        server.command('mcbackup start env')
+        server.command('dragonbackup start env')
         result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
-        env_store = next((root / 'mc_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         env_contents = tmp_path / 'env-snapshot-0'
-        proc = mcbackup_cli('--store', str(env_store), 'restore', '0', str(env_contents))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env_contents))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env_contents / 'config' / 'marker_a.txt').exists()
         assert not (env_contents / 'survival').exists(), 'the world folder leaked into the environment snapshot'
@@ -124,8 +124,8 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
         (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
         (root / 'mods' / 'extra-notes.txt').unlink()
 
-        server.command('mcbackup restore env 0')
-        server.command('mcbackup restore confirm')
+        server.command('dragonbackup restore env 0')
+        server.command('dragonbackup restore confirm')
         server.process.wait(timeout=900)  # the mod stops the server; a helper swaps afterwards
         wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
     finally:
@@ -138,14 +138,14 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     assert (root / 'mods' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
     # The world and the backups are not part of the environment and must survive.
     assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
-    assert any((root / 'mc_backups').glob('*/store.db'))
+    assert any((root / 'dragon_backups').glob('*/store.db'))
     # Both stores survived the swap intact, including the pre-restore backups.
-    world_store = root / 'mc_backups' / 'survival'
-    env_store = next((root / 'mc_backups' / '_environments').iterdir())
+    world_store = root / 'dragon_backups' / 'survival'
+    env_store = next((root / 'dragon_backups' / '_environments').iterdir())
     for store in (world_store, env_store):
-        proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+        proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
         assert proc.returncode == 0, (store, proc.stdout + proc.stderr)
-    listing = mcbackup_cli('--store', str(world_store), 'list').stdout
+    listing = dragonbackup_cli('--store', str(world_store), 'list').stdout
     assert 'Pre-restore' in listing, listing
 
     # The server starts again on the restored environment.
@@ -153,7 +153,8 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     restarted.loader = 'fabric'
     restarted.start()
     try:
-        response = restarted.command('mcbackup list environment')
+        response = restarted.command('dragonbackup list environment')
         assert 'nknown' not in response, response
+        assert 'nknown' not in restarted.command('dbackup list'), 'the /dbackup alias is missing'
     finally:
         restarted.stop()

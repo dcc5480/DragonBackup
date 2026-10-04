@@ -1,0 +1,1629 @@
+package io.github.dcc5480.dragonbackup.core.cli;
+
+import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
+import io.github.dcc5480.dragonbackup.core.snapshot.Preserve;
+import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
+import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
+import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
+import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
+import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
+import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
+import io.github.dcc5480.dragonbackup.core.util.Json;
+import io.github.dcc5480.dragonbackup.core.util.Log;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * Commands the mods run as a subprocess: mod-backup, mod-backup-environment, restore
+ * (with --restore-environment/--progress-file), snapshot-counts, list --json,
+ * restore-files, restore-preserve-ignored, complete-restore-swap, prune and
+ * advance-tempcopy-queue. Arguments, exit codes and JSON outputs follow the Python CLI.
+ */
+final class ModCommands {
+    private final PrintStream out;
+    private final PrintStream err;
+    private final boolean quiet;
+    private final int threads;
+
+    ModCommands(PrintStream out, PrintStream err, boolean quiet, int threads) {
+        this.out = out;
+        this.err = err;
+        this.quiet = quiet;
+        this.threads = threads;
+    }
+
+    // ------------------------------------------------------------------------------
+    // Shared helpers
+    // ------------------------------------------------------------------------------
+
+    static Path path(String s) {
+        return s == null ? null : Paths.get(s).toAbsolutePath().normalize();
+    }
+
+    static Path real(Path p) {
+        try {
+            return p.toRealPath();
+        } catch (IOException e) {
+            return p.toAbsolutePath().normalize();
+        }
+    }
+
+    private void verbose(boolean verbose, String message) {
+        if (verbose) {
+            err.println(message);
+        }
+    }
+
+    private static void writeNotification(Path path, Map<String, Object> payload) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.createDirectories(path.toAbsolutePath().getParent());
+            Files.write(path, Json.write(payload, true).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.exception("Failed to write notification " + path, e);
+        }
+    }
+
+    private static Map<String, Object> runtimeMetadata(Main.ArgsView a) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        String projectRoot = a.one("--project-root");
+        if (projectRoot != null) {
+            m.put("dragonbackup_project_root", path(projectRoot).toString());
+        }
+        String loader = a.one("--mod-loader");
+        String version = a.one("--mod-version");
+        String mc = a.one("--mod-minecraft-version");
+        if (loader != null) {
+            m.put("dragonbackup_mod_loader", loader);
+        }
+        if (version != null) {
+            m.put("dragonbackup_mod_version", version);
+        }
+        if (mc != null) {
+            m.put("dragonbackup_mod_minecraft_version", mc);
+        }
+        if (loader != null && version != null && mc != null) {
+            m.put("dragonbackup_mod_runtime", "dragonbackup-" + version + "-mc." + mc + "-" + loader);
+        }
+        m.put("dragonbackup_engine", "java");
+        return m;
+    }
+
+    private static long snapshotTotalNewSize(Map<String, Object> manifest) {
+        Object s = manifest.get("stats");
+        if (!(s instanceof Map)) {
+            return 0;
+        }
+        long total = 0;
+        for (String k : new String[]{"added_chunks_size", "updated_chunks_size", "diff_chunks_size", "added_files_size",
+                "updated_files_size", "new_files_size", "diff_files_size", "manifest_size"}) {
+            Object v = ((Map<?, ?>) s).get(k);
+            if (v instanceof Number) {
+                total += ((Number) v).longValue();
+            }
+        }
+        return total;
+    }
+
+    private static long storeTotalSize(BackupStore store) throws IOException {
+        store.flush();
+        long total = store.countAndSize("chunks")[1] + store.countAndSize("files")[1] + Log.storeLogsSize(store.root);
+        for (int v : store.snapshotVersions()) {
+            try {
+                Object s = Manifests.loadMain(store, v).get("stats");
+                if (s instanceof Map && ((Map<?, ?>) s).get("manifest_size") instanceof Number) {
+                    total += ((Number) ((Map<?, ?>) s).get("manifest_size")).longValue();
+                }
+            } catch (IOException ignored) {
+                // skip unreadable manifests
+            }
+        }
+        return total;
+    }
+
+    private static long sourceSize(Path root, ScanPolicy policy) {
+        try {
+            SourceScan scan = SourceScan.scan(root, false, policy);
+            long total = 0;
+            for (Path p : scan.otherFiles) {
+                try {
+                    total += Files.size(p);
+                } catch (IOException ignored) {
+                    // file vanished
+                }
+            }
+            return total;
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /** Low-space warnings before a backup (same thresholds as the Python engine). */
+    private List<String> spaceWarnings(Path source, Path store, boolean firstBackup, long estimatedSize) {
+        List<String> warnings = new ArrayList<>();
+        long worldSize = estimatedSize;
+        if (worldSize <= 0) {
+            return warnings;
+        }
+        long storeRequired = firstBackup ? worldSize : 0;
+        if (firstBackup) {
+            warnings.add("First backup estimate: backup storage may grow by up to " + FileOps.formatBytes(storeRequired) + ".");
+        }
+        long free = existing(store).toFile().getUsableSpace();
+        long headroom = 5L * 1024 * 1024 * 1024;
+        if (storeRequired > 0 && free > 0 && (storeRequired >= free * 0.25 || free - storeRequired < headroom)) {
+            warnings.add("Backup store may need up to " + FileOps.formatBytes(storeRequired) + " for this first snapshot; available space is "
+                    + FileOps.formatBytes(free) + ".");
+        } else if (!firstBackup && free > 0 && free < headroom) {
+            warnings.add("Backup store filesystem has low free space remaining: " + FileOps.formatBytes(free) + ".");
+        }
+        return warnings;
+    }
+
+    private static Path existing(Path p) {
+        Path c = p.toAbsolutePath().normalize();
+        while (!Files.exists(c) && c.getParent() != null) {
+            c = c.getParent();
+        }
+        return c;
+    }
+
+    private void emitWarnings(List<String> warnings, boolean verbose) {
+        for (String w : warnings) {
+            Log.warning(w);
+            if (verbose) {
+                err.println("Warning: " + w);
+            }
+        }
+    }
+
+    static boolean looksLikeWorldRoot(Path p) {
+        return Files.isDirectory(p) && (Files.exists(p.resolve("level.dat")) || Files.isDirectory(p.resolve("region"))
+                || Files.isDirectory(p.resolve("DIM-1")) || Files.isDirectory(p.resolve("DIM1")));
+    }
+
+    static List<String> bundleChildNames(Path bundle) {
+        List<String> names = new ArrayList<>();
+        for (Path c : FileOps.children(bundle)) {
+            if (Files.isDirectory(c)) {
+                names.add(c.getFileName().toString());
+            }
+        }
+        Collections.sort(names);
+        return names;
+    }
+
+    static boolean isMultiRootBundle(Path bundle, String primaryRootName) {
+        if (!Files.isDirectory(bundle) || looksLikeWorldRoot(bundle)) {
+            return false;
+        }
+        List<String> names = bundleChildNames(bundle);
+        if (names.isEmpty()) {
+            return false;
+        }
+        return primaryRootName == null || names.contains(primaryRootName);
+    }
+
+    /** Normalizes world roots: must exist, deduplicated, unique directory names. */
+    static List<Path> normalizeWorldRoots(List<Path> roots) throws IOException {
+        List<Path> out = new ArrayList<>();
+        Map<String, Path> names = new LinkedHashMap<>();
+        Set<Path> seen = new HashSet<>();
+        for (Path raw : roots) {
+            Path root = real(raw);
+            if (!Files.isDirectory(root)) {
+                throw new IOException("World root does not exist or is not a directory: " + root);
+            }
+            if (!seen.add(root)) {
+                continue;
+            }
+            String name = root.getFileName().toString().trim();
+            Path previous = names.get(name);
+            if (previous != null && !previous.equals(root)) {
+                throw new IOException("Multi-root backups require unique directory names, but both " + previous + " and " + root + " use '" + name + "'.");
+            }
+            names.put(name, root);
+            out.add(root);
+        }
+        return out;
+    }
+
+    private Path stageMultiRootBundle(List<Path> roots, Path store, Path policyFile, boolean verbose) throws IOException {
+        Path base = Orphans.sharedBackupRoot(store).resolve(".temp-multi-root");
+        Files.createDirectories(base);
+        Path bundle = Files.createTempDirectory(base, "dragonbackup_world_bundle_");
+        try {
+            for (Path root : roots) {
+                Path staged = bundle.resolve(root.getFileName().toString());
+                ScanPolicy policy = ScanPolicy.build(root, ScanPolicy.DEFAULT_WORLD_PATTERNS, store, null, null, policyFile, null);
+                long[] stats = FileOps.copyFiltered(root, staged, policy, true);
+                verbose(verbose, "[dragonbackup] Staged world root " + root + " -> " + staged + " (" + stats[0] + " files, " + FileOps.formatBytes(stats[1]) + ")");
+            }
+            return bundle;
+        } catch (IOException | RuntimeException e) {
+            FileOps.deleteWithRetries(bundle);
+            throw e;
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // mod-backup
+    // ------------------------------------------------------------------------------
+
+    int modBackup(Main.ArgsView a) throws IOException {
+        boolean verbose = a.flag("-v") || a.flag("--verbose");
+        boolean validate = !a.flag("--no-validate");
+        boolean fullValidate = a.flag("--full-validate");
+        Path worldPath = path(require(a, "--world-path"));
+        Path storePath = path(require(a, "--store-path"));
+        Path restorePath = path(a.one("--restore-path"));
+        Path environmentPath = path(a.one("--environment-path"));
+        Path environmentStoreArg = path(a.one("--environment-store-path"));
+        Path environmentRestorePath = path(a.one("--environment-restore-path"));
+        Path progressFile = path(a.one("--progress-file"));
+        Path notifyPath = path(a.one("--notify-failure-path"));
+        Path policyFile = path(a.one("--policy-file"));
+        Path environmentPolicyFile = path(a.one("--environment-policy-file"));
+        String worldName = a.one("--world-name");
+        String name = a.one("--name");
+        String environmentName = a.one("--environment-name");
+        String diffChain = a.one("--diff-chain") != null ? a.one("--diff-chain") : "jump";
+        double diffThreshold = a.one("--diff-threshold") != null ? Double.parseDouble(a.one("--diff-threshold")) : 0.5;
+        Files.createDirectories(storePath);
+        storePath = real(storePath);
+
+        List<Path> rootArgs = new ArrayList<>();
+        rootArgs.add(worldPath);
+        for (String extra : a.all("--additional-world-path")) {
+            rootArgs.add(path(extra));
+        }
+        List<Path> worldRoots;
+        try {
+            worldRoots = normalizeWorldRoots(rootArgs);
+        } catch (IOException e) {
+            Log.error(e.getMessage());
+            verbose(verbose, "[mod-backup] ERROR: " + e.getMessage());
+            return 1;
+        }
+        worldPath = worldRoots.get(0);
+
+        Path stagedBundle = null;
+        Path backupSource;
+        List<String> existingBundleNames = new ArrayList<>();
+        if (restorePath != null && isMultiRootBundle(restorePath, worldPath.getFileName().toString())) {
+            backupSource = restorePath;
+            existingBundleNames = bundleChildNames(restorePath);
+        } else if (worldRoots.size() > 1) {
+            if (restorePath != null) {
+                String message = "Multi-root mod backups with --restore-path require the restore path to already contain the bundled world roots.";
+                Log.error(message);
+                verbose(verbose, "[mod-backup] ERROR: " + message);
+                return 1;
+            }
+            stagedBundle = stageMultiRootBundle(worldRoots, storePath, policyFile, verbose);
+            backupSource = stagedBundle;
+        } else {
+            backupSource = restorePath != null ? restorePath : worldPath;
+        }
+        List<String> rootNames = new ArrayList<>(existingBundleNames);
+        if (rootNames.isEmpty()) {
+            for (Path r : worldRoots) {
+                rootNames.add(r.getFileName().toString());
+            }
+        }
+        List<Path> environmentWorldRoots = worldRoots;
+        if (existingBundleNames.size() > 1) {
+            List<Path> siblings = new ArrayList<>();
+            for (String n : existingBundleNames) {
+                siblings.add(worldPath.getParent().resolve(n));
+            }
+            environmentWorldRoots = normalizeWorldRoots(siblings);
+        }
+        Path tempCopyRoot = null;
+        if (restorePath != null) {
+            Path parent = restorePath.getParent();
+            if (parent != null && parent.getFileName().toString().startsWith("dragonbackup_") && parent.getParent() != null
+                    && parent.getParent().getFileName().toString().equals(".temp-copies")) {
+                tempCopyRoot = parent;
+            } else {
+                tempCopyRoot = restorePath;
+            }
+        }
+        Path orphanManifest = Orphans.manifestPath(tempCopyRoot, storePath);
+        Map<String, Object> runtime = runtimeMetadata(a);
+        ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
+        String displayName = worldName != null ? worldName : worldPath.getFileName().toString();
+
+        Log.setup(storePath, "mod-backup");
+        Map<String, Object> startArgs = new LinkedHashMap<>();
+        startArgs.put("world_path", worldPath);
+        startArgs.put("world_roots", rootNames);
+        startArgs.put("backup_source", backupSource);
+        startArgs.put("store", storePath);
+        Log.commandStart("mod-backup", startArgs);
+
+        ScanPolicy worldPolicy = (stagedBundle != null || !existingBundleNames.isEmpty()) ? null
+                : ScanPolicy.build(backupSource, ScanPolicy.DEFAULT_WORLD_PATTERNS, storePath, null, null, policyFile, null);
+        SourceScan worldScan = SourceScan.scan(backupSource, true, worldPolicy);
+
+        if (orphanManifest != null && tempCopyRoot != null) {
+            Set<Path> active = new HashSet<>();
+            active.add(tempCopyRoot);
+            Orphans.sweep(orphanManifest, tempCopyRoot.getParent(), Collections.singletonList(storePath), active);
+            Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", "Backup started", displayName, storePath,
+                    null, null, null, null);
+        }
+
+        BackupStore environmentStore = null;
+        Path environmentStorePath = null;
+        Integer environmentVersion = null;
+        Path environmentBackupSource = null;
+        Path environmentCleanupRoot = null;
+        ScanPolicy environmentPolicy = null;
+        Map<String, Object> environmentManifest = null;
+        try (BackupStore store = BackupStore.open(storePath)) {
+            if (environmentPath != null) {
+                environmentStorePath = environmentStoreArg != null ? environmentStoreArg
+                        : storePath.getParent().resolve("_environments").resolve(FileOps.sanitizeStoreName(
+                        environmentName != null ? environmentName : environmentPath.getFileName().toString()));
+                if (environmentStorePath.equals(storePath)) {
+                    Log.error("Environment store must be separate from world store");
+                    return 1;
+                }
+                List<Path> excludes = new ArrayList<>(environmentWorldRoots);
+                excludes.add(storePath);
+                for (String e : a.all("--exclude-path")) {
+                    excludes.add(real(path(e)));
+                }
+                environmentPolicy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, environmentStorePath,
+                        null, null, environmentPolicyFile, excludes);
+                environmentBackupSource = environmentRestorePath != null ? environmentRestorePath : environmentPath;
+                if (orphanManifest != null) {
+                    Set<Path> active = new HashSet<>();
+                    if (tempCopyRoot != null) {
+                        active.add(tempCopyRoot);
+                    }
+                    List<Path> stores = new ArrayList<>();
+                    stores.add(storePath);
+                    stores.add(environmentStorePath);
+                    Orphans.sweep(orphanManifest, tempCopyRoot != null ? tempCopyRoot.getParent() : null, stores, active);
+                }
+                if (environmentRestorePath == null && tempCopyRoot != null) {
+                    Path staged = tempCopyRoot.resolve("__environment__").resolve(FileOps.sanitizeStoreName(
+                            environmentName != null ? environmentName : environmentPath.getFileName().toString()));
+                    if (Files.exists(staged)) {
+                        FileOps.deleteWithRetries(staged);
+                    }
+                    verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
+                    long[] copied = FileOps.copyFiltered(environmentPath, staged, environmentPolicy, false);
+                    Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged);
+                    environmentBackupSource = staged;
+                    environmentCleanupRoot = staged.getParent();
+                    Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath,
+                            environmentStorePath, null, null, environmentCleanupRoot);
+                }
+                SourceScan environmentScan = SourceScan.scan(environmentBackupSource, false, environmentPolicy);
+                environmentStore = BackupStore.open(environmentStorePath);
+                emitWarnings(spaceWarnings(environmentBackupSource, environmentStorePath, environmentStore.snapshotVersions().isEmpty(),
+                        sourceSize(environmentBackupSource, environmentPolicy)), verbose);
+                if (progress != null) {
+                    progress.setPhase("backup");
+                    progress.addTotals("backup", worldScan.otherFiles.size() + environmentScan.otherFiles.size(), worldScan.regionFiles.size());
+                }
+                try {
+                    Map<String, Object> meta = new LinkedHashMap<>();
+                    meta.put("environment_root", environmentPath.toString());
+                    meta.put("environment_store", environmentStorePath.toString());
+                    meta.put("linked_world_store", storePath.toString());
+                    meta.put("linked_world_root", worldPath.toString());
+                    meta.put("linked_environment_name", environmentName != null ? environmentName : environmentPath.getFileName().toString());
+                    meta.put("policy_files", strings(environmentPolicy.policyFiles));
+                    meta.put("policy_patterns", new ArrayList<Object>(environmentPolicy.patterns));
+                    if (rootNames.size() > 1) {
+                        meta.put("linked_world_roots", strings(environmentWorldRoots));
+                        meta.put("world_root_names", new ArrayList<Object>(rootNames));
+                        meta.put("primary_world_root_name", worldPath.getFileName().toString());
+                    }
+                    meta.putAll(runtime);
+                    SnapshotCreator.Options env = options(diffChain, diffThreshold);
+                    env.snapshotKind = "environment";
+                    env.name = name;
+                    env.worldName = environmentName != null ? environmentName : environmentPath.getFileName().toString();
+                    env.policy = environmentPolicy;
+                    env.metadata = meta;
+                    env.scan = environmentScan;
+                    if (progress != null) {
+                        env.onFileProcessed = () -> progress.advance("backup_non_region_completed");
+                    }
+                    environmentVersion = new SnapshotCreator(environmentStore, env).create(environmentBackupSource);
+                    environmentManifest = Manifests.load(environmentStore, environmentVersion);
+                    if (progress != null && validate) {
+                        long[] counts = fileCounts(environmentManifest);
+                        progress.addTotals("validation", counts[1], counts[0]);
+                    }
+                    verbose(verbose, "[mod-backup] Environment snapshot version: " + environmentVersion);
+                } catch (IOException | RuntimeException e) {
+                    Log.exception("Environment backup failed: " + e.getMessage(), e);
+                    Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "environment backup failed: " + e.getMessage(),
+                            displayName, storePath, environmentStorePath, null, null, environmentCleanupRoot);
+                    Map<String, Object> n = new LinkedHashMap<>();
+                    n.put("status", "backup_failed");
+                    n.put("timestamp", Orphans.now());
+                    n.put("reason", "environment backup failed: " + e.getMessage());
+                    n.put("store_path", storePath.toString());
+                    n.put("environment_store_path", environmentStorePath.toString());
+                    n.put("temp_copy_path", tempCopyRoot != null ? tempCopyRoot.toString() : null);
+                    n.put("temp_environment_copy_path", environmentCleanupRoot != null ? environmentCleanupRoot.toString() : null);
+                    writeNotification(notifyPath, n);
+                    verbose(verbose, "[mod-backup] ERROR: Environment backup failed: " + e.getMessage());
+                    return 1;
+                }
+            } else if (progress != null) {
+                progress.setPhase("backup");
+                progress.addTotals("backup", worldScan.otherFiles.size(), worldScan.regionFiles.size());
+            }
+
+            emitWarnings(spaceWarnings(backupSource, storePath, store.snapshotVersions().isEmpty(),
+                    worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy)), verbose);
+
+            int version;
+            Map<String, Object> manifest;
+            try {
+                Map<String, Object> meta = new LinkedHashMap<>();
+                meta.put("linked_environment_snapshot_version", environmentVersion == null ? null : (long) (int) environmentVersion);
+                meta.put("linked_environment_store", environmentStorePath != null ? environmentStorePath.toString() : null);
+                meta.put("linked_environment_root", environmentPath != null ? environmentPath.toString() : null);
+                meta.put("linked_environment_name", environmentName != null ? environmentName
+                        : (environmentPath != null ? environmentPath.getFileName().toString() : null));
+                meta.put("policy_files", worldPolicy != null ? strings(worldPolicy.policyFiles) : new ArrayList<>());
+                meta.put("policy_patterns", worldPolicy != null ? new ArrayList<Object>(worldPolicy.patterns) : new ArrayList<>());
+                if (rootNames.size() > 1) {
+                    meta.put("world_root_names", new ArrayList<Object>(rootNames));
+                    meta.put("primary_world_root_name", worldPath.getFileName().toString());
+                }
+                meta.putAll(runtime);
+                SnapshotCreator.Options opt = options(diffChain, diffThreshold);
+                opt.name = name;
+                opt.worldName = worldName;
+                opt.metadata = meta;
+                opt.policy = worldPolicy;
+                opt.scan = worldScan;
+                opt.minecraftInfoPath = worldPath;
+                if (progress != null) {
+                    opt.onRegionProcessed = () -> progress.advance("backup_region_completed");
+                    opt.onFileProcessed = () -> progress.advance("backup_non_region_completed");
+                }
+                if (verbose) {
+                    opt.log = err::println;
+                }
+                version = new SnapshotCreator(store, opt).create(backupSource);
+                manifest = Manifests.load(store, version);
+                if (progress != null && validate) {
+                    long[] counts = fileCounts(manifest);
+                    progress.addTotals("validation", counts[1], counts[0]);
+                }
+                Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath, environmentStorePath,
+                        version, environmentVersion, environmentCleanupRoot);
+                Log.info("Snapshot version " + version + " created successfully");
+                verbose(verbose, "[mod-backup] Snapshot version " + version + " created");
+                if (environmentStore != null && environmentVersion != null) {
+                    Map<String, Object> updates = new LinkedHashMap<>();
+                    updates.put("linked_world_snapshot_version", (long) version);
+                    updates.put("linked_world_name", worldName);
+                    if (rootNames.size() > 1) {
+                        updates.put("world_root_names", new ArrayList<Object>(rootNames));
+                        updates.put("primary_world_root_name", worldPath.getFileName().toString());
+                    }
+                    Main.updateMetadata(environmentStore, environmentVersion, updates);
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.exception("Backup failed: " + e.getMessage(), e);
+                Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", String.valueOf(e.getMessage()), displayName, storePath,
+                        environmentStorePath, null, environmentVersion, environmentCleanupRoot);
+                Map<String, Object> n = new LinkedHashMap<>();
+                n.put("status", "backup_failed");
+                n.put("timestamp", Orphans.now());
+                n.put("reason", String.valueOf(e.getMessage()));
+                n.put("store_path", storePath.toString());
+                n.put("environment_store_path", environmentStorePath != null ? environmentStorePath.toString() : null);
+                writeNotification(notifyPath, n);
+                verbose(verbose, "[mod-backup] ERROR: Backup failed: " + e.getMessage());
+                return 1;
+            }
+
+            if (validate) {
+                verbose(verbose, "[mod-backup] Running validation...");
+                Validator.Result envResult = null;
+                Validator.Result worldResult = null;
+                List<String> errors = new ArrayList<>();
+                if (environmentStore != null && environmentVersion != null && environmentBackupSource != null) {
+                    try {
+                        if (progress != null) {
+                            progress.setPhase("validation");
+                        }
+                        envResult = validator(environmentStore, fullValidate, progress).validate(environmentVersion, environmentBackupSource, 100);
+                        logValidation("Environment", envResult);
+                        if (!envResult.valid.get()) {
+                            errors.add("environment validation failed");
+                        }
+                    } catch (IOException | RuntimeException e) {
+                        errors.add("environment validation error: " + e.getMessage());
+                        Log.exception("Environment validation error: " + e.getMessage(), e);
+                    }
+                }
+                try {
+                    if (progress != null) {
+                        progress.setPhase("validation");
+                    }
+                    worldResult = validator(store, fullValidate, progress).validate(version, backupSource, 100);
+                    logValidation("World", worldResult);
+                    if (!worldResult.valid.get()) {
+                        errors.add("world validation failed");
+                    }
+                } catch (IOException | RuntimeException e) {
+                    errors.add("world validation error: " + e.getMessage());
+                    Log.exception("Validation error: " + e.getMessage(), e);
+                }
+                if (!errors.isEmpty()) {
+                    Log.error("Validation failed for snapshot " + version);
+                    Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", String.join("; ", errors), displayName, storePath,
+                            environmentStorePath, version, environmentVersion, environmentCleanupRoot);
+                    if (notifyPath != null) {
+                        Map<String, Object> n = new LinkedHashMap<>();
+                        n.put("status", "validation_failed");
+                        n.put("timestamp", Orphans.now());
+                        n.put("reason", String.join("; ", errors));
+                        n.put("chunks_valid", worldResult != null ? worldResult.chunksValid.get() : 0L);
+                        n.put("chunks_total", worldResult != null ? worldResult.chunksTotal.get() : 0L);
+                        n.put("chunks_removed", worldResult != null ? worldResult.chunksRemoved.get() : 0L);
+                        n.put("chunks_invalid", worldResult != null ? worldResult.chunksInvalid.get() : 0L);
+                        n.put("files_valid", worldResult != null ? worldResult.filesValid.get() : 0L);
+                        n.put("files_total", worldResult != null ? worldResult.filesTotal.get() : 0L);
+                        n.put("environment_files_valid", envResult != null ? envResult.filesValid.get() : null);
+                        n.put("environment_files_total", envResult != null ? envResult.filesTotal.get() : null);
+                        n.put("store_path", storePath.toString());
+                        n.put("environment_store_path", environmentStorePath != null ? environmentStorePath.toString() : null);
+                        n.put("latest_snapshot_version", (long) version);
+                        n.put("latest_environment_snapshot_version", environmentVersion == null ? null : (long) (int) environmentVersion);
+                        n.put("temp_copy_path", tempCopyRoot != null ? tempCopyRoot.toString() : null);
+                        n.put("temp_environment_copy_path", environmentCleanupRoot != null ? environmentCleanupRoot.toString() : null);
+                        n.put("keep_for_troubleshooting", true);
+                        n.put("next_steps", "Administrator should investigate the backup copy and compare against live world data.");
+                        writeNotification(notifyPath, n);
+                    }
+                    return 2;
+                }
+                verbose(verbose, "[mod-backup] Validation PASSED");
+            }
+            if (progress != null) {
+                progress.flush(true);
+            }
+
+            long srcSize = worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy);
+            long added = snapshotTotalNewSize(manifest);
+            long storeTotal = storeTotalSize(store);
+            Long envSourceSize = environmentBackupSource != null ? sourceSize(environmentBackupSource, environmentPolicy) : null;
+            Long envAdded = environmentManifest != null ? snapshotTotalNewSize(environmentManifest) : null;
+            Long envStoreTotal = environmentStore != null ? storeTotalSize(environmentStore) : null;
+
+            Path cleanup = tempCopyRoot != null ? tempCopyRoot : restorePath;
+            if (cleanup != null && Files.exists(cleanup)) {
+                try {
+                    verbose(verbose, "[mod-backup] Cleaning up temp world copy: " + cleanup);
+                    FileOps.deleteWithRetries(cleanup);
+                    Log.info("Cleaned up temp world copy: " + cleanup);
+                    Orphans.remove(orphanManifest, Orphans.TEMPCOPY, cleanup);
+                } catch (IOException e) {
+                    Log.warning("Failed to clean up temp copy " + cleanup + ": " + e.getMessage());
+                    Orphans.updateTempCopy(orphanManifest, cleanup, "orphaned", "cleanup failed: " + e.getMessage(), displayName,
+                            storePath, environmentStorePath, version, environmentVersion, environmentCleanupRoot);
+                }
+            }
+            Map<String, Object> endStats = new LinkedHashMap<>();
+            endStats.put("version", version);
+            Log.commandEnd("mod-backup", true, endStats);
+
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("status", "success");
+            n.put("timestamp", Orphans.now());
+            n.put("latest_snapshot_version", (long) version);
+            n.put("latest_environment_snapshot_version", environmentVersion == null ? null : (long) (int) environmentVersion);
+            n.put("world_name", displayName);
+            n.put("source_path", backupSource.toString());
+            n.put("source_size", srcSize);
+            n.put("snapshot_added_size", added);
+            n.put("store_path", storePath.toString());
+            n.put("store_total_size", storeTotal);
+            n.put("environment_store_path", environmentStorePath != null ? environmentStorePath.toString() : null);
+            n.put("environment_source_size", envSourceSize);
+            n.put("environment_snapshot_added_size", envAdded);
+            n.put("environment_store_total_size", envStoreTotal);
+            writeNotification(notifyPath, n);
+            verbose(verbose, "[mod-backup] Backup and validation completed successfully");
+            return 0;
+        } finally {
+            if (environmentStore != null) {
+                environmentStore.close();
+            }
+            if (stagedBundle != null) {
+                try {
+                    FileOps.deleteWithRetries(stagedBundle);
+                } catch (IOException ignored) {
+                    // left for the orphan sweep
+                }
+            }
+        }
+    }
+
+    private Validator validator(BackupStore store, boolean full, ProgressReporter progress) {
+        Validator v = new Validator(store, threads, full);
+        if (progress != null) {
+            v.onRegionProcessed = () -> progress.advance("validation_region_completed");
+            v.onFileProcessed = () -> progress.advance("validation_non_region_completed");
+        }
+        return v;
+    }
+
+    private void logValidation(String label, Validator.Result r) {
+        for (String e : r.chunkErrors) {
+            Log.error(label + " chunk error: " + e);
+        }
+        for (String e : r.fileErrors) {
+            Log.error(label + " file error: " + e);
+        }
+        for (String e : r.regionErrors) {
+            Log.error(label + " region error: " + e);
+        }
+        Log.info(label + " validation " + (r.valid.get() ? "PASSED" : "FAILED") + ": chunks " + r.chunksValid.get() + "/" + r.chunksTotal.get()
+                + ", files " + r.filesValid.get() + "/" + r.filesTotal.get());
+        if (!quiet) {
+            err.println(label + " validation " + (r.valid.get() ? "PASSED" : "FAILED") + ": chunks " + r.chunksValid.get() + "/"
+                    + r.chunksTotal.get() + ", files " + r.filesValid.get() + "/" + r.filesTotal.get());
+        }
+    }
+
+    private SnapshotCreator.Options options(String diffChain, double threshold) {
+        SnapshotCreator.Options o = new SnapshotCreator.Options();
+        o.diffChainMode = diffChain;
+        o.diffThreshold = threshold;
+        o.threads = threads;
+        o.log = Log::info;
+        return o;
+    }
+
+    private static List<Object> strings(List<Path> paths) {
+        List<Object> out = new ArrayList<>();
+        for (Path p : paths) {
+            out.add(p.toString());
+        }
+        return out;
+    }
+
+    /** [region files, other files] of a manifest, excluding error entries. */
+    @SuppressWarnings("unchecked")
+    static long[] fileCounts(Map<String, Object> manifest) {
+        long regions = 0;
+        long files = 0;
+        Object r = manifest.get("regions");
+        Object f = manifest.get("other_files");
+        if (r instanceof Map) {
+            for (Object e : ((Map<String, Object>) r).values()) {
+                if (!(e instanceof Map && ((Map<?, ?>) e).containsKey(Manifests.ERROR_KEY))) {
+                    regions++;
+                }
+            }
+        } else if (manifest.get("regions_count") instanceof Number) {
+            regions = ((Number) manifest.get("regions_count")).longValue();
+        }
+        if (f instanceof Map) {
+            for (Object e : ((Map<String, Object>) f).values()) {
+                if (!(e instanceof Map && ((Map<?, ?>) e).containsKey(Manifests.ERROR_KEY))) {
+                    files++;
+                }
+            }
+        } else if (manifest.get("other_files_count") instanceof Number) {
+            files = ((Number) manifest.get("other_files_count")).longValue();
+        }
+        return new long[]{regions, files};
+    }
+
+    private static String require(Main.ArgsView a, String name) {
+        String v = a.one(name);
+        if (v == null) {
+            throw new Main.UsageException(name + " is required");
+        }
+        return v;
+    }
+
+    // ------------------------------------------------------------------------------
+    // mod-backup-environment
+    // ------------------------------------------------------------------------------
+
+    int modBackupEnvironment(Main.ArgsView a) throws IOException {
+        boolean verbose = a.flag("-v") || a.flag("--verbose");
+        boolean validate = !a.flag("--no-validate");
+        Path environmentPath = path(require(a, "--environment-path"));
+        Path storePath = path(require(a, "--store-path"));
+        Path environmentRestorePath = path(a.one("--environment-restore-path"));
+        Path notifyPath = path(a.one("--notify-failure-path"));
+        Path policyFile = path(a.one("--environment-policy-file"));
+        String environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environmentPath.getFileName().toString();
+        String diffChain = a.one("--diff-chain") != null ? a.one("--diff-chain") : "jump";
+        double threshold = a.one("--diff-threshold") != null ? Double.parseDouble(a.one("--diff-threshold")) : 0.5;
+        Files.createDirectories(storePath);
+        storePath = real(storePath);
+        Path source = environmentRestorePath != null ? environmentRestorePath : environmentPath;
+        Path cleanupRoot = null;
+        Log.setup(storePath, "mod-backup-environment");
+        Map<String, Object> startArgs = new LinkedHashMap<>();
+        startArgs.put("environment_path", environmentPath);
+        startArgs.put("backup_source", source);
+        startArgs.put("store", storePath);
+        Log.commandStart("mod-backup-environment", startArgs);
+        try (BackupStore store = BackupStore.open(storePath)) {
+            List<Path> excludes = new ArrayList<>();
+            excludes.add(storePath);
+            for (String e : a.all("--exclude-path")) {
+                excludes.add(real(path(e)));
+            }
+            ScanPolicy policy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, storePath, null, null, policyFile, excludes);
+            if (environmentRestorePath == null) {
+                Path tempParent = storePath.resolve(".temp-environment-copies").resolve("dragonbackup_env_" + (System.currentTimeMillis() / 1000) + "_" + pid());
+                Files.createDirectories(tempParent);
+                Path staged = tempParent.resolve("__environment__").resolve(FileOps.sanitizeStoreName(environmentName));
+                verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
+                long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false);
+                Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged);
+                source = staged;
+                cleanupRoot = staged.getParent();
+            }
+            emitWarnings(spaceWarnings(source, storePath, store.snapshotVersions().isEmpty(), sourceSize(source, policy)), verbose);
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("environment_root", environmentPath.toString());
+            meta.put("environment_store", storePath.toString());
+            meta.put("linked_environment_name", environmentName);
+            meta.put("policy_files", strings(policy.policyFiles));
+            meta.put("policy_patterns", new ArrayList<Object>(policy.patterns));
+            meta.putAll(runtimeMetadata(a));
+            SnapshotCreator.Options opt = options(diffChain, threshold);
+            opt.snapshotKind = "environment";
+            opt.name = a.one("--name");
+            opt.worldName = environmentName;
+            opt.policy = policy;
+            opt.metadata = meta;
+            int version = new SnapshotCreator(store, opt).create(source);
+            Map<String, Object> manifest = Manifests.load(store, version);
+            if (validate) {
+                Validator.Result r = new Validator(store, threads, a.flag("--full-validate")).validate(version, source, 100);
+                logValidation("Environment", r);
+                if (!r.valid.get()) {
+                    Map<String, Object> n = new LinkedHashMap<>();
+                    n.put("status", "validation_failed");
+                    n.put("timestamp", Orphans.now());
+                    n.put("reason", "environment validation failed");
+                    n.put("environment_files_valid", r.filesValid.get());
+                    n.put("environment_files_total", r.filesTotal.get());
+                    n.put("environment_store_path", storePath.toString());
+                    n.put("latest_environment_snapshot_version", (long) version);
+                    n.put("keep_for_troubleshooting", true);
+                    writeNotification(notifyPath, n);
+                    return 2;
+                }
+            }
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("status", "success");
+            n.put("timestamp", Orphans.now());
+            n.put("latest_environment_snapshot_version", (long) version);
+            n.put("environment_name", environmentName);
+            n.put("environment_source_path", source.toString());
+            n.put("environment_source_size", sourceSize(source, policy));
+            n.put("environment_snapshot_added_size", snapshotTotalNewSize(manifest));
+            n.put("environment_store_path", storePath.toString());
+            n.put("environment_store_total_size", storeTotalSize(store));
+            writeNotification(notifyPath, n);
+            Map<String, Object> endStats = new LinkedHashMap<>();
+            endStats.put("version", version);
+            Log.commandEnd("mod-backup-environment", true, endStats);
+            return 0;
+        } catch (IOException | RuntimeException e) {
+            Log.exception("Environment-only backup failed: " + e.getMessage(), e);
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("status", "backup_failed");
+            n.put("timestamp", Orphans.now());
+            n.put("reason", String.valueOf(e.getMessage()));
+            n.put("environment_store_path", storePath.toString());
+            writeNotification(notifyPath, n);
+            return 1;
+        } finally {
+            if (cleanupRoot != null && Files.exists(cleanupRoot)) {
+                try {
+                    FileOps.deleteWithRetries(cleanupRoot);
+                } catch (IOException ignored) {
+                    // best effort
+                }
+            }
+        }
+    }
+
+    static long pid() {
+        String name = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
+        try {
+            return Long.parseLong(name.substring(0, name.indexOf('@')));
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // restore (mod options), snapshot-counts, list --json, restore-files
+    // ------------------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    int restore(Main.ArgsView a, Path storePath) throws IOException {
+        if (a.positional().size() < 2) {
+            throw new Main.UsageException("restore needs SNAPSHOT and OUTPUT");
+        }
+        int version;
+        try {
+            version = Integer.parseInt(a.positional().get(0));
+        } catch (NumberFormatException e) {
+            err.println("Error: Requires integer version number, got: " + a.positional().get(0));
+            return 1;
+        }
+        Path output = path(a.positional().get(1));
+        Path progressFile = path(a.one("--progress-file"));
+        boolean restoreEnvironment = a.flag("--restore-environment");
+        Path environmentSource = path(a.one("--environment-source"));
+        ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
+        List<String> regions = new ArrayList<>(a.all("--region"));
+        regions.addAll(a.all("-r"));
+        Log.setup(storePath, "restore");
+        Map<String, Object> startArgs = new LinkedHashMap<>();
+        startArgs.put("snapshot", version);
+        startArgs.put("output", output);
+        startArgs.put("store", storePath);
+        Log.commandStart("restore", startArgs);
+        try (BackupStore store = BackupStore.open(storePath)) {
+            Map<String, Object> manifest = Manifests.loadMain(store, version);
+            Map<String, Object> linked = linkedEnvironment(manifest, environmentSource);
+            if (progress != null) {
+                long[] counts = fileCounts(Manifests.load(store, version));
+                long nonRegion = counts[1];
+                long region = counts[0];
+                if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world")) && linked != null) {
+                    try (BackupStore env = BackupStore.open((Path) linked.get("store_path"))) {
+                        long[] envCounts = fileCounts(Manifests.load(env, (Integer) linked.get("version")));
+                        nonRegion += envCounts[1];
+                        region += envCounts[0];
+                    }
+                }
+                progress.setPhase("restore");
+                progress.ensureRestoreTotals(nonRegion, region);
+            }
+            Restorer restorer = new Restorer(store, threads, quiet ? null : err::println);
+            if (progress != null) {
+                restorer.onRegionProcessed = () -> progress.advance("restore_region_completed");
+                restorer.onFileProcessed = () -> progress.advance("restore_non_region_completed");
+            }
+            Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
+            reportProblems("Restore error", r.errors);
+            Map<String, Object> endStats = new LinkedHashMap<>();
+            endStats.put("version", version);
+            endStats.put("output", output);
+            Log.commandEnd("restore", r.ok(), endStats);
+            if (!quiet) {
+                err.println("Restored snapshot " + version + ": " + r.chunksRestored.get() + " chunks, " + r.filesRestored.get() + " files; "
+                        + r.chunksFailed.get() + " chunks and " + r.filesFailed.get() + " files failed");
+            }
+            if (!r.ok()) {
+                return 1;
+            }
+            if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world"))) {
+                if (linked == null) {
+                    if (!quiet) {
+                        err.println("No linked environment snapshot found for this world snapshot.");
+                    }
+                    return 1;
+                }
+                Path envOutput = path(a.one("--environment-output"));
+                if (envOutput == null) {
+                    String envName = (String) linked.get("environment_name");
+                    if (envName == null || envName.isEmpty()) {
+                        Path root = (Path) linked.get("environment_root");
+                        envName = root != null ? root.getFileName().toString() : "environment";
+                    }
+                    envOutput = output.getParent().resolve(FileOps.sanitizeStoreName(envName));
+                }
+                try (BackupStore env = BackupStore.open((Path) linked.get("store_path"))) {
+                    Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
+                    if (progress != null) {
+                        envRestorer.onRegionProcessed = () -> progress.advance("restore_region_completed");
+                        envRestorer.onFileProcessed = () -> progress.advance("restore_non_region_completed");
+                    }
+                    Restorer.Result er = envRestorer.restore((Integer) linked.get("version"), envOutput, null);
+                    if (!er.ok()) {
+                        return 1;
+                    }
+                }
+            }
+            if (progress != null) {
+                progress.setPhase("complete");
+                progress.flush(true);
+            }
+            return 0;
+        } catch (IOException | RuntimeException e) {
+            Log.exception("Restore failed: " + e.getMessage(), e);
+            // Errors are shown even with -q, which only silences progress.
+            err.println("Error: " + e.getMessage());
+            return 1;
+        }
+    }
+
+    static Map<String, Object> linkedEnvironment(Map<String, Object> manifest, Path override) {
+        Object meta = manifest.get("metadata");
+        if (!(meta instanceof Map)) {
+            return null;
+        }
+        Map<?, ?> m = (Map<?, ?>) meta;
+        Object version = m.get("linked_environment_snapshot_version");
+        Object store = m.get("linked_environment_store");
+        if (version == null || !(store instanceof String) || ((String) store).isEmpty()) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("version", ((Number) version).intValue());
+        out.put("store_path", Paths.get((String) store));
+        Path root = override != null ? override : (m.get("linked_environment_root") instanceof String ? Paths.get((String) m.get("linked_environment_root")) : null);
+        out.put("environment_root", root);
+        out.put("environment_name", m.get("linked_environment_name") instanceof String ? m.get("linked_environment_name") : null);
+        return out;
+    }
+
+    int snapshotCounts(Main.ArgsView a, Path storePath) throws IOException {
+        int version;
+        try {
+            version = Integer.parseInt(a.positional().get(0));
+        } catch (RuntimeException e) {
+            err.println("Error: Requires integer version number");
+            return 1;
+        }
+        Map<String, Object> counts = new LinkedHashMap<>();
+        try (BackupStore store = BackupStore.open(storePath)) {
+            Map<String, Object> manifest = Manifests.load(store, version);
+            long[] c = fileCounts(manifest);
+            counts.put("snapshot_kind", String.valueOf(manifest.getOrDefault("snapshot_kind", "world")));
+            counts.put("region_file_count", c[0]);
+            counts.put("other_file_count", c[1]);
+        }
+        if (a.flag("--json")) {
+            out.println(Json.write(counts, true));
+        } else {
+            out.println("Snapshot counts: " + counts.get("region_file_count") + " region files, " + counts.get("other_file_count")
+                    + " other files (" + counts.get("snapshot_kind") + ")");
+        }
+        return 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<Object> listSnapshots(BackupStore store) {
+        List<Object> out = new ArrayList<>();
+        for (int version : store.snapshotVersions()) {
+            try {
+                Map<String, Object> m = Manifests.loadMain(store, version);
+                Map<String, Object> s = m.get("stats") instanceof Map ? (Map<String, Object>) m.get("stats") : new LinkedHashMap<>();
+                long newChunks = num(s, "added_chunks_size") + num(s, "updated_chunks_size");
+                long diffChunks = num(s, "diff_chunks_size");
+                long newFiles = num(s, "added_files_size") + num(s, "updated_files_size") + num(s, "new_files_size");
+                long diffFiles = num(s, "diff_files_size");
+                long manifestSize = num(s, "manifest_size");
+                Map<String, Object> info = new LinkedHashMap<>();
+                info.put("version", (long) version);
+                info.put("name", m.get("name"));
+                info.put("snapshot_kind", m.getOrDefault("snapshot_kind", "world"));
+                info.put("world_name", m.get("world_name"));
+                info.put("created_at", m.get("created_at"));
+                info.put("minecraft_version", m.get("minecraft_version"));
+                info.put("normalize_profile", m.getOrDefault("normalize_profile", "strict"));
+                info.put("enable_diffs", m.getOrDefault("enable_diffs", false));
+                info.put("chunks", num(s, "total_chunks"));
+                info.put("added_chunks", num(s, "added_chunks"));
+                info.put("updated_chunks", num(s, "updated_chunks"));
+                info.put("diff_chunks", num(s, "diff_chunks"));
+                info.put("unchanged_chunks", num(s, "unchanged_chunks"));
+                info.put("files", num(s, "total_files"));
+                info.put("added_files", s.containsKey("added_files") ? num(s, "added_files") : num(s, "new_files"));
+                info.put("updated_files", num(s, "updated_files"));
+                info.put("diff_files", num(s, "diff_files"));
+                info.put("unchanged_files", num(s, "unchanged_files"));
+                info.put("new_chunks_size", newChunks);
+                info.put("diff_chunks_size", diffChunks);
+                info.put("new_files_size", newFiles);
+                info.put("diff_files_size", diffFiles);
+                info.put("manifest_size", manifestSize);
+                info.put("total_new_size", newChunks + diffChunks + newFiles + diffFiles + manifestSize);
+                info.put("environment_files", null);
+                info.put("environment_total_new_size", null);
+                Object meta = m.get("metadata");
+                if ("world".equals(m.getOrDefault("snapshot_kind", "world")) && meta instanceof Map) {
+                    Object envStore = ((Map<?, ?>) meta).get("linked_environment_store");
+                    Object envVersion = ((Map<?, ?>) meta).get("linked_environment_snapshot_version");
+                    if (envStore instanceof String && !((String) envStore).isEmpty() && envVersion instanceof Number
+                            && Files.exists(Paths.get((String) envStore).resolve(BackupStore.DB_FILENAME))) {
+                        try (BackupStore env = BackupStore.open(Paths.get((String) envStore))) {
+                            Map<String, Object> em = Manifests.loadMain(env, ((Number) envVersion).intValue());
+                            Map<String, Object> es = em.get("stats") instanceof Map ? (Map<String, Object>) em.get("stats") : new LinkedHashMap<>();
+                            info.put("environment_files", num(es, "total_files"));
+                            info.put("environment_total_new_size", num(es, "added_files_size") + num(es, "updated_files_size")
+                                    + num(es, "diff_files_size") + num(es, "manifest_size"));
+                        } catch (IOException | RuntimeException ignored) {
+                            // environment store unavailable
+                        }
+                    }
+                }
+                out.add(info);
+            } catch (IOException | RuntimeException e) {
+                Map<String, Object> info = new LinkedHashMap<>();
+                info.put("version", (long) version);
+                info.put("error", String.valueOf(e.getMessage()));
+                out.add(info);
+            }
+        }
+        return out;
+    }
+
+    private static long num(Map<String, Object> s, String key) {
+        Object v = s.get(key);
+        return v instanceof Number ? ((Number) v).longValue() : 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    int restoreFiles(Main.ArgsView a, Path storePath) throws IOException {
+        int version = Integer.parseInt(a.positional().get(0));
+        Path output = path(a.positional().get(1));
+        List<String> patterns = a.all("--path");
+        if (patterns.isEmpty()) {
+            throw new Main.UsageException("--path is required");
+        }
+        try (BackupStore store = BackupStore.open(storePath)) {
+            Map<String, Object> files = new TreeMap<>((Map<String, Object>) Manifests.load(store, version).get("other_files"));
+            List<String> matched = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            for (String pattern : patterns) {
+                for (Map.Entry<String, Object> e : files.entrySet()) {
+                    if (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY)) {
+                        continue;
+                    }
+                    if (!seen.contains(e.getKey()) && keyMatches(e.getKey(), pattern)) {
+                        seen.add(e.getKey());
+                        matched.add(e.getKey());
+                    }
+                }
+            }
+            if (matched.isEmpty()) {
+                if (!quiet) {
+                    err.println("No files matched the requested restore patterns.");
+                }
+                return 1;
+            }
+            int failed = 0;
+            for (String key : matched) {
+                if (!Restorer.restoreFile(store, key, files.get(key), output.resolve(key), null)) {
+                    failed++;
+                }
+            }
+            if (!quiet) {
+                err.println("Restored selected files: " + (matched.size() - failed) + " restored, " + failed + " failed");
+            }
+            return failed == 0 ? 0 : 1;
+        }
+    }
+
+    /** Exact key, directory prefix, or fnmatch-style glob (as Python's fnmatch). */
+    static boolean keyMatches(String key, String pattern) {
+        key = BackupStore.normalizeKey(key);
+        pattern = BackupStore.normalizeKey(pattern);
+        String trimmed = pattern.replaceAll("/+$", "");
+        if (key.equals(trimmed) || key.startsWith(trimmed + "/")) {
+            return true;
+        }
+        StringBuilder regex = new StringBuilder();
+        for (int i = 0; i < pattern.length(); i++) {
+            char c = pattern.charAt(i);
+            if (c == '*') {
+                regex.append(".*");
+            } else if (c == '?') {
+                regex.append('.');
+            } else if (c == '[') {
+                int j = pattern.indexOf(']', i + 1);
+                if (j < 0) {
+                    regex.append("\\[");
+                } else {
+                    String body = pattern.substring(i + 1, j);
+                    if (body.startsWith("!")) {
+                        body = "^" + body.substring(1);
+                    }
+                    regex.append('[').append(body.replace("\\", "\\\\")).append(']');
+                    i = j;
+                }
+            } else {
+                regex.append(java.util.regex.Pattern.quote(String.valueOf(c)));
+            }
+        }
+        return java.util.regex.Pattern.compile(regex.toString(), java.util.regex.Pattern.DOTALL).matcher(key).matches();
+    }
+
+    // ------------------------------------------------------------------------------
+    // restore-preserve-ignored / complete-restore-swap
+    // ------------------------------------------------------------------------------
+
+    int restorePreserveIgnored(Main.ArgsView a) {
+        try {
+            Path source = real(path(require(a, "--source-path")));
+            Path dest = real(path(require(a, "--dest-path")));
+            String kind = a.one("--snapshot-kind") != null ? a.one("--snapshot-kind") : "world";
+            List<Path> excludes = new ArrayList<>();
+            for (String e : a.all("--exclude-path")) {
+                excludes.add(path(e));
+            }
+            ScanPolicy backup = Preserve.backupPolicy(source, kind, path(a.one("--backup-policy-file")), excludes);
+            ScanPolicy restore = Preserve.restorePolicy(source, kind, path(a.one("--restore-policy-file")));
+            Map<String, Object> result = Preserve.movePreserved(source, dest, backup, restore);
+            if (a.flag("--json")) {
+                out.println(Json.write(result, true));
+            } else if (!quiet) {
+                out.println("Moved " + result.get("paths_moved") + " ignored paths into restored tree (" + result.get("files_moved") + " files, "
+                        + result.get("directories_moved") + " directories, " + result.get("bytes_moved") + " bytes; "
+                        + result.get("conflicts_skipped") + " conflicts skipped).");
+            }
+            return 0;
+        } catch (IOException | RuntimeException e) {
+            err.println("Error: " + e.getMessage());
+            return 1;
+        }
+    }
+
+    private void helperDiagnostic(String message) {
+        err.println("[restore-helper] " + message);
+        err.flush();
+        Log.info(message);
+    }
+
+    private static Path requireStatePath(Map<String, Object> state, String key) throws IOException {
+        Object v = state.get(key);
+        if (!(v instanceof String) || ((String) v).isEmpty()) {
+            throw new IOException("Restore state is missing required path: " + key);
+        }
+        return real(Paths.get((String) v));
+    }
+
+    private static void writeState(Path stateFile, Map<String, Object> state) throws IOException {
+        Files.createDirectories(stateFile.toAbsolutePath().getParent());
+        Path tmp = stateFile.resolveSibling(stateFile.getFileName() + ".tmp");
+        Map<String, Object> sorted = new TreeMap<>(state);
+        Files.write(tmp, (Json.write(sorted, true) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static void waitForProcessExit(long pid) {
+        if (pid <= 0) {
+            return;
+        }
+        while (processAlive(pid)) {
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    /** Whether a process exists (Java 8 compatible: uses ps / tasklist). */
+    static boolean processAlive(long pid) {
+        try {
+            boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+            ProcessBuilder pb = windows
+                    ? new ProcessBuilder("tasklist", "/FI", "PID eq " + pid, "/NH", "/FO", "CSV")
+                    : new ProcessBuilder("ps", "-p", Long.toString(pid), "-o", "pid=");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            byte[] output = readAll(p.getInputStream());
+            p.waitFor();
+            String text = new String(output, java.nio.charset.StandardCharsets.UTF_8);
+            return windows ? text.contains("\"" + pid + "\"") : text.trim().equals(Long.toString(pid));
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static byte[] readAll(java.io.InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[4096];
+        int n;
+        while ((n = in.read(b)) > 0) {
+            buf.write(b, 0, n);
+        }
+        return buf.toByteArray();
+    }
+
+    /** Whether the world's session.lock can be locked (no running game holds it). */
+    static boolean sessionLockFree(Path lock) {
+        if (!Files.exists(lock)) {
+            return true;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(lock.toFile(), "rw"); FileChannel ch = raf.getChannel()) {
+            FileLock l = ch.tryLock(0, 1, false);
+            if (l == null) {
+                return false;
+            }
+            l.release();
+            return true;
+        } catch (IOException | java.nio.channels.OverlappingFileLockException e) {
+            return false;
+        }
+    }
+
+    private static void waitForWorldUnlock(Path worldRoot, double timeoutSeconds) throws IOException {
+        Path lock = worldRoot.resolve("session.lock");
+        long deadline = System.nanoTime() + (long) (Math.max(1.0, timeoutSeconds) * 1e9);
+        while (true) {
+            if (sessionLockFree(lock)) {
+                sleep(500);
+                if (sessionLockFree(lock)) {
+                    return;
+                }
+            }
+            if (System.nanoTime() >= deadline) {
+                throw new IOException("Timed out waiting for world session lock to release: " + worldRoot);
+            }
+            sleep(250);
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String describe(Path p) {
+        try {
+            if (!Files.exists(p)) {
+                return p + " [missing]";
+            }
+            StringBuilder sb = new StringBuilder(p.toString()).append(" [").append(Files.isDirectory(p) ? "dir" : "file");
+            sb.append(" mtime=").append(Files.getLastModifiedTime(p).toMillis() / 1000);
+            if (Files.isDirectory(p)) {
+                sb.append(" children=").append(FileOps.children(p).size());
+            } else {
+                sb.append(" size=").append(Files.size(p));
+            }
+            return sb.append(']').toString();
+        } catch (IOException e) {
+            return p + " [error=" + e.getMessage() + "]";
+        }
+    }
+
+    private static Map<String, Object> zeroPreserve() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (String k : new String[]{"paths_selected", "paths_moved", "files_moved", "directories_moved", "bytes_moved", "conflicts_skipped"}) {
+            m.put(k, 0L);
+        }
+        return m;
+    }
+
+    private static void addStats(Map<String, Object> total, Map<String, Object> add) {
+        for (Map.Entry<String, Object> e : add.entrySet()) {
+            total.put(e.getKey(), ((Number) total.getOrDefault(e.getKey(), 0L)).longValue() + ((Number) e.getValue()).longValue());
+        }
+    }
+
+    /** Most problems listed in a log or on screen. */
+    static final int MAX_LOGGED_PROBLEMS = 10000;
+    static final int MAX_PRINTED_PROBLEMS = 20;
+
+    /**
+     * Logs every problem (up to {@link #MAX_LOGGED_PROBLEMS}) and prints the first few, so
+     * damaged chunks can be found from the log.
+     */
+    static void reportProblems(String label, List<String> problems) {
+        List<String> all;
+        synchronized (problems) {
+            all = new ArrayList<>(problems);
+        }
+        for (int i = 0; i < all.size() && i < MAX_LOGGED_PROBLEMS; i++) {
+            Log.error(label + ": " + all.get(i));
+        }
+        if (all.size() > MAX_LOGGED_PROBLEMS) {
+            Log.error((all.size() - MAX_LOGGED_PROBLEMS) + " more not listed");
+        }
+        for (int i = 0; i < all.size() && i < MAX_PRINTED_PROBLEMS; i++) {
+            System.err.println(label + ": " + all.get(i));
+        }
+        if (all.size() > MAX_PRINTED_PROBLEMS) {
+            Path log = Log.file();
+            System.err.println("... " + (all.size() - MAX_PRINTED_PROBLEMS) + " more" + (log != null ? ", all listed in " + log : ""));
+        }
+    }
+
+    private static Path existingOrNull(Object raw) {
+        if (!(raw instanceof String) || ((String) raw).isEmpty()) {
+            return null;
+        }
+        Path p = real(Paths.get((String) raw));
+        return Files.exists(p) ? p : null;
+    }
+
+    private static Path move(Path from, Path to) throws IOException {
+        return FileOps.moveWithRetries(from, to);
+    }
+
+    private Map<String, Object> applyWorldSwap(Map<String, Object> state) throws IOException {
+        Path live = requireStatePath(state, "live_world_path");
+        Path restored = requireStatePath(state, "restored_world_path");
+        Path rollback = requireStatePath(state, "rollback_world_path");
+        if (!Files.exists(restored)) {
+            throw new IOException("Prepared restored world is missing: " + restored);
+        }
+        if (!Files.exists(live)) {
+            throw new IOException("Live world path is missing before deferred swap: " + live);
+        }
+        Path backupPolicyFile = existingOrNull(state.get("world_backup_policy_file"));
+        Path restorePolicyFile = existingOrNull(state.get("world_restore_policy_file"));
+        Map<String, Object> total = zeroPreserve();
+        List<Path[]> entries = new ArrayList<>();
+        if (isMultiRootBundle(restored, live.getFileName().toString())) {
+            for (String name : bundleChildNames(restored)) {
+                Path child = restored.resolve(name);
+                Path rollbackChild = name.equals(live.getFileName().toString()) ? rollback : rollback.getParent().resolve(name);
+                entries.add(new Path[]{live.getParent().resolve(name), child, rollbackChild});
+            }
+        }
+        if (entries.isEmpty()) {
+            entries.add(new Path[]{live, restored, rollback});
+        }
+        for (Path[] e : entries) {
+            Path liveRoot = e[0];
+            Path restoredRoot = e[1];
+            Path rollbackRoot = e[2];
+            if (!Files.exists(restoredRoot)) {
+                throw new IOException("Prepared restored world is missing: " + restoredRoot);
+            }
+            if (!Files.exists(liveRoot)) {
+                throw new IOException("Live world path is missing before deferred swap: " + liveRoot);
+            }
+            if (Files.exists(rollbackRoot)) {
+                FileOps.deleteWithRetries(rollbackRoot);
+            }
+            helperDiagnostic("World swap starting: live=" + describe(liveRoot) + "; restored=" + describe(restoredRoot) + "; rollback=" + describe(rollbackRoot));
+            move(liveRoot, rollbackRoot);
+            move(restoredRoot, liveRoot);
+            helperDiagnostic("World swap moved into place: live=" + describe(liveRoot) + "; rollback=" + describe(rollbackRoot));
+            Map<String, Object> stats = Preserve.movePreserved(rollbackRoot, liveRoot,
+                    Preserve.backupPolicy(rollbackRoot, "world", backupPolicyFile, null),
+                    Preserve.restorePolicy(rollbackRoot, "world", restorePolicyFile));
+            addStats(total, stats);
+            helperDiagnostic("World preserve complete for " + liveRoot.getFileName() + ": " + stats);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("world_preserve", total);
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> applyEnvironmentSwap(Map<String, Object> state) throws IOException {
+        Path liveEnv = requireStatePath(state, "live_environment_path");
+        Path restoredEnv = requireStatePath(state, "restored_environment_path");
+        Path rollbackEnv = requireStatePath(state, "rollback_environment_path");
+        boolean environmentOnly = Boolean.TRUE.equals(state.get("environment_only_restore"));
+        Path liveWorld = requireStatePath(state, "live_world_path");
+        Path rollbackWorld = requireStatePath(state, "rollback_world_path");
+        if (!Files.exists(restoredEnv)) {
+            throw new IOException("Prepared restored environment is missing: " + restoredEnv);
+        }
+        if (!Files.exists(liveEnv)) {
+            throw new IOException("Live environment path is missing before deferred swap: " + liveEnv);
+        }
+        if (Files.exists(rollbackEnv)) {
+            FileOps.deleteWithRetries(rollbackEnv);
+        }
+        move(liveEnv, rollbackEnv);
+        move(restoredEnv, liveEnv);
+        Map<String, Object> worldPreserve = zeroPreserve();
+        if (!environmentOnly) {
+            List<Path[]> entries = new ArrayList<>();
+            entries.add(new Path[]{liveWorld, rollbackWorld});
+            Path rollbackParent = rollbackWorld.getParent();
+            if (rollbackParent != null && Files.exists(rollbackParent)) {
+                for (Path child : FileOps.children(rollbackParent)) {
+                    if (child.equals(rollbackWorld) || !Files.isDirectory(child)) {
+                        continue;
+                    }
+                    Path liveCandidate = liveWorld.getParent().resolve(child.getFileName().toString());
+                    if (Files.exists(liveCandidate)) {
+                        entries.add(new Path[]{liveCandidate, child});
+                    }
+                }
+            }
+            for (Path[] e : entries) {
+                Path worldPolicy = e[1].resolve("config").resolve("dragonbackup").resolve(ScanPolicy.DEFAULT_POLICY_FILE);
+                Path worldRestorePolicy = e[1].resolve("config").resolve("dragonbackup").resolve(Preserve.DEFAULT_RESTORE_POLICY_FILE);
+                addStats(worldPreserve, Preserve.movePreserved(e[1], e[0],
+                        Preserve.backupPolicy(e[1], "world", Files.exists(worldPolicy) ? worldPolicy : null, null),
+                        Preserve.restorePolicy(e[1], "world", Files.exists(worldRestorePolicy) ? worldRestorePolicy : null)));
+            }
+        }
+        List<Path> envExcludes = new ArrayList<>();
+        Object rels = state.get("environment_preserve_exclude_relpaths");
+        if (rels instanceof List) {
+            for (Object r : (List<Object>) rels) {
+                if (r instanceof String && !((String) r).isEmpty()) {
+                    envExcludes.add(real(rollbackEnv.resolve((String) r)));
+                }
+            }
+        }
+        Path envPolicy = rollbackEnv.resolve("config").resolve("dragonbackup").resolve(ScanPolicy.DEFAULT_POLICY_FILE);
+        Path envRestorePolicy = rollbackEnv.resolve("config").resolve("dragonbackup").resolve(Preserve.DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE);
+        Map<String, Object> envPreserve = Preserve.movePreserved(rollbackEnv, liveEnv,
+                Preserve.backupPolicy(rollbackEnv, "environment", Files.exists(envPolicy) ? envPolicy : null, envExcludes),
+                Preserve.restorePolicy(rollbackEnv, "environment", Files.exists(envRestorePolicy) ? envRestorePolicy : null));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("world_preserve", worldPreserve);
+        out.put("environment_preserve", envPreserve);
+        return out;
+    }
+
+    int completeRestoreSwap(Main.ArgsView a) {
+        Path stateFile = path(require(a, "--state-file"));
+        Long waitPid = a.one("--wait-pid") != null ? Long.parseLong(a.one("--wait-pid")) : null;
+        try {
+            Map<String, Object> state = FileOps.readJsonObject(stateFile);
+            for (String key : new String[]{"store_path", "environment_store_path"}) {
+                Object v = state.get(key);
+                if (v instanceof String && !((String) v).isEmpty()) {
+                    Log.setup(real(Paths.get((String) v)), "world-restore-helper");
+                    break;
+                }
+            }
+            helperDiagnostic("Helper starting for state " + stateFile + " with status=" + state.get("status") + " wait_pid=" + waitPid);
+            if (waitPid != null) {
+                helperDiagnostic("Waiting for process exit: pid=" + waitPid);
+                waitForProcessExit(waitPid);
+                helperDiagnostic("Observed process exit: pid=" + waitPid);
+            }
+            Object status = state.get("status");
+            if ("swapped".equals(status) || "swapped_preserve_failed".equals(status)) {
+                // Already completed (for example in-game, before a shutdown hook ran this again).
+                helperDiagnostic("Nothing to do: restore state is already " + status);
+                if (!quiet) {
+                    out.println("The restore swap was already completed.");
+                }
+                return 0;
+            }
+            Map<String, Object> preserveStats;
+            if ("prepared".equals(status)) {
+                Path liveWorld = requireStatePath(state, "live_world_path");
+                helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
+                waitForWorldUnlock(liveWorld, 120);
+                helperDiagnostic("Session lock released: " + describe(liveWorld));
+                preserveStats = applyWorldSwap(state);
+            } else if ("prepared_external_swap".equals(status) || "prepared_environment_swap".equals(status)) {
+                preserveStats = applyEnvironmentSwap(state);
+            } else {
+                throw new IOException("Restore state is not ready for external completion: " + status);
+            }
+            state.put("status", "swapped");
+            state.put("swapped_at", Orphans.now());
+            state.put("preserve_stats", preserveStats);
+            writeState(stateFile, state);
+            helperDiagnostic("Helper completed swap with preserve_stats=" + preserveStats);
+            if (a.flag("--json")) {
+                Map<String, Object> j = new LinkedHashMap<>();
+                j.put("status", "swapped");
+                j.put("preserve_stats", preserveStats);
+                out.println(Json.write(j, true));
+            } else if (!quiet) {
+                out.println("prepared".equals(status) ? "Completed deferred world restore swap." : "Completed deferred environment restore swap.");
+            }
+            return 0;
+        } catch (IOException | RuntimeException e) {
+            try {
+                Map<String, Object> state = FileOps.readJsonObject(stateFile);
+                if ("prepared".equals(state.get("status"))) {
+                    state.put("status", "swap_failed");
+                    state.put("swap_failed_at", Orphans.now());
+                    state.put("swap_failure_reason", String.valueOf(e.getMessage()));
+                } else {
+                    state.put("status", "swapped_preserve_failed");
+                    state.put("swapped_at", Orphans.now());
+                    state.put("ignored_preserve_error", String.valueOf(e.getMessage()));
+                }
+                writeState(stateFile, state);
+            } catch (IOException | RuntimeException ignored) {
+                // nothing more to record
+            }
+            helperDiagnostic("Helper failed: " + e.getMessage());
+            err.println("Error: " + e.getMessage());
+            return 1;
+        }
+    }
+
+    int estimateSize(Main.ArgsView a) {
+        Path source = real(path(require(a, "--source-path")));
+        String kind = require(a, "--snapshot-kind");
+        List<Path> excludes = new ArrayList<>();
+        for (String e : a.all("--exclude-path")) {
+            excludes.add(path(e));
+        }
+        ScanPolicy policy = ScanPolicy.build(source, kind.equals("world") ? ScanPolicy.DEFAULT_WORLD_PATTERNS : ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS,
+                path(a.one("--store-path")), null, null, path(a.one("--policy-file")), excludes);
+        out.println(sourceSize(source, policy));
+        return 0;
+    }
+
+    // ------------------------------------------------------------------------------
+    // prune / advance-tempcopy-queue
+    // ------------------------------------------------------------------------------
+
+    int prune(Main.ArgsView a, Path storePath) throws IOException {
+        List<String> pos = a.positional();
+        if (pos.size() < 2 || !pos.get(0).equals("orphaned") || !(pos.get(1).equals("tempcopies") || pos.get(1).equals("all"))) {
+            throw new Main.UsageException("usage: prune orphaned tempcopies|all [--temp-base DIR]");
+        }
+        Path tempBase = path(a.one("--temp-base") != null ? a.one("--temp-base") : ".temp-copies");
+        Path manifest = Orphans.manifestPath(null, storePath);
+        Orphans.sweep(manifest, tempBase, Collections.singletonList(storePath), new HashSet<>());
+        Set<String> categories = new HashSet<>();
+        categories.add(Orphans.TEMPCOPY);
+        if (pos.get(1).equals("all")) {
+            categories.add(Orphans.SNAPSHOT_TEMP);
+        }
+        long[] r = Orphans.prune(manifest, categories);
+        if (!quiet) {
+            out.println("Pruned orphaned artifacts: removed " + r[0] + ", failed " + r[1] + ", reclaimed about " + FileOps.formatBytes(r[2]));
+            out.println("Orphan manifest: " + manifest);
+        }
+        return r[1] == 0 ? 0 : 1;
+    }
+
+    int advanceTempcopyQueue(Main.ArgsView a, Path storePath) {
+        try {
+            Path tempBase = path(a.one("--temp-base") != null ? a.one("--temp-base") : ".temp-copies");
+            Map<String, Object> summary = Orphans.advanceQueue(tempBase, Orphans.manifestPath(null, storePath));
+            if (a.flag("--json")) {
+                out.println(Json.write(summary, true));
+            } else if (!quiet) {
+                out.println("Advanced temp copy queue: deleted " + summary.get("deleted_world") + " world / " + summary.get("deleted_environment")
+                        + " environment; queued " + summary.get("queued_world") + " world / " + summary.get("queued_environment") + " environment.");
+            }
+            return 0;
+        } catch (IOException | RuntimeException e) {
+            err.println("Error: " + e.getMessage());
+            return 1;
+        }
+    }
+}

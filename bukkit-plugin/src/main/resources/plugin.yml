@@ -1,17 +1,17 @@
-name: McBackup
-main: com.example.mcbackup.McBackupPlugin
+name: DragonBackup
+main: io.github.dcc5480.dragonbackup.DragonBackupPlugin
 version: '${version}'
 api-version: '1.13'
 description: World and server backups with chunk-level deduplication, byte-exact restores and validation.
 author: David C. Chew (dcc5480)
 website: https://github.com/dcc5480/Minecraft-Compression
 commands:
-  mcbackup:
+  dragonbackup:
     description: Back up, list and restore the worlds and the server.
-    usage: /mcbackup <start|status|list|restore|schedule|prune|help>
-    aliases: [backup]
-    permission: mcbackup.use
+    usage: /dragonbackup <start|status|list|restore|schedule|prune|help>
+    aliases: [dbackup]
+    permission: dragonbackup.use
 permissions:
-  mcbackup.use:
-    description: Use /mcbackup (backups, restores, schedule).
+  dragonbackup.use:
+    description: Use /dragonbackup (backups, restores, schedule).
     default: op

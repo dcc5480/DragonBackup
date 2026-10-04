@@ -1,0 +1,260 @@
+package io.github.dcc5480.dragonbackup.core.util;
+
+import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
+import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/** File-system helpers shared by the commands. */
+public final class FileOps {
+    private FileOps() {
+    }
+
+    /** Attempts made by the retrying helpers; the waits between them add up to about 5 s. */
+    private static final int ATTEMPTS = 10;
+
+    /**
+     * Deletes a file or directory tree, retrying. Other programs can briefly get in the way:
+     * on Windows, antivirus, search indexing or sync tools hold files open; on macOS,
+     * Finder writes a new .DS_Store into a folder that is open in a window; on network
+     * file systems, files still open elsewhere linger as .nfs* files.
+     */
+    public static void deleteWithRetries(Path path) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+            try {
+                deleteTree(path);
+                return;
+            } catch (NoSuchFileException e) {
+                return;
+            } catch (IOException e) {
+                last = e;
+                pause(attempt, e);
+            }
+        }
+        throw last;
+    }
+
+    /**
+     * Moves (renames) a file or directory, atomically when possible, retrying while another
+     * program holds a file inside it open (Windows refuses such renames).
+     */
+    public static Path moveWithRetries(Path from, Path to) throws IOException {
+        Files.createDirectories(to.toAbsolutePath().getParent());
+        IOException last = null;
+        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+            try {
+                try {
+                    return Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    return Files.move(from, to);
+                }
+            } catch (NoSuchFileException | java.nio.file.FileAlreadyExistsException e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                pause(attempt, e);
+            }
+        }
+        throw last;
+    }
+
+    private static void pause(int attempt, IOException cause) throws IOException {
+        try {
+            Thread.sleep(100L * (attempt + 1));
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw cause;
+        }
+    }
+
+    public static void deleteTree(Path path) throws IOException {
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            makeWritable(path);
+            Files.deleteIfExists(path);
+            return;
+        }
+        Files.walkFileTree(path, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                makeWritable(file);
+                Files.deleteIfExists(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+                Files.deleteIfExists(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    private static void makeWritable(Path file) {
+        try {
+            java.io.File f = file.toFile();
+            if (!f.canWrite()) {
+                f.setWritable(true);
+            }
+        } catch (RuntimeException ignored) {
+            // best effort
+        }
+    }
+
+    public static long treeSize(Path root) {
+        final long[] total = {0};
+        try {
+            if (Files.isRegularFile(root)) {
+                return Files.size(root);
+            }
+            if (!Files.isDirectory(root)) {
+                return 0;
+            }
+            Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile()) {
+                        total[0] += attrs.size();
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException ignored) {
+            // partial total
+        }
+        return total[0];
+    }
+
+    /** Copies the files a policy includes (copy_filtered_tree); link=true hard-links when possible. */
+    public static long[] copyFiltered(Path source, Path dest, ScanPolicy policy, boolean link) throws IOException {
+        ScanPolicy.Compiled compiled = policy.compile(source);
+        long[] stats = {0, 0};
+        Files.createDirectories(dest);
+        List<Path> all = new ArrayList<>();
+        Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (!dir.equals(source)) {
+                    all.add(dir);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                all.add(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        for (Path p : all) {
+            boolean dir = Files.isDirectory(p);
+            String rel = SourceScan.relative(source, p);
+            if (compiled.excludes(dir ? rel + "/" : rel)) {
+                continue;
+            }
+            Path target = dest.resolve(rel);
+            if (dir) {
+                Files.createDirectories(target);
+                continue;
+            }
+            if (!Files.isRegularFile(p)) {
+                continue;
+            }
+            Files.createDirectories(target.getParent());
+            boolean linked = false;
+            if (link) {
+                try {
+                    Files.createLink(target, p);
+                    linked = true;
+                } catch (IOException | UnsupportedOperationException e) {
+                    linked = false;
+                }
+            }
+            if (!linked) {
+                Files.copy(p, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            }
+            stats[0]++;
+            try {
+                stats[1] += Files.size(p);
+            } catch (IOException ignored) {
+                // size is informational
+            }
+        }
+        return stats;
+    }
+
+    public static void writeJsonAtomic(Path path, Object value) throws IOException {
+        Files.createDirectories(path.toAbsolutePath().getParent());
+        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+        Files.write(tmp, Json.write(value, true).getBytes(StandardCharsets.UTF_8));
+        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> readJsonObject(Path path) throws IOException {
+        return Json.parseObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+    }
+
+    public static List<Path> children(Path dir) {
+        List<Path> out = new ArrayList<>();
+        if (!Files.isDirectory(dir)) {
+            return out;
+        }
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            for (Path p : ds) {
+                out.add(p);
+            }
+        } catch (IOException ignored) {
+            // empty
+        }
+        out.sort(null);
+        return out;
+    }
+
+    public static String formatBytes(long size) {
+        if (size < 1024) {
+            return size + " B";
+        }
+        if (size < 1024 * 1024) {
+            return String.format(java.util.Locale.ROOT, "%.1f KiB", size / 1024.0);
+        }
+        if (size < 1024L * 1024 * 1024) {
+            return String.format(java.util.Locale.ROOT, "%.1f MiB", size / 1024.0 / 1024);
+        }
+        return String.format(java.util.Locale.ROOT, "%.2f GiB", size / 1024.0 / 1024 / 1024);
+    }
+
+    public static String sanitizeStoreName(String name) {
+        StringBuilder sb = new StringBuilder();
+        for (char c : name.trim().toCharArray()) {
+            sb.append(Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : '_');
+        }
+        return sb.length() == 0 ? "environment" : sb.toString();
+    }
+}

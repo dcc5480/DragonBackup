@@ -4,22 +4,22 @@ license = "MIT"
 issueTrackerURL = "https://github.com/dcc5480/Minecraft-Compression/issues"
 
 [[mods]]
-modId = "mcbackup"
+modId = "dragonbackup"
 version = "${version}"
-displayName = "Minecraft Backup Mod"
+displayName = "Dragon Backup"
 authors = "David C. Chew (dcc5480)"
 description = '''
 Automated world backups with chunk-level deduplication for dedicated and integrated servers.
 '''
 
-[[dependencies.mcbackup]]
+[[dependencies.dragonbackup]]
 modId = "neoforge"
 type = "required"
 versionRange = "[${neo_version},)"
 ordering = "NONE"
 side = "BOTH"
 
-[[dependencies.mcbackup]]
+[[dependencies.dragonbackup]]
 modId = "minecraft"
 type = "required"
 versionRange = "[${minecraft_version}]"

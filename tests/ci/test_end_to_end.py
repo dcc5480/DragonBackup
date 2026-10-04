@@ -15,7 +15,7 @@ import pytest
 from conftest import CORPUS, REPO, corpus_versions
 
 from compare_worlds import compare
-from mcbackup.restore_v2 import RegionFileWriter
+from dragonbackup.restore_v2 import RegionFileWriter
 
 
 def write_world(root: Path, version: str, side: str):
@@ -45,9 +45,9 @@ def write_world(root: Path, version: str, side: str):
     (root / 'icon.png').write_bytes(b'\x89PNG' + (side * 100).encode())
 
 
-def mcbackup(*args):
+def dragonbackup(*args):
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    proc = subprocess.run([sys.executable, '-m', 'mcbackup', '-q', *args], env=env,
+    proc = subprocess.run([sys.executable, '-m', 'dragonbackup', '-q', *args], env=env,
                           capture_output=True, text=True)
     return proc
 
@@ -60,23 +60,23 @@ def test_backup_restore_is_byte_exact(tmp_path, version):
             import shutil
             shutil.rmtree(world)
         write_world(world, version, side)
-        proc = mcbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = dragonbackup('--store', str(store), 'backup', str(world), '--no-environment')
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
-    proc = mcbackup('--store', str(store), 'verify', 'all', '--deep')
+    proc = dragonbackup('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     for snapshot, side in ((0, 'a'), (1, 'b')):
         expected = tmp_path / f'expected-{side}'
         write_world(expected, version, side)
         out = tmp_path / f'restored-{snapshot}'
-        proc = mcbackup('--store', str(store), 'restore', str(snapshot), str(out))
+        proc = dragonbackup('--store', str(store), 'restore', str(snapshot), str(out))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         problems, summary = compare(expected, out)
         assert not problems, f'{summary}: {problems[:5]}'
 
         # Validation must pass against the restored world (slow path: region bytes differ).
-        proc = mcbackup('--store', str(store), 'validate', str(snapshot), str(out))
+        proc = dragonbackup('--store', str(store), 'validate', str(snapshot), str(out))
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -85,9 +85,9 @@ def test_validation_detects_corrupted_store(tmp_path):
     version = corpus_versions()[0]
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, version, 'a')
-    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert dragonbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     out = tmp_path / 'restored'
-    assert mcbackup('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    assert dragonbackup('--store', str(store), 'restore', '0', str(out)).returncode == 0
 
     conn = sqlite3.connect(store / 'store.db')
     rowid, data = conn.execute('SELECT rowid, data FROM chunks LIMIT 1').fetchone()
@@ -98,8 +98,8 @@ def test_validation_detects_corrupted_store(tmp_path):
                  (struct.pack('>I', len(comp) + 1) + data[4:5] + comp, rowid))
     conn.commit()
     conn.close()
-    assert mcbackup('--store', str(store), 'verify', '0').returncode == 0  # rows still exist
-    assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode != 0
+    assert dragonbackup('--store', str(store), 'verify', '0').returncode == 0  # rows still exist
+    assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode != 0
 
 
 def series_versions():
@@ -130,14 +130,14 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
         if world.exists():
             shutil.rmtree(world)
         write_series_world(world, version, index)
-        proc = mcbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = dragonbackup('--store', str(store), 'backup', str(world), '--no-environment')
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # At least one diff must be based on another diff (a multi-layer chain).
     conn = sqlite3.connect(store / 'store.db')
     diffs = {(r, x, z, v) for r, x, z, v in conn.execute(
         'SELECT region_id, cx, cz, version FROM chunks WHERE is_diff = 1')}
-    from mcbackup.chunk_diff import deserialize_diff
+    from dragonbackup.chunk_diff import deserialize_diff
     layered = 0
     for (r, x, z, v), data in ((k, conn.execute(
             'SELECT data FROM chunks WHERE region_id=? AND cx=? AND cz=? AND version=?', k).fetchone()[0]) for k in diffs):
@@ -146,11 +146,11 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
     conn.close()
     assert layered > 0, 'no multi-layer diff chains were exercised'
 
-    assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     for index in range(count):
         expected, out = tmp_path / f'expected-{index}', tmp_path / f'restored-{index}'
         write_series_world(expected, version, index)
-        assert mcbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        assert dragonbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
         problems, summary = compare(expected, out)
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
 
@@ -169,7 +169,7 @@ def _engine_params():
 def test_environment_backup_and_restore_via_cli(tmp_path, engine):
     """Environment snapshots: game files are backed up (worlds and backup stores are not)
     and restore byte-exactly (with each engine)."""
-    mcbackup = globals()['mcbackup'] if engine == 'python' else _java_cli
+    dragonbackup = globals()['dragonbackup'] if engine == 'python' else _java_cli
     env = tmp_path / 'game'
     (env / 'mods').mkdir(parents=True)
     (env / 'mods' / 'somemod-1.0.jar').write_bytes(bytes(range(256)) * 40)
@@ -179,20 +179,20 @@ def test_environment_backup_and_restore_via_cli(tmp_path, engine):
     world = env / 'saves' / 'World'
     write_world(world, corpus_versions()[0], 'a')
     store = tmp_path / 'store'
-    proc = mcbackup('--store', str(store), 'backup', str(world), '--environment', str(env),
+    proc = dragonbackup('--store', str(store), 'backup', str(world), '--environment', str(env),
                     '--environment-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     (env / 'config' / 'somemod.cfg').write_text('enabled=false\n')
     (env / 'mods' / 'somemod-1.0.jar').unlink()
     (env / 'mods' / 'othermod.jar').write_bytes(b'new')
-    proc = mcbackup('--store', str(store), 'backup', str(world), '--environment', str(env),
+    proc = dragonbackup('--store', str(store), 'backup', str(world), '--environment', str(env),
                     '--environment-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     env_store = store.parent / '_environments' / 'game'  # sibling of the world store by default
-    assert mcbackup('--store', str(env_store), 'verify', 'all', '--deep').returncode == 0
+    assert dragonbackup('--store', str(env_store), 'verify', 'all', '--deep').returncode == 0
     out = tmp_path / 'restored-env'
-    assert mcbackup('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
+    assert dragonbackup('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
     assert (out / 'config' / 'somemod.cfg').read_text() == 'enabled=true\n'
     assert (out / 'mods' / 'somemod-1.0.jar').read_bytes() == bytes(range(256)) * 40
     assert not (out / 'mods' / 'othermod.jar').exists()

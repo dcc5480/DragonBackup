@@ -2,12 +2,12 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.chunk_diff import (
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, _reencode_blocks, _encode_biome_palette,
     _decode_biome_palette, decode_block_states, encode_block_states,
     _pack_block_indices, _pack_biome_indices
 )
-from mcbackup.nbt import LongArray
+from dragonbackup.nbt import LongArray
 
 
 def test_decode_block_states():

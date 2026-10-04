@@ -2,13 +2,13 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.chunk_diff import (
+from dragonbackup.chunk_diff import (
     compute_nbt_diff, apply_nbt_diff, serialize_diff, deserialize_diff,
     DiffOperation, ChunkDiff, _get_item_identity, _diff_list_by_identity,
     _diff_list_set_fallback, _is_ordered_list_of_lists, _get_key_ci,
     _canonicalize_for_hash
 )
-from mcbackup.nbt import IntArray, LongArray
+from dragonbackup.nbt import IntArray, LongArray
 
 
 def test_get_key_ci():

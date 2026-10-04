@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────
-// McBackup — Forge 1.6.4 and 1.5.2 mods
+// DragonBackup — Forge 1.6.4 and 1.5.2 mods
 //
 //   ./gradlew build                      (1.6.4)
 //   ./gradlew build -Pmc_version=1.5.2
@@ -9,7 +9,7 @@
 // names to compile against, then reobfuscates the mod to the SRG names FML uses at run
 // time and writes Java 7 class files, which is what these FML versions can read.
 // ─────────────────────────────────────────────────────────────────
-import mcbackup.legacy.LegacyForge
+import dragonbackup.legacy.LegacyForge
 
 plugins {
     id 'java'
@@ -24,11 +24,11 @@ if (forgeVersion == null) {
 def tag = mc.replace('.', '')
 version = project.mod_version
 base {
-    archivesName = "mcbackup-forge-${tag}"
+    archivesName = "dragonbackup-forge-${tag}"
 }
 
 def work = layout.buildDirectory.dir("minecraft-${mc}").get().asFile.toPath()
-def cache = file("${System.getProperty('user.home')}/.gradle/caches/mcbackup-forge-legacy").toPath()
+def cache = file("${System.getProperty('user.home')}/.gradle/caches/dragonbackup-forge-legacy").toPath()
 def minecraftMcp = work.resolve('minecraft-mcp.jar')
 
 repositories {
@@ -74,7 +74,7 @@ compileJava.dependsOn 'setupMinecraft'
 
 // The backup engine (../core) runs as a separate Java process from a jar embedded in the mod.
 def coreDir = file('../core')
-def coreCliJar = file('../core/build/libs/mcbackup-cli.jar')
+def coreCliJar = file('../core/build/libs/dragonbackup-cli.jar')
 tasks.register('buildCoreCli', Exec) {
     workingDir coreDir
     def windows = System.getProperty('os.name').toLowerCase().contains('win')
@@ -99,7 +99,7 @@ tasks.register('reobf') {
     inputs.file(tasks.named('jar').flatMap { it.archiveFile })
     outputs.file(java7Jar)
     doLast {
-        def relocations = mc == '1.5.2' ? ['com/google/gson/': 'com/example/mcbackup/shadow/gson/'] : [:]
+        def relocations = mc == '1.5.2' ? ['com/google/gson/': 'io/github/dcc5480/dragonbackup/shadow/gson/'] : [:]
         LegacyForge.reobfuscate(configurations.specialSource.files.collect { it.toPath() }, minecraftMcp,
                 work.resolve('mcp2srg.srg'), relocations, tasks.named('jar').get().archiveFile.get().asFile.toPath(),
                 reobfJar.get().asFile.toPath(), work)
@@ -119,10 +119,10 @@ tasks.register('modJar', Jar) {
         expand 'mod_version': project.mod_version, 'mc_version': mc
     }
     from(coreCliJar) {
-        into 'mcbackup'
+        into 'dragonbackup'
     }
     manifest {
-        attributes 'Main-Class': 'com.example.mcbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
     }
 }
 tasks.named('assemble') { dependsOn 'modJar' }
@@ -140,7 +140,7 @@ configurations {
 compileAutopilotJava.dependsOn 'setupMinecraft'
 
 tasks.register('autopilotDevJar', Jar) {
-    archiveBaseName = "mcbackup-autopilot-forge-${tag}"
+    archiveBaseName = "dragonbackup-autopilot-forge-${tag}"
     archiveClassifier = 'dev'
     from sourceSets.autopilot.output
 }
@@ -148,7 +148,7 @@ tasks.register('autopilotDevJar', Jar) {
 def autopilotReobf = layout.buildDirectory.file("tmp/reobf/autopilot-${tag}-reobf.jar")
 tasks.register('autopilotJar') {
     dependsOn 'autopilotDevJar'
-    def out = layout.buildDirectory.file("libs/mcbackup-autopilot-forge-${tag}.jar")
+    def out = layout.buildDirectory.file("libs/dragonbackup-autopilot-forge-${tag}.jar")
     outputs.file(out)
     doLast {
         LegacyForge.reobfuscate(configurations.specialSource.files.collect { it.toPath() }, minecraftMcp,

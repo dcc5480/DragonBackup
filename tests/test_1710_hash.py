@@ -4,17 +4,17 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.region import RegionFile
-from mcbackup.normalize import decompress_chunk
-from mcbackup.nbt import parse_nbt, serialize_nbt
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.normalize import decompress_chunk
+from dragonbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, compute_nbt_diff, apply_nbt_diff,
     _reencode_blocks, canonicalize_chunk_level2_for_hash
 )
-from mcbackup.hashing import hash_chunk_canonical, hash_bytes, decompress_chunk_blob
-from mcbackup.nbt import serialize_nbt_canonical
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import _get_chunk_blob_v2, load_snapshot_v2
+from dragonbackup.hashing import hash_chunk_canonical, hash_bytes, decompress_chunk_blob
+from dragonbackup.nbt import serialize_nbt_canonical
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import _get_chunk_blob_v2, load_snapshot_v2
 import copy
 
 STORE_PATH = 'tmp/test_1710_strict'

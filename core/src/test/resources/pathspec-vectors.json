@@ -1,8 +1,8 @@
 [
  {
   "patterns": [
-   "mc_backups/",
-   "mc_backups/**",
+   "dragon_backups/",
+   "dragon_backups/**",
    ".temp-copies/",
    ".temp-copies/**",
    "[Cc]ache/",
@@ -10,9 +10,9 @@
    "latest.log"
   ],
   "results": {
-   "mc_backups/": true,
-   "mc_backups/a.dat": true,
-   "sub/mc_backups/x": true,
+   "dragon_backups/": true,
+   "dragon_backups/a.dat": true,
+   "sub/dragon_backups/x": true,
    "cache/": true,
    "Cache/x": true,
    "ccache/y": false,
@@ -54,9 +54,9 @@
    "!keep.log"
   ],
   "results": {
-   "mc_backups/": false,
-   "mc_backups/a.dat": false,
-   "sub/mc_backups/x": false,
+   "dragon_backups/": false,
+   "dragon_backups/a.dat": false,
+   "sub/dragon_backups/x": false,
    "cache/": false,
    "Cache/x": false,
    "ccache/y": false,
@@ -98,9 +98,9 @@
    "/store/**"
   ],
   "results": {
-   "mc_backups/": false,
-   "mc_backups/a.dat": false,
-   "sub/mc_backups/x": false,
+   "dragon_backups/": false,
+   "dragon_backups/a.dat": false,
+   "sub/dragon_backups/x": false,
    "cache/": false,
    "Cache/x": false,
    "ccache/y": false,
@@ -148,9 +148,9 @@
    "d/"
   ],
   "results": {
-   "mc_backups/": false,
-   "mc_backups/a.dat": false,
-   "sub/mc_backups/x": false,
+   "dragon_backups/": false,
+   "dragon_backups/a.dat": false,
+   "sub/dragon_backups/x": false,
    "cache/": false,
    "Cache/x": false,
    "ccache/y": false,
@@ -195,9 +195,9 @@
    "!world/keep.dat"
   ],
   "results": {
-   "mc_backups/": false,
-   "mc_backups/a.dat": false,
-   "sub/mc_backups/x": false,
+   "dragon_backups/": false,
+   "dragon_backups/a.dat": false,
+   "sub/dragon_backups/x": false,
    "cache/": false,
    "Cache/x": false,
    "ccache/y": false,

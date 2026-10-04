@@ -1,8 +1,0 @@
-{
-  "required": true,
-  "package": "com.example.mcbackup.mixin",
-  "compatibilityLevel": "JAVA_8",
-  "mixins": ["MinecraftServerMixin"],
-  "client": ["MinecraftClientMixin"],
-  "injectors": { "defaultRequire": 1 }
-}

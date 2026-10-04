@@ -3,7 +3,7 @@ on macOS, open file handles on Windows)."""
 import threading
 import time
 
-from mcbackup.cli import _move_with_retries, _remove_path_with_retries
+from dragonbackup.cli import _move_with_retries, _remove_path_with_retries
 
 
 def test_delete_survives_files_appearing_while_deleting(tmp_path):

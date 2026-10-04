@@ -1,7 +1,0 @@
-{
-  "required": true,
-  "package": "com.example.mcbackup.autopilot.mixin",
-  "compatibilityLevel": "JAVA_8",
-  "client": ["MinecraftClientMixin"],
-  "injectors": { "defaultRequire": 1 }
-}

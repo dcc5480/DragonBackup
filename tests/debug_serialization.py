@@ -6,9 +6,9 @@ import copy
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.nbt import parse_nbt, LongArray
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.chunk_diff import (
+from dragonbackup.nbt import parse_nbt, LongArray
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2,
     compute_nbt_diff,
     apply_nbt_diff,
@@ -18,7 +18,7 @@ from mcbackup.chunk_diff import (
     ChunkDiff,
     DiffOperation
 )
-from mcbackup.region import RegionFile
+from dragonbackup.region import RegionFile
 
 BASE_PATH = os.path.join(os.path.dirname(__file__), '..', 'Sample Worlds/Tests/vanilla-1.14.1')
 WORLD_0 = os.path.join(BASE_PATH, 'Test-1_14_1-0')
@@ -134,7 +134,7 @@ def test_full_cycle(region_0, region_1, region_2, chunk_x, chunk_z):
                     palette = bs_comp.get('palette', [])
                     bs = bs_comp.get('data')
             if palette and bs:
-                from mcbackup.chunk_diff import decode_block_states
+                from dragonbackup.chunk_diff import decode_block_states
                 decoded = decode_block_states(palette, bs)
                 blocks[y] = decoded
         return blocks

@@ -6,10 +6,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import load_snapshot, resolve_snapshot_hashes
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import parse_nbt
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import load_snapshot, resolve_snapshot_hashes
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.nbt import parse_nbt
 
 def decode_block_states(palette, block_states_long_array, blocks_per_section=4096):
     """Decode bit-packed BlockStates array using palette."""

@@ -5,7 +5,7 @@ plugins {
     id 'java-library'
 }
 
-group = 'com.example.mcbackup'
+group = 'io.github.dcc5480.dragonbackup'
 version = '0.1.0'
 
 repositories {
@@ -21,9 +21,9 @@ dependencies {
 
 // The diff dictionaries live with the Python engine; both engines ship the same files.
 processResources {
-    from('../src/mcbackup/data') {
+    from('../src/dragonbackup/data') {
         include 'diff-dictionary-*.bin'
-        into 'mcbackup'
+        into 'dragonbackup'
     }
 }
 
@@ -35,15 +35,15 @@ tasks.withType(JavaCompile).configureEach {
 
 jar {
     manifest {
-        attributes 'Main-Class': 'com.example.mcbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED'
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED'
     }
 }
 
-// Self-contained command-line jar: java -jar mcbackup-core-all.jar <command> ...
+// Self-contained command-line jar: java -jar dragonbackup-core-all.jar <command> ...
 tasks.register('cliJar', Jar) {
-    archiveFileName = 'mcbackup-cli.jar'
+    archiveFileName = 'dragonbackup-cli.jar'
     manifest {
-        attributes 'Main-Class': 'com.example.mcbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED'
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED'
     }
     from sourceSets.main.output
     from {

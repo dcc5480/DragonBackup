@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from mcbackup.snapshot_v2 import PAYLOAD_DELTA_MAX_RATIO, apply_payload_delta, payload_delta
+from dragonbackup.snapshot_v2 import PAYLOAD_DELTA_MAX_RATIO, apply_payload_delta, payload_delta
 from test_chunk_hashes import _cli, _engines
 from test_diff_dictionaries import write_pairs_world
 

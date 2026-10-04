@@ -1,6 +1,6 @@
 """Singleplayer end-to-end tests on real NeoForge and Forge 1.19.2/1.20.1 clients, driven by the test autopilot.
 
-    MCBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v -s
+    DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v -s
 
 A game window opens during each test. The first run downloads the client (cached).
 """
@@ -43,7 +43,7 @@ def chat_after(client, mark, pattern):
 @pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
 def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
     client = TestClient(tmp_path / 'client', mc_version, client_mods(loader, mc_version),
-                        mcbackup_config=TestServer.engine_config(), loader=loader)
+                        dragonbackup_config=TestServer.engine_config(), loader=loader)
     client.prepare()
     install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
     world = client.saves / WORLD
@@ -57,7 +57,7 @@ def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
         time.sleep(1)
 
         # Backup of unsaved changes; the player must see the start/finish messages.
-        mark = client.command('mcbackup start')
+        mark = client.command('dragonbackup start')
         result = client.wait_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
         assert 'succeeded' in result, result
         time.sleep(2)
@@ -66,8 +66,8 @@ def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
         # Restore: pre-restore backup, then the world closes to the title screen, the
         # restored world is swapped in and opened again; the game itself stays open.
         client.command(f'setblock {X} {Y} {Z} minecraft:diamond_block')
-        client.command('mcbackup restore 0')
-        mark = client.command('mcbackup restore confirm')
+        client.command('dragonbackup restore 0')
+        mark = client.command('dragonbackup restore confirm')
         client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
         client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)

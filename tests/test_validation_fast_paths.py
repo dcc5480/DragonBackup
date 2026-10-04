@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mcbackup.snapshot_v2 import create_snapshot_v2
-from mcbackup.hashing import hash_file
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.validate import validate_file, validate_snapshot_v2
+from dragonbackup.snapshot_v2 import create_snapshot_v2
+from dragonbackup.hashing import hash_file
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.validate import validate_file, validate_snapshot_v2
 
 
 def _write_manifest(store: BackupStoreV2, version: int, manifest: dict) -> None:
@@ -19,7 +19,7 @@ class ValidationFastPathTests(unittest.TestCase):
     def test_identical_nbt_file_skips_semantic_parse(self) -> None:
         gzip_nbt = bytes.fromhex('1f8b0800000000000003e36260e00200009590d32606000000')
 
-        with mock.patch('mcbackup.validate._parse_nbt_file', side_effect=AssertionError('should not parse')):
+        with mock.patch('dragonbackup.validate._parse_nbt_file', side_effect=AssertionError('should not parse')):
             is_valid, issues = validate_file('level.dat', gzip_nbt, gzip_nbt)
 
         self.assertTrue(is_valid)
@@ -58,7 +58,7 @@ class ValidationFastPathTests(unittest.TestCase):
                     },
                 )
 
-                with mock.patch('mcbackup.validate._get_chunk_blob_v2', side_effect=AssertionError('should not restore chunks')):
+                with mock.patch('dragonbackup.validate._get_chunk_blob_v2', side_effect=AssertionError('should not restore chunks')):
                     result = validate_snapshot_v2(store, 0, world_root, verbose=False)
             finally:
                 store.close()
@@ -95,11 +95,11 @@ class ValidationFastPathTests(unittest.TestCase):
 
             store = BackupStoreV2(store_root)
             try:
-                with mock.patch('mcbackup.snapshot_v2.RegionFile', FakeRegionFile):
+                with mock.patch('dragonbackup.snapshot_v2.RegionFile', FakeRegionFile):
                     version = create_snapshot_v2(world_root, store)
 
-                with mock.patch('mcbackup.validate.RegionFile', side_effect=AssertionError('should not open region file parser')):
-                    with mock.patch('mcbackup.validate._get_chunk_blob_v2', side_effect=AssertionError('should not restore chunks')):
+                with mock.patch('dragonbackup.validate.RegionFile', side_effect=AssertionError('should not open region file parser')):
+                    with mock.patch('dragonbackup.validate._get_chunk_blob_v2', side_effect=AssertionError('should not restore chunks')):
                         result = validate_snapshot_v2(store, version, world_root, verbose=False)
             finally:
                 store.close()

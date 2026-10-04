@@ -2,7 +2,7 @@
 
 ## Problem
 
-When using `/mcbackup setup` on macOS with Apple Silicon (M1/M2/M3), you may encounter errors like:
+When using `/dragonbackup setup` on macOS with Apple Silicon (M1/M2/M3), you may encounter errors like:
 
 ```
 ImportError: dlopen(...blake3.cpython-39-darwin.so, 0x0002): 
@@ -35,7 +35,7 @@ This occurs because:
    pip install -r requirements.txt --force-reinstall
    ```
 
-3. Update `mcbackup.json` config to use the correct Python:
+3. Update `dragonbackup.json` config to use the correct Python:
    ```json
    {
      "pythonExecutable": "<path-to-repo>/.venv/bin/python3",
@@ -68,7 +68,7 @@ arch -x86_64 python3 -c "import struct; print('x86_64' if struct.calcsize('P') =
 python3 -c "import blake3, xxhash, numpy; print('All packages loaded successfully')"
 ```
 
-If you're using the `/mcbackup setup` command, it will automatically detect and create the venv with the correct architecture as of the latest version.
+If you're using the `/dragonbackup setup` command, it will automatically detect and create the venv with the correct architecture as of the latest version.
 
 ## Why This Happens
 

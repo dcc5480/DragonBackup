@@ -75,7 +75,7 @@ jobs:
         run: |
           JAVA8=$(ls -d /usr/lib/jvm/temurin-8-jdk-amd64 2>/dev/null || true)
           if [ -z "$JAVA8" ]; then echo "no preinstalled Java 8; skipping"; exit 0; fi
-          "$JAVA8/bin/java" -jar core/build/libs/mcbackup-cli.jar --store "$RUNNER_TEMP/store" stats
+          "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" stats
 
   # ─── Bukkit plugin (Spigot, Paper) ──────────────────────────────
   build-bukkit:
@@ -93,7 +93,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mcbackup-bukkit
+          name: dragonbackup-bukkit
           path: bukkit-plugin/build/libs/*.jar
 
   # ─── NeoForge mod ────────────────────────────────────────────────
@@ -138,7 +138,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mcbackup-neoforge-${{ matrix.mc_version }}
+          name: dragonbackup-neoforge-${{ matrix.mc_version }}
           path: neoforge-mod/build/dist/*.jar
 
   # ─── Forge mod, 1.20.1 (forge-modern) ────────────────────────────
@@ -182,7 +182,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mcbackup-forge-${{ matrix.mc_version }}
+          name: dragonbackup-forge-${{ matrix.mc_version }}
           path: forge-modern/build/dist/*.jar
 
   # ─── Fabric mod ──────────────────────────────────────────────────
@@ -322,7 +322,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mcbackup-fabric-${{ matrix.mc_version }}
+          name: dragonbackup-fabric-${{ matrix.mc_version }}
           path: fabric-mod/build/dist/*.jar
           if-no-files-found: ignore
 
@@ -397,7 +397,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mcbackup-forge-${{ matrix.mc_version }}
+          name: dragonbackup-forge-${{ matrix.mc_version }}
           path: |
             ${{ matrix.project_dir }}/build/libs/*.jar
             !${{ matrix.project_dir }}/build/libs/*-dev.jar

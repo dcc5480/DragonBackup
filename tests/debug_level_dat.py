@@ -6,8 +6,8 @@ import copy
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.nbt import parse_nbt, serialize_nbt
-from mcbackup.chunk_diff import (
+from dragonbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.chunk_diff import (
     compute_nbt_diff,
     apply_nbt_diff,
     DiffOperation
@@ -87,9 +87,9 @@ def test_nether_chunk():
     print("Nether Chunk Test (DIM-1)")
     print("=" * 60)
     
-    from mcbackup.region import RegionFile
-    from mcbackup.hashing import decompress_chunk_blob
-    from mcbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks
+    from dragonbackup.region import RegionFile
+    from dragonbackup.hashing import decompress_chunk_blob
+    from dragonbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks
     
     region_0 = os.path.join(WORLD_0, 'DIM-1', 'region', 'r.-1.-1.mca')
     region_1 = os.path.join(WORLD_1, 'DIM-1', 'region', 'r.-1.-1.mca')

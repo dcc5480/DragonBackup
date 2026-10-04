@@ -171,7 +171,7 @@ Fields can be ignored during diff computation based on normalization level:
 ## Usage Example
 
 ```python
-from mcbackup.chunk_diff import compute_chunk_diff, apply_chunk_diff
+from dragonbackup.chunk_diff import compute_chunk_diff, apply_chunk_diff
 
 # Compute diff between two chunk blobs
 diff = compute_chunk_diff(old_blob, new_blob, old_hash,

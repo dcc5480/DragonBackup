@@ -2,11 +2,11 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.chunk_diff import (
+from dragonbackup.chunk_diff import (
     compute_nbt_diff, apply_nbt_diff, serialize_diff, deserialize_diff,
     DiffOperation, ChunkDiff, _diff_array, _is_fixed_size_list
 )
-from mcbackup.nbt import IntArray, LongArray
+from dragonbackup.nbt import IntArray, LongArray
 
 
 def test_sparse_array_diff():

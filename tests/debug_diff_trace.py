@@ -6,10 +6,10 @@ import copy
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2,
     compute_nbt_diff,
     apply_nbt_diff,
@@ -128,8 +128,8 @@ def main():
 
 def trace_store_retrieval():
     """Trace what happens when we retrieve from the store."""
-    from mcbackup.store_v2 import BackupStoreV2
-    from mcbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
+    from dragonbackup.store_v2 import BackupStoreV2
+    from dragonbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
     
     STORE_PATH = os.path.join(os.path.dirname(__file__), '..', 'tmp/test_validation_fix')
     
@@ -182,8 +182,8 @@ def trace_store_retrieval():
 
 def check_stored_diff():
     """Check what's in the stored diff for this chunk."""
-    from mcbackup.store_v2 import BackupStoreV2
-    from mcbackup.chunk_diff import deserialize_diff
+    from dragonbackup.store_v2 import BackupStoreV2
+    from dragonbackup.chunk_diff import deserialize_diff
     
     STORE_PATH = os.path.join(os.path.dirname(__file__), '..', 'tmp/test_validation_fix')
     
@@ -240,10 +240,10 @@ def check_original_hash():
 
 def compare_restored_blocks():
     """Compare actual block data between original and restored chunks."""
-    from mcbackup.store_v2 import BackupStoreV2
-    from mcbackup.snapshot_v2 import _get_chunk_blob_v2
-    from mcbackup.chunk_diff import canonicalize_chunk_level2_for_hash
-    from mcbackup.hashing import hash_chunk_canonical
+    from dragonbackup.store_v2 import BackupStoreV2
+    from dragonbackup.snapshot_v2 import _get_chunk_blob_v2
+    from dragonbackup.chunk_diff import canonicalize_chunk_level2_for_hash
+    from dragonbackup.hashing import hash_chunk_canonical
     
     STORE_PATH = os.path.join(os.path.dirname(__file__), '..', 'tmp/test_validation_fix')
     
@@ -334,10 +334,10 @@ def compare_restored_blocks():
 
 def check_failing_chunk(region_key, cx, cz):
     """Check a specific failing chunk."""
-    from mcbackup.store_v2 import BackupStoreV2
-    from mcbackup.snapshot_v2 import _get_chunk_blob_v2
-    from mcbackup.chunk_diff import canonicalize_chunk_level2_for_hash
-    from mcbackup.hashing import hash_chunk_canonical
+    from dragonbackup.store_v2 import BackupStoreV2
+    from dragonbackup.snapshot_v2 import _get_chunk_blob_v2
+    from dragonbackup.chunk_diff import canonicalize_chunk_level2_for_hash
+    from dragonbackup.hashing import hash_chunk_canonical
     
     STORE_PATH = os.path.join(os.path.dirname(__file__), '..', 'tmp/test_validation_fix')
     
@@ -432,7 +432,7 @@ def check_failing_chunk(region_key, cx, cz):
                     print(f"  Y={y}.{key}: differs")
         
         # Serialize both and compare
-        from mcbackup.nbt import serialize_nbt_canonical
+        from dragonbackup.nbt import serialize_nbt_canonical
         orig_bytes = serialize_nbt_canonical('', orig_canon)
         rest_bytes = serialize_nbt_canonical('', rest_canon)
         print(f"  Serialized sizes: orig={len(orig_bytes)}, rest={len(rest_bytes)}")

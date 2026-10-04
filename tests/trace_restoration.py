@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Trace the restoration process to identify block mismatch issues."""
 
-from mcbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks, compute_nbt_diff, apply_nbt_diff
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt
-from mcbackup.normalize import decompress_chunk
+from dragonbackup.chunk_diff import canonicalize_chunk_level2, _reencode_blocks, compute_nbt_diff, apply_nbt_diff
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.normalize import decompress_chunk
 import copy
 
 # Load chunks from World 0 and World 1

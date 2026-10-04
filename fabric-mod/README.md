@@ -1,6 +1,6 @@
-# McBackup Fabric Mod
+# DragonBackup Fabric Mod
 
-Fabric version of McBackup: world backups with chunk-level deduplication and byte-exact
+Fabric version of DragonBackup: world backups with chunk-level deduplication and byte-exact
 restores, for dedicated servers and singleplayer. The backup engine (`core/`) is embedded
 in the jar and runs as a separate Java process, so no other software is needed.
 
@@ -19,8 +19,8 @@ One jar per Minecraft version: 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1
 
 ## Source layout
 
-- `src/main/java`: the mod. `BackupProcess` runs backups and restores; `McBackupCommands`
-  holds the `/mcbackup` command tree; `EmbeddedEngine` extracts and runs the engine.
+- `src/main/java`: the mod. `BackupProcess` runs backups and restores; `DragonBackupCommands`
+  holds the `/dragonbackup` command tree; `EmbeddedEngine` extracts and runs the engine.
 - `src/main/java/.../mixin`: two injections. One at the end of `MinecraftServer.shutdown()`,
   where deferred restore swaps run. One on the client tick, which drives singleplayer
   restores (leave to the title screen, reopen the world).

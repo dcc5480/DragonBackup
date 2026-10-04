@@ -13,13 +13,13 @@ from pathlib import Path
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.nbt import (
+from dragonbackup.nbt import (
     parse_nbt, serialize_nbt, serialize_nbt_canonical,
     nbt_equals, ByteArray, IntArray, LongArray,
     NBTReader, NBTWriter, TagType
 )
-from mcbackup.region import RegionFile, CompressionType
-from mcbackup.canonical import (
+from dragonbackup.region import RegionFile, CompressionType
+from dragonbackup.canonical import (
     decode_chunk_blocks, get_chunk_block_palette,
     canonicalize_chunk, CanonicalConfig,
     encode_chunk_sections, pack_long_array, unpack_long_array
@@ -168,7 +168,7 @@ def test_chunk_roundtrip(region_path: Path):
             name, nbt = chunk.parse_nbt()
             
             # Serialize back (uncompressed for comparison)
-            from mcbackup.nbt import NBTWriter
+            from dragonbackup.nbt import NBTWriter
             stream = io.BytesIO()
             writer = NBTWriter(stream)
             writer.write_named_tag(name, nbt)

@@ -1,0 +1,219 @@
+package io.github.dcc5480.dragonbackup.core.snapshot;
+
+import io.github.dcc5480.dragonbackup.core.diff.ChunkDiffs;
+import io.github.dcc5480.dragonbackup.core.diff.Diff;
+import io.github.dcc5480.dragonbackup.core.diff.DiffCodec;
+import io.github.dcc5480.dragonbackup.core.hash.XXHash;
+import io.github.dcc5480.dragonbackup.core.io.Compression;
+import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Rebuilding stored chunk and file versions from their diff chains. */
+public final class Chains {
+    private Chains() {
+    }
+
+    /** A full base version and the diffs (oldest first) that lead to a version. */
+    public static final class Chain {
+        public final byte[] baseBlob;
+        public final List<Diff> diffs;
+        /** Recorded hash of the version's uncompressed NBT, if it is a diff (else null). */
+        public final byte[] contentHash;
+        /** Stored versions read: the full base first, then each diff in order. */
+        public final List<Integer> versions;
+
+        Chain(byte[] baseBlob, List<Diff> diffs, byte[] contentHash, List<Integer> versions) {
+            this.baseBlob = baseBlob;
+            this.diffs = diffs;
+            this.contentHash = contentHash;
+            this.versions = versions;
+        }
+
+        /** "full v3 + diffs v5, v7": which stored versions a rebuild used (for error messages). */
+        public String describe() {
+            StringBuilder sb = new StringBuilder("full v").append(versions.get(0));
+            for (int i = 1; i < versions.size(); i++) {
+                sb.append(i == 1 ? (versions.size() > 2 ? " + diffs v" : " + diff v") : ", v").append(versions.get(i));
+            }
+            return sb.toString();
+        }
+    }
+
+    /** The chain for a chunk version, or null if it is broken. */
+    public static Chain chunkChain(BackupStore store, String region, int x, int z, int version) throws IOException {
+        List<Diff> diffs = new ArrayList<>();
+        Set<Integer> visited = new HashSet<>();
+        int current = version;
+        byte[] contentHash = null;
+        List<Integer> versions = new ArrayList<>();
+        while (true) {
+            if (!visited.add(current)) {
+                return null;
+            }
+            BackupStore.Row row = store.getChunk(region, x, z, current);
+            if (row == null) {
+                return null;
+            }
+            versions.add(current);
+            if (current == version && row.isDiff) {
+                contentHash = row.contentHash;
+            }
+            if (!row.isDiff) {
+                Collections.reverse(diffs);
+                Collections.reverse(versions);
+                return new Chain(row.data, diffs, contentHash, versions);
+            }
+            Diff diff;
+            try {
+                diff = DiffCodec.deserialize(row.data);
+            } catch (IOException | RuntimeException e) {
+                throw new IOException("stored diff v" + current + " cannot be read (damaged): " + e.getMessage(), e);
+            }
+            diffs.add(diff);
+            Integer prev = diff.baseVersion();
+            if (prev == null) {
+                prev = previousChunkVersion(store, region, x, z, current);
+            }
+            if (prev == null) {
+                return null;
+            }
+            current = prev;
+        }
+    }
+
+    private static Integer previousChunkVersion(BackupStore store, String region, int x, int z, int version) {
+        Integer best = null;
+        for (BackupStore.VersionInfo info : store.regionIndex(region).getOrDefault(BackupStore.chunkKey(x, z), Collections.emptyList())) {
+            if (info.version < version && (best == null || info.version > best)) {
+                best = info.version;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * A chunk blob at a stored version, rebuilt through its diff chain; null if broken.
+     * A rebuilt diff must match its recorded content hash (stored diffs may carry no
+     * checksum of their own), else an IOException is thrown.
+     */
+    public static byte[] chunkBlob(BackupStore store, String region, int x, int z, int version) throws IOException {
+        Chain chain = chunkChain(store, region, x, z, version);
+        if (chain == null) {
+            return null;
+        }
+        if (chain.diffs.isEmpty()) {
+            return chain.baseBlob;
+        }
+        byte[] raw;
+        try {
+            raw = ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+        } catch (IOException | RuntimeException | StackOverflowError e) {
+            throw new IOException("cannot be rebuilt from " + chain.describe() + " (one of these stored versions is damaged): " + e, e);
+        }
+        if (chain.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(raw), chain.contentHash)) {
+            throw new IOException("rebuilt from " + chain.describe() + " does not match the hash recorded for v" + version
+                    + " (one of these stored versions is damaged)");
+        }
+        int type = chain.baseBlob[4] & 0xFF;
+        byte[] blob = Compression.compressChunk(raw, type);
+        if (blob == null) {
+            throw new IOException("Unsupported chunk compression type " + type);
+        }
+        return blob;
+    }
+
+    /**
+     * Uncompressed NBT of a chunk version, rebuilt through its diff chain without
+     * recompressing it; null if the chain is broken.
+     */
+    public static byte[] chunkRaw(BackupStore store, String region, int x, int z, int version) throws IOException {
+        Chain chain = chunkChain(store, region, x, z, version);
+        if (chain == null) {
+            return null;
+        }
+        return chain.diffs.isEmpty() ? Compression.decompressChunk(chain.baseBlob) : ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+    }
+
+    /** A file version, rebuilt through its diff chain; null if broken. */
+    public static byte[] fileData(BackupStore store, String path, int version) throws IOException {
+        BackupStore.Row row = store.getFile(path, version);
+        if (row == null) {
+            return null;
+        }
+        if (!row.isDiff) {
+            return row.data;
+        }
+        List<Diff> diffs = new ArrayList<>();
+        Set<Integer> visited = new HashSet<>();
+        int current = version;
+        while (true) {
+            if (!visited.add(current)) {
+                return null;
+            }
+            BackupStore.Row r = current == version ? row : store.getFile(path, current);
+            if (r == null) {
+                return null;
+            }
+            if (!r.isDiff) {
+                byte[] data = r.data;
+                for (int i = diffs.size() - 1; i >= 0; i--) {
+                    data = ChunkDiffs.applyFileDiff(data, diffs.get(i));
+                }
+                if (row.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
+                    throw new IOException("rebuilt from full v" + current + " + " + diffs.size() + " diff(s) does not match the hash recorded for v"
+                            + version + " (one of these stored versions is damaged)");
+                }
+                return data;
+            }
+            Diff diff;
+            try {
+                diff = DiffCodec.deserialize(r.data);
+            } catch (IOException | RuntimeException e) {
+                throw new IOException("stored diff v" + current + " cannot be read (damaged): " + e.getMessage(), e);
+            }
+            diffs.add(diff);
+            Integer prev = diff.baseVersion();
+            if (prev == null) {
+                return null;
+            }
+            current = prev;
+        }
+    }
+
+    /**
+     * Base version for a new diff in "jump" mode: the parent of diff number n (counted
+     * from the last full version) is diff number n - lowbit(n), so restores apply
+     * O(log n) diffs.
+     */
+    public static int jumpBase(List<BackupStore.VersionInfo> versionsUpToPrev, int prevVersion) {
+        List<BackupStore.VersionInfo> chain = versionsUpToPrev;
+        if (chain.isEmpty()) {
+            return prevVersion;
+        }
+        int lastFull = -1;
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            if (!chain.get(i).isDiff) {
+                lastFull = i;
+                break;
+            }
+        }
+        if (lastFull < 0) {
+            return prevVersion;
+        }
+        List<BackupStore.VersionInfo> segment = chain.subList(lastFull, chain.size());
+        if (segment.get(segment.size() - 1).version != prevVersion) {
+            return prevVersion;
+        }
+        int existingDiffs = segment.size() - 1;
+        int newIndex = existingDiffs + 1;
+        int parentIndex = newIndex - (newIndex & -newIndex);
+        return segment.get(parentIndex).version;
+    }
+}

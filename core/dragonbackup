@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs the Java CLI from a local build (./gradlew cliJar).
+HERE="$(cd "$(dirname "$0")" && pwd)"
+JAVA="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+# sqlite-jdbc loads a native library; Java 17+ accepts this flag (and 24+ warns without it).
+if "$JAVA" --enable-native-access=ALL-UNNAMED -version >/dev/null 2>&1; then
+    set -- --enable-native-access=ALL-UNNAMED -jar "$HERE/build/libs/dragonbackup-cli.jar" "$@"
+else
+    set -- -jar "$HERE/build/libs/dragonbackup-cli.jar" "$@"
+fi
+exec "$JAVA" "$@"

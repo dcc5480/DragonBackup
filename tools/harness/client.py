@@ -1,7 +1,7 @@
-"""Run a real Minecraft client with the McBackup mod and drive singleplayer via the autopilot.
+"""Run a real Minecraft client with the DragonBackup mod and drive singleplayer via the autopilot.
 
 The client is launched with portablemc (offline account, shared download cache in
-$MCBACKUP_HARNESS_CACHE/portablemc). The test-only autopilot mod
+$DRAGONBACKUP_HARNESS_CACHE/portablemc). The test-only autopilot mod
 (test-mods/autopilot-fabric) opens worlds, types commands as the player and leaves or
 quits on request; everything else is read from the client log and the world files.
 A game window opens while a test runs.
@@ -11,6 +11,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import platform
 import re
 import signal
 import shutil
@@ -24,7 +25,7 @@ from typing import List, Optional, Sequence
 from . import fetch
 from .server import REPO
 
-from mcbackup.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
+from dragonbackup.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
 
 AUTOPILOT_PROJECT = REPO / 'test-mods' / 'autopilot-fabric'
 _live_process_groups: set = set()
@@ -57,7 +58,7 @@ def built_autopilot_jar(mc_version: str) -> Path:
     sys.path.insert(0, str(REPO / 'tools'))
     from build_fabric_matrix import PROPS, fabric_matrix
     entry = next(e for e in fabric_matrix() if e['mc_version'] == mc_version)
-    jar = AUTOPILOT_PROJECT / 'build' / 'libs' / f'mcbackup-autopilot-0.1.0-mc.{mc_version}.jar'
+    jar = AUTOPILOT_PROJECT / 'build' / 'libs' / f'dragonbackup-autopilot-0.1.0-mc.{mc_version}.jar'
     cmd = ['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}']
     cmd += [f'-P{key}={entry[key]}' for key in PROPS[1:] if key != 'fabric_version']
     subprocess.run(cmd, cwd=AUTOPILOT_PROJECT, check=True, stdout=subprocess.DEVNULL)
@@ -69,7 +70,7 @@ def built_forge_legacy_autopilot_jar(mc_version: str) -> Path:
     project = REPO / 'forge-legacy'
     subprocess.run(['./gradlew', 'autopilotJar', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project,
                    check=True, stdout=subprocess.DEVNULL)
-    return project / 'build' / 'libs' / f'mcbackup-autopilot-forge-{mc_version.replace(".", "")}.jar'
+    return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{mc_version.replace(".", "")}.jar'
 
 
 def built_neoforge_autopilot_jar(mc_version: str) -> Path:
@@ -80,7 +81,7 @@ def built_neoforge_autopilot_jar(mc_version: str) -> Path:
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return project / 'build' / 'libs' / f'mcbackup-autopilot-neoforge-{mc_version}-0.1.0.jar'
+    return project / 'build' / 'libs' / f'dragonbackup-autopilot-neoforge-{mc_version}-0.1.0.jar'
 
 
 def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
@@ -91,7 +92,7 @@ def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return project / 'build' / 'libs' / f'mcbackup-autopilot-forge-{mc_version}-0.1.0.jar'
+    return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{mc_version}-0.1.0.jar'
 
 
 def built_forge_1710_autopilot_jar() -> Path:
@@ -127,12 +128,12 @@ class TestClient:
     __test__ = False  # not a pytest test class
 
     def __init__(self, root: Path, mc_version: str, mods: Sequence[Path],
-                 mcbackup_config: Optional[dict] = None, loader_version: Optional[str] = None,
+                 dragonbackup_config: Optional[dict] = None, loader_version: Optional[str] = None,
                  username: str = 'Tester', loader: str = 'fabric'):
         self.root = Path(root)
         self.mc_version = mc_version
         self.mods = [Path(m) for m in mods]
-        self.mcbackup_config = mcbackup_config
+        self.dragonbackup_config = dragonbackup_config
         self.loader_version = loader_version
         self.username = username
         self.loader = loader
@@ -155,10 +156,10 @@ class TestClient:
         self.saves.mkdir(exist_ok=True)
         for mod in self.mods:
             shutil.copy2(mod, self.root / 'mods' / mod.name)
-        if self.mcbackup_config is not None:
-            config_dir = self.root / 'config' / 'mcbackup'
+        if self.dragonbackup_config is not None:
+            config_dir = self.root / 'config' / 'dragonbackup'
             config_dir.mkdir(parents=True, exist_ok=True)
-            (config_dir / 'mcbackup.json').write_text(json.dumps(self.mcbackup_config, indent=2))
+            (config_dir / 'dragonbackup.json').write_text(json.dumps(self.dragonbackup_config, indent=2))
         # Skip the first-run accessibility/narrator screens where possible.
         (self.root / 'options.txt').write_text('onboardAccessibility:false\nnarrator:0\npauseOnLostFocus:false\n')
 
@@ -183,6 +184,8 @@ class TestClient:
 
     def _start_once(self, timeout: float, server: Optional[tuple]) -> None:
         java = fetch.java_for(fetch.required_java(self.mc_version))
+        if platform.system() == 'Darwin' and (8, 0) <= fetch.release(self.mc_version) < (13, 0):
+            java = fetch.lwjgl2_java(java)
         if self.loader == 'forge':
             version = f'forge:{self.loader_version or self.mc_version}'
         elif self.loader == 'neoforge':

@@ -19,11 +19,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'src'))
 
-from mcbackup.hashing import decompress_chunk_blob  # noqa: E402
-from mcbackup.nbt import Byte, ByteArray, Int, Long, parse_nbt, serialize_nbt, compress_nbt_container  # noqa: E402
-from mcbackup.region import RegionFile  # noqa: E402
-from mcbackup.restore_v2 import RegionFileWriter  # noqa: E402
-from mcbackup.chunk_diff import compress_chunk_payload  # noqa: E402
+from dragonbackup.hashing import decompress_chunk_blob  # noqa: E402
+from dragonbackup.nbt import Byte, ByteArray, Int, Long, parse_nbt, serialize_nbt, compress_nbt_container  # noqa: E402
+from dragonbackup.region import RegionFile  # noqa: E402
+from dragonbackup.restore_v2 import RegionFileWriter  # noqa: E402
+from dragonbackup.chunk_diff import compress_chunk_payload  # noqa: E402
 
 SOURCE = REPO / 'Sample Worlds' / 'Generated' / '1.7.10' / 'series'
 OUT = REPO / 'Sample Worlds' / 'Generated'

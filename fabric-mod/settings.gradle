@@ -6,4 +6,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = "mcbackup-mod"
+rootProject.name = "dragonbackup-mod"

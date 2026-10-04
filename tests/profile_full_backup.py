@@ -15,9 +15,9 @@ sys.path.insert(0, 'src')
 
 def profile_backup_and_validation(world_base: str, name: str):
     """Profile full backup of two world versions and validation."""
-    from mcbackup.cli import backup_world
-    from mcbackup.validate import validate_snapshot_v2
-    from mcbackup.storage import SnapshotStore
+    from dragonbackup.cli import backup_world
+    from dragonbackup.validate import validate_snapshot_v2
+    from dragonbackup.storage import SnapshotStore
     
     # Find world versions
     subdirs = sorted([d for d in os.listdir(world_base) 
@@ -113,10 +113,10 @@ def profile_backup_and_validation(world_base: str, name: str):
 
 def profile_specific_worlds(world_paths: list, name: str):
     """Profile backup and validation of multiple world versions."""
-    from mcbackup.snapshot_v2 import create_snapshot_v2
-    from mcbackup.validate import validate_snapshot_v2
-    from mcbackup.store_v2 import BackupStoreV2
-    #from mcbackup.normalize import NormalizeProfile
+    from dragonbackup.snapshot_v2 import create_snapshot_v2
+    from dragonbackup.validate import validate_snapshot_v2
+    from dragonbackup.store_v2 import BackupStoreV2
+    #from dragonbackup.normalize import NormalizeProfile
     
     for wp in world_paths:
         if not os.path.exists(wp):

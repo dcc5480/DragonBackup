@@ -1,4 +1,4 @@
-"""Run a headless Minecraft server with the McBackup mod installed and drive it over RCON."""
+"""Run a headless Minecraft server with the DragonBackup mod installed and drive it over RCON."""
 from __future__ import annotations
 
 import atexit
@@ -20,9 +20,9 @@ from . import fetch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'src'))
 
-from mcbackup.rcon import RconClient  # noqa: E402
+from dragonbackup.rcon import RconClient  # noqa: E402
 
-RCON_PASSWORD = 'mcbackup-test'
+RCON_PASSWORD = 'dragonbackup-test'
 DEFAULT_PROPERTIES = {
     'online-mode': 'false',
     'white-list': 'false',  # on by default from Minecraft 26.1
@@ -36,7 +36,7 @@ DEFAULT_PROPERTIES = {
     'difficulty': 'peaceful',
     'spawn-monsters': 'false',
     'snooper-enabled': 'false',
-    'motd': 'mcbackup test server',
+    'motd': 'dragonbackup test server',
 }
 
 
@@ -71,14 +71,14 @@ def built_forge_1710_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.7.10 mod jar."""
     project = REPO / 'forge-mod'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
+    return next(p for p in (project / 'build' / 'libs').glob('dragonbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
 
 
 def built_forge_1122_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.12.2 mod jar."""
     project = REPO / 'forge-1122'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next(p for p in (project / 'build' / 'libs').glob('mcbackup-forge-1122-*.jar') if not p.name.endswith('-dev.jar'))
+    return next(p for p in (project / 'build' / 'libs').glob('dragonbackup-forge-1122-*.jar') if not p.name.endswith('-dev.jar'))
 
 
 def ci_targets(job: str) -> Dict[str, Dict[str, str]]:
@@ -107,7 +107,7 @@ def forge_modern_targets() -> Dict[str, Dict[str, str]]:
 def built_neoforge_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the NeoForge mod jar for mc_version (versions from the CI matrix)."""
     entry = neoforge_targets()[mc_version]
-    jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-neoforge.jar'
+    jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-neoforge.jar'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=REPO / 'neoforge-mod', check=True)
@@ -117,7 +117,7 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
 def built_forge_modern_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Forge 1.20.1 mod jar (versions from the CI matrix)."""
     entry = forge_modern_targets()[mc_version]
-    jar = REPO / 'forge-modern' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-forge.jar'
+    jar = REPO / 'forge-modern' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-forge.jar'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=REPO / 'forge-modern', check=True)
@@ -130,19 +130,19 @@ def built_forge_legacy_mod_jar(mc_version: str) -> Path:
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL)
     tag = mc_version.replace('.', '')
-    return next(p for p in (project / 'build' / 'libs').glob(f'mcbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
+    return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
 
 
 def built_bukkit_plugin_jar() -> Path:
     """Build (if needed) and return the Bukkit plugin jar."""
     project = REPO / 'bukkit-plugin'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next((project / 'build' / 'libs').glob('mcbackup-bukkit-*.jar'))
+    return next((project / 'build' / 'libs').glob('dragonbackup-bukkit-*.jar'))
 
 
 def built_fabric_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Fabric mod jar for mc_version."""
-    jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'mcbackup-0.1.0-mc.{mc_version}-fabric.jar'
+    jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-fabric.jar'
     subprocess.run([sys.executable, str(REPO / 'tools' / 'build_fabric_matrix.py'), '--task', 'build', mc_version],
                    check=True)
     if not jar.exists():
@@ -157,7 +157,7 @@ class TestServer:
 
     def __init__(self, root: Path, mc_version: str, loader: str = 'fabric',
                  mods: Sequence[Path] = (), properties: Optional[Dict[str, str]] = None,
-                 mcbackup_config: Optional[Dict] = None, memory: str = '2G',
+                 dragonbackup_config: Optional[Dict] = None, memory: str = '2G',
                  fabric_loader_version: Optional[str] = None, forge_version: Optional[str] = None,
                  neoforge_version: Optional[str] = None):
         self.root = Path(root)
@@ -165,7 +165,7 @@ class TestServer:
         self.loader = loader
         self.mods = [Path(m) for m in mods]
         self.properties = dict(DEFAULT_PROPERTIES, **(properties or {}))
-        self.mcbackup_config = mcbackup_config
+        self.dragonbackup_config = dragonbackup_config
         self.memory = memory
         self.fabric_loader_version = fabric_loader_version
         if loader == 'forge' and forge_version is None and mc_version in forge_modern_targets():
@@ -222,23 +222,23 @@ class TestServer:
             mods_dir.mkdir(exist_ok=True)
             for mod in self.mods:
                 shutil.copy2(mod, mods_dir / mod.name)
-        if self.mcbackup_config is not None:
+        if self.dragonbackup_config is not None:
             # The Bukkit plugin keeps its files in its data folder.
-            config_dir = self.root / 'plugins' / 'McBackup' if self.is_bukkit else self.root / 'config' / 'mcbackup'
+            config_dir = self.root / 'plugins' / 'DragonBackup' if self.is_bukkit else self.root / 'config' / 'dragonbackup'
             config_dir.mkdir(parents=True, exist_ok=True)
-            (config_dir / 'mcbackup.json').write_text(json.dumps(self.mcbackup_config, indent=2))
+            (config_dir / 'dragonbackup.json').write_text(json.dumps(self.dragonbackup_config, indent=2))
 
     @staticmethod
     def engine_config(engine: Optional[str] = None, **overrides) -> Dict:
-        """mcbackup.json for tests. The mod's built-in Java engine is the default; with
-        engine='python' (or MCBACKUP_TEST_ENGINE=python) it runs this checkout's Python
+        """dragonbackup.json for tests. The mod's built-in Java engine is the default; with
+        engine='python' (or DRAGONBACKUP_TEST_ENGINE=python) it runs this checkout's Python
         engine with the current interpreter instead."""
-        engine = engine or os.environ.get('MCBACKUP_TEST_ENGINE', 'java')
+        engine = engine or os.environ.get('DRAGONBACKUP_TEST_ENGINE', 'java')
         config = {
             'backupEngine': engine,
             'validate': True,
             'verbose': True,
-            'backupStore': './mc_backups',
+            'backupStore': './dragon_backups',
         }
         if engine == 'python':
             config.update({

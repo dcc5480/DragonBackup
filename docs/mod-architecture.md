@@ -4,8 +4,8 @@ The mods for different loaders and Minecraft versions share almost all of their 
 
 | Directory | What it is | Minecraft dependency |
 |---|---|---|
-| `core/` | The backup engine and its command-line interface. Built as `mcbackup-cli.jar` and embedded in every mod jar. | none |
-| `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, deferred restore swaps, notifications, the `/mcbackup` command, the schedule, configuration. | none (Gson only) |
+| `core/` | The backup engine and its command-line interface. Built as `dragonbackup-cli.jar` and embedded in every mod jar. | none |
+| `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, deferred restore swaps, notifications, the `/dragonbackup` command, the schedule, configuration. | none (Gson only) |
 | `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–26.3): `src/main` in Yarn names up to 1.21.11, `src/unobf` in Mojang names from 26.1. | Fabric, Yarn or Mojang names |
 | `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version (1.21.1, 26.3). | NeoForge, Mojang names |
 | `forge-modern/` | Forge 1.19.2 and 1.20.1 adapter, one jar per version. | Forge, Mojang names (reobfuscated to SRG names in the jar) |
@@ -27,7 +27,7 @@ javac --release 8 -d /tmp/common -cp gson-2.2.4.jar $(find mod-common/src -name 
 Use Gson 2.2.4 (bundled with 1.7.10) for that check: newer Gson methods such as
 `JsonArray.add(String)` do not exist on old versions. Minecraft 1.6.4 bundles Gson 2.2.2;
 1.5.2 has none, so its mod jar carries Gson 2.2.4 renamed to
-`com.example.mcbackup.shadow.gson`.
+`io.github.dcc5480.dragonbackup.shadow.gson`.
 
 **No interface default or static methods.** Forge 1.5.2 and 1.6.4 read every mod class with
 ASM 4, which rejects Java 8 class files, so `forge-legacy` rewrites the compiled classes
@@ -68,13 +68,13 @@ A loader adapter implements two small interfaces from `mod-common/.../platform`:
   - `/save-all flush` + `/save-off`, and `/save-on`;
   - world time;
   - stopping the server, closing the client, or leaving to the title screen.
-- **`CommandSender`**, for whoever ran `/mcbackup`: send a message, operator check, name.
+- **`CommandSender`**, for whoever ran `/dragonbackup`: send a message, operator check, name.
 
 The adapter also:
 
-1. installs a log sink (`Log.setSink`) and the config directory (`McBackupConfig.setConfigDirectory`) at startup;
-2. registers `/mcbackup` and passes the argument words to `McBackupCommands.execute`
-   (tab completion: `McBackupCommands.complete`);
+1. installs a log sink (`Log.setSink`) and the config directory (`DragonBackupConfig.setConfigDirectory`) at startup;
+2. registers `/dragonbackup` and passes the argument words to `DragonBackupCommands.execute`
+   (tab completion: `DragonBackupCommands.complete`);
 3. calls `BackupScheduler.onServerTick` every server tick;
 4. calls `BackupProcess.onServerStarted` when a server has started, and
    `BackupProcess.onServerShutdownComplete` once it has saved and closed its worlds.
@@ -169,4 +169,4 @@ every later version. Differences from the mods:
   starts the engine's restore helper with `--wait-pid`; the helper swaps the folders once
   the server process has exited.
 - **Files.** Configuration and policies live in the plugin's data folder,
-  `plugins/McBackup/` (`McBackupConfig.setModDirectory`).
+  `plugins/DragonBackup/` (`DragonBackupConfig.setModDirectory`).

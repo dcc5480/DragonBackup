@@ -1,7 +1,7 @@
-"""In-game chunk restores on real servers: /mcbackup restore chunks puts a rectangle of
+"""In-game chunk restores on real servers: /dragonbackup restore chunks puts a rectangle of
 chunks back from a snapshot and keeps the rest of the world as it is now.
 
-    MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_chunk_restore_server.py -v
+    DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_chunk_restore_server.py -v
 
 Covers both world layouts (dimensions in DIM-1/DIM1 or in separate Bukkit folders before
 Minecraft 26.1, dimensions/minecraft/<name> from 26.1) and both dimension lookups.
@@ -24,9 +24,9 @@ RESTORED = (3, 100, 3)   # chunk 0,0: inside the restored range
 KEPT = (35, 100, 3)      # chunk 2,0: outside it
 
 
-def mcbackup_cli(*args):
+def dragonbackup_cli(*args):
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'mcbackup', *args], env=env, capture_output=True, text=True)
+    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
 
 
 def dimension_folder(server, loader, name):
@@ -48,7 +48,7 @@ def confirm_when_checked(server, timeout=300):
     """The request is checked by the engine in the background; confirm once it is pending."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        response = server.command('mcbackup restore confirm')
+        response = server.command('dragonbackup restore confirm')
         if 'Starting restore' in response:
             return
         time.sleep(2)
@@ -73,20 +73,20 @@ def test_chunk_restore_in_game(tmp_path, loader, mc_version, dim):
     else:
         mods = [built_bukkit_plugin_jar()]
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=mods,
-                        properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
+                        properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
     server.start()
     try:
         set_blocks(server, dim, 'minecraft:gold_block')
         mark = server.line_count()
-        server.command('mcbackup start')
+        server.command('dragonbackup start')
         result = server.wait_for_log(r'Backup succeeded|Backup failed|Backup #\d+ complete|Backup complete \(',
                                      timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
 
         set_blocks(server, dim, 'minecraft:diamond_block')
         x, z = RESTORED[0], RESTORED[2]
-        response = server.command(f'mcbackup restore chunks 0 {x} {z} {x} {z} {dim}')
+        response = server.command(f'dragonbackup restore chunks 0 {x} {z} {x} {z} {dim}')
         assert 'nknown' not in response and 'Usage' not in response, response
         confirm_when_checked(server)
         server.process.wait(timeout=900)  # the server stops; the chunks go back during shutdown
@@ -98,8 +98,8 @@ def test_chunk_restore_in_game(tmp_path, loader, mc_version, dim):
     folder = dimension_folder(server, loader, dim)
     assert block_at(folder, *RESTORED) == 'minecraft:gold_block'
     assert block_at(folder, *KEPT) == 'minecraft:diamond_block', 'a chunk outside the range changed'
-    store = server.root / 'mc_backups' / LEVEL
-    proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+    store = server.root / 'dragon_backups' / LEVEL
+    proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    listing = mcbackup_cli('--store', str(store), 'list', '--json').stdout
+    listing = dragonbackup_cli('--store', str(store), 'list', '--json').stdout
     assert 'Pre-restore chunks 0' in listing, listing

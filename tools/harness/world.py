@@ -5,10 +5,10 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import server as _server  # noqa: F401 -- importing it puts src/ on sys.path
-from mcbackup.chunk_diff import _decode_palette_indices_array, _uses_padded_packing
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import decompress_nbt_container, parse_nbt
-from mcbackup.region import RegionFile
+from dragonbackup.chunk_diff import _decode_palette_indices_array, _uses_padded_packing
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.nbt import decompress_nbt_container, parse_nbt
+from dragonbackup.region import RegionFile
 
 
 def dimension(world: Path, name: str = 'overworld') -> Path:

@@ -8,10 +8,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import create_snapshot, load_snapshot
-from mcbackup.restore import restore_snapshot
-from mcbackup.normalize import NormalizeProfile
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import create_snapshot, load_snapshot
+from dragonbackup.restore import restore_snapshot
+from dragonbackup.normalize import NormalizeProfile
 
 def main():
     # Use existing test world versions (3 versions to test recursive diffs)

@@ -14,14 +14,14 @@ import pytest
 import xxhash
 from conftest import REPO, corpus_versions
 
-from mcbackup.region import RegionFile
-from mcbackup.restore_v2 import RegionFileWriter
+from dragonbackup.region import RegionFile
+from dragonbackup.restore_v2 import RegionFileWriter
 from test_end_to_end import write_world
 
 
 def _python_cli(*args):
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'mcbackup', '-q', *args], env=env, capture_output=True, text=True)
+    return subprocess.run([sys.executable, '-m', 'dragonbackup', '-q', *args], env=env, capture_output=True, text=True)
 
 
 def _java_cli(*args):

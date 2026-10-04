@@ -3,9 +3,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mcbackup.snapshot_v2 import create_snapshot_v2, load_snapshot_v2
-from mcbackup.snapshot_v2 import parse_file_manifest_ref
-from mcbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import create_snapshot_v2, load_snapshot_v2
+from dragonbackup.snapshot_v2 import parse_file_manifest_ref
+from dragonbackup.store_v2 import BackupStoreV2
 
 
 class SnapshotEmptyFileTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class SnapshotEmptyFileTests(unittest.TestCase):
 
             store = BackupStoreV2(store_root)
             try:
-                with mock.patch("mcbackup.snapshot_v2.RegionFile", FakeRegionFile):
+                with mock.patch("dragonbackup.snapshot_v2.RegionFile", FakeRegionFile):
                     version0 = create_snapshot_v2(world_root, store)
                     manifest0 = load_snapshot_v2(store, version0)
                     region0 = manifest0["regions"]["region/r.0.0.mca"]

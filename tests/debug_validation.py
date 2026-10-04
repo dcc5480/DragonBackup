@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Debug validation hash mismatch issue."""
 
-from mcbackup.region import RegionFile
-from mcbackup.normalize import decompress_chunk
-from mcbackup.nbt import parse_nbt, serialize_nbt_canonical
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.normalize import decompress_chunk
+from dragonbackup.nbt import parse_nbt, serialize_nbt_canonical
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, _reencode_blocks, 
     compute_nbt_diff, apply_nbt_diff, canonicalize_chunk_level2_for_hash
 )
-from mcbackup.hashing import hash_bytes
+from dragonbackup.hashing import hash_bytes
 import copy
 
 # Load chunks
@@ -83,7 +83,7 @@ for s1, s1_re in zip(sections1, sections1_re):
         print(f'  Reencoded: {sorted(keys1_re)}')
 
 # Check the actual issue: is Palette being sorted before BlockStates decoding?
-from mcbackup.chunk_diff import _canonicalize_nbt_for_hash
+from dragonbackup.chunk_diff import _canonicalize_nbt_for_hash
 
 # Apply ONLY _canonicalize_nbt_for_hash to see what it does to Palette
 nbt1_sorted = _canonicalize_nbt_for_hash(copy.deepcopy(nbt1))

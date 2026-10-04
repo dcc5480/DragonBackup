@@ -50,7 +50,7 @@ This document defines the contract between the Fabric/Forge server-side mod and 
 ### Backup Invocation
 
 ```bash
-python -m mcbackup mod-backup \
+python -m dragonbackup mod-backup \
   --world-path /path/to/world \
   --store-path /path/to/backup/store \
   --restore-path /path/to/temp/copy \     # The temp world copy to backup from
@@ -63,7 +63,7 @@ python -m mcbackup mod-backup \
 ### Environment-Only Backup Invocation
 
 ```bash
-python -m mcbackup mod-backup-environment \
+python -m dragonbackup mod-backup-environment \
   --environment-path /path/to/minecraft-root \
   --store-path /path/to/backup/store/_environments/MyInstance \
   --validate \
@@ -140,12 +140,12 @@ When `--notify-failure-path` is provided and validation fails (exit code 2), the
 1. **Save-Off**: `/save-off` (pause chunk writes, flush to disk)
 2. **Wait**: Check `save-off` is acknowledged (usually instant on modern servers)
 3. **Copy**: Use world save mechanism or tar/cp to create temp copy in `--restore-path`
-   - Temp path suggestion: `/tmp/mcbackup_<timestamp>_<random>` or configured location
+   - Temp path suggestion: `/tmp/dragonbackup_<timestamp>_<random>` or configured location
    - Must include: `level.dat`, all region files, `level.dat_old`, `playerdata/`, `data/`, `poi/`, etc.
    - Exclude: `session.lock`, `.lock` files, client-side only data
 4. **Report Copy Complete**: Return control to async task
 5. **Apply Save-On**: `/save-on` (resume chunk writes; world is live again)
-6. **Spawn Process**: Execute Python backup with `--restore-path /tmp/mcbackup_xxx/`
+6. **Spawn Process**: Execute Python backup with `--restore-path /tmp/dragonbackup_xxx/`
 7. **Monitor**: Wait for process to exit
 8. **Handle Exit Code**: 
    - Code 0: Delete temp copy, post success message
@@ -154,14 +154,14 @@ When `--notify-failure-path` is provided and validation fails (exit code 2), the
 
 ## Environment Backup Protocol
 
-For `/mcbackup start environment`, the mod does not pause world saving and does not create a world snapshot. Instead it:
+For `/dragonbackup start environment`, the mod does not pause world saving and does not create a world snapshot. Instead it:
 
 1. Resolves the current game root and environment store.
-2. Spawns `python -m mcbackup mod-backup-environment ...`.
+2. Spawns `python -m dragonbackup mod-backup-environment ...`.
 3. Lets the Python side create a filtered environment copy when needed.
 4. Waits for completion and reports the environment snapshot result.
 
-This complements `/mcbackup restore environment <snapshot>` and uses the same environment store layout.
+This complements `/dragonbackup restore environment <snapshot>` and uses the same environment store layout.
 
 ## Environment Restore Safety Protocol
 
@@ -172,16 +172,16 @@ Environment restores are intentionally more conservative than world-only restore
 3. Prepare the restored environment tree.
 4. Write deferred restore state.
 5. Exit Minecraft/server.
-6. Run `python -m mcbackup complete-restore-swap` after process exit to finish the swap safely.
+6. Run `python -m dragonbackup complete-restore-swap` after process exit to finish the swap safely.
 
-The mod help text for this flow is paged through `/mcbackup restore help <page>` and the restore confirmation window is 10 minutes.
+The mod help text for this flow is paged through `/dragonbackup restore help <page>` and the restore confirmation window is 10 minutes.
 
 ---
 
 ## Mod Configuration (YAML/TOML)
 
 ```yaml
-# config/mcbackup.yaml (or in mod config)
+# config/dragonbackup.yaml (or in mod config)
 mod:
   backup:
     # Command to trigger manual backups
@@ -214,17 +214,17 @@ mod:
 
 ### Scenario: Manual Backup Triggered
 ```
-[12:34:00] Player: /mcbackup start
+[12:34:00] Player: /dragonbackup start
 [12:34:00] Mod: Running /save-off
 [12:34:01] Mod: World save paused
-[12:34:01] Mod: Creating temp copy to /tmp/mcbackup_20260330_abc123...
+[12:34:01] Mod: Creating temp copy to /tmp/dragonbackup_20260330_abc123...
 [12:34:12] Mod: Temp copy complete (10 seconds)
 [12:34:12] Mod: Running /save-on (world is live again)
 [12:34:13] Mod: Spawning backup process...
-   → python -m mcbackup mod-backup \
+   → python -m dragonbackup mod-backup \
        --world-path /abs/world \
        --store-path /abs/store \
-       --restore-path /tmp/mcbackup_20260330_abc123 \
+       --restore-path /tmp/dragonbackup_20260330_abc123 \
        --validate \
        --world-name "MyWorld" \
        --notify-failure-path /tmp/backup_notify.json
@@ -241,10 +241,10 @@ mod:
 
 ### Scenario: Validation Failure
 ```
-[12:34:00] Player: /mcbackup start
+[12:34:00] Player: /dragonbackup start
 [12:34:12] Mod: Running /save-on
 [12:34:13] Mod: Spawning backup process...
-   → python -m mcbackup mod-backup ... --notify-failure-path /tmp/backup_notify.json
+   → python -m dragonbackup mod-backup ... --notify-failure-path /tmp/backup_notify.json
 
 [12:34:13 - 12:35:02] Backup runs
   - Creates snapshot version 43
@@ -254,7 +254,7 @@ mod:
     {
       "status": "validation_failed",
       "reason": "Chunk validation failed: 5 chunks differ from stored state",
-      "temp_copy_path": "/tmp/mcbackup_20260330_xyz789"
+      "temp_copy_path": "/tmp/dragonbackup_20260330_xyz789"
     }
     ```
   - Process exits 2
@@ -262,9 +262,9 @@ mod:
 [12:35:02] Mod: Reads /tmp/backup_notify.json
 [12:35:02] Mod: [Chat to Ops] ⚠ Backup validation FAILED
          └─ Reason: Chunk validation failed: 5 chunks differ
-         └─ Inspect: /tmp/mcbackup_20260330_xyz789
+         └─ Inspect: /tmp/dragonbackup_20260330_xyz789
          └─ Contact: Developer (this is a data integrity issue)
-[12:35:02] Mod: Temp copy preserved at /tmp/mcbackup_20260330_xyz789
+[12:35:02] Mod: Temp copy preserved at /tmp/dragonbackup_20260330_xyz789
 [12:35:03] Mod: Snapshot version 43 is NOT READY for restoration
 ```
 
@@ -281,7 +281,7 @@ Mod polls this file and updates in-game status bar.
 
 ### Retention Management (Slice B)
 ```bash
-python -m mcbackup mod-prune \
+python -m dragonbackup mod-prune \
   --store-path /path/to/store \
   --keep-count 20 \
   --policy "last_24h_hourly"

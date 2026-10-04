@@ -4,9 +4,9 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt
-from mcbackup.hashing import decompress_chunk_blob
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.hashing import decompress_chunk_blob
 import numpy as np
 
 # Load both region files

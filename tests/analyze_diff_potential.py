@@ -9,9 +9,9 @@ from collections import defaultdict
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import load_snapshot, resolve_snapshot_hashes
-from mcbackup.hashing import decompress_chunk_blob
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import load_snapshot, resolve_snapshot_hashes
+from dragonbackup.hashing import decompress_chunk_blob
 
 def compute_binary_diff(data1: bytes, data2: bytes) -> bytes:
     """Compute a simple binary diff using difflib."""

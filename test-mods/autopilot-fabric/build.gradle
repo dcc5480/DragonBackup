@@ -32,7 +32,7 @@ def compatVariants = [
 if (unobfuscated) {
     sourceSets.main.java.srcDirs = ['src/unobf/java', '../../mojang-compat/singleplayer-v26/java']
     // Compiled against, not packaged: the mod ships these classes.
-    jar { exclude 'com/example/mcbackup/compat/**' }
+    jar { exclude 'io/github/dcc5480/dragonbackup/compat/**' }
 } else {
     compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
 }
@@ -56,7 +56,7 @@ dependencies {
     }
 }
 
-base { archivesName = 'mcbackup-autopilot' }
+base { archivesName = 'dragonbackup-autopilot' }
 version = "${project.mod_version}-mc.${project.minecraft_version}"
 
 processResources {

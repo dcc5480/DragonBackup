@@ -4,12 +4,12 @@ import random
 import pytest
 from conftest import corpus_chunks, ids
 
-from mcbackup.chunk_diff import (
+from dragonbackup.chunk_diff import (
     PADDED_PACKING_DATA_VERSION, _decode_palette_indices, _pack_palette_indices,
     canonicalize_chunk_level2, rebuild_chunk_raw, _reencode_blocks,
 )
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import Int, LongArray, Short, parse_nbt
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.nbt import Int, LongArray, Short, parse_nbt
 
 
 def reference_pack(indices, bits, padded):

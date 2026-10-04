@@ -11,7 +11,7 @@ from pathlib import Path
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.nbt import parse_nbt
+from dragonbackup.nbt import parse_nbt
 
 # NBT file extensions (same as used in backup code)
 NBT_EXTENSIONS = {'.dat', '.dat_old', '.nbt', '.dat_mcr', '.schematic'}

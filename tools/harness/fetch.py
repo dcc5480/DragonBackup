@@ -1,6 +1,6 @@
 """Download and cache everything needed to run test servers.
 
-Cache location: $MCBACKUP_HARNESS_CACHE, default ~/.cache/mcbackup-harness.
+Cache location: $DRAGONBACKUP_HARNESS_CACHE, default ~/.cache/dragonbackup-harness.
 Nothing here needs credentials; all sources are public:
 - Mojang version manifest (vanilla server jars)
 - Fabric meta (server launcher) and Modrinth (Fabric API)
@@ -24,11 +24,11 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-CACHE = Path(os.environ.get('MCBACKUP_HARNESS_CACHE', Path.home() / '.cache' / 'mcbackup-harness'))
+CACHE = Path(os.environ.get('DRAGONBACKUP_HARNESS_CACHE', Path.home() / '.cache' / 'dragonbackup-harness'))
 VERSION_MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
 FABRIC_META = 'https://meta.fabricmc.net/v2'
 FABRIC_MAVEN = 'https://maven.fabricmc.net'
-USER_AGENT = 'mcbackup-test-harness (github.com/dcc5480/Minecraft-Compression)'
+USER_AGENT = 'dragonbackup-test-harness (github.com/dcc5480/Minecraft-Compression)'
 
 
 def release(mc_version: str) -> tuple:
@@ -389,6 +389,21 @@ def portablemc_start_options(mc_version: str) -> list:
         options += ['--include-bin', str(out / name)]
     return options
 
+
+
+def lwjgl2_java(java: Path) -> Path:
+    """A wrapper around java that drops -XstartOnFirstThread, which portablemc passes on
+    macOS for every version. That flag is meant for LWJGL 3; Forge 1.12.2 (LWJGL 2) then
+    starts without a usable OpenGL context ("glGenLists returned an ID of 0")."""
+    wrapper = CACHE / 'java-wrappers' / (hashlib.sha1(str(java).encode()).hexdigest()[:12] + '-lwjgl2-java')
+    script = ('#!/bin/sh\n'
+              'for a in "$@"; do shift; [ "$a" = "-XstartOnFirstThread" ] || set -- "$@" "$a"; done\n'
+              f'exec "{java}" "$@"\n')
+    if not wrapper.exists() or wrapper.read_text() != script:
+        wrapper.parent.mkdir(parents=True, exist_ok=True)
+        wrapper.write_text(script)
+        wrapper.chmod(0o755)
+    return wrapper
 
 # ---------------------------------------------------------------------------
 # Java

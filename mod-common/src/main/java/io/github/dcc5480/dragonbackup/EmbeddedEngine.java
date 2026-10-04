@@ -1,0 +1,139 @@
+package io.github.dcc5480.dragonbackup;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.CRC32;
+
+/**
+ * The backup engine bundled inside the mod jar ({@code dragonbackup/dragonbackup-cli.jar}, built
+ * from core/). It runs as a separate Java process using the game's own Java, so backups
+ * need no Python install and never load the engine's classes into the game.
+ *
+ * <p>The embedded jar is extracted once to {@code config/dragonbackup/cli/}; its file name
+ * includes a checksum, so mod updates extract the new engine alongside the old one.
+ *
+ * <p>The mod jar is also the command-line tool: {@code java -jar <mod jar> --store STORE
+ * list} runs the engine CLI without Minecraft ({@link #main}).
+ */
+public final class EmbeddedEngine {
+    static final String RESOURCE = "/dragonbackup/dragonbackup-cli.jar";
+    private static Path extracted;
+
+    private EmbeddedEngine() {
+    }
+
+    public static boolean available() {
+        return EmbeddedEngine.class.getResource(RESOURCE) != null;
+    }
+
+    /**
+     * The command prefix that runs the engine CLI: [java, ..., -jar, engine.jar, options].
+     *
+     * @param threads worker threads (config {@code backupThreads}); 0 or less means half the
+     *                CPU cores, at most 8 (the game keeps the rest)
+     */
+    public static synchronized List<String> command(Path configDir, int threads) throws IOException {
+        Path jar = extract(configDir);
+        List<String> cmd = new ArrayList<String>();
+        cmd.add(javaExecutable());
+        if (javaMajorVersion() >= 17) {
+            // sqlite-jdbc loads a native library; newer Java versions warn unless allowed.
+            cmd.add("--enable-native-access=ALL-UNNAMED");
+        }
+        cmd.add("-jar");
+        cmd.add(jar.toAbsolutePath().toString());
+        cmd.add("--threads");
+        cmd.add(Integer.toString(threads > 0 ? threads : defaultThreads()));
+        return cmd;
+    }
+
+    /**
+     * Half the CPU cores, at most 8. On a 5.5 GB world, incremental backups took 37 s in
+     * total with 4 threads, 32 s with 6 and 30 s with 8, so the other half is better left
+     * to the game.
+     */
+    static int defaultThreads() {
+        return Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
+    }
+
+    static String javaExecutable() {
+        String home = System.getProperty("java.home");
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        if (home != null) {
+            Path bin = Paths.get(home, "bin", windows ? "java.exe" : "java");
+            if (Files.isRegularFile(bin)) {
+                return bin.toString();
+            }
+        }
+        return "java";
+    }
+
+    static int javaMajorVersion() {
+        String spec = System.getProperty("java.specification.version", "1.8");
+        try {
+            return spec.startsWith("1.") ? Integer.parseInt(spec.substring(2)) : Integer.parseInt(spec);
+        } catch (NumberFormatException e) {
+            return 8;
+        }
+    }
+
+    /** Runs the embedded engine's command-line interface (the mod jar's Main-Class). */
+    public static void main(String[] args) throws Exception {
+        Path jar = extract(Paths.get(System.getProperty("java.io.tmpdir"), "dragonbackup-cli"), false);
+        // Parent: the platform/extension loader, which provides java.sql (JDBC) but none of
+        // the mod's own classes.
+        ClassLoader parent = ClassLoader.getSystemClassLoader().getParent();
+        java.net.URLClassLoader loader = new java.net.URLClassLoader(new java.net.URL[]{jar.toUri().toURL()}, parent);
+        Class<?> main = Class.forName("io.github.dcc5480.dragonbackup.core.cli.Main", true, loader);
+        Object code = main.getMethod("run", String[].class, java.io.PrintStream.class, java.io.PrintStream.class)
+                .invoke(null, args, System.out, System.err);
+        System.exit((Integer) code);
+    }
+
+    private static Path extract(Path configDir) throws IOException {
+        return extract(configDir, true);
+    }
+
+    private static Path extract(Path configDir, boolean underCli) throws IOException {
+        if (extracted != null && Files.isRegularFile(extracted)) {
+            return extracted;
+        }
+        byte[] data;
+        try (InputStream in = EmbeddedEngine.class.getResourceAsStream(RESOURCE)) {
+            if (in == null) {
+                throw new IOException("The backup engine is missing from the mod jar (" + RESOURCE + ")");
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(8 << 20);
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            data = out.toByteArray();
+        }
+        CRC32 crc = new CRC32();
+        crc.update(data, 0, data.length);
+        Path dir = underCli ? configDir.resolve("cli") : configDir;
+        Files.createDirectories(dir);
+        Path target = dir.resolve(String.format("dragonbackup-cli-%08x-%d.jar", crc.getValue(), data.length));
+        if (!Files.isRegularFile(target) || Files.size(target) != data.length) {
+            // Unique temporary name: several servers on one machine may extract at once.
+            Path tmp = dir.resolve(target.getFileName() + "." + System.nanoTime() + ".tmp");
+            Files.write(tmp, data);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        extracted = target;
+        return target;
+    }
+}

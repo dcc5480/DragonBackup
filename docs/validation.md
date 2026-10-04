@@ -23,7 +23,7 @@ The NBT is exact either way, and Minecraft reads either form.
 
 Region files are not byte-identical as whole files: a restore writes chunks into fresh sectors, so sector layout and leftover bytes in unused sectors differ. Minecraft only reads chunks through the location table, so this has no effect on the world.
 
-Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and anything matched by `.mcbackupignore`) are not restored.
+Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and anything matched by `.dragonbackupignore`) are not restored.
 
 ## How it is enforced during backup
 
@@ -49,8 +49,8 @@ Restores check every chunk or file rebuilt from diffs against its recorded hash 
 ## Checking a snapshot against the world: `validate`
 
 ```bash
-core/mcbackup --store <store> validate <snapshot> <world> [--full-validate]
-python -m mcbackup --store <store> validate <snapshot> <world>
+core/dragonbackup --store <store> validate <snapshot> <world> [--full-validate]
+python -m dragonbackup --store <store> validate <snapshot> <world>
 ```
 
 `validate` answers: *does this snapshot reproduce this world?* The mods run it after every backup, against the temporary world copy they just backed up.
@@ -77,8 +77,8 @@ Verify-on-write runs on the diff in memory, before anything is written. Validati
 ## Checking the store on its own: `verify --deep`
 
 ```bash
-python -m mcbackup --store <store> verify <snapshot> --deep
-python -m mcbackup --store <store> verify all --deep
+python -m dragonbackup --store <store> verify <snapshot> --deep
+python -m dragonbackup --store <store> verify all --deep
 ```
 
 `verify --deep` needs no source world. It rebuilds every chunk and file version a snapshot references (following diff chains) and compares each with the hash recorded when it was backed up; full chunk versions are checked by hashing their stored bytes. It detects corrupted store data, broken diff chains, and restore bugs. With `all`, each stored version is checked once even if many snapshots reference it.

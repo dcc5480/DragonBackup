@@ -1,6 +1,6 @@
 """End-to-end tests of the Bukkit plugin on real Paper and Purpur servers.
 
-    MCBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_bukkit_server.py -v
+    DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_bukkit_server.py -v
 
 Before Minecraft 26.1, Bukkit keeps each dimension in its own folder (<level-name>,
 <level-name>_nether, <level-name>_the_end); from 26.1 all of them are inside <level-name>.
@@ -24,15 +24,15 @@ LEVEL = 'survival'
 X, Y, Z = 3, 100, 5  # inside chunk 0,0 in every dimension
 
 
-def mcbackup_cli(*args):
+def dragonbackup_cli(*args):
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'mcbackup', *args], env=env, capture_output=True, text=True)
+    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
 
 
 def wait_for_restore_state(root, statuses, timeout=600):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        for path in glob.glob(str(root.parent / 'mcbackup_restore_state_*.json')):
+        for path in glob.glob(str(root.parent / 'dragonbackup_restore_state_*.json')):
             try:
                 state = json.loads(open(path).read())
             except (OSError, ValueError):
@@ -71,7 +71,7 @@ def restored_world(restored, mc_version):
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11')])
 def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
-                        properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
+                        properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
     root = server.root
     # A world folder the server does not load (as a Multiverse world might be): it must
@@ -84,14 +84,14 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         server.command('time set 1234')
         # No save-all: the plugin must flush every world before copying it.
         mark = server.line_count()
-        server.command('mcbackup start')
+        server.command('dragonbackup start')
         result = server.wait_for_log(r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED',
                                      timeout=900, start=mark)
         assert 'complete' in result, result
 
-        store = root / 'mc_backups' / LEVEL
+        store = root / 'dragon_backups' / LEVEL
         restored = tmp_path / 'restored'
-        proc = mcbackup_cli('--store', str(store), 'restore', '0', str(restored))
+        proc = dragonbackup_cli('--store', str(store), 'restore', '0', str(restored))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         world = restored_world(restored, mc_version)
         if world != restored:
@@ -100,19 +100,19 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         assert block_at(nether(world), X, Y, Z) == 'minecraft:gold_block'
         assert 1234 <= day_time(world) < 1234 + 20 * 120
 
-        env_store = next((root / 'mc_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         env = tmp_path / 'environment'
-        proc = mcbackup_cli('--store', str(env_store), 'restore', '0', str(env))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env))
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert (env / 'plugins' / 'McBackup' / 'mcbackup.json').exists()
-        for folder in (*save_folders(mc_version), 'lobby', 'mc_backups'):
+        assert (env / 'plugins' / 'DragonBackup' / 'dragonbackup.json').exists()
+        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups'):
             assert not (env / folder).exists(), f'{folder} leaked into the environment snapshot'
 
         # Change both dimensions, then restore snapshot 0 in game: the server stops and a
         # helper swaps every folder back once the server process has exited.
         set_blocks(server, 'minecraft:diamond_block')
-        server.command('mcbackup restore 0')
-        server.command('mcbackup restore confirm')
+        server.command('dragonbackup restore 0')
+        server.command('dragonbackup restore confirm')
         server.process.wait(timeout=900)
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
         assert state['status'] == 'swapped', state
@@ -121,13 +121,14 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
 
     assert block_at(server.world, X, Y, Z) == 'minecraft:gold_block'
     assert block_at(nether(server.world), X, Y, Z) == 'minecraft:gold_block'
-    assert mcbackup_cli('--store', str(root / 'mc_backups' / LEVEL), 'verify', 'all', '--deep').returncode == 0
+    assert dragonbackup_cli('--store', str(root / 'dragon_backups' / LEVEL), 'verify', 'all', '--deep').returncode == 0
 
     # The server starts again on the restored worlds.
     restarted = TestServer(root, mc_version, loader=loader, properties=dict(server.properties))
     restarted.start()
     try:
-        assert 'nknown' not in restarted.command('mcbackup list')
+        assert 'nknown' not in restarted.command('dragonbackup list')
+        assert 'nknown' not in restarted.command('dbackup list'), 'the /dbackup alias is missing'
     finally:
         restarted.stop()
     assert block_at(server.world, X, Y, Z) == 'minecraft:gold_block'
@@ -137,22 +138,22 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
 def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     """Before 1.13 there is no /execute in; the unsaved change is the world time."""
     server = TestServer(tmp_path / 'server', mc_version, loader='paper', mods=[built_bukkit_plugin_jar()],
-                        properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
+                        properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     with server:
         server.command('time set 1234')
         mark = server.line_count()
-        server.command('mcbackup start')
+        server.command('dragonbackup start')
         result = server.wait_for_log(r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED',
                                      timeout=900, start=mark)
         assert 'complete' in result, result
-    store = server.root / 'mc_backups' / LEVEL
+    store = server.root / 'dragon_backups' / LEVEL
     restored = tmp_path / 'restored'
-    proc = mcbackup_cli('--store', str(store), 'restore', '0', str(restored))
+    proc = dragonbackup_cli('--store', str(store), 'restore', '0', str(restored))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert sorted(p.name for p in restored.iterdir()) == save_folders(mc_version)
     assert (restored / f'{LEVEL}_nether' / 'DIM-1').is_dir()
     assert 1234 <= day_time(restored / LEVEL) < 1234 + 20 * 120
-    assert mcbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    assert dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 
 
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3')])
@@ -160,7 +161,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
     """Restoring an environment snapshot in game puts plugins and configs back after the
     server exits, and leaves every world folder (split ones before 26.1) alone."""
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
-                        properties={'level-name': LEVEL}, mcbackup_config=TestServer.engine_config())
+                        properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
     root = server.root
     (root / 'config').mkdir(exist_ok=True)
@@ -172,16 +173,16 @@ def test_environment_restore(tmp_path, loader, mc_version):
     try:
         set_blocks(server, 'minecraft:gold_block')
         mark = server.line_count()
-        server.command('mcbackup start env')
+        server.command('dragonbackup start env')
         result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
-        env_store = next((root / 'mc_backups' / '_environments').iterdir())
+        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         contents = tmp_path / 'env-snapshot-0'
-        proc = mcbackup_cli('--store', str(env_store), 'restore', '0', str(contents))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
         assert (contents / 'plugins' / built_bukkit_plugin_jar().name).exists()
-        for folder in (*save_folders(mc_version), 'lobby', 'mc_backups'):
+        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups'):
             assert not (contents / folder).exists(), f'{folder} leaked into the environment snapshot'
 
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
@@ -190,8 +191,8 @@ def test_environment_restore(tmp_path, loader, mc_version):
         # A world change after the snapshot must survive the environment restore.
         server.command('save-all flush')
         set_blocks(server, 'minecraft:diamond_block')
-        server.command('mcbackup restore env 0')
-        server.command('mcbackup restore confirm')
+        server.command('dragonbackup restore env 0')
+        server.command('dragonbackup restore confirm')
         server.process.wait(timeout=900)
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
         assert state['status'] == 'swapped', state
@@ -205,15 +206,15 @@ def test_environment_restore(tmp_path, loader, mc_version):
     assert block_at(nether(server.world), X, Y, Z) == 'minecraft:diamond_block'
     assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version)
     assert (root / 'lobby' / 'level.dat').exists(), 'a world the server did not load was lost'
-    for store in (root / 'mc_backups' / LEVEL, env_store):
-        proc = mcbackup_cli('--store', str(store), 'verify', 'all', '--deep')
+    for store in (root / 'dragon_backups' / LEVEL, env_store):
+        proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
         assert proc.returncode == 0, (store, proc.stdout + proc.stderr)
-    listing = mcbackup_cli('--store', str(root / 'mc_backups' / LEVEL), 'list').stdout
+    listing = dragonbackup_cli('--store', str(root / 'dragon_backups' / LEVEL), 'list').stdout
     assert 'Pre-restore' in listing, listing
 
     restarted = TestServer(root, mc_version, loader=loader, properties=dict(server.properties))
     restarted.start()
     try:
-        assert 'nknown' not in restarted.command('mcbackup list environment')
+        assert 'nknown' not in restarted.command('dragonbackup list environment')
     finally:
         restarted.stop()

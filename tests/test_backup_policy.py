@@ -2,14 +2,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mcbackup.backup_policy import (
+from dragonbackup.backup_policy import (
     BackupScanPolicy,
     DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
     DEFAULT_WORLD_RESTORE_PATTERNS,
     move_restore_preserved_paths,
 )
-from mcbackup.cli import _build_world_scan_policy, _estimate_snapshot_source_size
-from mcbackup.snapshot_v2 import scan_snapshot_files
+from dragonbackup.cli import _build_world_scan_policy, _estimate_snapshot_source_size
+from dragonbackup.snapshot_v2 import scan_snapshot_files
 
 
 class BackupPolicyTests(unittest.TestCase):
@@ -46,14 +46,14 @@ class BackupPolicyTests(unittest.TestCase):
             self.assertIn("saves/world/level.dat", excluded)
             self.assertIn("env-store/store.db", excluded)
 
-    def test_world_policy_loads_mcbackupignore_and_default_world_patterns(self) -> None:
+    def test_world_policy_loads_dragonbackupignore_and_default_world_patterns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             world_root = Path(tmp_dir) / "world"
             world_root.mkdir()
             store_root = Path(tmp_dir) / "store"
             store_root.mkdir()
 
-            (world_root / ".mcbackupignore").write_text("keep.tmp\n", encoding="utf-8")
+            (world_root / ".dragonbackupignore").write_text("keep.tmp\n", encoding="utf-8")
             (world_root / "level.dat").write_bytes(b"nbt")
             (world_root / "cache").mkdir()
             (world_root / "cache" / "chunk-cache.bin").write_bytes(b"cache")
@@ -85,7 +85,7 @@ class BackupPolicyTests(unittest.TestCase):
             store_root = Path(tmp_dir) / "store"
             store_root.mkdir()
 
-            (world_root / ".mcbackupignore").write_text("!cache/\n", encoding="utf-8")
+            (world_root / ".dragonbackupignore").write_text("!cache/\n", encoding="utf-8")
             (world_root / "cache").mkdir()
             (world_root / "cache" / "chunk-cache.bin").write_bytes(b"keep me")
 
@@ -176,27 +176,27 @@ class BackupPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             source_root = Path(tmp_dir) / "old-env"
             dest_root = Path(tmp_dir) / "restored-env"
-            (source_root / "mc_backups" / ".temp-copies" / "old-temp").mkdir(parents=True)
-            (source_root / "mc_backups" / ".temp-copies" / "old-temp" / "stale.tmp").write_bytes(b"stale")
-            (source_root / "mc_backups" / "store.db").write_bytes(b"sqlite")
+            (source_root / "dragon_backups" / ".temp-copies" / "old-temp").mkdir(parents=True)
+            (source_root / "dragon_backups" / ".temp-copies" / "old-temp" / "stale.tmp").write_bytes(b"stale")
+            (source_root / "dragon_backups" / "store.db").write_bytes(b"sqlite")
             dest_root.mkdir()
 
             result = move_restore_preserved_paths(
                 source_root,
                 dest_root,
-                backup_policy=BackupScanPolicy(base_patterns=("mc_backups/",)),
+                backup_policy=BackupScanPolicy(base_patterns=("dragon_backups/",)),
                 restore_policy=BackupScanPolicy(base_patterns=(".temp-copies/",)),
             )
 
-            self.assertTrue((dest_root / "mc_backups" / "store.db").exists())
-            self.assertFalse((dest_root / "mc_backups" / ".temp-copies").exists())
-            self.assertTrue((source_root / "mc_backups" / ".temp-copies" / "old-temp" / "stale.tmp").exists())
+            self.assertTrue((dest_root / "dragon_backups" / "store.db").exists())
+            self.assertFalse((dest_root / "dragon_backups" / ".temp-copies").exists())
+            self.assertTrue((source_root / "dragon_backups" / ".temp-copies" / "old-temp" / "stale.tmp").exists())
             self.assertGreaterEqual(result["paths_moved"], 1)
 
     def test_default_restore_patterns_do_not_exclude_backup_stores_or_worlds(self) -> None:
-        self.assertNotIn("mc_backups/", DEFAULT_WORLD_RESTORE_PATTERNS)
+        self.assertNotIn("dragon_backups/", DEFAULT_WORLD_RESTORE_PATTERNS)
         self.assertNotIn("_environments/", DEFAULT_WORLD_RESTORE_PATTERNS)
-        self.assertNotIn("mc_backups/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        self.assertNotIn("dragon_backups/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
         self.assertNotIn("_environments/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
         self.assertNotIn("saves/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
         self.assertNotIn("world/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)

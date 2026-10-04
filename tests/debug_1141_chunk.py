@@ -5,10 +5,10 @@ import sys
 sys.path.insert(0, 'src')
 
 from pathlib import Path
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.chunk_diff import deserialize_diff, apply_nbt_diff
-from mcbackup.nbt import parse_nbt, serialize_nbt
-from mcbackup.region import RegionFile
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.chunk_diff import deserialize_diff, apply_nbt_diff
+from dragonbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.region import RegionFile
 import traceback
 
 STORE_PATH = Path("tmp/test_1141_strict")
@@ -91,7 +91,7 @@ if len(sections_v0) > 0:
         print(f"  [{i}]: {item}")
         
 # Check if canonicalize_chunk_level2 changes the Palette
-from mcbackup.chunk_diff import canonicalize_chunk_level2
+from dragonbackup.chunk_diff import canonicalize_chunk_level2
 canon_v0 = canonicalize_chunk_level2(base_nbt)
 canon_sections = canon_v0.get('Level', {}).get('Sections', [])
 if len(canon_sections) > 0:
@@ -168,7 +168,7 @@ if v2_data:
                     print(f"    KeyError: {e2}")
                     
                     # Show what the path looks like
-                    from mcbackup.chunk_diff import _parse_path
+                    from dragonbackup.chunk_diff import _parse_path
                     parts = _parse_path(path)
                     print(f"    Parsed path: {parts}")
                     

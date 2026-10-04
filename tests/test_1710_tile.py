@@ -4,11 +4,11 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.region import RegionFile
-from mcbackup.normalize import decompress_chunk
-from mcbackup.nbt import parse_nbt
-from mcbackup.chunk_diff import canonicalize_chunk_level2, compute_nbt_diff, _parse_path
-from mcbackup.store_v2 import BackupStoreV2
+from dragonbackup.region import RegionFile
+from dragonbackup.normalize import decompress_chunk
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.chunk_diff import canonicalize_chunk_level2, compute_nbt_diff, _parse_path
+from dragonbackup.store_v2 import BackupStoreV2
 import copy
 
 STORE_PATH = 'tmp/test_1710_strict'
@@ -119,7 +119,7 @@ if 'DenseOres' in canon1:
 
 # Test applying the diff
 print(f"\n=== Testing diff application ===")
-from mcbackup.chunk_diff import apply_nbt_diff
+from dragonbackup.chunk_diff import apply_nbt_diff
 try:
     restored = apply_nbt_diff(copy.deepcopy(canon0), diff)
     print(f"Diff applied successfully!")

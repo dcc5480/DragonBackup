@@ -6,9 +6,9 @@ import copy
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from mcbackup.nbt import parse_nbt, LongArray
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.chunk_diff import (
+from dragonbackup.nbt import parse_nbt, LongArray
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2,
     compute_nbt_diff,
     apply_nbt_diff,
@@ -18,7 +18,7 @@ from mcbackup.chunk_diff import (
 )
 import json
 import zlib
-from mcbackup.region import RegionFile
+from dragonbackup.region import RegionFile
 
 BASE_PATH = os.path.join(os.path.dirname(__file__), '..', 'Sample Worlds/Tests/vanilla-1.14.1')
 WORLD_0 = os.path.join(BASE_PATH, 'Test-1_14_1-0')
@@ -283,9 +283,9 @@ def debug_hash_instability():
     print("Debugging hash instability - mimic validation flow")
     print("="*60)
     
-    from mcbackup.store_v2 import BackupStoreV2
-    from mcbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
-    from mcbackup.hashing import hash_chunk_canonical
+    from dragonbackup.store_v2 import BackupStoreV2
+    from dragonbackup.snapshot_v2 import load_snapshot_v2, _get_chunk_blob_v2
+    from dragonbackup.hashing import hash_chunk_canonical
     
     STORE_PATH = os.path.join(os.path.dirname(__file__), '..', 'tmp/test_validation_fix')
     

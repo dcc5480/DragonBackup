@@ -9,9 +9,9 @@ import pytest
 from conftest import CORPUS
 
 from compare_worlds import compare
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import LongArray, parse_nbt, serialize_nbt
-from mcbackup.restore_v2 import RegionFileWriter
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.nbt import LongArray, parse_nbt, serialize_nbt
+from dragonbackup.restore_v2 import RegionFileWriter
 from test_chunk_hashes import _cli, _engines
 
 SOURCE = CORPUS / '1.21.11' / 'chunks' / 'region_r.0.0.mca_0_0.bin'

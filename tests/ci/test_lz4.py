@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from mcbackup.chunk_diff import apply_chunk_diff, compute_chunk_diff, deserialize_diff
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.lz4block import compress, decompress
+from dragonbackup.chunk_diff import apply_chunk_diff, compute_chunk_diff, deserialize_diff
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.lz4block import compress, decompress
 
 FIXTURES = Path(__file__).resolve().parents[1] / 'fixtures' / 'lz4'
 PAIRS = sorted(FIXTURES.glob('*.a.bin'))

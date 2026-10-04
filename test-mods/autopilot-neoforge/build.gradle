@@ -15,7 +15,7 @@ def singleplayer = release >= 2106 ? 'singleplayer-v26' : 'singleplayer-v1203'
 
 version = '0.1.0'
 base {
-    archivesName = "mcbackup-autopilot-neoforge-${mcVersion}"
+    archivesName = "dragonbackup-autopilot-neoforge-${mcVersion}"
 }
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
@@ -29,7 +29,7 @@ neoForge {
 // Compiled against, not packaged: the mod ships these classes, and NeoForge refuses two
 // mods with the same package. The autopilot is only ever installed next to the mod.
 jar {
-    exclude 'com/example/mcbackup/compat/**'
+    exclude 'io/github/dcc5480/dragonbackup/compat/**'
 }
 
 processResources {

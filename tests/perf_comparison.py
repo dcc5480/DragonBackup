@@ -8,13 +8,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from mcbackup.store import BackupStore
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot import create_snapshot, get_latest_snapshot
-from mcbackup.snapshot_v2 import create_snapshot_v2
-from mcbackup.restore import restore_snapshot
-from mcbackup.restore_v2 import restore_snapshot_v2
-from mcbackup.normalize import NormalizeProfile
+from dragonbackup.store import BackupStore
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot import create_snapshot, get_latest_snapshot
+from dragonbackup.snapshot_v2 import create_snapshot_v2
+from dragonbackup.restore import restore_snapshot
+from dragonbackup.restore_v2 import restore_snapshot_v2
+from dragonbackup.normalize import NormalizeProfile
 
 
 def time_operation(name, func):

@@ -1,4 +1,4 @@
-# Minecraft World Backup Compression
+# Dragon Backup
 
 A deduplicated backup system for Minecraft Java Edition worlds and game environments.
 
@@ -20,7 +20,7 @@ The mods include the backup engine (Java, runs with the game's own Java) and nee
 other software. For command-line use without Minecraft, either build the Java CLI:
 
 ```bash
-cd core && ./gradlew cliJar      # then: core/mcbackup --store STORE <command> ...
+cd core && ./gradlew cliJar      # then: core/dragonbackup --store STORE <command> ...
 ```
 
 or use the Python engine, which has the same commands and store format
@@ -41,26 +41,26 @@ pip install -r requirements.txt
 
 ## Quick Start
 
-The examples use the Python CLI; `core/mcbackup` accepts the same arguments.
+The examples use the Python CLI; `core/dragonbackup` accepts the same arguments.
 
 ```bash
 # Create a world snapshot
-python -m mcbackup backup /path/to/world --name "Before exploring the nether"
+python -m dragonbackup backup /path/to/world --name "Before exploring the nether"
 
 # Create a world snapshot plus a linked environment snapshot
-python -m mcbackup backup /path/to/world \
+python -m dragonbackup backup /path/to/world \
 	--store ./world-store \
 	--environment /path/to/minecraft-root \
 	--environment-name "My Instance"
 
 # List world snapshots
-python -m mcbackup --store ./world-store list
+python -m dragonbackup --store ./world-store list
 
 # List environment snapshots
-python -m mcbackup --store ./world-store/_environments/My\ Instance list
+python -m dragonbackup --store ./world-store/_environments/My\ Instance list
 
 # Restore a snapshot to an output directory
-python -m mcbackup --store ./world-store restore 12 /path/to/output
+python -m dragonbackup --store ./world-store restore 12 /path/to/output
 ```
 
 ## Restoring part of a world
@@ -68,8 +68,8 @@ python -m mcbackup --store ./world-store restore 12 /path/to/output
 `restore-chunks` puts a rectangle of chunks from a snapshot back into an existing world, leaving everything else untouched (close the world first):
 
 ```bash
-python -m mcbackup --store ./world-store restore-chunks 12 /path/to/world --from -4,-4 --to 3,3
-python -m mcbackup --store ./world-store restore-chunks 12 /path/to/world --blocks --from -64,-64 --to 63,63 --dimension DIM-1/region
+python -m dragonbackup --store ./world-store restore-chunks 12 /path/to/world --from -4,-4 --to 3,3
+python -m dragonbackup --store ./world-store restore-chunks 12 /path/to/world --blocks --from -64,-64 --to 63,63 --dimension DIM-1/region
 ```
 
 Matching `entities/` and `poi/` chunks (1.17+) are restored along with the blocks, and the original region files are copied to `<world>.chunk-restore-backup-<time>/` first. It refuses chunks saved by a newer Minecraft version than the world, and (1.7.10-era Forge) snapshots whose block/item id map conflicts with the world's; `--force` overrides, `--dry-run` only reports.
@@ -82,17 +82,17 @@ The backup engine handles every Java Edition storage format from Alpha onward: A
 
 The CLI can create a linked environment snapshot alongside a world snapshot. Environment snapshots are stored separately from the world store and use environment-oriented filtering so world saves are not duplicated into the environment store.
 
-World backups also honor gitignore-style filtering now. The CLI automatically loads `.mcbackupignore` from the world root, and environment backups automatically load `.mcbackupignore` from the environment root.
+World backups also honor gitignore-style filtering now. The CLI automatically loads `.dragonbackupignore` from the world root, and environment backups automatically load `.dragonbackupignore` from the environment root.
 
 Environment snapshots use a separate store from the world store. If you do not pass `--environment-store`, the CLI creates a sibling store under `_environments/<environment-name>`.
 
 When a world snapshot is linked to an environment snapshot, validation runs in separate passes for the world and the environment. Restores remain world-only by default; mod-triggered environment restores use a deferred external swap so the JVM never tries to replace the live game root in place.
 
-World and environment filtering both use gitignore-style rules. For world backups, place `.mcbackupignore` in the world root and optionally add more rules with `--exclude`, `--include`, and `--policy-file`. For environment backups, place `.mcbackupignore` in the environment root and optionally add more rules with `--environment-exclude`, `--environment-include`, and `--environment-policy-file`.
+World and environment filtering both use gitignore-style rules. For world backups, place `.dragonbackupignore` in the world root and optionally add more rules with `--exclude`, `--include`, and `--policy-file`. For environment backups, place `.dragonbackupignore` in the environment root and optionally add more rules with `--environment-exclude`, `--environment-include`, and `--environment-policy-file`.
 
 By default, both world and environment scans exclude internal backup directories plus common transient folders such as `cache/` and `backups/`. Environment scans also exclude common world-save directories such as `saves/`, `world/`, `world_nether/`, and `world_the_end/`.
 
-Example `.mcbackupignore`:
+Example `.dragonbackupignore`:
 
 ```gitignore
 # Exclude generated exports
@@ -114,7 +114,7 @@ Environment restores are treated differently from world-only restores because sw
 - The mod first creates a pre-restore backup of the current world.
 - If an environment restore is requested and the config toggle is enabled, it also creates separate pre-restore world-only backups for every other valid world under `saves/`.
 - The restored environment is prepared first, then a detached Python helper finishes the final swap after Minecraft exits.
-- The restore help shown in game is paged through `/mcbackup restore help <page>`.
+- The restore help shown in game is paged through `/dragonbackup restore help <page>`.
 
 The all-world pre-backup toggle is enabled by default in both mods. Disabling it reduces restore time but increases the risk of losing or corrupting other saved worlds if the environment restore changes shared files.
 
@@ -123,33 +123,33 @@ The all-world pre-backup toggle is enabled by default in both mods. Disabling it
 Fabric and Forge both support the same core command set:
 
 ```text
-/mcbackup start
-/mcbackup start environment
-/mcbackup start all
-/mcbackup status
-/mcbackup list [page]
-/mcbackup list environment [page]
-/mcbackup restore help <page>
-/mcbackup restore <world snapshot> [environment snapshot]
-/mcbackup restore environment <environment snapshot>
-/mcbackup restore confirm
-/mcbackup setup
-/mcbackup schedule <hours>
-/mcbackup schedule off
+/dragonbackup start
+/dragonbackup start environment
+/dragonbackup start all
+/dragonbackup status
+/dragonbackup list [page]
+/dragonbackup list environment [page]
+/dragonbackup restore help <page>
+/dragonbackup restore <world snapshot> [environment snapshot]
+/dragonbackup restore environment <environment snapshot>
+/dragonbackup restore confirm
+/dragonbackup setup
+/dragonbackup schedule <hours>
+/dragonbackup schedule off
 ```
 
 Command notes:
 
-- `/mcbackup start` backs up the current world, and can also create a linked environment snapshot when the mod path requests one.
-- `/mcbackup start environment` creates only a snapshot of the current environment store and does not create a world snapshot.
-- `/mcbackup start all` backs up every valid world under `saves/` after a 60-second warning/confirm cycle.
-- `/mcbackup restore confirm` now stays valid for 10 minutes.
-- `/mcbackup restore environment <n>` restores only the environment snapshot while keeping the current world selection.
-- `/mcbackup restore help <page>` is the canonical in-game explanation for restore behavior and safety warnings.
+- `/dragonbackup start` backs up the current world, and can also create a linked environment snapshot when the mod path requests one.
+- `/dragonbackup start environment` creates only a snapshot of the current environment store and does not create a world snapshot.
+- `/dragonbackup start all` backs up every valid world under `saves/` after a 60-second warning/confirm cycle.
+- `/dragonbackup restore confirm` now stays valid for 10 minutes.
+- `/dragonbackup restore environment <n>` restores only the environment snapshot while keeping the current world selection.
+- `/dragonbackup restore help <page>` is the canonical in-game explanation for restore behavior and safety warnings.
 
-`/mcbackup schedule <hours>` uses real-world-equivalent gameplay hours, counted only while the world is actively ticking. One scheduled hour is `72000` ticks, so `schedule 6` means one backup every `432000` ticks of active play time. If the game is paused and the world stops ticking, the schedule pauses too. The schedule is persisted in `config/mcbackup.json`, and if you set a new schedule while one already exists, the mod warns and replaces the old one.
+`/dragonbackup schedule <hours>` uses real-world-equivalent gameplay hours, counted only while the world is actively ticking. One scheduled hour is `72000` ticks, so `schedule 6` means one backup every `432000` ticks of active play time. If the game is paused and the world stops ticking, the schedule pauses too. The schedule is persisted in `config/dragonbackup.json`, and if you set a new schedule while one already exists, the mod warns and replaces the old one.
 
-`/mcbackup status` reports both the current backup state and the scheduler state, including the next due run when one is configured.
+`/dragonbackup status` reports both the current backup state and the scheduler state, including the next due run when one is configured.
 
 After a mod-triggered backup finishes, the completion message includes the snapshot number, the size of the backed-up source, the amount of data added by that snapshot, and the total store size. Environment-only backups report the same information for the environment store.
 
@@ -177,7 +177,7 @@ minecraft-compression/
 ├── forge-mod/              # Forge 1.7.10 mod
 ├── forge-legacy/           # Forge 1.6.4 and 1.5.2 mods
 ├── bukkit-plugin/          # Bukkit plugin (Spigot, Paper), 1.8.8+
-├── src/mcbackup/           # Python engine and CLI (reference implementation)
+├── src/dragonbackup/           # Python engine and CLI (reference implementation)
 ├── tests/                  # unit, end-to-end (real servers/clients) tests
 ├── tools/                  # test harness, benchmarks, parity checks
 └── docs/
@@ -191,6 +191,7 @@ Additional documentation lives under `docs/`:
 - `docs/java-engine.md` for the Java engine (used by the mods), its CLI and how it is kept identical to the Python engine
 - `docs/mod-interface.md` for the engine subprocess contract used by the mods
 - `docs/validation.md` for validation semantics and guarantees
+- `docs/future-work.md` for planned work (Folia, more Forge versions) and `docs/size-ideas.md` for ways to shrink backups further
 - `PROJECT_OUTLINE.md` for broader implementation notes
 
 ## Requirements

@@ -4,10 +4,10 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import load_snapshot_v2, _resolve_file_diff
-from mcbackup.nbt import parse_nbt
-from mcbackup.hashing import hash_bytes
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import load_snapshot_v2, _resolve_file_diff
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.hashing import hash_bytes
 import gzip
 import copy
 
@@ -101,7 +101,7 @@ store.close()
 print("\n=== Checking diff operations ===")
 store = BackupStoreV2(STORE_PATH)
 raw_diff = store.files.get(FILE_PATH, 1)
-from mcbackup.chunk_diff import deserialize_diff
+from dragonbackup.chunk_diff import deserialize_diff
 
 diff = deserialize_diff(raw_diff)
 print(f"Diff has {len(diff.operations)} operations")
@@ -131,7 +131,7 @@ store.close()
 
 # Check what identities the Tickets items have
 print("\n=== Checking Ticket identities ===")
-from mcbackup.chunk_diff import _get_item_identity
+from dragonbackup.chunk_diff import _get_item_identity
 
 for world_name, world_path in [('OLDEST', WORLD_OLDEST), ('SECOND', WORLD_SECOND)]:
     path = f'{world_path}/{FILE_PATH}'

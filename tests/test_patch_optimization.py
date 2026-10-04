@@ -4,8 +4,8 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.nbt import ByteArray, IntArray, LongArray
-from mcbackup.chunk_diff import _diff_array, _serialize_value
+from dragonbackup.nbt import ByteArray, IntArray, LongArray
+from dragonbackup.chunk_diff import _diff_array, _serialize_value
 import msgpack
 import numpy as np
 

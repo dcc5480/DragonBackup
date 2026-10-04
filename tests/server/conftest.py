@@ -10,8 +10,8 @@ sys.path.insert(0, str(REPO / 'tools'))
 
 
 def pytest_collection_modifyitems(config, items):
-    if os.environ.get('MCBACKUP_SERVER_TESTS'):
+    if os.environ.get('DRAGONBACKUP_SERVER_TESTS'):
         return
-    skip = pytest.mark.skip(reason='set MCBACKUP_SERVER_TESTS=1 to run headless server tests')
+    skip = pytest.mark.skip(reason='set DRAGONBACKUP_SERVER_TESTS=1 to run headless server tests')
     for item in items:
         item.add_marker(skip)

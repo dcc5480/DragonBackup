@@ -4,16 +4,16 @@
 import sys
 sys.path.insert(0, 'src')
 import copy
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import _get_chunk_blob_v2, load_snapshot_v2
-from mcbackup.hashing import decompress_chunk_blob, hash_bytes
-from mcbackup.nbt import parse_nbt, serialize_nbt
-from mcbackup.chunk_diff import (
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import _get_chunk_blob_v2, load_snapshot_v2
+from dragonbackup.hashing import decompress_chunk_blob, hash_bytes
+from dragonbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, canonicalize_chunk_level2_for_hash,
     compute_nbt_diff, apply_nbt_diff, _reencode_blocks
 )
-from mcbackup.nbt import serialize_nbt_canonical
-from mcbackup.region import RegionFile
+from dragonbackup.nbt import serialize_nbt_canonical
+from dragonbackup.region import RegionFile
 
 STORE_PATH = 'tmp/test_1710_strict'
 region_path = 'DIM_SPACESTATION18/region/r.-1.-1.mca'
@@ -127,7 +127,7 @@ print(f"Restored slots: {rest_slots}")
 
 # Check what identity would be extracted for these items
 print("\n=== Checking identity extraction ===")
-from mcbackup.chunk_diff import _get_item_identity
+from dragonbackup.chunk_diff import _get_item_identity
 for i in [234, 235, 236]:
     orig_item = orig_inv[i]
     rest_item = rest_inv[i]

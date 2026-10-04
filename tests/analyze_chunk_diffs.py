@@ -8,10 +8,10 @@ from collections import defaultdict
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import load_snapshot
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import parse_nbt
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import load_snapshot
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.nbt import parse_nbt
 
 def deep_diff(d1, d2, path=""):
     """Find all differences between two dicts/values recursively."""
@@ -105,7 +105,7 @@ def main():
             chunks_different += 1
             
             # Load and compare the NORMALIZED chunk data
-            from mcbackup.normalize import normalize_chunk_nbt, NormalizeProfile
+            from dragonbackup.normalize import normalize_chunk_nbt, NormalizeProfile
             chunk_datas = []
             for h in hashes:
                 blob = store.chunks.get(h)

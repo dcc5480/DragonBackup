@@ -6,4 +6,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = "mcbackup-autopilot"
+rootProject.name = "dragonbackup-autopilot"

@@ -163,7 +163,7 @@ def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server:
     out = OUT / mc_version / name
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(f'{mc_version}:{name}:{seed}')
-    with tempfile.TemporaryDirectory(prefix='mcbackup-gen-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='dragonbackup-gen-') as tmp:
       try:
         props = {'level-seed': str(seed), 'spawn-protection': '0', **(extra_properties or {})}
         server = TestServer(Path(tmp) / 'server', mc_version, loader='vanilla', properties=props)

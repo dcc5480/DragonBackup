@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mcbackup.cli import (
+from dragonbackup.cli import (
     _ORPHAN_CATEGORY_TEMPCOPY,
     _ORPHAN_CATEGORY_SQLITE_ROW_REPORT,
     _ORPHAN_STATUS_QUEUED,
@@ -24,9 +24,9 @@ from mcbackup.cli import (
     cmd_mod_backup,
     cmd_restore,
 )
-from mcbackup.restore_v2 import restore_selected_files_v2
-from mcbackup.snapshot_v2 import create_snapshot_v2
-from mcbackup.store_v2 import BackupStoreV2
+from dragonbackup.restore_v2 import restore_selected_files_v2
+from dragonbackup.snapshot_v2 import create_snapshot_v2
+from dragonbackup.store_v2 import BackupStoreV2
 
 
 class RestoreAndOrphanTests(unittest.TestCase):
@@ -34,10 +34,10 @@ class RestoreAndOrphanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             world_root = root / 'worlds' / 'source-world'
-            restore_root = root / 'mc_backups' / '.temp-copies' / 'mcbackup_1234' / 'source-world'
-            store_root = root / 'mc_backups' / 'source-world'
+            restore_root = root / 'dragon_backups' / '.temp-copies' / 'dragonbackup_1234' / 'source-world'
+            store_root = root / 'dragon_backups' / 'source-world'
             environment_root = root / 'environment'
-            environment_store_root = root / 'mc_backups' / '_environments' / 'environment'
+            environment_store_root = root / 'dragon_backups' / '_environments' / 'environment'
 
             world_root.mkdir(parents=True)
             restore_root.mkdir(parents=True)
@@ -188,7 +188,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             root = Path(tmp_dir)
             temp_base = root / '.temp-copies'
             temp_base.mkdir()
-            orphan_root = temp_base / 'mcbackup_1234'
+            orphan_root = temp_base / 'dragonbackup_1234'
             (orphan_root / 'world').mkdir(parents=True)
             (orphan_root / 'world' / 'level.dat').write_bytes(b'level-data')
 
@@ -283,8 +283,8 @@ class RestoreAndOrphanTests(unittest.TestCase):
             live_other_world = live_env / 'saves' / 'World2'
             restored_world = restored_env / 'saves' / 'World1'
             rollback_world = rollback_env / 'saves' / 'World1'
-            config_dir = live_env / 'config' / 'mcbackup'
-            restored_config_dir = restored_env / 'config' / 'mcbackup'
+            config_dir = live_env / 'config' / 'dragonbackup'
+            restored_config_dir = restored_env / 'config' / 'dragonbackup'
 
             (live_world / 'backups').mkdir(parents=True)
             (live_world / 'backups' / 'world-backup.zip').write_bytes(b'world-old')
@@ -295,7 +295,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             (live_env / 'cache').mkdir(parents=True)
             (live_env / 'cache' / 'session.bin').write_bytes(b'cache-old')
             config_dir.mkdir(parents=True)
-            (config_dir / '.mcbackupignore.environment.restore').write_text('[Cc]ache/\n', encoding='utf-8')
+            (config_dir / '.dragonbackupignore.environment.restore').write_text('[Cc]ache/\n', encoding='utf-8')
 
             restored_world.mkdir(parents=True)
             (restored_world / 'level.dat').write_bytes(b'world-new')
@@ -330,8 +330,8 @@ class RestoreAndOrphanTests(unittest.TestCase):
             rollback_env = root / 'game__old'
             current_world = live_env / 'saves' / 'World1'
             other_world = live_env / 'saves' / 'World2'
-            config_dir = live_env / 'config' / 'mcbackup'
-            restored_config_dir = restored_env / 'config' / 'mcbackup'
+            config_dir = live_env / 'config' / 'dragonbackup'
+            restored_config_dir = restored_env / 'config' / 'dragonbackup'
 
             current_world.mkdir(parents=True)
             other_world.mkdir(parents=True)
@@ -458,20 +458,20 @@ class RestoreAndOrphanTests(unittest.TestCase):
     def test_store_log_paths_are_used_for_orphan_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
-            temp_root = root / '.temp-copies' / 'mcbackup_1234'
-            store_root = root / 'mc_backups' / 'World1'
+            temp_root = root / '.temp-copies' / 'dragonbackup_1234'
+            store_root = root / 'dragon_backups' / 'World1'
 
             manifest_path = _resolve_orphan_manifest_path(temp_root, store_root)
             report_path = _resolve_orphan_report_path(store_root, 'sqlite-orphan-rows')
 
-            self.assertEqual(manifest_path, (root / 'mc_backups' / 'orphaned-data.json').resolve())
-            self.assertEqual(report_path.parent, (root / 'mc_backups' / 'reports').resolve())
+            self.assertEqual(manifest_path, (root / 'dragon_backups' / 'orphaned-data.json').resolve())
+            self.assertEqual(report_path.parent, (root / 'dragon_backups' / 'reports').resolve())
             self.assertTrue(report_path.name.startswith('sqlite-orphan-rows-'))
 
     def test_write_mod_notification_creates_parent_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
-            notify_path = root / 'store' / 'logs' / 'notify' / 'mcbackup_notify_1.json'
+            notify_path = root / 'store' / 'logs' / 'notify' / 'dragonbackup_notify_1.json'
 
             _write_mod_notification(notify_path, {'status': 'ok'}, verbose=False)
 
@@ -483,14 +483,14 @@ class RestoreAndOrphanTests(unittest.TestCase):
             temp_base = root / '.temp-copies'
             temp_base.mkdir()
 
-            queued_root = temp_base / 'mcbackup_old'
+            queued_root = temp_base / 'dragonbackup_old'
             queued_root.mkdir()
             (queued_root / 'world').mkdir()
             (queued_root / 'world' / 'level.dat').write_bytes(b'old-world')
             (queued_root / '__environment__' / 'env').mkdir(parents=True)
             (queued_root / '__environment__' / 'env' / 'mods.txt').write_text('env', encoding='utf-8')
 
-            fresh_root = temp_base / 'mcbackup_new'
+            fresh_root = temp_base / 'dragonbackup_new'
             fresh_root.mkdir()
             (fresh_root / 'world').mkdir()
             (fresh_root / 'world' / 'level.dat').write_bytes(b'new-world')

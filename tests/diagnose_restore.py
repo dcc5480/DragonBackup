@@ -6,10 +6,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from mcbackup.store import BackupStore
-from mcbackup.snapshot import load_snapshot, resolve_snapshot_hashes
-from mcbackup.hashing import hash_bytes, hash_chunk_content
-from mcbackup.region import RegionFile
+from dragonbackup.store import BackupStore
+from dragonbackup.snapshot import load_snapshot, resolve_snapshot_hashes
+from dragonbackup.hashing import hash_bytes, hash_chunk_content
+from dragonbackup.region import RegionFile
 import struct
 
 def diagnose_backup(store_path: Path, snapshot_id: str):
@@ -83,7 +83,7 @@ def diagnose_backup(store_path: Path, snapshot_id: str):
                 print(f"    Decompressed: {len(decompressed)} bytes")
                 
                 # Try to parse NBT
-                from mcbackup.nbt import parse_nbt
+                from dragonbackup.nbt import parse_nbt
                 name, nbt = parse_nbt(decompressed)
                 print(f"    NBT root: '{name}', keys: {list(nbt.keys())[:5]}")
                 

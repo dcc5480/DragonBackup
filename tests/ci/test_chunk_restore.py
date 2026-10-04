@@ -5,8 +5,8 @@ import pytest
 from conftest import corpus_versions
 
 from compare_worlds import _chunks
-from mcbackup.nbt import Int, compress_nbt_container, decompress_nbt_container, parse_nbt, serialize_nbt
-from test_end_to_end import mcbackup as python_cli, write_world
+from dragonbackup.nbt import Int, compress_nbt_container, decompress_nbt_container, parse_nbt, serialize_nbt
+from test_end_to_end import dragonbackup as python_cli, write_world
 
 VERSION = '1.14.1'
 
@@ -24,18 +24,18 @@ def _engines():
 
 
 @pytest.fixture(params=_engines())
-def mcbackup(request):
+def dragonbackup(request):
     """The CLI of each engine; both must behave the same."""
     return python_cli if request.param == 'python' else java_cli
 
 
-def backed_up_worlds(tmp_path, mcbackup):
+def backed_up_worlds(tmp_path, dragonbackup):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
-    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert dragonbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
-    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert dragonbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     old = tmp_path / 'old'
     write_world(old, VERSION, 'a')
     return store, world, old
@@ -49,10 +49,10 @@ def set_level(world, **fields):
     path.write_bytes(compress_nbt_container(serialize_nbt(name, root, compress=False), container))
 
 
-def test_chunk_range_restores_only_the_range(tmp_path, mcbackup):
-    store, world, old = backed_up_worlds(tmp_path, mcbackup)
+def test_chunk_range_restores_only_the_range(tmp_path, dragonbackup):
+    store, world, old = backed_up_worlds(tmp_path, dragonbackup)
     before = _chunks(world / 'region' / 'r.0.0.mca')
-    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '3,0')
+    proc = dragonbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '3,0')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     after = _chunks(world / 'region' / 'r.0.0.mca')
     expected_old = _chunks(old / 'region' / 'r.0.0.mca')
@@ -64,27 +64,27 @@ def test_chunk_range_restores_only_the_range(tmp_path, mcbackup):
     assert list(tmp_path.glob('world.chunk-restore-backup-*'))
 
 
-def test_refuses_chunks_from_newer_minecraft(tmp_path, mcbackup):
-    store, world, _ = backed_up_worlds(tmp_path, mcbackup)
+def test_refuses_chunks_from_newer_minecraft(tmp_path, dragonbackup):
+    store, world, _ = backed_up_worlds(tmp_path, dragonbackup)
     set_level(world, DataVersion=Int(100))  # pretend the world is older than the snapshot
-    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '1,0')
+    proc = dragonbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '1,0')
     assert proc.returncode == 3 and 'newer Minecraft version' in proc.stderr  # 3: refused, --force overrides
-    assert mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '1,0',
+    assert dragonbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '1,0',
                     '--force').returncode == 0
 
 
-def test_refuses_conflicting_forge_id_maps(tmp_path, mcbackup):
-    store, world, _ = backed_up_worlds(tmp_path, mcbackup)
+def test_refuses_conflicting_forge_id_maps(tmp_path, dragonbackup):
+    store, world, _ = backed_up_worlds(tmp_path, dragonbackup)
     set_level(world, DataVersion=Int(99999))
     # Give the snapshot's level.dat and the target different block ids for the same number.
     raw, container = decompress_nbt_container((world / 'level.dat').read_bytes())
     name, root = parse_nbt(raw, compressed=False)
     root['FML'] = {'ItemData': [{'K': '\x01somemod:ore', 'V': Int(900)}]}
     (world / 'level.dat').write_bytes(compress_nbt_container(serialize_nbt(name, root, compress=False), container))
-    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0  # snapshot 2
+    assert dragonbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0  # snapshot 2
     root['FML'] = {'ItemData': [{'K': '\x01othermod:pipe', 'V': Int(900)}]}
     (world / 'level.dat').write_bytes(compress_nbt_container(serialize_nbt(name, root, compress=False), container))
-    proc = mcbackup('--store', str(store), 'restore-chunks', '2', str(world), '--from', '0,0', '--to', '0,0')
+    proc = dragonbackup('--store', str(store), 'restore-chunks', '2', str(world), '--from', '0,0', '--to', '0,0')
     assert proc.returncode == 3 and 'id maps differ' in proc.stderr
 
 
@@ -97,11 +97,11 @@ def _move_to_26_layout(world):
             shutil.move(str(world / folder), str(target / folder))
 
 
-def test_dimension_names_find_the_26_layout(tmp_path, mcbackup):
+def test_dimension_names_find_the_26_layout(tmp_path, dragonbackup):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
     _move_to_26_layout(world)
-    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert dragonbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
     _move_to_26_layout(world)
@@ -109,24 +109,24 @@ def test_dimension_names_find_the_26_layout(tmp_path, mcbackup):
     write_world(old, VERSION, 'a')
     region = world / 'dimensions' / 'minecraft' / 'overworld' / 'region' / 'r.0.0.mca'
     before = _chunks(region)
-    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '0,0')
+    proc = dragonbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '0,0')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     after = _chunks(region)
     assert after.get((0, 0)) == _chunks(old / 'region' / 'r.0.0.mca').get((0, 0))
     assert all(after.get(c) == before.get(c) for c in set(after) | set(before) if c != (0, 0))
-    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '0,0',
+    proc = dragonbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '0,0',
                     '--dimension', 'the_nether')
     assert proc.returncode == 1 and 'no chunks of dimension the_nether' in proc.stderr
 
 
-def test_version_check_uses_the_level_dat_of_each_save_folder(tmp_path, mcbackup):
+def test_version_check_uses_the_level_dat_of_each_save_folder(tmp_path, dragonbackup):
     """In a multi-folder snapshot (Bukkit) there is no level.dat at the top: the check must
     read the one in the save folder that holds the dimension."""
     store, bundle = tmp_path / 'store', tmp_path / 'bundle'
     write_world(bundle / 'survival', VERSION, 'a')
-    assert mcbackup('--store', str(store), 'backup', str(bundle), '--no-environment').returncode == 0
+    assert dragonbackup('--store', str(store), 'backup', str(bundle), '--no-environment').returncode == 0
     set_level(bundle / 'survival', DataVersion=Int(100))
-    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(bundle), '--from', '0,0', '--to', '0,0')
+    proc = dragonbackup('--store', str(store), 'restore-chunks', '0', str(bundle), '--from', '0,0', '--to', '0,0')
     assert proc.returncode != 0 and 'newer Minecraft version' in proc.stderr, proc.stdout + proc.stderr
 
 
@@ -141,12 +141,12 @@ def test_version_check_uses_the_level_dat_of_each_save_folder(tmp_path, mcbackup
     ('DIM7/region', [], 'DIM7/region'),
 ])
 def test_dimension_resolution(tmp_path, dimension, keys, expected):
-    from mcbackup.chunk_restore import resolve_region_dir
+    from dragonbackup.chunk_restore import resolve_region_dir
     assert resolve_region_dir({k: {} for k in keys}, tmp_path, dimension) == expected
 
 
 def test_ambiguous_dimension_is_refused(tmp_path):
-    from mcbackup.chunk_restore import ChunkRestoreError, resolve_region_dir
+    from dragonbackup.chunk_restore import ChunkRestoreError, resolve_region_dir
     with pytest.raises(ChunkRestoreError, match='several world folders'):
         resolve_region_dir({'survival/region/r.0.0.mca': {}, 'lobby/region/r.0.0.mca': {}}, tmp_path, 'overworld')
 
@@ -154,8 +154,8 @@ def test_ambiguous_dimension_is_refused(tmp_path):
 def _make_external(region_path, x, z):
     """Move chunk (x, z) of a region into c.<x>.<z>.mcc, as Minecraft does with chunks too
     large for the region file; returns the .mcc path and its content."""
-    from mcbackup.region import RegionFile
-    from mcbackup.restore_v2 import RegionFileWriter
+    from dragonbackup.region import RegionFile
+    from dragonbackup.restore_v2 import RegionFileWriter
     region = RegionFile(region_path)
     blobs = {}
     for cx in range(32):
@@ -174,20 +174,20 @@ def _make_external(region_path, x, z):
     return mcc, blob[5:]
 
 
-def test_oversized_chunks_bring_back_their_mcc_file(tmp_path, mcbackup):
+def test_oversized_chunks_bring_back_their_mcc_file(tmp_path, dragonbackup):
     """Chunks too large for the region file live in c.<x>.<z>.mcc; restoring one puts its
     file back, and restoring a normal chunk over one removes the stale file."""
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
     region = world / 'region' / 'r.0.0.mca'
     mcc, content = _make_external(region, 2, 0)
-    assert mcbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert dragonbackup('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     snapshot_entry = _chunks(region)[(2, 0)]
 
     # The live world wrote the chunk back into the region file and dropped the .mcc.
     shutil.rmtree(world)
     write_world(world, VERSION, 'a')
-    proc = mcbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '2,0', '--to', '2,0')
+    proc = dragonbackup('--store', str(store), 'restore-chunks', '0', str(world), '--from', '2,0', '--to', '2,0')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _chunks(region)[(2, 0)] == snapshot_entry
     assert mcc.read_bytes() == content
@@ -196,23 +196,23 @@ def test_oversized_chunks_bring_back_their_mcc_file(tmp_path, mcbackup):
     store2 = tmp_path / 'store2'
     shutil.rmtree(world)
     write_world(world, VERSION, 'a')
-    assert mcbackup('--store', str(store2), 'backup', str(world), '--no-environment').returncode == 0
+    assert dragonbackup('--store', str(store2), 'backup', str(world), '--no-environment').returncode == 0
     normal = _chunks(region)[(2, 0)]
     _make_external(region, 2, 0)
-    proc = mcbackup('--store', str(store2), 'restore-chunks', '0', str(world), '--from', '2,0', '--to', '2,0')
+    proc = dragonbackup('--store', str(store2), 'restore-chunks', '0', str(world), '--from', '2,0', '--to', '2,0')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _chunks(region)[(2, 0)] == normal
     assert not mcc.exists()
     assert list(tmp_path.glob('world.chunk-restore-backup-*/region/c.2.0.mcc')), 'the stale file is backed up'
 
     # A full restore and deep verification handle the external chunk too.
-    assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     out = tmp_path / 'restored'
-    assert mcbackup('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    assert dragonbackup('--store', str(store), 'restore', '0', str(out)).returncode == 0
     assert (out / 'region' / 'c.2.0.mcc').read_bytes() == content
 
 
-def test_chunks_moving_in_and_out_of_mcc_files_back_up_exactly(tmp_path, mcbackup):
+def test_chunks_moving_in_and_out_of_mcc_files_back_up_exactly(tmp_path, dragonbackup):
     from compare_worlds import compare
     store, world = tmp_path / 'store', tmp_path / 'world'
     expected = []
@@ -225,11 +225,11 @@ def test_chunks_moving_in_and_out_of_mcc_files_back_up_exactly(tmp_path, mcbacku
         snap = tmp_path / f'expected-{index}'
         shutil.copytree(world, snap)
         expected.append(snap)
-        proc = mcbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = dragonbackup('--store', str(store), 'backup', str(world), '--no-environment')
         assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert mcbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     for index, snap in enumerate(expected):
         out = tmp_path / f'restored-{index}'
-        assert mcbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        assert dragonbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
         problems, summary = compare(snap, out)
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'

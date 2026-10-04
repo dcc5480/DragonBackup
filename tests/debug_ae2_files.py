@@ -4,10 +4,10 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.snapshot_v2 import load_snapshot_v2
-from mcbackup.nbt import parse_nbt
-from mcbackup.hashing import hash_bytes
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.snapshot_v2 import load_snapshot_v2
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.hashing import hash_bytes
 import gzip
 
 STORE_PATH = 'tmp/test_1710_strict'

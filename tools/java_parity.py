@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO / 'src'))
 sys.path.insert(0, str(REPO / 'tools'))
 from compare_worlds import compare  # noqa: E402
 
-CLI_JAR = Path(os.environ.get('MCBACKUP_CLI_JAR') or REPO / 'core' / 'build' / 'libs' / 'mcbackup-cli.jar')
+CLI_JAR = Path(os.environ.get('DRAGONBACKUP_CLI_JAR') or REPO / 'core' / 'build' / 'libs' / 'dragonbackup-cli.jar')
 _frozen_jar = None
 _command = None
 
@@ -38,7 +38,7 @@ _command = None
 def java_env():
     env = dict(os.environ)
     if 'JAVA_HOME' not in env:
-        jdk = Path.home() / '.cache/mcbackup-harness/jdks/temurin-21-aarch64'
+        jdk = Path.home() / '.cache/dragonbackup-harness/jdks/temurin-21-aarch64'
         homes = sorted(jdk.glob('*/Contents/Home'))
         if homes:
             env['JAVA_HOME'] = str(homes[0])
@@ -64,7 +64,7 @@ def java_command():
         if not CLI_JAR.exists():
             raise SystemExit('Build the Java CLI first: (cd core && ./gradlew cliJar)')
         import tempfile
-        _frozen_jar = Path(tempfile.mkdtemp(prefix='mcbackup-cli-')) / 'mcbackup-cli.jar'
+        _frozen_jar = Path(tempfile.mkdtemp(prefix='dragonbackup-cli-')) / 'dragonbackup-cli.jar'
         shutil.copy2(CLI_JAR, _frozen_jar)
     java = java_executable()
     flag = '--enable-native-access=ALL-UNNAMED'  # Java 17+; 24+ warns about sqlite-jdbc without it
@@ -84,7 +84,7 @@ def run(cmd, env=None):
 
 def py_cli(store, *args):
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return run([sys.executable, '-m', 'mcbackup', '-q', '--store', str(store), *args], env)
+    return run([sys.executable, '-m', 'dragonbackup', '-q', '--store', str(store), *args], env)
 
 
 def java_cli(store, *args, threads=None):
@@ -128,7 +128,7 @@ def merged(a, b):
 def payload(store, version):
     manifest_path = next(iter(glob.glob(str(store / 'snapshots' / f'*_{version}.json'))))
     manifest = json.load(open(manifest_path))
-    from mcbackup.snapshot_v2 import load_payload_file
+    from dragonbackup.snapshot_v2 import load_payload_file
     data = load_payload_file(store / 'snapshots', manifest['payload_file'])
     for entry in data['regions'].values():
         if isinstance(entry, dict):
@@ -140,7 +140,7 @@ def payload(store, version):
 def compare_stores(py_store, java_store, versions):
     problems = []
     counts = {}
-    from mcbackup.chunk_diff import decode_diff_payload
+    from dragonbackup.chunk_diff import decode_diff_payload
     for table in ('chunks', 'files'):
         counts[table] = 0
         for key, va, vb in merged(rows(py_store, table), rows(java_store, table)):

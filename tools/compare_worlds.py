@@ -16,8 +16,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / 'src'))
 
-from mcbackup.hashing import decompress_chunk_blob  # noqa: E402
-from mcbackup.region import RegionFile  # noqa: E402
+from dragonbackup.hashing import decompress_chunk_blob  # noqa: E402
+from dragonbackup.region import RegionFile  # noqa: E402
 
 IGNORED_NAMES = {'session.lock', '.DS_Store', 'Thumbs.db'}
 REGION_SUFFIXES = {'.mca', '.mcr'}

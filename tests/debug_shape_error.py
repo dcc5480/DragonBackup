@@ -4,10 +4,10 @@
 import sys
 sys.path.insert(0, 'src')
 
-from mcbackup.store_v2 import BackupStoreV2
-from mcbackup.chunk_diff import deserialize_diff, apply_nbt_diff, canonicalize_chunk_level2, _reencode_blocks
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.nbt import parse_nbt, serialize_nbt
+from dragonbackup.store_v2 import BackupStoreV2
+from dragonbackup.chunk_diff import deserialize_diff, apply_nbt_diff, canonicalize_chunk_level2, _reencode_blocks
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.nbt import parse_nbt, serialize_nbt
 
 store = BackupStoreV2('tmp/test_1141_strict')
 

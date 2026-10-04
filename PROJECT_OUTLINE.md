@@ -195,7 +195,7 @@ Define a JSON manifest for each snapshot:
 #### Step 2.2: Backup Command
 
 ```bash
-python -m mcbackup backup /path/to/world --name "Before exploration"
+python -m dragonbackup backup /path/to/world --name "Before exploration"
 ```
 
 Process:
@@ -289,7 +289,7 @@ class RegionFileWriter:
 #### Step 4.2: Restore Command
 
 ```bash
-python -m mcbackup restore snapshot_id /path/to/output
+python -m dragonbackup restore snapshot_id /path/to/output
 ```
 
 Process:
@@ -307,7 +307,7 @@ Process:
 
 Allow restoring specific regions or chunks:
 ```bash
-python -m mcbackup restore snapshot_id /output --region 0,0 --region 1,0
+python -m dragonbackup restore snapshot_id /output --region 0,0 --region 1,0
 ```
 
 ---
@@ -404,7 +404,7 @@ Phase 0 ──► Phase 1 ──► Phase 2 ──► Phase 4
 ```
 minecraft-compression/
 ├── src/
-│   └── mcbackup/
+│   └── dragonbackup/
 │       ├── __init__.py
 │       ├── cli.py              # Command-line interface
 │       ├── region.py           # Region file parsing/writing

@@ -10,10 +10,10 @@ import os
 
 sys.path.insert(0, 'src')
 
-from mcbackup.region import RegionFile
-from mcbackup.nbt import parse_nbt
-from mcbackup.hashing import decompress_chunk_blob
-from mcbackup.chunk_diff import (
+from dragonbackup.region import RegionFile
+from dragonbackup.nbt import parse_nbt
+from dragonbackup.hashing import decompress_chunk_blob
+from dragonbackup.chunk_diff import (
     canonicalize_chunk_level2, compute_nbt_diff, 
     decode_block_states, decode_block_states_hashed
 )
@@ -170,7 +170,7 @@ def profile_decode_blocks(region_path: str, max_sections: int = 100):
                 hash_time += time.perf_counter() - t0
                 
                 # Time just building hash table
-                from mcbackup.chunk_diff import _hash_block_state
+                from dragonbackup.chunk_diff import _hash_block_state
                 t0 = time.perf_counter()
                 hash_table = {_hash_block_state(p): i for i, p in enumerate(palette)}
                 hash_build_time += time.perf_counter() - t0
@@ -288,7 +288,7 @@ def profile_validation_style(region_path: str, max_chunks: int = 30):
         timings['canonicalize_l2'] += time.perf_counter() - t0
         
         # Simulate hashing the canonicalized chunk
-        from mcbackup.nbt import serialize_nbt
+        from dragonbackup.nbt import serialize_nbt
         import hashlib
         t0 = time.perf_counter()
         data = serialize_nbt('', canon, compress=False)

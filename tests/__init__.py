@@ -1,1 +1,1 @@
-"""Tests for mcbackup."""
+"""Tests for dragonbackup."""
