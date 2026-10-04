@@ -639,7 +639,7 @@ public final class SnapshotCreator {
                     if (replayed != null) {
                         int mismatches = rr.verify.mismatch;
                         diff = ChunkDiffs.computeChunkDiff(replayed.state, replayed.chain.baseBlob, blob, raw,
-                                ":" + base, rr.verify);
+                                ":" + base, rr.verify, (long) Math.ceil(blob.length * opt.diffThreshold));
                         if (rr.verify.mismatch > mismatches) {
                             rr.verify.sampleMismatch(rr.key + ":" + coord + " (base v" + base + ")");
                         }

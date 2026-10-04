@@ -149,6 +149,17 @@ public final class ChunkDiffs {
      * @param newRaw uncompressed NBT of newBlob, if already known (else null)
      */
     public static Diff computeChunkDiff(ChainState chain, byte[] baseBlob, byte[] newBlob, byte[] newRaw, String baseRef, VerifyStats stats) {
+        return computeChunkDiff(chain, baseBlob, newBlob, newRaw, baseRef, stats, Long.MAX_VALUE);
+    }
+
+    /**
+     * As above, but returns null without verifying when the diff is not smaller than
+     * maxSize bytes (the caller would store the full chunk anyway): diffs between unrelated
+     * versions, such as a chunk regenerated or upgraded across a format change, are large,
+     * and replaying them is most of their cost.
+     */
+    public static Diff computeChunkDiff(ChainState chain, byte[] baseBlob, byte[] newBlob, byte[] newRaw, String baseRef, VerifyStats stats,
+                                        long maxSize) {
         if (baseBlob.length < 5 || newBlob.length < 5 || newBlob[4] != baseBlob[4] || !rebuildable(newBlob[4] & 0xFF)) {
             stats.unsupported++;
             return null;
@@ -174,6 +185,9 @@ public final class ChunkDiffs {
             Diff diff = new Diff(baseRef, ops);
             byte[] serialized = DiffCodec.serialize(diff);
             diff.serialized = serialized;
+            if (serialized.length >= maxSize) {
+                return null;
+            }
 
             Diff replayed = DiffCodec.deserialize(serialized);
             Map<String, Object> state = NbtCopy.deepCopyMap(chain.state);

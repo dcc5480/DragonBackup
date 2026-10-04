@@ -19,3 +19,16 @@ Planned or considered, not yet done.
 
 See [size-ideas.md](size-ideas.md): lossless improvements and opt-in lossy ones (dropping
 light data, dropping rarely visited chunks).
+
+## Backup speed
+
+- **Chunks whose stored version is unrelated**: when Minecraft upgrades a world across a
+  format change, or a region is regenerated, every changed chunk is still diffed against
+  its previous version, and nearly all of those diffs are larger than the threshold and
+  discarded. Such a snapshot backs up several times slower than a first backup of the
+  same world. Most of the time goes into
+  writing the whole diff and decoding both versions' block palettes. Diffs over the
+  threshold are no longer replayed to verify them; a cheap check that skips the diff
+  outright (sections whose palettes share no block states, a large DataVersion change)
+  could remove the rest, but it changes which chunks get diffs, so it needs measuring
+  on real series first.
