@@ -425,6 +425,18 @@ class TestServer:
         with self._lock:
             return len(self.lines)
 
+    def wait_for_exit(self, timeout: float = 900) -> None:
+        """Wait for a server the mod is stopping (e.g. for a restore) to exit. The RCON
+        connection is closed first: Minecraft 1.15 does not finish shutting down while an
+        RCON client is still connected."""
+        if self._rcon is not None:
+            try:
+                self._rcon.disconnect()
+            except Exception:
+                pass
+            self._rcon = None
+        self.process.wait(timeout=timeout)
+
     def stop(self, timeout: float = 300) -> None:
         if self.process is None or self.process.poll() is not None:
             return

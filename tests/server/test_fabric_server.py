@@ -123,7 +123,7 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
 
         server.command('dragonbackup restore env 0')
         server.command('dragonbackup restore confirm')
-        server.process.wait(timeout=900)  # the mod stops the server; a helper swaps afterwards
+        server.wait_for_exit(900)  # the mod stops the server; a helper swaps afterwards
         wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
     finally:
         server.stop()

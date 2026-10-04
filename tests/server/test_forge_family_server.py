@@ -95,7 +95,7 @@ def test_backup_and_in_game_restore(tmp_path, loader, mc_version):
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
         server.command('dragonbackup restore 0')
         server.command('dragonbackup restore confirm')
-        server.process.wait(timeout=900)
+        server.wait_for_exit(900)
         state = wait_for_restore_state(server.root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
         assert state['status'] == 'swapped', state
     finally:
@@ -147,7 +147,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
         (root / 'mods' / 'extra-notes.txt').unlink()
         server.command('dragonbackup restore env 0')
         server.command('dragonbackup restore confirm')
-        server.process.wait(timeout=900)
+        server.wait_for_exit(900)
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
         assert state['status'] == 'swapped', state
     finally:

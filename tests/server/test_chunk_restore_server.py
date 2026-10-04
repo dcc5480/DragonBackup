@@ -90,7 +90,7 @@ def test_chunk_restore_in_game(tmp_path, loader, mc_version, dim):
         response = server.command(f'dragonbackup restore chunks 0 {x} {z} {x} {z} {dim}')
         assert 'nknown' not in response and 'Usage' not in response, response
         confirm_when_checked(server)
-        server.process.wait(timeout=900)  # the server stops; the chunks go back during shutdown
+        server.wait_for_exit(900)  # the server stops; the chunks go back during shutdown
         state = wait_for_restore_state(server.root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
         assert state['status'] == 'swapped', state
     finally:
