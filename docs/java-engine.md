@@ -108,9 +108,10 @@ runs), so engine versions are compared back to back: against the format 3 engine
 (1 thread: 50.5–51.2 s before, 51.1 s now; 8 threads: 30.1 s before, 30.6 s now), the first
 backup half as long, and verification and restores the same.
 
-Other modded 1.7.10 series, Java engine with 8 threads:
+A second modded 1.7.10 series (the-1710-pack, a server, 7 snapshots of 4.1-9.2 GB), Java
+engine with 8 threads:
 
-| | the-1710-pack (server, 7 snapshots, 4.1-9.2 GB) |
+| | the-1710-pack |
 |---|---|
 | First backup | 8 s |
 | Incremental backups | 9–39 s each (141 s total) |
@@ -119,8 +120,8 @@ Other modded 1.7.10 series, Java engine with 8 threads:
 | Restore newest | 83 s |
 | Store / all snapshots | 7.1 GB / 50.6 GB |
 
-Restores of these long-played worlds take longer per gigabyte than LOTR's because most of
-their chunks are stored as diffs, and each is rebuilt and recompressed.
+Its restore takes longer per gigabyte than LOTR's because this long-played world has most
+of its chunks stored as diffs, and each is rebuilt and recompressed.
 
 - **The first backup** no longer decompresses anything (see
   [store format 3](#store-format-3)). It is bound by reading the world and writing
