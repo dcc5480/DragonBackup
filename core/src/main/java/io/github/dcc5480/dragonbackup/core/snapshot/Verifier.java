@@ -123,6 +123,15 @@ public final class Verifier {
     private void verifyRegion(String key, Map<String, Object> entry, boolean deep, Result result) throws IOException {
         BackupStore reader = reader();
         Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(key);
+        // Re-saved chunks' LastUpdate/InhabitedTime rows: present, intact, and listing them.
+        ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
+        for (String coord : finisher.volatileRefs.keySet()) {
+            try {
+                finisher.volatileValues(coord);
+            } catch (IOException e) {
+                result.missing.add(key + ":" + coord + ": " + e.getMessage());
+            }
+        }
         for (Map.Entry<String, Object> c : entry.entrySet()) {
             String coord = c.getKey();
             if (coord.startsWith("_")) {

@@ -144,6 +144,7 @@ public final class Restorer {
         try {
             BackupStore reader = reader();
             RegionWriter writer = new RegionWriter();
+            ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
             byte[] table = null;
             Object tsRef = entry.get(Manifests.TIMESTAMPS_KEY);
             if (tsRef instanceof Long) {
@@ -171,6 +172,14 @@ public final class Restorer {
                     blob = Chains.chunkBlob(reader, key, x, z, ref.version);
                     if (blob == null) {
                         result.errors.add("chunk " + key + ":" + coord + " v" + ref.version + ": missing from the store or its diff chain is broken");
+                    } else {
+                        ChunkFinisher.Finished finished = finisher.finish(coord, blob);
+                        blob = finished.blob;
+                        if (finished.mcc != null) {
+                            Path mcc = ChunkRestorer.externalChunkPath(regionPath, x, z);
+                            Files.createDirectories(mcc.toAbsolutePath().getParent());
+                            Files.write(mcc, finished.mcc);
+                        }
                     }
                 } catch (Exception | StackOverflowError e) {
                     blob = null;

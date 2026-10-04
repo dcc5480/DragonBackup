@@ -298,6 +298,59 @@ same worlds and engine:
 Worlds whose incrementals are mostly newly generated chunks (LOTR adds 4,000–69,000 new
 chunks per snapshot) gain least, because new chunks are stored whole.
 
+## Store format 5
+
+Two changes, made in both engines; format 4 stores are upgraded in place (older data
+stays readable).
+
+### Chunks saved again without changes
+
+Minecraft rewrites a chunk's `LastUpdate` (the game time of the save) every time it
+saves it, and `InhabitedTime` grows while players are near, even if nothing else in the
+chunk changed. Such a chunk used to cost a diff of a few bytes plus a database row of
+about 45 bytes. Now it keeps referring to its stored version, and the two values go into
+one row per region and snapshot (table `chunk_volatile`: varint-coded, about 6 bytes per
+chunk, checksummed). The region's manifest entry maps each such chunk to its row,
+`"_vol": {"x,z": snapshot}`; a chunk whose values did not change since keeps the previous
+snapshot's row. A restore, `restore-chunks` and validation write the values back into the
+rebuilt chunk; both fields are fixed-width longs, so it is byte-for-byte the chunk that
+was saved. `verify` checks that every row a snapshot needs is present and intact.
+
+A backup recognises these chunks without rebuilding the stored version: it takes the
+stored version's two values from the diffs that set them (or from its full version),
+writes them into the new chunk, and requires the result to hash exactly to the stored
+version. The fields are read from the chunk's top-level compound, or its `Level`
+compound before 1.18 (`volatile_fields.py` and `VolatileFields.java` describe the
+layout).
+
+### Oversized chunks stored as chunks
+
+A chunk too large for its region file lives in `c.<x>.<z>.mcc` beside it, and its region
+entry holds only its compression byte with the `0x80` bit. Backups now store such a chunk
+like any other (the region entry's compression type with the `.mcc` file's contents), so
+it is diffed when it changes instead of copied whole, and list it in the region's
+`"_ext"` entry; restores write the region entry and the `.mcc` file back. A `.mcc` file
+whose region entry does not point to it is still kept as an ordinary file.
+
+### Effect on stored incrementals
+
+Bytes added by every snapshot after the first (stored rows with their measured row
+overhead, plus manifests), Java engine, format 5 against format 4:
+
+| Series | Added by later snapshots | Chunks saved again without changes |
+|---|---|---|
+| Generated 1.7.10 (8 snapshots) | 69% | 353 |
+| Generated 1.12.2 (8 snapshots) | 72% | 389 |
+| vanilla 1.14.1 (3 snapshots) | 80% | 3,062 |
+| Flat 1.21.11 (3 snapshots, mostly new terrain) | 98% | 4,420 |
+| Generated 1.21.11 / 26.3 (8 snapshots, building) | 98% / 100% | 54 / 38 |
+
+The gain is largest where chunks are saved while little happens in them (idle servers,
+the old generated series where only time passes); where every saved chunk also changed,
+nothing changes. Backups took the same time or less (no diff is computed for these
+chunks); restoring the newest vanilla 1.14.1 snapshot took 2.4 s instead of 2.3 s, since
+those chunks are recompressed.
+
 ## Validation after mod backups
 
 `mod-backup` validates each snapshot against its source (the temporary world copy).

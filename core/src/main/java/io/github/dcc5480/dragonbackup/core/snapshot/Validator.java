@@ -216,7 +216,8 @@ public final class Validator {
         Object recordedHash = entry.get(Manifests.FILE_XXH3_KEY);
         Object recordedSize = entry.get(Manifests.FILE_SIZE_KEY);
         if (!full && recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
-                && recordedHash.equals(hex(XXHash.xxh3Digest(bytes))) && !createdHere(entry, snapshotVersion)) {
+                && recordedHash.equals(hex(XXHash.xxh3Digest(bytes))) && !createdHere(entry, snapshotVersion)
+                && !entry.containsKey(Manifests.EXTERNAL_KEY)) {  // .mcc files are not in the region file's hash
             long total = 0;
             long removed = 0;
             for (Map.Entry<String, Object> c : entry.entrySet()) {
@@ -253,6 +254,7 @@ public final class Validator {
             }
         }
         Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(key);
+        ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
         for (Map.Entry<String, Object> c : entry.entrySet()) {
             String coord = c.getKey();
             if (coord.startsWith("_")) {
@@ -277,6 +279,44 @@ public final class Validator {
             if (orig == null) {
                 result.chunksInvalid.incrementAndGet();
                 result.error(result.chunkErrors, key + ":" + coord + " - in snapshot but not in source");
+                continue;
+            }
+            if (finisher.external.contains(coord)) {
+                // An oversized chunk: compare the contents of its .mcc file.
+                Path mcc = ChunkRestorer.externalChunkPath(regionPath, x, z);
+                if (!ChunkRestorer.isExternal(orig) || mcc == null || !Files.isRegularFile(mcc)) {
+                    result.chunksInvalid.incrementAndGet();
+                    result.error(result.chunkErrors, key + ":" + coord + " - oversized chunk (.mcc file) in snapshot but not in source");
+                    continue;
+                }
+                orig = ChunkFinisher.joinExternal(orig, Files.readAllBytes(mcc));
+            }
+            Map<String, Long> savedValues;
+            try {
+                savedValues = finisher.volatileValues(coord);
+            } catch (IOException e) {
+                result.chunksInvalid.incrementAndGet();
+                result.error(result.chunkErrors, key + ":" + coord + " - " + e.getMessage());
+                continue;
+            }
+            if (savedValues != null) {
+                // Re-saved: the source is the stored version with its saved LastUpdate/InhabitedTime.
+                boolean ok;
+                try {
+                    byte[] origRaw = Compression.decompressChunk(orig);
+                    byte[] storedRaw = Chains.chunkRaw(reader, key, x, z, ref.version);
+                    VolatileFields.Located located = storedRaw != null ? VolatileFields.locate(storedRaw) : null;
+                    ok = origRaw != null && located != null
+                            && Arrays.equals(origRaw, VolatileFields.patch(storedRaw, located, savedValues));
+                } catch (Exception | StackOverflowError e) {
+                    ok = false;
+                }
+                if (ok) {
+                    result.chunksValid.incrementAndGet();
+                } else {
+                    result.chunksInvalid.incrementAndGet();
+                    result.error(result.chunkErrors, key + ":" + coord + " - restored chunk differs");
+                }
                 continue;
             }
             BackupStore.VersionInfo info = null;

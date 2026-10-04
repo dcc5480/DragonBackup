@@ -31,7 +31,8 @@ import java.util.regex.Pattern;
  *
  * <p>Tables: regions(region_id, path); chunks(region_id, cx, cz, version, is_diff, data,
  * content_hash, blob_hash); files(path, version, is_diff, data, content_hash);
- * region_timestamps(region_id, version, data); store_meta(key, value).
+ * region_timestamps(region_id, version, data); chunk_volatile(region_id, version, data)
+ * (store format 5; see VolatileFields); store_meta(key, value).
  *
  * <p>Not thread-safe: use one instance per thread, or {@link #openReader()} for extra
  * read connections.
@@ -46,7 +47,7 @@ public final class BackupStore implements AutoCloseable {
      * diffs in the compact layout with dictionary 2 (see DiffCodec), snapshot payloads may
      * be deltas against an earlier full payload.
      */
-    public static final int STORE_FORMAT_VERSION = 4;
+    public static final int STORE_FORMAT_VERSION = 5;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -68,6 +69,8 @@ public final class BackupStore implements AutoCloseable {
     private PreparedStatement selectRegionIndex;
     private PreparedStatement insertTimestamps;
     private PreparedStatement selectTimestamps;
+    private PreparedStatement insertVolatile;
+    private PreparedStatement selectVolatile;
 
     static {
         try {
@@ -155,6 +158,8 @@ public final class BackupStore implements AutoCloseable {
             ensureColumn(st, "files", "is_diff", "INTEGER NOT NULL DEFAULT 0");
             ensureColumn(st, "files", "content_hash", "BLOB");
             st.execute("CREATE TABLE IF NOT EXISTS region_timestamps (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
+                    + "data BLOB NOT NULL, PRIMARY KEY (region_id, version))");
+            st.execute("CREATE TABLE IF NOT EXISTS chunk_volatile (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
                     + "data BLOB NOT NULL, PRIMARY KEY (region_id, version))");
             st.execute("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
             String current = null;
@@ -537,6 +542,45 @@ public final class BackupStore implements AutoCloseable {
             }
         } catch (SQLException | IOException e) {
             throw new StoreException("Cannot read timestamps for " + region, e);
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // Re-saved chunks' LastUpdate/InhabitedTime rows (store format 5; see VolatileFields)
+    // ------------------------------------------------------------------------------
+
+    public void putVolatile(String region, int version, byte[] row) {
+        try {
+            int id = regionId(region, true);
+            if (insertVolatile == null) {
+                insertVolatile = conn.prepareStatement("INSERT OR REPLACE INTO chunk_volatile (region_id, version, data) VALUES (?, ?, ?)");
+            }
+            insertVolatile.setInt(1, id);
+            insertVolatile.setInt(2, version);
+            insertVolatile.setBytes(3, row);
+            insertVolatile.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot store saved LastUpdate/InhabitedTime values for " + region, e);
+        }
+    }
+
+    public byte[] getVolatile(String region, int version) {
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return null;
+            }
+            if (selectVolatile == null) {
+                selectVolatile = conn.prepareStatement("SELECT data FROM chunk_volatile WHERE region_id = ? AND version = ?");
+            }
+            selectVolatile.setInt(1, id);
+            selectVolatile.setInt(2, version);
+            try (ResultSet rs = selectVolatile.executeQuery()) {
+                return rs.next() ? rs.getBytes(1) : null;
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read saved LastUpdate/InhabitedTime values for " + region, e);
         }
     }
 

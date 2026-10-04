@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from .store_v2 import BackupStoreV2, normalize_store_key, store_key_to_path
+from .region import external_chunk_path
 from .snapshot_v2 import (
+    RegionChunkFinisher,
     load_snapshot_v2,
     _get_chunk_blob_v2,
     _resolve_file_diff,
@@ -179,6 +181,7 @@ def restore_snapshot_v2(
         
         try:
             writer = RegionFileWriter(region_path)
+            finisher = RegionChunkFinisher(store, region_key, chunk_versions)
             region_chunks_written = 0
             timestamps = None
             timestamps_ref = chunk_versions.get('_ts')
@@ -211,6 +214,16 @@ def restore_snapshot_v2(
                         print(f" [missing {coord}]", file=sys.stderr, end="")
                     chunks_failed += 1
                     continue
+                try:
+                    compressed_blob, mcc_data = finisher.finish(coord, compressed_blob)
+                except ValueError as e:
+                    print(f"Error restoring chunk {region_key}:{coord} v{chunk_version}: {e}", file=sys.stderr)
+                    chunks_failed += 1
+                    continue
+                if mcc_data is not None:
+                    mcc_path = external_chunk_path(region_path, x, z)
+                    mcc_path.parent.mkdir(parents=True, exist_ok=True)
+                    mcc_path.write_bytes(mcc_data)
                 
                 writer.add_chunk(
                     x, z, compressed_blob,
@@ -387,6 +400,14 @@ def verify_snapshot_v2(
     # Check chunks
     for region_key, chunk_versions in manifest.get("regions", {}).items():
         if isinstance(chunk_versions, dict):
+            # Re-saved chunks' LastUpdate/InhabitedTime rows: present, intact, and listing them.
+            finisher = RegionChunkFinisher(store, region_key, chunk_versions)
+            for coord in finisher.volatile:
+                try:
+                    finisher.volatile_values(coord)
+                except ValueError as e:
+                    result["chunks_missing"].append(f"{region_key}:{coord}: {e}")
+                    result["valid"] = False
             for coord, ver_info in chunk_versions.items():
                 if coord.startswith('_'):
                     continue

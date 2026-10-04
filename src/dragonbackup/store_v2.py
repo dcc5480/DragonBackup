@@ -51,7 +51,7 @@ def store_key_variants(path: str) -> List[str]:
 #      with a built-in dictionary and name their base by version only
 #   4: diffs in the compact layout with dictionary 2 (dragonbackup.chunk_diff); snapshot
 #      payloads may be deltas against an earlier full payload
-STORE_FORMAT_VERSION = 4
+STORE_FORMAT_VERSION = 5
 
 
 class StoreFormatError(Exception):
@@ -723,6 +723,43 @@ class RegionTimestampStore:
         return zlib.decompress(row[0]) if row else None
 
 
+class ChunkVolatileStore:
+    """Per-region rows of re-saved chunks' LastUpdate/InhabitedTime (store format 5; see
+    volatile_fields). Rows are small and already compact, so they are stored as encoded."""
+
+    def __init__(self, conn: sqlite3.Connection, regions: RegionStore, commit_batcher: CommitBatcher):
+        self.conn = conn
+        self.regions = regions
+        self.commit_batcher = commit_batcher
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS chunk_volatile (
+                region_id INTEGER NOT NULL,
+                version INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                PRIMARY KEY (region_id, version)
+            )
+        """)
+        self.conn.commit()
+
+    def put(self, region_path: str, version: int, row: bytes) -> None:
+        region_id = self.regions.get_or_create(region_path)
+        self.conn.execute(
+            "INSERT OR REPLACE INTO chunk_volatile (region_id, version, data) VALUES (?, ?, ?)",
+            (region_id, version, row),
+        )
+        self.commit_batcher.after_write(self.conn)
+
+    def get(self, region_path: str, version: int) -> Optional[bytes]:
+        region_id = self.regions.get_id(region_path)
+        if region_id is None:
+            return None
+        row = self.conn.execute(
+            "SELECT data FROM chunk_volatile WHERE region_id = ? AND version = ?",
+            (region_id, version),
+        ).fetchone()
+        return row[0] if row else None
+
+
 class BackupStoreV2:
     """
     Version-based backup store with hierarchical chunk indexing.
@@ -778,6 +815,7 @@ class BackupStoreV2:
         )
         self.files = FileStoreV2(self.conn, self.commit_batcher)
         self.region_timestamps = RegionTimestampStore(self.conn, self.regions, self.commit_batcher)
+        self.chunk_volatile = ChunkVolatileStore(self.conn, self.regions, self.commit_batcher)
         self.format_version = self._ensure_format_version()
         
         self.snapshots_path = self.store_path / "snapshots"

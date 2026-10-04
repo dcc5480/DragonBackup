@@ -72,7 +72,7 @@ def _recompress(blob, level):
 def test_full_versions_carry_blob_hash_and_diffs_content_hash(tmp_path, engine):
     cli = _cli(engine)
     store, world = tmp_path / 'store', tmp_path / 'world'
-    version = corpus_versions()[-1]
+    version = '26.3'  # its pairs change more than LastUpdate/InhabitedTime (older ones only those)
     write_world(world, version, 'a')
     _backup(cli, store, world)
     write_world(world, version, 'b')
@@ -89,7 +89,7 @@ def test_full_versions_carry_blob_hash_and_diffs_content_hash(tmp_path, engine):
         assert content_hash is not None and len(content_hash) == 8
         assert blob_hash is None
     conn = sqlite3.connect(store / 'store.db')
-    assert conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()[0] == '4'
+    assert conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()[0] == '5'
     conn.close()
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 

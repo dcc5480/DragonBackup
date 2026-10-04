@@ -233,3 +233,44 @@ def test_chunks_moving_in_and_out_of_mcc_files_back_up_exactly(tmp_path, dragonb
         assert dragonbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
         problems, summary = compare(snap, out)
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
+
+
+def test_oversized_chunks_are_stored_as_chunks(tmp_path, dragonbackup):
+    """Store format 5: an oversized chunk's .mcc contents are stored as the chunk itself
+    (diffed like any chunk when it changes), not as a copy of the file."""
+    import json
+    import sqlite3
+    from compare_worlds import compare
+    from dragonbackup.snapshot_v2 import load_payload_file
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    expected = []
+    for index, side in enumerate('ab'):
+        if world.exists():
+            shutil.rmtree(world)
+        write_world(world, VERSION, side)
+        _make_external(world / 'region' / 'r.0.0.mca', 2, 0)
+        expected.append(tmp_path / f'expected-{index}')
+        shutil.copytree(world, expected[-1])
+        proc = dragonbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        proc = dragonbackup('--store', str(store), 'validate', str(index), str(world))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    conn = sqlite3.connect(store / 'store.db')
+    assert not conn.execute("SELECT 1 FROM files WHERE path LIKE '%.mcc'").fetchall()
+    full_rows = conn.execute('SELECT version FROM chunks c JOIN regions r ON r.region_id = c.region_id '
+                             "WHERE r.path = 'region/r.0.0.mca' AND cx = 2 AND cz = 0 AND is_diff = 0").fetchall()
+    conn.close()
+    assert full_rows == [(0,)], 'the changed oversized chunk is a diff (or a re-save), not a new full copy'
+    for index in range(2):
+        manifest = json.loads(next((store / 'snapshots').glob(f'*_{index}.json')).read_text())
+        payload = load_payload_file(store / 'snapshots', manifest['payload_file'])
+        assert payload['regions']['region/r.0.0.mca']['_ext'] == ['2,0']
+        assert 'region/c.2.0.mcc' not in payload['other_files']
+
+    assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index, snap in enumerate(expected):
+        out = tmp_path / f'restored-{index}'
+        assert dragonbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        problems, summary = compare(snap, out)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'

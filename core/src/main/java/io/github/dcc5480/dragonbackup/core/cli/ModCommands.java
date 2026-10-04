@@ -1049,6 +1049,7 @@ final class ModCommands {
                 info.put("updated_chunks", num(s, "updated_chunks"));
                 info.put("diff_chunks", num(s, "diff_chunks"));
                 info.put("unchanged_chunks", num(s, "unchanged_chunks"));
+                info.put("resaved_chunks", num(s, "resaved_chunks"));
                 info.put("files", num(s, "total_files"));
                 info.put("added_files", s.containsKey("added_files") ? num(s, "added_files") : num(s, "new_files"));
                 info.put("updated_files", num(s, "updated_files"));

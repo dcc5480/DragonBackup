@@ -22,10 +22,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -89,6 +92,7 @@ public final class SnapshotCreator {
     /** Counters written to the manifest "stats". */
     static final class Stats {
         long totalChunks, addedChunks, addedChunksSize, updatedChunks, updatedChunksSize, diffChunks, diffChunksSize, unchangedChunks;
+        long resavedChunks, resavedChunksSize;
         double chunksTime, addedChunksTime, updatedChunksTime, diffChunksTime, unchangedChunksTime;
         long totalFiles, addedFiles, addedFilesSize, updatedFiles, updatedFilesSize, diffFiles, diffFilesSize, unchangedFiles;
         double filesTime, addedFilesTime, updatedFilesTime, diffFilesTime, unchangedFilesTime;
@@ -174,7 +178,14 @@ public final class SnapshotCreator {
                 }
             });
             addRemovedChunks(regions);
-            runOrdered(pool, scan.otherFiles, path -> processFile(src, path), result -> {
+            List<Path> files = new ArrayList<>();
+            Set<String> consumed = new HashSet<>(consumedMcc);
+            for (Path f : scan.otherFiles) {
+                if (!consumed.contains(SourceScan.relative(src, f))) {  // stored with their chunks
+                    files.add(f);
+                }
+            }
+            runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
                 otherFiles.put(fr.key, fr.entry);
@@ -338,15 +349,31 @@ public final class SnapshotCreator {
         Map<String, Object> entry = new LinkedHashMap<>();
         List<ChunkRow> rows = new ArrayList<>();
         byte[] timestamps;
-        long total, added, addedSize, updated, updatedSize, diff, diffSize, unchanged;
+        /** This snapshot's chunk_volatile row for the region, if any chunk was re-saved. */
+        byte[] volatileRow;
+        Map<Integer, Map<String, Long>> newVolatile = new TreeMap<>();
+        Map<String, Object> volatileMap = new HashMap<>();
+        Map<Long, Map<Integer, Map<String, Long>>> prevVolatileRows = new HashMap<>();
+        List<String> external = new ArrayList<>();
+        List<String> consumedMcc = new ArrayList<>();
+        long total, added, addedSize, updated, updatedSize, diff, diffSize, unchanged, resaved;
         double time, addedTime, updatedTime, diffTime, unchangedTime;
         ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
     }
+
+    /** .mcc files stored with their oversized chunks, so not again as files. */
+    private final List<String> consumedMcc = new ArrayList<>();
 
     private void writeRegion(RegionResult rr) {
         if (rr.timestamps != null) {
             store.putTimestamps(rr.key, version, rr.timestamps);
         }
+        if (rr.volatileRow != null) {
+            store.putVolatile(rr.key, version, rr.volatileRow);
+            stats.resavedChunksSize += rr.volatileRow.length;
+        }
+        stats.resavedChunks += rr.resaved;
+        consumedMcc.addAll(rr.consumedMcc);
         for (ChunkRow row : rr.rows) {
             store.putChunk(rr.key, row.x, row.z, version, row.data, row.isDiff, row.contentHash, row.blobHash);
         }
@@ -396,6 +423,7 @@ public final class SnapshotCreator {
             Object prevEntryObj = prevRegions.get(rr.key);
             Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
             if (prevEntry != null && !prevEntry.containsKey(Manifests.ERROR_KEY)
+                    && !prevEntry.containsKey(Manifests.EXTERNAL_KEY)  // its .mcc files may have changed
                     && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
                     && Long.valueOf(size).equals(prevEntry.get(Manifests.FILE_SIZE_KEY))) {
                 rr.entry = new LinkedHashMap<>(prevEntry);
@@ -443,8 +471,10 @@ public final class SnapshotCreator {
             }
             Map<Integer, List<BackupStore.VersionInfo>> index = prevRefs.isEmpty()
                     ? Collections.emptyMap() : reader.regionIndex(rr.key);
+            Object prevVolatileObj = prevEntry != null ? prevEntry.get(Manifests.VOLATILE_KEY) : null;
+            Map<String, Object> prevVolatile = prevVolatileObj instanceof Map ? (Map<String, Object>) prevVolatileObj : Collections.emptyMap();
             for (RegionFile.Chunk chunk : region.chunks()) {
-                processChunk(rr, reader, index, prevRefs, chunk);
+                processChunk(rr, reader, index, prevRefs, prevVolatile, source, path, chunk);
             }
             if (rr.entry.isEmpty()) {
                 rr.entry.put(Manifests.EMPTY_KEY, Boolean.TRUE);
@@ -453,6 +483,19 @@ public final class SnapshotCreator {
             rr.entry.put(Manifests.FILE_SIZE_KEY, size);
             if (timestampsRef != null) {
                 rr.entry.put(Manifests.TIMESTAMPS_KEY, timestampsRef);
+            }
+            if (!rr.newVolatile.isEmpty()) {
+                rr.volatileRow = VolatileFields.encodeRow(rr.newVolatile);
+            }
+            if (!rr.volatileMap.isEmpty()) {
+                rr.entry.put(Manifests.VOLATILE_KEY, byChunkIndex(rr.volatileMap));
+            }
+            if (!rr.external.isEmpty()) {
+                Map<String, Object> ext = new HashMap<>();
+                for (String c : rr.external) {
+                    ext.put(c, Boolean.TRUE);
+                }
+                rr.entry.put(Manifests.EXTERNAL_KEY, new ArrayList<>(byChunkIndex(ext).keySet()));
             }
             return rr;
         } catch (Exception | StackOverflowError e) {
@@ -475,13 +518,34 @@ public final class SnapshotCreator {
         return null;
     }
 
+    /** entries ordered by chunk index (x + 32 z), as manifests list them. */
+    static Map<String, Object> byChunkIndex(Map<String, Object> entries) {
+        List<String> coords = new ArrayList<>(entries.keySet());
+        coords.sort(java.util.Comparator.comparingInt(VolatileFields::chunkIndex));
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String c : coords) {
+            out.put(c, entries.get(c));
+        }
+        return out;
+    }
+
     private void processChunk(RegionResult rr, BackupStore reader, Map<Integer, List<BackupStore.VersionInfo>> index,
-                              Map<String, Manifests.Ref> prevRefs, RegionFile.Chunk chunk) throws IOException {
+                              Map<String, Manifests.Ref> prevRefs, Map<String, Object> prevVolatile, Path source, Path regionPath,
+                              RegionFile.Chunk chunk) throws IOException {
         long t0 = System.nanoTime();
         int x = chunk.x;
         int z = chunk.z;
         String coord = x + "," + z;
         byte[] blob = chunk.blob;
+        if (ChunkRestorer.isExternal(blob) && blob.length == 5) {
+            // Oversized: stored like any chunk, with the contents of its .mcc file.
+            Path mcc = ChunkRestorer.externalChunkPath(regionPath, x, z);
+            if (mcc != null && Files.isRegularFile(mcc)) {
+                blob = ChunkFinisher.joinExternal(blob, Files.readAllBytes(mcc));
+                rr.external.add(coord);
+                rr.consumedMcc.add(SourceScan.relative(source, mcc));
+            }
+        }
         byte[] blobHash = XXHash.xxh3Digest(blob);
         Manifests.Ref prev = prevRefs.get(coord);
         String result;
@@ -517,10 +581,39 @@ public final class SnapshotCreator {
                             || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
                 }
             }
+            Map<String, Long> resaved = null;
+            if (!identical && raw != null && !prev.removed) {
+                resaved = resavedValues(reader, rr.key, x, z, prev.version, raw);
+            }
             if (identical) {
                 rr.entry.put(coord, Manifests.sameVersionRef(prev));
                 rr.unchanged++;
                 result = "unchanged";
+            } else if (resaved != null) {
+                // Saved again with only LastUpdate/InhabitedTime changed: keep the stored
+                // version and record the two values (unless the previous snapshot has them).
+                int chunkIndex = VolatileFields.chunkIndex(coord);
+                Object prevRow = prevVolatile.get(coord);
+                Map<Integer, Map<String, Long>> prevValues = null;
+                if (prevRow instanceof Long) {
+                    prevValues = rr.prevVolatileRows.get(prevRow);
+                    if (prevValues == null) {
+                        byte[] row = reader.getVolatile(rr.key, (int) (long) (Long) prevRow);
+                        prevValues = row != null ? VolatileFields.decodeRow(row) : Collections.emptyMap();
+                        rr.prevVolatileRows.put((Long) prevRow, prevValues);
+                    }
+                }
+                if (prevValues != null && resaved.equals(prevValues.get(chunkIndex))) {
+                    rr.volatileMap.put(coord, prevRow);
+                    rr.unchanged++;
+                    result = "unchanged";
+                } else {
+                    rr.newVolatile.put(chunkIndex, resaved);
+                    rr.volatileMap.put(coord, (long) version);
+                    rr.resaved++;
+                    result = "resaved";
+                }
+                rr.entry.put(coord, Manifests.sameVersionRef(prev));
             } else {
                 Diff diff = null;
                 int base = prev.version;
@@ -579,6 +672,35 @@ public final class SnapshotCreator {
                 break;
             default:
                 rr.unchangedTime += t;
+        }
+    }
+
+    /**
+     * The chunk's LastUpdate/InhabitedTime if it differs from stored version `version` in
+     * nothing else, else null. The stored version's two values come from its diffs (or its
+     * full version); with them written in, the chunk must hash exactly to the stored version.
+     */
+    private static Map<String, Long> resavedValues(BackupStore reader, String region, int x, int z, int version, byte[] raw) {
+        try {
+            VolatileFields.Located located = VolatileFields.locate(raw);
+            if (located == null) {
+                return null;
+            }
+            VolatileFields.Stored stored = VolatileFields.storedValues(reader, region, x, z, version, located.prefix);
+            if (stored == null || !stored.values.keySet().equals(located.values.keySet())) {
+                return null;
+            }
+            byte[] patched = VolatileFields.patch(raw, located, stored.values);
+            boolean same;
+            if (stored.fullRaw != null) {
+                same = Arrays.equals(patched, stored.fullRaw);
+            } else {
+                BackupStore.Row row = reader.getChunk(region, x, z, version);
+                same = row != null && row.contentHash != null && Arrays.equals(XXHash.xxh3Digest(patched), row.contentHash);
+            }
+            return same ? new LinkedHashMap<>(located.values) : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
     }
 
@@ -974,6 +1096,10 @@ public final class SnapshotCreator {
         m.put("binary_files_diff_time_sec", s.binDiffTime);
         m.put("binary_files_unchanged_time_sec", s.binUnchangedTime);
         m.put("binary_files_time_sec", s.binTime);
+        if (s.resavedChunks > 0) {  // (only then, to keep every manifest small)
+            m.put("resaved_chunks", s.resavedChunks);
+            m.put("resaved_chunks_size", s.resavedChunksSize);
+        }
         return m;
     }
 }

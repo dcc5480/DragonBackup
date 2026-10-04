@@ -325,10 +325,16 @@ class RegionFile:
 
     def external_chunk_path(self, x: int, z: int) -> Optional[Path]:
         """The c.<x>.<z>.mcc file of local chunk (x, z) (None if the name is not r.<x>.<z>.mc?)."""
-        m = re.match(r'r\.(-?\d+)\.(-?\d+)\.mc[ar]$', Path(self.path).name)
-        if not m:
-            return None
-        return Path(self.path).parent / f'c.{int(m.group(1)) * 32 + x}.{int(m.group(2)) * 32 + z}.mcc'
+        return external_chunk_path(Path(self.path), x, z)
+
+
+def external_chunk_path(region_path: Path, x: int, z: int) -> Optional[Path]:
+    """The c.<x>.<z>.mcc file of local chunk (x, z) of a region file (None if its name is
+    not r.<x>.<z>.mc?)."""
+    m = re.match(r'r\.(-?\d+)\.(-?\d+)\.mc[ar]$', Path(region_path).name)
+    if not m:
+        return None
+    return Path(region_path).parent / f'c.{int(m.group(1)) * 32 + x}.{int(m.group(2)) * 32 + z}.mcc'
 
 
 class RegionFileWriter:

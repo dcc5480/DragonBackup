@@ -82,6 +82,7 @@ class ValidationFastPathTests(unittest.TestCase):
             region_path.write_bytes(b'test-region-bytes')
 
             class FakeChunk:
+                external = False  # not an oversized (.mcc) chunk
                 def get_raw_blob(self) -> bytes:
                     return b'\x00\x00\x00\x01\x03'
 

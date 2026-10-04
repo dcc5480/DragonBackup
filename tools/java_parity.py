@@ -96,7 +96,12 @@ def rows(store, table):
     """Yields (key, (is_diff, data, content_hash)) ordered by key, streaming from SQLite."""
     conn = sqlite3.connect(store / 'store.db')
     try:
-        if table == 'chunks':
+        if table == 'chunk_volatile':
+            q = ('SELECT r.path, c.version, c.data FROM chunk_volatile c JOIN regions r ON r.region_id = c.region_id '
+                 'ORDER BY r.path, c.version')
+            for path, v, data in conn.execute(q):
+                yield (path, v), (0, bytes(data), None)
+        elif table == 'chunks':
             q = ('SELECT r.path, c.cx, c.cz, c.version, c.is_diff, c.data, c.content_hash '
                  'FROM chunks c JOIN regions r ON r.region_id = c.region_id ORDER BY r.path, c.cx, c.cz, c.version')
             for path, cx, cz, v, d, data, h in conn.execute(q):
@@ -141,7 +146,7 @@ def compare_stores(py_store, java_store, versions):
     problems = []
     counts = {}
     from dragonbackup.chunk_diff import decode_diff_payload
-    for table in ('chunks', 'files'):
+    for table in ('chunks', 'files', 'chunk_volatile'):
         counts[table] = 0
         for key, va, vb in merged(rows(py_store, table), rows(java_store, table)):
             counts[table] += 1
@@ -158,7 +163,8 @@ def compare_stores(py_store, java_store, versions):
                     problems.append(f'{table} {key}: diff payload differs ({len(xa)} vs {len(xb)} bytes)')
             elif xa != xb:
                 problems.append(f'{table} {key}: full data differs')
-    print(f'    compared {counts["chunks"]} chunk rows and {counts["files"]} file rows', flush=True)
+    print(f'    compared {counts["chunks"]} chunk rows, {counts["files"]} file rows and '
+          f'{counts["chunk_volatile"]} re-saved chunk rows', flush=True)
     for v in versions:
         (ma, pa), (mb, pb) = payload(py_store, v), payload(java_store, v)
         if pa != pb:
@@ -169,6 +175,9 @@ def compare_stores(py_store, java_store, versions):
         for field in ('minecraft_version', 'data_version'):
             if ma.get(field) != mb.get(field):
                 problems.append(f'manifest v{v} {field}: python {ma.get(field)!r}, java {mb.get(field)!r}')
+        for field in ('resaved_chunks', 'resaved_chunks_size', 'unchanged_chunks', 'diff_chunks'):
+            if ma['stats'].get(field) != mb['stats'].get(field):
+                problems.append(f'manifest v{v} {field}: python {ma["stats"].get(field)}, java {mb["stats"].get(field)}')
         va, vb = ma['stats'].get('diff_verify'), mb['stats'].get('diff_verify')
         if va != vb:
             problems.append(f'manifest v{v} diff_verify: python {va}, java {vb}')

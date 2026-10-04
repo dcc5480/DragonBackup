@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import gzip
+import struct
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
@@ -40,6 +41,12 @@ REGION_FILE_SIZE_KEY = '_file_size'
 REGION_TIMESTAMPS_KEY = '_ts'
 # Set on region files that exist but hold no chunks, so restore recreates them.
 REGION_EMPTY_KEY = '_empty'
+# Store format 5. {"x,z": version}: chunks saved again with only LastUpdate/InhabitedTime
+# changed; their values are in that version's chunk_volatile row (see volatile_fields).
+REGION_VOLATILE_KEY = '_vol'
+# Store format 5. ["x,z", ...]: chunks too large for the region file, kept in a c.<x>.<z>.mcc
+# file beside it. They are stored like any chunk; a restore writes the .mcc file again.
+REGION_EXTERNAL_KEY = '_ext'
 REGION_HEADER_SIZE = 8192
 
 
@@ -647,6 +654,9 @@ def build_snapshot_stats_lines(
             part += f", {format_duration(stats.get('diff_chunks_time_sec', 0.0))}"
         part += ")"
         chunk_parts.append(part)
+    if stats.get("resaved_chunks", 0) > 0:
+        # Saved again by the game with only their save time changed.
+        chunk_parts.append(f"{stats['resaved_chunks']} re-saved ({format_size(stats.get('resaved_chunks_size', 0))})")
     if stats.get("unchanged_chunks", 0) > 0:
         part = f"{stats['unchanged_chunks']} unchanged"
         if has_timing:
@@ -920,6 +930,9 @@ def create_snapshot_v2(
     chunks_diff = 0
     chunks_diff_size = 0
     chunks_unchanged = 0
+    chunks_resaved = 0
+    chunks_resaved_size = 0
+    consumed_mcc = set()  # .mcc files stored as chunks, so not again as files
     chunks_total_time = 0.0
     chunks_added_time = 0.0
     chunks_updated_time = 0.0
@@ -965,6 +978,7 @@ def create_snapshot_v2(
                 and prev_region_size == region_file_size
                 and isinstance(prev_region_entry, dict)
                 and "_error" not in prev_region_entry
+                and REGION_EXTERNAL_KEY not in prev_region_entry  # its .mcc files may have changed
             ):
                 region_file_hash = hash_file(region_path)
                 if region_file_hash == prev_region_hash:
@@ -1008,6 +1022,12 @@ def create_snapshot_v2(
             region_updated = 0
             region_diff = 0
             region_unchanged = 0
+            prev_volatile = prev_region_entry.get(REGION_VOLATILE_KEY) if isinstance(prev_region_entry, dict) else None
+            prev_volatile = prev_volatile if isinstance(prev_volatile, dict) else {}
+            volatile_rows: Dict[int, Dict[int, Dict[str, int]]] = {}
+            region_volatile: Dict[str, int] = {}
+            new_volatile: Dict[int, Dict[str, int]] = {}
+            region_external: List[str] = []
             
             for x, z, chunk in region.iter_chunks():
                 chunk_start = perf_counter()
@@ -1016,6 +1036,13 @@ def create_snapshot_v2(
                 
                 # Get raw compressed blob
                 raw_blob = chunk.get_raw_blob()
+                if chunk.external and not chunk.compressed_data:
+                    mcc = region.external_chunk_path(x, z)
+                    if mcc is not None and mcc.is_file():
+                        data = mcc.read_bytes()
+                        raw_blob = struct.pack('>I', len(data) + 1) + bytes((chunk.compression,)) + data
+                        region_external.append(coord)
+                        consumed_mcc.add(normalize_store_key(str(mcc.relative_to(world_path))))
                 blob_hash = content_hash_bytes(raw_blob)
                 
                 # Check against previous version
@@ -1038,8 +1065,7 @@ def create_snapshot_v2(
                         # rebuild the previous version when the chunk changed (needed for a diff).
                         if _chunk_content_hash(raw_blob) == stored_hash:
                             prev_hash = "IDENTICAL"
-                        else:
-                            prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
+                        # else: the previous version is rebuilt only if a diff is needed
                     else:
                         # A full version known by its bytes (which differ), or one stored
                         # before hashes existed: compare uncompressed NBT.
@@ -1059,11 +1085,37 @@ def create_snapshot_v2(
                     chunks_unchanged += 1
                     region_unchanged += 1
                     chunk_result = "unchanged"
+                elif (prev_ver is not None and not was_removed
+                      and (resaved := _resaved_values(store, region_key, x, z, prev_ver, raw_blob)) is not None):
+                    # Saved again with only LastUpdate/InhabitedTime changed: keep the stored
+                    # version and record the two values (unless the previous snapshot has them).
+                    from .volatile_fields import chunk_index, decode_row
+                    index = chunk_index(coord)
+                    prev_row_version = prev_volatile.get(coord)
+                    if isinstance(prev_row_version, int) and prev_row_version not in volatile_rows:
+                        row = store.chunk_volatile.get(region_key, prev_row_version)
+                        volatile_rows[prev_row_version] = decode_row(row) if row is not None else {}
+                    if isinstance(prev_row_version, int) and volatile_rows[prev_row_version].get(index) == resaved:
+                        region_volatile[coord] = prev_row_version
+                        chunks_unchanged += 1
+                        region_unchanged += 1
+                        chunk_result = "unchanged"
+                    else:
+                        new_volatile[index] = resaved
+                        region_volatile[coord] = version
+                        chunks_resaved += 1
+                        chunk_result = "resaved"
+                    if prev_was_diff:
+                        chunk_versions[coord] = f"D:{prev_diff_payload}" if prev_diff_payload is not None else f"D:{prev_ver}"
+                    else:
+                        chunk_versions[coord] = prev_ver
                 elif prev_ver is not None and enable_diffs:
                     # Changed - try to compute diff (we already have prev_blob from above)
                     from .chunk_diff import compute_chunk_diff, serialize_diff
                     
-                    base_blob = prev_blob  # Already loaded above
+                    if prev_blob is None:
+                        prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
+                    base_blob = prev_blob
                     
                     if base_blob:
                         diff_base_version = _select_chunk_diff_base_version(
@@ -1140,7 +1192,7 @@ def create_snapshot_v2(
                     chunks_updated_time += chunk_elapsed
                 elif chunk_result == "diff":
                     chunks_diff_time += chunk_elapsed
-                elif chunk_result == "unchanged":
+                elif chunk_result in ("unchanged", "resaved"):
                     chunks_unchanged_time += chunk_elapsed
             
             if not chunk_versions:
@@ -1150,6 +1202,15 @@ def create_snapshot_v2(
             chunk_versions[REGION_FILE_SIZE_KEY] = region_file_size
             if timestamps_ref is not None:
                 chunk_versions[REGION_TIMESTAMPS_KEY] = timestamps_ref
+            if new_volatile:
+                from .volatile_fields import encode_row
+                row = encode_row(new_volatile)
+                store.chunk_volatile.put(region_key, version, row)
+                chunks_resaved_size += len(row)
+            if region_volatile:
+                chunk_versions[REGION_VOLATILE_KEY] = _by_chunk_index(region_volatile)
+            if region_external:
+                chunk_versions[REGION_EXTERNAL_KEY] = list(_by_chunk_index({c: None for c in region_external}))
             manifest["regions"][region_key] = chunk_versions
             
             if verbose:
@@ -1257,6 +1318,8 @@ def create_snapshot_v2(
     for file_path in sorted(files['other_files']):
         file_start = perf_counter()
         rel_path = normalize_store_key(str(file_path.relative_to(world_path)))
+        if rel_path in consumed_mcc:
+            continue
         file_result = ""
         is_nbt = False
         
@@ -1540,6 +1603,9 @@ def create_snapshot_v2(
         "binary_files_unchanged_time_sec": binary_files_unchanged_time,
         "binary_files_time_sec": binary_files_time,
     }
+    if chunks_resaved:  # (only then, to keep every manifest small)
+        manifest["stats"]["resaved_chunks"] = chunks_resaved
+        manifest["stats"]["resaved_chunks_size"] = chunks_resaved_size
 
     store.flush_pending_writes()
     
@@ -1603,6 +1669,90 @@ def create_snapshot_v2(
             print(line, file=sys.stderr)
     
     return version
+
+
+def _by_chunk_index(entries: Dict[str, Any]) -> Dict[str, Any]:
+    """entries ordered by chunk index (x + 32 z), as manifests list them."""
+    from .volatile_fields import chunk_index
+    return {coord: entries[coord] for coord in sorted(entries, key=chunk_index)}
+
+
+def _resaved_values(store: BackupStoreV2, region_key: str, x: int, z: int, version: int,
+                    raw_blob: bytes) -> Optional[Dict[str, int]]:
+    """The chunk's LastUpdate/InhabitedTime if it differs from stored version `version` in
+    nothing else, else None. The stored version's two values come from its diffs (or its
+    full version); with them written in, the chunk must hash exactly to the stored version."""
+    from .hashing import decompress_chunk_blob
+    from . import volatile_fields
+
+    raw = decompress_chunk_blob(raw_blob)
+    located = volatile_fields.locate(raw)
+    if located is None:
+        return None
+    stored = volatile_fields.stored_values(store, region_key, x, z, version, located.prefix)
+    if stored is None:
+        return None
+    values, full_raw = stored
+    if set(values) != set(located.values):
+        return None
+    patched = volatile_fields.patch(raw, located, values)
+    if full_raw is not None:
+        same = patched == full_raw
+    else:
+        expected = store.chunks.get_content_hash(region_key, x, z, version)
+        same = expected is not None and content_hash_bytes(patched) == expected
+    return dict(located.values) if same else None
+
+
+class RegionChunkFinisher:
+    """Turns stored chunk blobs back into what the world held (store format 5): writes a
+    re-saved chunk's LastUpdate/InhabitedTime back, and splits an oversized chunk into its
+    region-file entry and the contents of its .mcc file."""
+
+    def __init__(self, store: BackupStoreV2, region_key: str, entry: Any):
+        entry = entry if isinstance(entry, dict) else {}
+        volatile = entry.get(REGION_VOLATILE_KEY)
+        external = entry.get(REGION_EXTERNAL_KEY)
+        self.store = store
+        self.region_key = region_key
+        self.volatile = volatile if isinstance(volatile, dict) else {}
+        self.external = set(external) if isinstance(external, list) else set()
+        self._rows: Dict[int, Dict[int, Dict[str, int]]] = {}
+
+    def volatile_values(self, coord: str) -> Optional[Dict[str, int]]:
+        """The chunk's recorded values, or None if it has none; ValueError if they are lost."""
+        from .volatile_fields import chunk_index, decode_row
+        version = self.volatile.get(coord)
+        if version is None:
+            return None
+        if version not in self._rows:
+            row = self.store.chunk_volatile.get(self.region_key, int(version))
+            if row is None:
+                raise ValueError(f"saved LastUpdate/InhabitedTime row v{version} is missing")
+            self._rows[version] = decode_row(row)
+        values = self._rows[version].get(chunk_index(coord))
+        if values is None:
+            raise ValueError(f"saved LastUpdate/InhabitedTime row v{version} has no entry for chunk {coord}")
+        return values
+
+    def finish(self, coord: str, blob: bytes) -> Tuple[bytes, Optional[bytes]]:
+        """(region-file blob, .mcc contents or None) for a stored chunk blob."""
+        values = self.volatile_values(coord)
+        if values is not None:
+            from .chunk_diff import compress_chunk_payload
+            from .hashing import decompress_chunk_blob
+            from . import volatile_fields
+            raw = decompress_chunk_blob(blob)
+            located = volatile_fields.locate(raw)
+            if located is None:
+                raise ValueError(f"chunk {coord} has no LastUpdate/InhabitedTime to restore")
+            rebuilt = compress_chunk_payload(volatile_fields.patch(raw, located, values), blob[4] & 0x7F)
+            if rebuilt is None:
+                raise ValueError(f"chunk {coord} uses unsupported compression type {blob[4] & 0x7F}")
+            blob = rebuilt
+        if coord in self.external:
+            return struct.pack('>I', 1) + bytes((blob[4] | 0x80,)), blob[5:]
+        return blob, None
 
 
 def _get_chunk_chain_v2(
@@ -1837,6 +1987,7 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
                 "updated_chunks": stats.get("updated_chunks", 0),
                 "diff_chunks": stats.get("diff_chunks", 0),
                 "unchanged_chunks": stats.get("unchanged_chunks", 0),
+                "resaved_chunks": stats.get("resaved_chunks", 0),
                 "files": stats.get("total_files", 0),
                 "added_files": stats.get("added_files", stats.get("new_files", 0)),  # old name fallback
                 "updated_files": stats.get("updated_files", 0),

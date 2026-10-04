@@ -143,8 +143,17 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
             'SELECT data FROM chunks WHERE region_id=? AND cx=? AND cz=? AND version=?', k).fetchone()[0]) for k in diffs):
         base = int(deserialize_diff(data).base_hash.rsplit(':', 1)[1])
         layered += (r, x, z, base) in diffs
+    # A third diff of a chunk is based on its second. Series whose chunks later only get
+    # saved again (old versions: just time passing) store those saves as LastUpdate/
+    # InhabitedTime rows instead, and have no such chains.
+    changing = conn.execute('SELECT COUNT(*) FROM (SELECT 1 FROM chunks WHERE is_diff = 1 '
+                            'GROUP BY region_id, cx, cz HAVING COUNT(*) >= 3)').fetchone()[0]
+    resaved_rows = conn.execute('SELECT COUNT(*) FROM chunk_volatile').fetchone()[0]
     conn.close()
-    assert layered > 0, 'no multi-layer diff chains were exercised'
+    if changing:
+        assert layered > 0, 'no multi-layer diff chains were exercised'
+    else:
+        assert resaved_rows > 0, 'neither multi-layer diff chains nor re-saved chunks were exercised'
 
     assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     for index in range(count):

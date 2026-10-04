@@ -7,6 +7,7 @@ restored to a semantically equivalent state as the original world.
 import gzip
 import os
 import copy
+import struct
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Callable, Dict, List, Tuple, Optional, Any
 
 from .store_v2 import BackupStoreV2, store_key_to_path
 from .snapshot_v2 import (
+    REGION_EXTERNAL_KEY,
+    RegionChunkFinisher,
     load_snapshot_v2,
     _get_chunk_blob_v2,
     _resolve_file_diff,
@@ -22,7 +25,7 @@ from .snapshot_v2 import (
     parse_chunk_manifest_ref,
     parse_file_manifest_ref,
 )
-from .region import RegionFile
+from .region import RegionFile, external_chunk_path
 from .nbt import parse_nbt, serialize_nbt_canonical
 from .hashing import decompress_chunk_blob, hash_bytes, hash_file
 
@@ -366,7 +369,9 @@ def validate_snapshot_v2(
                 except OSError:
                     current_size = None
 
-                if current_size == region_size and hash_file(region_path) == region_hash:
+                # (Oversized chunks live in .mcc files the region file's hash does not cover.)
+                if (current_size == region_size and hash_file(region_path) == region_hash
+                        and REGION_EXTERNAL_KEY not in chunk_versions):
                     region_manifest_total = _count_region_manifest_chunks(chunk_versions)
                     region_removed = 0
                     for coord, ver_info in chunk_versions.items():
@@ -387,6 +392,7 @@ def validate_snapshot_v2(
                     continue
 
             orig_rf = RegionFile(region_path)
+            finisher = RegionChunkFinisher(store, region_key, chunk_versions)
 
             # The region's timestamp table must match the stored one.
             ts_ref = chunk_versions.get('_ts')
@@ -455,8 +461,25 @@ def validate_snapshot_v2(
                     result["valid"] = False
                     continue
 
-                # Validate using the snapshot's normalization profile
-                is_valid, issues = validate_chunk(orig_blob, restored_blob)
+                # Compare what a restore writes: saved LastUpdate/InhabitedTime written back,
+                # oversized chunks against their .mcc file.
+                try:
+                    restored_blob, mcc_data = finisher.finish(coord, restored_blob)
+                except ValueError as e:
+                    restored_blob, mcc_data, issues = None, None, [str(e)]
+                if restored_blob is None:
+                    is_valid = False
+                elif mcc_data is not None:
+                    mcc_path = external_chunk_path(region_path, x, z)
+                    if not (orig_blob[4] & 0x80) or mcc_path is None or not mcc_path.is_file():
+                        is_valid, issues = False, ["oversized chunk (.mcc file) in snapshot but not in source"]
+                    else:
+                        source = mcc_path.read_bytes()
+                        is_valid, issues = validate_chunk(
+                            struct.pack('>I', len(source) + 1) + bytes((orig_blob[4] & 0x7F,)) + source,
+                            struct.pack('>I', len(mcc_data) + 1) + bytes((restored_blob[4] & 0x7F,)) + mcc_data)
+                else:
+                    is_valid, issues = validate_chunk(orig_blob, restored_blob)
 
                 if is_valid:
                     result["chunks_valid"] += 1

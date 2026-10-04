@@ -42,6 +42,12 @@ public final class Manifests {
     public static final String TIMESTAMPS_KEY = "_ts";
     public static final String EMPTY_KEY = "_empty";
     public static final String ERROR_KEY = "_error";
+    /** Store format 5. {"x,z": version}: chunks saved again with only LastUpdate/InhabitedTime
+     *  changed; their values are in that version's chunk_volatile row (see VolatileFields). */
+    public static final String VOLATILE_KEY = "_vol";
+    /** Store format 5. ["x,z", ...]: chunks too large for the region file, kept in a
+     *  c.&lt;x&gt;.&lt;z&gt;.mcc file beside it; stored like any chunk, written back as that file. */
+    public static final String EXTERNAL_KEY = "_ext";
 
     /** A parsed chunk or file reference. */
     public static final class Ref {

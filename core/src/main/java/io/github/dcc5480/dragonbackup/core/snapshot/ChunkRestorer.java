@@ -15,6 +15,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -155,6 +156,12 @@ public final class ChunkRestorer {
         return regionKey.substring(0, slash + 1) + "c." + cx + "." + cz + ".mcc";
     }
 
+    /** The c.&lt;x&gt;.&lt;z&gt;.mcc file of local chunk (lx, lz) of a region file, or null if its name is not r.x.z.mc?. */
+    static java.nio.file.Path externalChunkPath(java.nio.file.Path regionPath, int lx, int lz) {
+        String key = externalChunkKey(regionPath.getFileName().toString(), lx, lz);
+        return key == null ? null : regionPath.resolveSibling(key);
+    }
+
     public static final class Report {
         public int chunksRestored;
         public int chunksRemoved;
@@ -261,6 +268,8 @@ public final class ChunkRestorer {
             }
         }
         LinkedHashMap<String, LinkedHashMap<Integer, byte[]>> plan = new LinkedHashMap<>();
+        // Contents of the .mcc files of oversized chunks stored as chunks (store format 5).
+        Map<String, Map<Integer, byte[]>> mccPlan = new HashMap<>();
         for (String folder : folders) {
             LinkedHashMap<String, List<int[]>> byRegion = new LinkedHashMap<>();
             for (int cx = minX; cx <= maxX; cx++) {
@@ -280,6 +289,7 @@ public final class ChunkRestorer {
                     }
                 }
                 LinkedHashMap<Integer, byte[]> regionPlan = plan.computeIfAbsent(key, k -> new LinkedHashMap<>());
+                ChunkFinisher finisher = new ChunkFinisher(store, key, entry);
                 for (int[] local : e.getValue()) {
                     byte[] blob = null;
                     Object refObj = entry instanceof Map ? ((Map<String, Object>) entry).get(local[0] + "," + local[1]) : null;
@@ -290,7 +300,13 @@ public final class ChunkRestorer {
                             if (blob == null) {
                                 throw new IOException("Could not rebuild " + key + ":" + local[0] + "," + local[1] + " from the store");
                             }
-                            if (isExternal(blob)) {
+                            ChunkFinisher.Finished finished = finisher.finish(local[0] + "," + local[1], blob);
+                            blob = finished.blob;
+                            byte[] full = blob;
+                            if (finished.mcc != null) {
+                                mccPlan.computeIfAbsent(key, k -> new HashMap<>()).put(local[0] + local[1] * 32, finished.mcc);
+                                full = ChunkFinisher.joinExternal(blob, finished.mcc);
+                            } else if (isExternal(blob)) {
                                 String mccKey = externalChunkKey(key, local[0], local[1]);
                                 Manifests.Ref mccRef = mccKey == null ? null : Manifests.parseFileRef(otherFiles.get(mccKey));
                                 if (mccRef == null || mccRef.version == null || mccRef.removed) {
@@ -298,7 +314,7 @@ public final class ChunkRestorer {
                                             + " is stored in an external .mcc file the snapshot does not have");
                                 }
                             }
-                            Long chunkDv = chunkDataVersion(blob);
+                            Long chunkDv = chunkDataVersion(full);
                             if (targetDataVersion != null && chunkDv != null && chunkDv > targetDataVersion) {
                                 problems.add(key + ":" + local[0] + "," + local[1] + " was saved by a newer Minecraft version (DataVersion "
                                         + chunkDv + " > world " + targetDataVersion + ")");
@@ -391,7 +407,8 @@ public final class ChunkRestorer {
             Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
             writer.write(tmp);
             Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            syncExternalChunks(store, world, key, regionPlan, otherFiles, backupDir, report);
+            syncExternalChunks(store, world, key, regionPlan, otherFiles, backupDir, report,
+                    mccPlan.getOrDefault(key, java.util.Collections.emptyMap()));
             report.regionsWritten.add(key);
         }
         return report;
@@ -400,9 +417,12 @@ public final class ChunkRestorer {
     /**
      * Puts each restored chunk's .mcc file in place (or removes a stale one, as Minecraft
      * does when it writes a chunk back into the region file). Existing files are backed up.
+     * The contents come from the chunk itself (store format 5) or, in older stores, from the
+     * snapshot's copy of the file.
      */
     private static void syncExternalChunks(BackupStore store, Path world, String key, Map<Integer, byte[]> regionPlan,
-                                           Map<String, Object> otherFiles, Path backupDir, Report report) throws IOException {
+                                           Map<String, Object> otherFiles, Path backupDir, Report report,
+                                           Map<Integer, byte[]> mccData) throws IOException {
         for (Map.Entry<Integer, byte[]> c : regionPlan.entrySet()) {
             String mccKey = externalChunkKey(key, c.getKey() % 32, c.getKey() / 32);
             if (mccKey == null) {
@@ -420,8 +440,11 @@ public final class ChunkRestorer {
                 }
             }
             if (external) {
-                Manifests.Ref ref = Manifests.parseFileRef(otherFiles.get(mccKey));
-                byte[] data = Chains.fileData(store, mccKey, ref.version);
+                byte[] data = mccData.get(c.getKey());
+                if (data == null) {
+                    Manifests.Ref ref = Manifests.parseFileRef(otherFiles.get(mccKey));
+                    data = Chains.fileData(store, mccKey, ref.version);
+                }
                 Path tmp = mcc.resolveSibling(mcc.getFileName() + ".tmp");
                 Files.write(tmp, data);
                 Files.move(tmp, mcc, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);

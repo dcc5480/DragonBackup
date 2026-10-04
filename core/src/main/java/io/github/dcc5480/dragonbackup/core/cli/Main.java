@@ -422,8 +422,9 @@ public final class Main {
         }
         Map<String, Object> m = Manifests.loadMain(store, version);
         Map<String, Object> s = (Map<String, Object>) m.get("stats");
-        err.println(String.format("Snapshot %d: %s chunks (%s added, %s updated, %s diff, %s unchanged), %s files (%s added, %s updated, %s diff, %s unchanged), %.2fs",
-                version, s.get("total_chunks"), s.get("added_chunks"), s.get("updated_chunks"), s.get("diff_chunks"), s.get("unchanged_chunks"),
+        err.println(String.format("Snapshot %d: %s chunks (%s added, %s updated, %s diff, %s re-saved, %s unchanged), %s files (%s added, %s updated, %s diff, %s unchanged), %.2fs",
+                version, s.get("total_chunks"), s.get("added_chunks"), s.get("updated_chunks"), s.get("diff_chunks"),
+                s.getOrDefault("resaved_chunks", 0L), s.get("unchanged_chunks"),
                 s.get("total_files"), s.get("added_files"), s.get("updated_files"), s.get("diff_files"), s.get("unchanged_files"),
                 ((Number) s.get("snapshot_total_time_sec")).doubleValue()));
     }
