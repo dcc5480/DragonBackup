@@ -16,7 +16,8 @@ from harness import fetch
 from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import REPO, TestServer, built_fabric_mod_jar
 from harness.world import block_at
-from test_fabric_singleplayer import FABRIC_API, fresh_world
+from harness.server import fabric_api_jar_for
+from test_fabric_singleplayer import fresh_world
 from test_forge_family_singleplayer import client_mods
 
 sys.path.insert(0, str(REPO / 'tests' / 'server'))
@@ -35,7 +36,7 @@ def dragonbackup_cli(*args):
 
 def make_client(tmp_path, loader, mc_version):
     if loader == 'fabric':
-        mods = [built_fabric_mod_jar(mc_version), fetch.fabric_api_jar(FABRIC_API[mc_version]),
+        mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version),
                 built_autopilot_jar(mc_version)]
     else:
         mods = client_mods(loader, mc_version)

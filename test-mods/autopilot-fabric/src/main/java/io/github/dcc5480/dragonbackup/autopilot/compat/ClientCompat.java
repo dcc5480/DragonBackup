@@ -1,9 +1,13 @@
 package io.github.dcc5480.dragonbackup.autopilot.compat;
 
+import io.github.dcc5480.dragonbackup.compat.SingleplayerCompat;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.TitleScreen;
 
-/** Client actions for Minecraft 1.14 (see build.gradle for the version rule). */
+/**
+ * Client actions: opening and leaving worlds with the mod's own calls (its SingleplayerCompat
+ * variant for this version, compiled against and shipped by the mod), commands through
+ * {@link CommandCompat}.
+ */
 public final class ClientCompat {
     private ClientCompat() {
     }
@@ -13,17 +17,14 @@ public final class ClientCompat {
     }
 
     public static void openWorld(MinecraftClient client, String name) {
-        client.startIntegratedServer(name, name, null);
+        SingleplayerCompat.openWorld(client, name);
     }
 
     public static void sendCommand(MinecraftClient client, String command) {
-        client.player.sendChatMessage("/" + command);
+        CommandCompat.send(client, command);
     }
 
     public static void leaveWorld(MinecraftClient client) {
-        // Same sequence as the pause menu's "Save and Quit to Title".
-        client.world.disconnect();
-        client.disconnect();
-        client.openScreen(new TitleScreen());
+        SingleplayerCompat.leaveToTitle(client);
     }
 }

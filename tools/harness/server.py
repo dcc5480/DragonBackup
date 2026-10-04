@@ -153,10 +153,66 @@ def built_bukkit_plugin_jar() -> Path:
     return next((project / 'build' / 'libs').glob('dragonbackup-bukkit-*.jar'))
 
 
+def fabric_targets() -> Dict[str, Dict[str, str]]:
+    """Minecraft version -> CI matrix entry of the Fabric mod (one jar per entry)."""
+    return ci_targets('build-fabric')
+
+
+def version_key(version: str):
+    return tuple(int(p) if p.isdigit() else 0 for p in re.split(r'[.\-]', version))
+
+
+def in_range(version: str, spec: str) -> bool:
+    """Whether version satisfies a Fabric-style range: space-separated comparisons
+    (">=1.21 <1.21.2"), "*", or one exact version."""
+    if spec.strip() == '*':
+        return True
+    ops = {'>=': lambda a, b: a >= b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b,
+           '<': lambda a, b: a < b, '=': lambda a, b: a == b}
+    for part in spec.split():
+        op = next((o for o in ('>=', '<=', '>', '<', '=') if part.startswith(o)), '=')
+        if not ops[op](version_key(version), version_key(part[len(op):] if part.startswith(op) else part)):
+            return False
+    return True
+
+
+def fabric_runtime_versions() -> Dict[str, str]:
+    """Minecraft version -> Fabric target whose jar runs it in the tests: every target, plus
+    each target's tested_versions (the ends of the range its jar declares)."""
+    result = {}
+    for target, entry in fabric_targets().items():
+        result[target] = target
+        for version in entry.get('tested_versions', '').split():
+            result[version] = target
+    # Trying a jar on versions it does not claim yet: DRAGONBACKUP_FABRIC_EXTRA="1.21=1.21.1 ..."
+    # (with DRAGONBACKUP_FABRIC_RANGE='*' so the jar loads there).
+    for pair in os.environ.get('DRAGONBACKUP_FABRIC_EXTRA', '').split():
+        version, target = pair.split('=')
+        result[version] = target
+    return result
+
+
+# Fabric API builds pinned for the tests; other versions use the newest release for them.
+PINNED_FABRIC_API = {
+    '1.14.1': '0.3.0-pre+build.157a',  # the build used in the 1.14.1 test pack
+    '1.21.11': '0.141.3+1.21.11',
+    '26.3': '0.161.0+26.3',
+}
+
+
+def fabric_api_jar_for(mc_version: str) -> Path:
+    """The Fabric API jar the tests install next to the mod on mc_version."""
+    return fetch.fabric_api_jar(PINNED_FABRIC_API.get(mc_version) or fetch.fabric_api_for(mc_version))
+
+
 def built_fabric_mod_jar(mc_version: str) -> Path:
-    """Build (if needed) and return the Fabric mod jar for mc_version."""
+    """Build (if needed) and return the Fabric mod jar that runs mc_version (a target, or a
+    version in a target's tested_versions). DRAGONBACKUP_FABRIC_RANGE overrides the declared
+    Minecraft range (e.g. '*' to try a jar on versions it does not claim yet)."""
+    mc_version = fabric_runtime_versions().get(mc_version, mc_version)
     jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-fabric.jar'
-    subprocess.run([sys.executable, str(REPO / 'tools' / 'build_fabric_matrix.py'), '--task', 'build', mc_version],
+    extra = ['--minecraft-range', os.environ['DRAGONBACKUP_FABRIC_RANGE']] if os.environ.get('DRAGONBACKUP_FABRIC_RANGE') else []
+    subprocess.run([sys.executable, str(REPO / 'tools' / 'build_fabric_matrix.py'), '--task', 'build', *extra, mc_version],
                    check=True)
     if not jar.exists():
         raise FileNotFoundError(jar)

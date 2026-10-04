@@ -207,6 +207,9 @@ jobs:
         include:
 
           # ── All Fabric targets must build ───────────────────────
+          # minecraft_range: the Minecraft versions the jar accepts; the Fabric server and
+          # singleplayer tests also run it on tested_versions (the other end of that range).
+          # A range only spans versions with the same calls (see fabric-mod/build.gradle).
           # 26.1 and later: no obfuscation, so no Yarn mappings (src/unobf, Java 25).
           - mc_version: "26.3"
             yarn_mappings: "none"
@@ -227,6 +230,8 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
+            minecraft_range: ">=1.20 <=1.20.2"
+            tested_versions: "1.20 1.20.2"
 
           - mc_version: "1.21.11"
             yarn_mappings: "1.21.11+build.4"
@@ -247,6 +252,8 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
+            minecraft_range: ">=1.21 <=1.21.1"
+            tested_versions: "1.21"
 
           - mc_version: "1.19.4"
             yarn_mappings: "1.19.4+build.2"
@@ -257,6 +264,8 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
+            minecraft_range: ">=1.19 <=1.19.4"
+            tested_versions: "1.19"
 
           - mc_version: "1.18.2"
             yarn_mappings: "1.18.2+build.4"
@@ -267,16 +276,21 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
+            minecraft_range: ">=1.18 <=1.18.2"
+            tested_versions: "1.18"
 
+          # 1.16 and 1.17 run on Java 8 and 16: the jar must not need 17.
           - mc_version: "1.16.5"
             yarn_mappings: "1.16.5+build.10"
             fabric_loader_version: "0.18.5"
             fabric_version: "0.42.0+1.16"
             java_version: "21"
-            java_release: "17"
+            java_release: "8"
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
+            minecraft_range: ">=1.16 <=1.16.5"
+            tested_versions: "1.16"
 
           - mc_version: "1.14.4"
             yarn_mappings: "1.14.4+build.18"
@@ -287,6 +301,8 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "false"
             experimental: false
+            minecraft_range: ">=1.14.2 <=1.15.2"
+            tested_versions: "1.14.2 1.15.2"
 
           - mc_version: "1.14.1"
             yarn_mappings: "1.14.1+build.10"
@@ -326,7 +342,8 @@ jobs:
             -Pfabric_version="${{ matrix.fabric_version }}" \
             -Pjava_release="${{ matrix.java_release }}" \
             -Ploom_version="${{ matrix.loom_version }}" \
-            -Pyarn_use_v2="${{ matrix.yarn_use_v2 }}"
+            -Pyarn_use_v2="${{ matrix.yarn_use_v2 }}" \
+            -Pminecraft_range="${{ matrix.minecraft_range || matrix.mc_version }}"
 
       - name: Upload artifact
         if: always()

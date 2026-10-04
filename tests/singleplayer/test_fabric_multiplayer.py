@@ -8,9 +8,9 @@ import pytest
 
 from harness import fetch
 from harness.client import TestClient, built_autopilot_jar
-from harness.server import TestServer, built_fabric_mod_jar
+from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for
 
-FABRIC_API = {'1.14.1': '0.3.0-pre+build.157a', '1.21.11': '0.141.3+1.21.11', '26.3': '0.161.0+26.3'}
+VERSIONS = ['1.14.1', '1.21.11', '26.3']
 
 
 def chat_lines(client, mark):
@@ -18,9 +18,9 @@ def chat_lines(client, mark):
         return [line for line in client.lines[mark:] if '[CHAT]' in line]
 
 
-@pytest.mark.parametrize('mc_version', sorted(FABRIC_API))
+@pytest.mark.parametrize('mc_version', VERSIONS)
 def test_non_operators_cannot_use_dragonbackup(tmp_path, mc_version):
-    mod, api = built_fabric_mod_jar(mc_version), fetch.fabric_api_jar(FABRIC_API[mc_version])
+    mod, api = built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api], dragonbackup_config=TestServer.engine_config())
     client = TestClient(tmp_path / 'client', mc_version, [mod, api, built_autopilot_jar(mc_version)])
     client.prepare()

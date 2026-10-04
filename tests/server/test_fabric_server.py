@@ -13,15 +13,12 @@ import time
 import pytest
 
 from harness import fetch
-from harness.server import REPO, TestServer, built_fabric_mod_jar
+from harness.server import REPO, TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
 from harness.world import block_at, day_time, entities_in_chunk
 
-# Minecraft version -> Fabric API build used at runtime (Modrinth version number).
-FABRIC_TARGETS = {
-    '1.14.1': '0.3.0-pre+build.157a',  # the build used in the 1.14.1 test pack
-    '1.21.11': '0.141.3+1.21.11',
-    '26.3': '0.161.0+26.3',  # the latest release; unobfuscated (built from fabric-mod/src/unobf)
-}
+# Every Fabric target in the CI matrix, plus the versions at the ends of each jar's declared
+# range (tested_versions); each runs the jar that claims it.
+FABRIC_TARGETS = sorted(fabric_runtime_versions(), key=lambda v: [int(p) for p in v.split('.')])
 
 MARKER = (3, 100, 3)  # x, y, z inside chunk (0, 0)
 
@@ -38,11 +35,11 @@ def start_backup(server: TestServer) -> str:
     return server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
 
 
-@pytest.mark.parametrize('mc_version', sorted(FABRIC_TARGETS))
+@pytest.mark.parametrize('mc_version', FABRIC_TARGETS)
 def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_version):
     # DRAGONBACKUP_TEST_MOD_JAR tests a prebuilt jar instead (e.g. an older release; use -k to pick the version).
     mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
-    api = fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])
+    api = fabric_api_jar_for(mc_version)
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
                         dragonbackup_config=TestServer.engine_config())
     x, y, z = MARKER
@@ -91,10 +88,10 @@ def wait_for_restore_state(root, statuses, timeout=600):
     raise TimeoutError(f'restore state never reached {statuses}')
 
 
-@pytest.mark.parametrize('mc_version', sorted(FABRIC_TARGETS))
+@pytest.mark.parametrize('mc_version', FABRIC_TARGETS)
 def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
-    api = fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])
+    api = fabric_api_jar_for(mc_version)
     # A custom level-name: the mod must use the server's real world folder, both to back it
     # up and to keep it out of environment snapshots.
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],

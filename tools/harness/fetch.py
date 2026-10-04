@@ -170,6 +170,16 @@ def fabric_server_dir(mc_version: str, loader_version: Optional[str] = None) -> 
     return target
 
 
+def fabric_api_for(mc_version: str) -> str:
+    """The newest Fabric API release on Modrinth for mc_version (its version number)."""
+    import urllib.parse
+    query = urllib.parse.urlencode({'game_versions': json.dumps([mc_version]), 'loaders': json.dumps(['fabric'])})
+    versions = _get_json(f'https://api.modrinth.com/v2/project/fabric-api/version?{query}')
+    if not versions:
+        raise LookupError(f'no Fabric API release for Minecraft {mc_version}')
+    return versions[0]['version_number']
+
+
 def fabric_api_jar(version: str) -> Path:
     """A Fabric API release as players install it (the bundled jar from Modrinth).
     Fabric's Maven only has stub jars for very old releases."""
@@ -439,7 +449,7 @@ def lwjgl2_java(java: Path) -> Path:
 
 def _java_major(java: Path) -> Optional[int]:
     try:
-        out = subprocess.run([str(java), '-version'], capture_output=True, text=True, timeout=30).stderr
+        out = subprocess.run([str(java), '-version'], capture_output=True, text=True, timeout=180).stderr
     except (OSError, subprocess.TimeoutExpired):
         return None
     match = re.search(r'version "(\d+)(?:\.(\d+))?', out)
@@ -479,12 +489,23 @@ def _download_jdk(major: int) -> Path:
             last_error = e
             continue
         target = CACHE / 'jdks' / f'temurin-{major}-{arch}'
-        if target.exists():
-            shutil.rmtree(target)
+        existing = list(target.glob('*/bin/java')) + list(target.glob('*/Contents/Home/bin/java'))
+        if existing:
+            # Already installed (its version check failed, e.g. timed out on a busy machine):
+            # never delete a JDK another process may be running.
+            return existing[0]
+        # Extract next to it and rename into place, so no process sees a half-written JDK.
+        staging = target.with_name(f'{target.name}.{os.getpid()}.tmp')
+        if staging.exists():
+            shutil.rmtree(staging)
         if archive.suffix == '.zip':
-            zipfile.ZipFile(archive).extractall(target)
+            zipfile.ZipFile(archive).extractall(staging)
         else:
-            tarfile.open(archive).extractall(target, filter='tar')
+            tarfile.open(archive).extractall(staging, filter='tar')
+        try:
+            staging.rename(target)
+        except OSError:  # another process installed it meanwhile
+            shutil.rmtree(staging, ignore_errors=True)
         java = next(iter(list(target.glob('*/bin/java')) + list(target.glob('*/Contents/Home/bin/java'))))
         java.chmod(0o755)
         return java

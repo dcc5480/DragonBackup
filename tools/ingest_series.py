@@ -9,8 +9,9 @@ restored copy. Only the store and the snapshot being processed (plus the next do
 are on disk at any time, and the store can restore every snapshot again later.
 
     python3 tools/ingest_series.py --name NAME URL_OR_ARCHIVE_OR_DIR ...
+    python3 tools/ingest_series.py --name NAME --sources-file LINKS.txt --discard-store
 
-Sources may be Google Drive file links, other URLs, local archives (.zip, .rar, .7z,
+Sources may be Google Drive file links, MediaFire links, other URLs, local archives (.zip, .rar, .7z,
 .tar.*) or world directories (left in place). Each must contain one world (the shallowest
 directory holding level.dat). Rerunning with the same sources resumes after the snapshots
 already in the store. One line per snapshot is printed and appended to --report; per-
@@ -66,16 +67,30 @@ def drive_download(file_id: str, dest_dir: Path) -> Path:
     return curl(url, dest_dir)
 
 
+def mediafire_download(url: str, dest_dir: Path) -> Path:
+    """MediaFire links lead to a page whose download button holds a short-lived direct link."""
+    page = subprocess.run(['curl', '-sSfL', '--retry', '5', '-A', 'Mozilla/5.0', url],
+                          capture_output=True, text=True, errors='replace').stdout
+    match = re.search(r'href="(https?://download[^"]+)"', page)
+    if not match:
+        raise RuntimeError(f'no download link on the MediaFire page {url} (file removed?)')
+    return curl(match.group(1), dest_dir)
+
+
 def fetch(source: str, dest_dir: Path) -> Path:
     match = DRIVE_ID.search(source)
     if match:
         return drive_download(match.group(1), dest_dir)
+    if re.match(r'https?://(www\.)?mediafire\.com/', source):
+        return mediafire_download(source, dest_dir)
     if re.match(r'https?://', source):
         return curl(source, dest_dir)
     return Path(source)
 
 
-def extract(archive: Path, dest: Path):
+def extract(archive: Path, dest: Path, accept_damaged: bool = False) -> list:
+    """Extracts archive into dest. Returns the members that failed their checksum, which
+    only happens with accept_damaged (they are extracted as stored, damage included)."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -85,7 +100,10 @@ def extract(archive: Path, dest: Path):
         command = [seven_zip, 'x', '-y', '-bso0', '-bsp0', f'-o{dest}', str(archive)]
     else:
         command = [shutil.which('bsdtar') or 'tar', '-xf', str(archive), '-C', str(dest)]
-    subprocess.run(command, check=True)
+    proc = subprocess.run(command, capture_output=True, text=True, errors='replace')
+    damaged = re.findall(r'CRC Failed[^:]*: (.+)', proc.stdout + proc.stderr)
+    if proc.returncode != 0 and not (accept_damaged and damaged and seven_zip and command[0] == seven_zip):
+        raise RuntimeError(f'extracting {archive.name} failed:\n{(proc.stdout + proc.stderr)[-3000:]}')
     # Some Windows zip tools store "world\region\r.0.0.mca"; extracted elsewhere that is
     # one file name, so turn the backslashes into directories.
     if os.sep != '\\':
@@ -93,6 +111,7 @@ def extract(archive: Path, dest: Path):
             target = path.parent.joinpath(*path.name.split('\\'))
             target.parent.mkdir(parents=True, exist_ok=True)
             path.rename(target)
+    return [d.strip() for d in damaged]
 
 
 def find_world(root: Path) -> Path:
@@ -175,14 +194,25 @@ class Prefetcher:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('sources', nargs='+')
+    parser.add_argument('sources', nargs='*')
+    parser.add_argument('--sources-file', type=Path,
+                        help='file with one source per line, oldest first (text after # is ignored)')
     parser.add_argument('--name', required=True, help='series name: work directory and the constant world name')
     parser.add_argument('--work', type=Path, help="default: 'Sample Worlds/Tests/NAME'")
     parser.add_argument('--threads', type=int, help='Java engine worker threads')
     parser.add_argument('--report', type=Path, default=REPO / 'tmp' / 'series-report.txt')
+    parser.add_argument('--accept-damaged', action='store_true',
+                        help='back up snapshots whose archive has members with checksum errors (as extracted)')
+    parser.add_argument('--discard-store', action='store_true',
+                        help='delete the store at the end (ingest.jsonl and the report keep the results)')
     parser.add_argument('--no-restore-check', action='store_true',
                         help='skip restoring and comparing each snapshot (validation still runs)')
     args = parser.parse_args()
+    if args.sources_file:
+        args.sources += [line.split('#', 1)[0].strip() for line in args.sources_file.read_text().splitlines()
+                         if line.split('#', 1)[0].strip()]
+    if not args.sources:
+        parser.error('give sources or --sources-file')
 
     work = args.work or REPO / 'Sample Worlds' / 'Tests' / args.name
     store, world = work / 'store', work / 'world' / args.name
@@ -215,10 +245,11 @@ def main():
     for index in range(done, len(args.sources)):
         source = args.sources[index]
         fetched, download_seconds = prefetch.get(index)
+        damaged = []
         if fetched.is_dir():
             snapshot_root = fetched
         else:
-            extract(fetched, extracted)
+            damaged = extract(fetched, extracted, args.accept_damaged)
             if fetched.is_relative_to(downloads):
                 remove(fetched)
                 if fetched.parent != downloads:
@@ -262,7 +293,7 @@ def main():
                   'added_bytes': added, 'validate_s': round(validate_seconds, 1),
                   'full_validate_s': round(full_seconds, 1),
                   'restore_s': restore_seconds and round(restore_seconds, 1), 'exact': exact,
-                  'ignored_by_policy': ignored,
+                  'ignored_by_policy': ignored, 'damaged_in_archive': damaged,
                   'stats': stats, **info}
         with open(work / 'ingest.jsonl', 'a') as log:
             log.write(json.dumps(record) + '\n')
@@ -275,7 +306,8 @@ def main():
             f'{validate_seconds:10.1f} {full_seconds:10.1f} '
             f'{restore_seconds if restore_seconds is not None else float("nan"):9.1f} '
             f'{"-" if exact is None else "yes" if exact else "NO":>6}  {version} / {found.name}'
-            + (f' ({len(ignored)} files left out by the ignore rules)' if ignored else ''))
+            + (f' ({len(ignored)} files left out by the ignore rules)' if ignored else '')
+            + (f' (archive damaged: {", ".join(damaged)})' if damaged else ''))
         if problems:
             for line in problems[:20]:
                 out('   ' + line)
@@ -284,6 +316,8 @@ def main():
     verify_seconds = cli('verify', 'all', '--deep')
     out(f'verify all --deep: OK ({verify_seconds:.1f} s); store size {dir_size(store) / 1e6:.1f} MB')
     remove(world.parent)
+    if args.discard_store:
+        remove(store)
 
 
 if __name__ == '__main__':

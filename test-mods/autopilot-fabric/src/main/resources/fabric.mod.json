@@ -8,5 +8,5 @@
   "environment": "client",
   "entrypoints": {},
   "mixins": ["dragonbackup_autopilot.mixins.json"],
-  "depends": { "fabricloader": ">=0.14.0", "minecraft": "${minecraft_version}" }
+  "depends": { "fabricloader": ">=0.14.0", "minecraft": "*" }
 }

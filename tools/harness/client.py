@@ -54,9 +54,13 @@ def _kill_leftover_games() -> None:
 
 
 def built_autopilot_jar(mc_version: str) -> Path:
-    """Build (if needed) the autopilot for mc_version using the Fabric CI matrix settings."""
+    """Build (if needed) the autopilot for mc_version using the Fabric CI matrix settings (the
+    build of the target whose jar runs mc_version; it accepts any Minecraft version, since the
+    mod next to it enforces the real range)."""
     sys.path.insert(0, str(REPO / 'tools'))
     from build_fabric_matrix import PROPS, fabric_matrix
+    from .server import fabric_runtime_versions
+    mc_version = fabric_runtime_versions().get(mc_version, mc_version)
     entry = next(e for e in fabric_matrix() if e['mc_version'] == mc_version)
     jar = AUTOPILOT_PROJECT / 'build' / 'libs' / f'dragonbackup-autopilot-0.1.0-mc.{mc_version}.jar'
     cmd = ['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}']

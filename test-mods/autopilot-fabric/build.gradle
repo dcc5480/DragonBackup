@@ -27,14 +27,20 @@ def mcVersionParts = project.minecraft_version.tokenize('.').collect { it.isInte
 while (mcVersionParts.size() < 3) { mcVersionParts << 0 }
 def mcAtLeast = { int minor, int patch -> mcVersionParts[1] > minor || (mcVersionParts[1] == minor && mcVersionParts[2] >= patch) }
 def compatVariants = [
-    'client': mcAtLeast(21, 11) ? 'v12111' : 'v114',
+    'command': mcAtLeast(21, 11) ? 'v12111' : mcAtLeast(19, 0) ? 'v119' : 'v114',
 ]
+// Opening and leaving worlds: the mod's own variant (same rule as fabric-mod/build.gradle).
+def singleplayerVariant = mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(19, 0) ? 'v119'
+    : mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114'
 if (unobfuscated) {
     sourceSets.main.java.srcDirs = ['src/unobf/java', '../../mojang-compat/singleplayer-v26/java']
     // Compiled against, not packaged: the mod ships these classes.
     jar { exclude 'io/github/dcc5480/dragonbackup/compat/**' }
 } else {
     compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
+    sourceSets.main.java.srcDir "../../fabric-mod/src/compat/singleplayer-${singleplayerVariant}/java"
+    // Compiled against, not packaged: the mod ships these classes.
+    jar { exclude 'io/github/dcc5480/dragonbackup/compat/**' }
 }
 
 repositories {

@@ -15,9 +15,10 @@ import pytest
 
 from harness import fetch
 from harness.server import (REPO, TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, built_forge_modern_mod_jar,
+                            fabric_api_jar_for,
                             built_neoforge_mod_jar)
 from harness.world import block_at, dimension
-from test_fabric_server import FABRIC_TARGETS, wait_for_restore_state
+from test_fabric_server import wait_for_restore_state
 
 LEVEL = 'survival'
 RESTORED = (3, 100, 3)   # chunk 0,0: inside the restored range
@@ -65,7 +66,7 @@ def confirm_when_checked(server, timeout=300):
 ])
 def test_chunk_restore_in_game(tmp_path, loader, mc_version, dim):
     if loader == 'fabric':
-        mods = [built_fabric_mod_jar(mc_version), fetch.fabric_api_jar(FABRIC_TARGETS[mc_version])]
+        mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)]
     elif loader == 'neoforge':
         mods = [built_neoforge_mod_jar(mc_version)]
     elif loader == 'forge':

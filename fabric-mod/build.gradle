@@ -100,6 +100,10 @@ processResources {
     }
     inputs.property "version", project.version
     inputs.property "minecraft_version", project.minecraft_version
+    // Minecraft versions the jar accepts (Fabric range syntax); the CI matrix sets it once
+    // the tests pass at both ends of the range.
+    def minecraftRange = project.findProperty('minecraft_range') ?: project.minecraft_version
+    inputs.property "minecraft_range", minecraftRange
     inputs.property "mod_version", project.mod_version
     inputs.property "fabric_loader_version", project.fabric_loader_version
     inputs.property "minimum_fabric_loader_version", project.findProperty('minimum_fabric_loader_version') ?: project.fabric_loader_version
@@ -108,6 +112,7 @@ processResources {
         expand(
             "version": project.version,
             "minecraft_version": project.minecraft_version,
+            "minecraft_range": minecraftRange,
             "fabric_loader_version": project.fabric_loader_version,
             "minimum_fabric_loader_version": project.findProperty('minimum_fabric_loader_version') ?: project.fabric_loader_version
         )

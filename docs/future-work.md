@@ -8,10 +8,13 @@ Planned or considered, not yet done.
   does not declare Folia support, so Folia refuses to load it. Supporting it means
   replacing the main-thread scheduling with Folia's region and global schedulers and
   reworking how saving is paused while a backup copies the worlds.
-- **Minecraft versions between the targets**: each jar declares exactly the Minecraft
-  version it was built for, so for example 1.20.4, 1.21.4 or Fabric 1.19.2 have no jar
-  yet. Each needs its own build target, or a range on an existing jar once the server and
-  singleplayer tests pass on every version in it.
+- **Minecraft versions without a jar yet**: each Fabric jar covers a range in which the
+  game calls it uses are unchanged and the tests pass at both ends (see `minecraft_range`
+  in the CI matrix). Still uncovered on Fabric: 1.17.x, 1.20.3-1.20.6, 1.21.2-1.21.10 and
+  26.1-26.2. The server side already works on all of them with a neighbouring jar; what
+  differs is singleplayer world handling (1.17, 1.20.3, 1.20.5, 26.1) and the operator
+  check (1.21.2), so each needs a build target or calls that work across the range. Forge
+  and NeoForge jars still declare one Minecraft version each.
 
 ## Backup size
 

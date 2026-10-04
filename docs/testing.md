@@ -63,9 +63,9 @@ The mod under test uses its embedded Java engine; `DRAGONBACKUP_TEST_ENGINE=pyth
 
 `tools/harness/` downloads and caches (in `~/.cache/dragonbackup-harness`, or `$DRAGONBACKUP_HARNESS_CACHE`) everything a server needs: the vanilla server jar from Mojang's version manifest, the Fabric server launcher, Fabric API from Modrinth (the bundled jar players install), and the exact JDK version Minecraft declares (a local one if available, otherwise from Adoptium). It builds the mod for the target version, starts a real dedicated server with RCON, and asserts on the world files directly (`harness/world.py`).
 
-`tests/server/test_fabric_server.py` makes changes without saving, runs `/dragonbackup start`, changes the world again, stops the server, restores the snapshot, and checks that the restored world has exactly the pre-backup state (block, entity rotation and its tag type, time of day), on 1.14.1, 1.21.11 and 26.3. This checks that the mod really flushed the world before copying it, which is the class of bug behind stale 1.14.1 restores.
+`tests/server/test_fabric_server.py` makes changes without saving, runs `/dragonbackup start`, changes the world again, stops the server, restores the snapshot, and checks that the restored world has exactly the pre-backup state (block, entity rotation and its tag type, time of day), on every Fabric target in the CI matrix and on each target's `tested_versions` (the far end of the Minecraft range its jar declares, with the newest Fabric API for that version). This checks that the mod really flushed the world before copying it, which is the class of bug behind stale 1.14.1 restores.
 
-Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API build).
+Versions come from the Fabric CI matrix (`tools/harness/server.py`, `fabric_runtime_versions`). To try a jar on versions it does not claim yet, build it to accept any version and name the extra versions: `DRAGONBACKUP_FABRIC_RANGE='*' DRAGONBACKUP_FABRIC_EXTRA="1.21=1.21.1 1.21.5=1.21.1"` (version=target). `tests/singleplayer/test_fabric_singleplayer.py` uses the same list.
 
 `tests/server/test_forge_server.py` runs the same scenario on Forge 1.7.10 and 1.12.2 servers (installed with the official Forge installer, cached per version), including the in-game restore, a restart on the restored world, and an environment backup and restore. These versions have no `/forceload`, so the marker block sits in the spawn chunks. Blocks in pre-1.13 worlds are checked by numeric id.
 
@@ -96,7 +96,7 @@ DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v
 
 ### Environment restores
 
-`tests/server/test_fabric_server.py::test_environment_restore_on_dedicated_server` backs up a server's environment, changes a config file, deletes a file from `mods/` and adds a new file, runs `/dragonbackup restore env 0` + `confirm`, and checks after the deferred swap that the environment matches snapshot 0, the world and the backup stores survived (both stores must pass `verify all --deep`, including the pre-restore backup), and the server starts again (Fabric 1.14.1, 1.21.11 and 26.3; NeoForge and Forge 1.20.1 in `test_forge_family_server.py`; Forge 1.7.10 and 1.12.2 in `test_forge_server.py`; Paper and Purpur in `test_bukkit_server.py`).
+`tests/server/test_fabric_server.py::test_environment_restore_on_dedicated_server` backs up a server's environment, changes a config file, deletes a file from `mods/` and adds a new file, runs `/dragonbackup restore env 0` + `confirm`, and checks after the deferred swap that the environment matches snapshot 0, the world and the backup stores survived (both stores must pass `verify all --deep`, including the pre-restore backup), and the server starts again (every Fabric version above; NeoForge and Forge 1.20.1 in `test_forge_family_server.py`; Forge 1.7.10 and 1.12.2 in `test_forge_server.py`; Paper and Purpur in `test_bukkit_server.py`).
 
 `tests/singleplayer/test_environment_singleplayer.py` does the same in singleplayer on Fabric 1.21.11 and 26.3, NeoForge 1.21.1 and 26.3, and Forge 1.20.1: the game closes completely for the restore, a helper swaps the files after the process exits, the world is backed up first (`backupAllWorldsBeforeEnvironmentRestore`), and the game starts again and opens the world.
 
@@ -119,6 +119,7 @@ already in the store.
 
 ```bash
 python3 tools/ingest_series.py --name NAME URL_OR_ARCHIVE_OR_DIR ...   # oldest first; store in Sample Worlds/Tests/NAME
+python3 tools/ingest_series.py --name NAME --sources-file LINKS.txt --discard-store   # one link per line; keep only the results
 ```
 
 Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.

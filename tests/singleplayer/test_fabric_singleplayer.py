@@ -14,10 +14,11 @@ import pytest
 
 from harness import fetch
 from harness.client import TestClient, built_autopilot_jar, install_world
-from harness.server import REPO, TestServer, built_fabric_mod_jar
+from harness.server import REPO, TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
 from harness.world import block_at, day_time
 
-FABRIC_API = {'1.14.1': '0.3.0-pre+build.157a', '1.21.11': '0.141.3+1.21.11', '26.3': '0.161.0+26.3'}
+# Every Fabric target, plus the ends of each jar's declared range (see test_fabric_server).
+FABRIC_TARGETS = sorted(fabric_runtime_versions(), key=lambda v: [int(p) for p in v.split('.')])
 WORLD = 'SpTest'
 X, Y, Z = 3, 100, 3
 
@@ -36,9 +37,9 @@ def chat_after(client, mark, pattern):
     return [l for l in lines if '[CHAT]' in l and re.search(pattern, l, re.I)]
 
 
-@pytest.mark.parametrize('mc_version', sorted(FABRIC_API))
+@pytest.mark.parametrize('mc_version', FABRIC_TARGETS)
 def test_singleplayer_backup_and_restore(tmp_path, mc_version):
-    mods = [built_fabric_mod_jar(mc_version), fetch.fabric_api_jar(FABRIC_API[mc_version]),
+    mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version),
             built_autopilot_jar(mc_version)]
     client = TestClient(tmp_path / 'client', mc_version, mods, dragonbackup_config=TestServer.engine_config())
     client.prepare()

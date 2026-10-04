@@ -23,7 +23,7 @@
   "mixins": ["dragonbackup.mixins.json"],
   "depends": {
     "fabricloader": ">=${minimum_fabric_loader_version}",
-    "minecraft": "${minecraft_version}"
+    "minecraft": "${minecraft_range}"
   },
   "suggests": {
     "fabric-api": "*"

@@ -18,12 +18,14 @@ REPO = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO / '.github' / 'workflows' / 'build.yml'
 PROPS = ['mc_version', 'yarn_mappings', 'fabric_loader_version', 'fabric_version',
          'java_release', 'loom_version', 'yarn_use_v2']
+OPTIONAL_PROPS = ['minecraft_range']
 
 
 def fabric_matrix():
     text = WORKFLOW.read_text()
     section = text.split('build-fabric:', 1)[1].split('\n  build-', 1)[0]
     entries = []
+    section = re.sub(r"^\s*#.*\n", "", section, flags=re.M)
     for block in re.split(r'\n\s*- mc_version:', section)[1:]:
         block = 'mc_version:' + block
         entry = dict(re.findall(r'(\w+):\s*"?([^"\n]+?)"?\s*$', block, re.M))
@@ -35,6 +37,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('versions', nargs='*', help='Minecraft versions to build (default: all)')
     parser.add_argument('--task', default='compileJava')
+    parser.add_argument('--minecraft-range', help="override the Minecraft versions the jar accepts (e.g. '*')")
     args = parser.parse_args()
 
     entries = [e for e in fabric_matrix() if not args.versions or e['mc_version'] in args.versions]
@@ -46,6 +49,9 @@ def main():
         cmd = ['./gradlew', args.task, '--no-daemon', '-q',
                f"-Pminecraft_version={entry['mc_version']}"]
         cmd += [f'-P{key}={entry[key]}' for key in PROPS[1:]]
+        cmd += [f'-P{key}={entry[key]}' for key in OPTIONAL_PROPS if key in entry]
+        if args.minecraft_range:
+            cmd.append(f'-Pminecraft_range={args.minecraft_range}')
         log = REPO / 'tmp' / f"fabric-{args.task}-{entry['mc_version']}.log"
         log.parent.mkdir(exist_ok=True)
         with log.open('w') as fh:
