@@ -31,7 +31,7 @@ def compatVariants = [
     'worldroot': mcAtLeast(16, 0) ? 'v116' : 'pre116',
     'permission': mcAtLeast(21, 11) ? 'v12111' : 'legacy',
     // Chat messages and the command source's server.
-    'chat': mcAtLeast(20, 0) ? 'v120' : mcAtLeast(19, 0) ? 'v119' : mcAtLeast(18, 0) ? 'v118'
+    'chat': mcAtLeast(20, 0) ? 'v120' : mcAtLeast(19, 0) ? 'v119' : mcAtLeast(17, 0) ? 'v117'
         : mcAtLeast(16, 0) ? 'v116' : mcAtLeast(14, 4) ? 'v1144' : 'v1141',
     // Leaving a singleplayer world to the title screen and opening one again.
     'singleplayer': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(19, 0) ? 'v119'
@@ -39,8 +39,10 @@ def compatVariants = [
 ]
 if (unobfuscated) {
     // Version-specific calls in Mojang names, shared with the NeoForge mod (mojang-compat/).
+    // 26.1 keeps screens on Minecraft; 26.2 moved them to Gui.
+    def singleplayer = mcVersionParts[1] >= 2 ? 'singleplayer-v262' : 'singleplayer-v1216'
     sourceSets.main.java.srcDirs = ['src/unobf/java'] +
-        ['chat-v26', 'permission-v12111', 'singleplayer-v26', 'worldroot'].collect { "../mojang-compat/${it}/java" }
+        ['chat-v26', 'permission-v12111', singleplayer, 'worldroot'].collect { "../mojang-compat/${it}/java" }
 } else {
     compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
 }

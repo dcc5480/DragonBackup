@@ -220,6 +220,20 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
+            minecraft_range: ">=26.2 <=26.3"
+            tested_versions: "26.2"
+
+          - mc_version: "26.1.2"
+            yarn_mappings: "none"
+            fabric_loader_version: "0.19.5"
+            fabric_version: "0.155.3+26.1.2"
+            java_version: "25"
+            java_release: "25"
+            loom_version: "1.15.5"
+            yarn_use_v2: "true"
+            experimental: false
+            minecraft_range: ">=26.1 <=26.1.2"
+            tested_versions: "26.1"
 
           - mc_version: "1.20.1"
             yarn_mappings: "1.20.1+build.10"
@@ -243,6 +257,30 @@ jobs:
             yarn_use_v2: "true"
             experimental: false
 
+          - mc_version: "1.21.10"
+            yarn_mappings: "1.21.10+build.3"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.138.4+1.21.10"
+            java_version: "21"
+            java_release: "21"
+            loom_version: "1.15.5"
+            yarn_use_v2: "true"
+            experimental: false
+            minecraft_range: ">=1.21.6 <=1.21.10"
+            tested_versions: "1.21.6"
+
+          - mc_version: "1.21.5"
+            yarn_mappings: "1.21.5+build.1"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.128.2+1.21.5"
+            java_version: "21"
+            java_release: "21"
+            loom_version: "1.15.5"
+            yarn_use_v2: "true"
+            experimental: false
+            minecraft_range: ">=1.21.2 <=1.21.5"
+            tested_versions: "1.21.2"
+
           - mc_version: "1.21.1"
             yarn_mappings: "1.21.1+build.3"
             fabric_loader_version: "0.18.5"
@@ -252,8 +290,20 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
-            minecraft_range: ">=1.21 <=1.21.1"
-            tested_versions: "1.21"
+            minecraft_range: ">=1.20.5 <=1.21.1"
+            tested_versions: "1.20.5 1.21"
+
+          - mc_version: "1.20.4"
+            yarn_mappings: "1.20.4+build.3"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.97.3+1.20.4"
+            java_version: "21"
+            java_release: "17"
+            loom_version: "1.15.5"
+            yarn_use_v2: "true"
+            experimental: false
+            minecraft_range: ">=1.20.3 <=1.20.4"
+            tested_versions: "1.20.3"
 
           - mc_version: "1.19.4"
             yarn_mappings: "1.19.4+build.2"
@@ -280,6 +330,17 @@ jobs:
             tested_versions: "1.18"
 
           # 1.16 and 1.17 run on Java 8 and 16: the jar must not need 17.
+          - mc_version: "1.17.1"
+            yarn_mappings: "1.17.1+build.65"
+            fabric_loader_version: "0.18.5"
+            fabric_version: "0.46.1+1.17"
+            java_version: "21"
+            java_release: "16"
+            loom_version: "1.15.5"
+            yarn_use_v2: "true"
+            experimental: false
+            # Not 1.17: its world save with flush never finishes (in Minecraft's entity storage).
+
           - mc_version: "1.16.5"
             yarn_mappings: "1.16.5+build.10"
             fabric_loader_version: "0.18.5"

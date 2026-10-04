@@ -14,8 +14,9 @@ in the jar and runs as a separate Java process, so no other software is needed.
 python3 ../tools/build_fabric_matrix.py --task build 1.21.11   # any version in the CI matrix
 ```
 
-One jar per Minecraft version: 1.14.1, 1.14.4, 1.16.5, 1.18.2, 1.19.4, 1.20.1, 1.21.1 and
-1.21.11 (see `.github/workflows/build.yml`).
+One jar per build target: 1.14.1, 1.14.4, 1.16.5, 1.17.1, 1.18.2, 1.19.4, 1.20.1, 1.20.4,
+1.21.1, 1.21.5, 1.21.10, 1.21.11, 26.1.2 and 26.3. Each accepts the range of Minecraft
+versions in its `minecraft_range` (see `.github/workflows/build.yml`).
 
 ## Source layout
 

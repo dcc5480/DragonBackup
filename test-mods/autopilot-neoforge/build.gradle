@@ -11,7 +11,7 @@ def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
 while (parts.size() < 3) { parts << 0 }
 def release = parts[0] >= 26 ? 2600 + parts[1] : parts[1] * 100 + parts[2]
 // Opening and leaving worlds: the same calls the mod uses (../../mojang-compat).
-def singleplayer = release >= 2106 ? 'singleplayer-v26' : 'singleplayer-v1203'
+def singleplayer = release >= 2602 ? 'singleplayer-v262' : release >= 2106 ? 'singleplayer-v1216' : 'singleplayer-v1203'
 
 version = '0.1.0'
 base {

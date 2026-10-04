@@ -13,10 +13,10 @@ def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
 while (parts.size() < 3) { parts << 0 }
 // Releases from 2026 are numbered <year>.<drop> (26.1); they come after every 1.x.
 def release = parts[0] >= 26 ? 2600 + parts[1] : parts[1] * 100 + parts[2]
+def singleplayer = release >= 2602 ? 'singleplayer-v262' : release >= 2106 ? 'singleplayer-v1216' : 'singleplayer-v1203'
 def compat = release >= 2601
-    ? ['chat-v26', 'permission-v12111', 'singleplayer-v26', 'worldroot']
-    : ['chat-v121', release >= 2111 ? 'permission-v12111' : 'permission-legacy',
-       release >= 2106 ? 'singleplayer-v26' : 'singleplayer-v1203', 'worldroot']
+    ? ['chat-v26', 'permission-v12111', singleplayer, 'worldroot']
+    : ['chat-v121', release >= 2111 ? 'permission-v12111' : 'permission-legacy', singleplayer, 'worldroot']
 
 version = project.mod_version
 group = project.maven_group

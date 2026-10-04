@@ -2,7 +2,7 @@ package io.github.dcc5480.dragonbackup.autopilot.compat;
 
 import net.minecraft.client.MinecraftClient;
 
-/** Runs a command as the player: Minecraft 1.21.11+. */
+/** Runs a command as the player, sent to the server like typed chat: Minecraft 1.21.2+. */
 final class CommandCompat {
     private CommandCompat() {
     }

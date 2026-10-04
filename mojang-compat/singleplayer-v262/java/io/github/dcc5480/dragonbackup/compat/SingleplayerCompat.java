@@ -4,7 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 
-/** Singleplayer client actions for Minecraft 26.1+ in Mojang names. */
+/** Singleplayer client actions for Minecraft 26.2+ (screens moved to Gui), in Mojang names. */
 public final class SingleplayerCompat {
     private SingleplayerCompat() {
     }

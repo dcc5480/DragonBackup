@@ -5,7 +5,7 @@ import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.LiteralText;
 
-/** Chat and command-source calls for Minecraft 1.18 (see build.gradle for the version rule). */
+/** Chat and command-source calls for Minecraft 1.17–1.18 (see build.gradle for the version rule). */
 public final class ChatCompat {
     private ChatCompat() {
     }

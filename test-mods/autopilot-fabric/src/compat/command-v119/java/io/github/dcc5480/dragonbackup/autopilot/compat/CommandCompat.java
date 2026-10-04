@@ -7,7 +7,8 @@ import net.minecraft.server.network.ServerPlayerEntity;
 /**
  * Runs a command as the player: Minecraft 1.19-1.21.1 (the 1.19.4, 1.20.1 and 1.21.1 jars).
  * The client's command calls changed in 1.19.1 and 1.19.3, inside the range of the 1.19.4
- * jar, so the command runs on the integrated server with the player's own command source.
+ * jar, so the command runs on the integrated server with the player's own command source
+ * (singleplayer only).
  */
 final class CommandCompat {
     private CommandCompat() {

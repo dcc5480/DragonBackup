@@ -39,6 +39,10 @@ def chat_after(client, mark, pattern):
 
 @pytest.mark.parametrize('mc_version', FABRIC_TARGETS)
 def test_singleplayer_backup_and_restore(tmp_path, mc_version):
+    if sys.platform == 'darwin' and os.uname().machine == 'arm64' and mc_version.startswith('1.17'):
+        # Java 16 exists only for x86-64 here; under Rosetta 1.17's RenderSystem fails to
+        # initialize before any mod runs.
+        pytest.skip('Minecraft 1.17 clients crash at startup on Apple Silicon (x86-64 Java 16)')
     mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version),
             built_autopilot_jar(mc_version)]
     client = TestClient(tmp_path / 'client', mc_version, mods, dragonbackup_config=TestServer.engine_config())

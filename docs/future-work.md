@@ -10,11 +10,10 @@ Planned or considered, not yet done.
   reworking how saving is paused while a backup copies the worlds.
 - **Minecraft versions without a jar yet**: each Fabric jar covers a range in which the
   game calls it uses are unchanged and the tests pass at both ends (see `minecraft_range`
-  in the CI matrix). Still uncovered on Fabric: 1.17.x, 1.20.3-1.20.6, 1.21.2-1.21.10 and
-  26.1-26.2. The server side already works on all of them with a neighbouring jar; what
-  differs is singleplayer world handling (1.17, 1.20.3, 1.20.5, 26.1) and the operator
-  check (1.21.2), so each needs a build target or calls that work across the range. Forge
-  and NeoForge jars still declare one Minecraft version each.
+  in the CI matrix), and together they cover every release from 1.14.1 to 26.3 except
+  1.17 (1.17.1 is covered): on 1.17 a world save with flush never finishes, inside
+  Minecraft's entity storage, so backups time out. Forge and NeoForge jars still declare
+  one Minecraft version each.
 
 ## Backup size
 

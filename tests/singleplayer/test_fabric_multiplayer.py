@@ -10,7 +10,7 @@ from harness import fetch
 from harness.client import TestClient, built_autopilot_jar
 from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for
 
-VERSIONS = ['1.14.1', '1.21.11', '26.3']
+VERSIONS = ['1.14.1', '1.21.5', '1.21.10', '1.21.11', '26.3']  # 1.21.2-1.21.10: the operator check's calls differ
 
 
 def chat_lines(client, mark):
