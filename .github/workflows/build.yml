@@ -158,6 +158,13 @@ jobs:
           - mc_version: "1.18.2"
             forge_version: "40.3.0"
             java_release: "17"
+          # ModDevGradle cannot set up Minecraft before 1.17: ForgeGradle 6 (Gradle 8, which
+          # runs on Java 17-24) builds 1.16.5 from forge-modern's sources.
+          - mc_version: "1.16.5"
+            forge_version: "36.2.42"
+            java_release: "8"
+            project: "forge-1165"
+            gradle_java: "21"
 
     steps:
       - uses: actions/checkout@v4
@@ -166,17 +173,17 @@ jobs:
           distribution: temurin
           java-version: |
             ${{ matrix.java_release }}
-            25
+            ${{ matrix.gradle_java || '25' }}
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: forge-modern-${{ matrix.mc_version }}-${{ hashFiles('forge-modern/**/*.gradle*', 'forge-modern/gradle.properties') }}
+          key: forge-modern-${{ matrix.mc_version }}-${{ hashFiles('forge-modern/**/*.gradle*', 'forge-modern/gradle.properties', 'forge-1165/**/*.gradle*', 'forge-1165/gradle.properties') }}
           restore-keys: forge-modern-${{ matrix.mc_version }}-
       - name: Build Forge ${{ matrix.mc_version }}
-        working-directory: forge-modern
+        working-directory: ${{ matrix.project || 'forge-modern' }}
         run: |
           ./gradlew build --no-daemon \
             -Pminecraft_version=${{ matrix.mc_version }} \
@@ -186,7 +193,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dragonbackup-forge-${{ matrix.mc_version }}
-          path: forge-modern/build/dist/*.jar
+          path: ${{ matrix.project || 'forge-modern' }}/build/dist/*.jar
 
   # ─── Fabric mod ──────────────────────────────────────────────────
   build-fabric:

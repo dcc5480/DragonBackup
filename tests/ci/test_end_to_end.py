@@ -72,7 +72,7 @@ def test_backup_restore_is_byte_exact(tmp_path, version):
         out = tmp_path / f'restored-{snapshot}'
         proc = dragonbackup('--store', str(store), 'restore', str(snapshot), str(out))
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        problems, summary = compare(expected, out)
+        problems, summary = compare(expected, out, exact=True)
         assert not problems, f'{summary}: {problems[:5]}'
 
         # Validation must pass against the restored world (slow path: region bytes differ).

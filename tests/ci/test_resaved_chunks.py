@@ -145,7 +145,7 @@ def test_resaved_chunks_keep_their_stored_version_and_restore_exactly(tmp_path, 
             out = tmp_path / f'restored-{reader}-{index}'
             proc = _cli(reader)('--store', str(store), 'restore', str(index), str(out))
             assert proc.returncode == 0, proc.stdout + proc.stderr
-            problems, summary = compare(world, out)
+            problems, summary = compare(world, out, exact=True)
             assert not problems, f'{reader} reading snapshot {index}: {summary}: {problems[:3]}'
 
 

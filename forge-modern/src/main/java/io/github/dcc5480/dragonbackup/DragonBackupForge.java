@@ -3,19 +3,17 @@ package io.github.dcc5480.dragonbackup;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.server.ServerStartedEvent;
-import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.loading.FMLPaths;
-import net.minecraftforge.server.ServerLifecycleHooks;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Forge (1.20.1) entry point. Everything loader-independent lives in mod-common; this wires
- * it to Forge's events. ServerStoppedEvent fires after MinecraftServer.stopServer() has saved
- * and closed every world, which is where a deferred restore swaps the world folder.
+ * Forge (1.16.5-1.20.1) entry point. Everything loader-independent lives in mod-common; this
+ * wires it to Forge's events. The server-stopped event fires after MinecraftServer.stopServer()
+ * has saved and closed every world, which is where a deferred restore swaps the world folder.
+ * Server lifecycle event classes were renamed in Forge 37 (1.17); see {@link ForgeServerEvents}.
  */
 @Mod(DragonBackupForge.MODID)
 public final class DragonBackupForge {
@@ -39,13 +37,12 @@ public final class DragonBackupForge {
         DragonBackupConfig.load();
 
         MinecraftForge.EVENT_BUS.addListener((RegisterCommandsEvent event) -> ForgeCommands.register(event.getDispatcher()));
-        MinecraftForge.EVENT_BUS.addListener((ServerStartedEvent event) ->
-            BackupProcess.onServerStarted(ForgeServerPlatform.of(event.getServer())));
-        MinecraftForge.EVENT_BUS.addListener((ServerStoppedEvent event) ->
-            BackupProcess.onServerShutdownComplete(ForgeServerPlatform.of(event.getServer())));
+        ForgeServerEvents.register(
+            server -> BackupProcess.onServerStarted(ForgeServerPlatform.of(server)),
+            server -> BackupProcess.onServerShutdownComplete(ForgeServerPlatform.of(server)));
         MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event) -> {
             if (event.phase == TickEvent.Phase.END) {
-                BackupScheduler.onServerTick(ForgeServerPlatform.of(ServerLifecycleHooks.getCurrentServer()));
+                BackupScheduler.onServerTick(ForgeServerPlatform.of(ForgeServerEvents.currentServer()));
             }
         });
         BackupScheduler.setTickAvailable(true);

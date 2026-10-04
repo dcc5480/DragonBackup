@@ -73,7 +73,7 @@ Add a version by adding it to `FABRIC_TARGETS` (Minecraft version → Fabric API
 
 `tests/server/test_bukkit_server.py` runs the Bukkit plugin on Paper (downloaded from PaperMC's API, SHA-256 checked) with `level-name=survival`. On 1.21.1 it changes blocks in the overworld and the nether (separate folders on Bukkit), backs up, checks that the snapshot holds all three world folders and that neither they nor an unloaded world folder leaked into the environment snapshot, then restores in game: the server stops and the helper swaps every folder back after the process exits, and the server starts again on the restored worlds. On 1.8.8 and 1.12.2 it backs up and checks the snapshot's folders. On 26.3 (one save folder holding every dimension) it runs the same flow as on 1.21.1, and on Purpur 1.21.11 (downloaded from Purpur's API, MD5 checked: the only checksum it publishes) and Spigot 1.21.1 (built locally with SpigotMC's BuildTools, since Spigot publishes no server jars; cached per version). `test_environment_restore` restores an environment snapshot in game on Paper 1.21.1 and 26.3, Purpur 26.3 and Spigot 1.21.1 and checks that plugins and configs went back while every world folder (including `survival_nether` and `survival_the_end` and a world the server never loaded) kept its newer contents.
 
-`tests/server/test_forge_family_server.py` runs the NeoForge mod on NeoForge servers and the Forge 1.20.1 mod on Forge servers (both installed with the official installers, SHA-1 checked), for every version in the CI matrix (NeoForge 1.21.1 and 26.3, Forge 1.18.2, 1.19.2 and 1.20.1): backup of unsaved changes, in-game world restore (the swap runs when the loader reports the server stopped), a restart on the restored world, and an environment backup and restore. The backup test also plants old status files and checks that only the newest 20 successful ones are kept while a failure's file stays. `tests/singleplayer/test_forge_family_singleplayer.py` does the singleplayer flow on NeoForge and Forge 1.18.2, 1.19.2 and 1.20.1 clients with their autopilots (`test-mods/autopilot-neoforge`, `test-mods/autopilot-forge-modern`); both loaders write the game log only to `logs/latest.log`, which the harness follows. Clients start through `tools/harness/portablemc_run.py`, which supplies the `{ROOT}` installer variable NeoForge 26.x needs and portablemc lacks.
+`tests/server/test_forge_family_server.py` runs the NeoForge mod on NeoForge servers and the Forge 1.20.1 mod on Forge servers (both installed with the official installers, SHA-1 checked), for every version in the CI matrix (NeoForge 1.21.1 and 26.3, Forge 1.16.5, 1.18.2, 1.19.2 and 1.20.1): backup of unsaved changes, in-game world restore (the swap runs when the loader reports the server stopped), a restart on the restored world, and an environment backup and restore. The backup test also plants old status files and checks that only the newest 20 successful ones are kept while a failure's file stays. `tests/singleplayer/test_forge_family_singleplayer.py` does the singleplayer flow on NeoForge and Forge 1.16.5, 1.18.2, 1.19.2 and 1.20.1 clients with their autopilots (`test-mods/autopilot-neoforge`, `test-mods/autopilot-forge-modern`, built for 1.16.5 by `forge-1165`); both loaders write the game log only to `logs/latest.log`, which the harness follows. Clients start through `tools/harness/portablemc_run.py`, which supplies the `{ROOT}` installer variable NeoForge 26.x needs and portablemc lacks.
 
 `tests/server/test_chunk_restore_server.py` changes a chunk inside and one outside a range after a backup, runs `/dragonbackup restore chunks` and `confirm`, and checks that only the chunk in the range went back: Fabric 1.21.11 (overworld) and 26.3 (nether, `dimensions/minecraft/the_nether`), Paper 1.21.1 (nether in its own `survival_nether` folder) and 26.3 (overworld), NeoForge 1.21.1 (nether) and Forge 1.20.1 (overworld).
 
@@ -110,6 +110,17 @@ python3 tools/run_series.py --environment ENV_DIR WORLD0 WORLD1 ...
 
 Backs up every snapshot, runs `verify all --deep`, restores the newest and compares it exactly; results are appended to `tmp/series-report.txt`. `--src` tests another source tree (e.g. a frozen copy while you keep editing); `--engine java` runs the Java engine instead (`--threads N` to vary its parallelism).
 
+Series too large to keep on disk go through `tools/ingest_series.py` instead, one snapshot
+at a time: each is downloaded (the next one in the background; Google Drive links work),
+extracted, backed up with the Java engine, validated quickly and fully, restored and
+compared with the original including the compressed chunk bytes, then deleted. Only the
+store stays, and it can restore any snapshot later. Rerunning resumes after the snapshots
+already in the store.
+
+```bash
+python3 tools/ingest_series.py --name NAME URL_OR_ARCHIVE_OR_DIR ...   # oldest first; store in Sample Worlds/Tests/NAME
+```
+
 Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.
 
 ## 5. Manual testing in game
@@ -120,7 +131,7 @@ Still useful for anything the scripts don't cover yet: pause behavior, hardcore/
 
 | Tool | Purpose |
 |------|---------|
-| `tools/compare_worlds.py A B` | Compare two worlds at the level restores guarantee (chunk NBT, timestamp tables, file bytes). |
+| `tools/compare_worlds.py A B` | Compare two worlds at the level restores guarantee (chunk NBT, timestamp tables, file bytes; `--exact` compares compressed chunk bytes). |
 | `tools/bench.py` | Backup/validate/restore timing and store size on the sample series; `--compare OLD NEW` prints a before/after table. Run it before and after changes to the engine. |
 | `tools/build_fabric_matrix.py [versions]` | Compile or build the Fabric mod for any entries of the CI matrix. |
 | `python -m dragonbackup verify all --deep` | Rebuild every stored version and check its content hash. |

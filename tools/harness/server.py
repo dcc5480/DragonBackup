@@ -87,6 +87,7 @@ def ci_targets(job: str) -> Dict[str, Dict[str, str]]:
     text = (REPO / '.github' / 'workflows' / 'build.yml').read_text()
     section = text.split(f'{job}:', 1)[1].split('\n  build-', 1)[0]
     section = section.split('\n    steps:', 1)[0]  # the matrix only
+    section = re.sub(r'^\s*#.*\n', '', section, flags=re.M)
     entries = {}
     for block in re.split(r'\n\s*- mc_version:', section)[1:]:
         entry = dict(re.findall(r'(\w+):\s*"?([^"\n]+?)"?\s*$', 'mc_version:' + block, re.M))
@@ -100,7 +101,8 @@ def neoforge_targets() -> Dict[str, Dict[str, str]]:
 
 
 def forge_modern_targets() -> Dict[str, Dict[str, str]]:
-    """Minecraft version -> CI matrix entry (forge_version, java_release) of forge-modern."""
+    """Minecraft version -> CI matrix entry (forge_version, java_release, optional project and
+    gradle_java) of the Forge 1.16.5+ mods."""
     return ci_targets('build-forge-modern')
 
 
@@ -114,13 +116,24 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     return jar
 
 
+def gradle_env(entry: Dict[str, str]) -> Optional[Dict[str, str]]:
+    """Environment for a CI matrix entry's Gradle build: JAVA_HOME set to its gradle_java
+    (ForgeGradle 6 needs Gradle 8, which cannot run on the newest Java)."""
+    if 'gradle_java' not in entry:
+        return None
+    java = fetch.java_for(int(entry['gradle_java']))
+    return dict(os.environ, JAVA_HOME=str(java.parent.parent))
+
+
 def built_forge_modern_mod_jar(mc_version: str) -> Path:
-    """Build (if needed) and return the Forge 1.20.1 mod jar (versions from the CI matrix)."""
+    """Build (if needed) and return the Forge 1.16.5-1.20.1 mod jar (versions from the CI matrix;
+    1.16.5 is built by its own project, forge-1165)."""
     entry = forge_modern_targets()[mc_version]
-    jar = REPO / 'forge-modern' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-forge.jar'
+    project = REPO / entry.get('project', 'forge-modern')
+    jar = project / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-forge.jar'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
-                   cwd=REPO / 'forge-modern', check=True)
+                   cwd=project, env=gradle_env(entry), check=True)
     return jar
 
 

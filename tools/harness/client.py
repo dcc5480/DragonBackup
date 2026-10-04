@@ -85,9 +85,15 @@ def built_neoforge_autopilot_jar(mc_version: str) -> Path:
 
 
 def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
-    """Build the Forge 1.20.1 autopilot for mc_version (versions from the forge-modern CI matrix)."""
-    from .server import forge_modern_targets
+    """Build the Forge 1.16.5-1.20.1 autopilot for mc_version (versions from the forge-modern CI
+    matrix; forge-1165 builds 1.16.5's from the same sources)."""
+    from .server import forge_modern_targets, gradle_env
     entry = forge_modern_targets()[mc_version]
+    if 'project' in entry:
+        project = REPO / entry['project']
+        subprocess.run(['./gradlew', 'autopilotJar', '--no-daemon', '-q'], cwd=project, env=gradle_env(entry),
+                       check=True, stdout=subprocess.DEVNULL)
+        return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{mc_version}-0.1.0.jar'
     project = REPO / 'test-mods' / 'autopilot-forge-modern'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],

@@ -1,0 +1,150 @@
+// Dragon Backup for Forge 1.16.5, built with ForgeGradle 6 (Mojang names at compile time,
+// reobfuscated to Forge's runtime names). ModDevGradle (../forge-modern, Forge 1.18-1.20.1)
+// cannot set up Minecraft before 1.17, so this project only adds the build and Forge 36's
+// server lifecycle events; everything else is forge-modern's code and ../mojang-compat.
+//   ./gradlew build     (Gradle 8 on Java 17-24; the mod is compiled for Java 8)
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '[6.0.54,6.2)'
+}
+
+def mcVersion = project.minecraft_version
+
+version = project.mod_version
+group = project.maven_group
+base {
+    archivesName = 'dragonbackup-forge'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(8)
+}
+
+minecraft {
+    mappings channel: 'official', version: mcVersion
+}
+
+// Forge 1.16.5's "official" mappings give Mojang's names to methods and fields but keep
+// MCP's class names (Forge 37 switched to Mojang's), so forge-modern's sources and the
+// 1.18 compat classes are compiled from a copy with these class references renamed.
+def forgeModern = file('../forge-modern')
+def classNames116 = [
+    'net.minecraft.commands'                      : 'net.minecraft.command',
+    'net.minecraft.server.level.ServerPlayer'     : 'net.minecraft.entity.player.ServerPlayerEntity',
+    'net.minecraft.server.level.ServerLevel'      : 'net.minecraft.world.server.ServerWorld',
+    'net.minecraft.network.chat'                  : 'net.minecraft.util.text',
+    'net.minecraft.Util'                          : 'net.minecraft.util.Util',
+    'net.minecraft.client.gui.screens'            : 'net.minecraft.client.gui.screen',
+    'net.minecraft.world.level.storage.LevelResource': 'net.minecraft.world.storage.FolderName',
+    'CommandSourceStack'                          : 'CommandSource',
+    'ServerPlayer'                                : 'ServerPlayerEntity',
+    'ServerLevel'                                 : 'ServerWorld',
+    'TextComponent'                               : 'StringTextComponent',
+    'TranslatableComponent'                       : 'TranslationTextComponent',
+    'GenericDirtMessageScreen'                    : 'DirtMessageScreen',
+    'TitleScreen'                                 : 'MainMenuScreen',
+    'LevelResource'                               : 'FolderName',
+]
+// One pass, longest names first, whole names only: renamed text is never renamed again.
+def classNamePattern = java.util.regex.Pattern.compile('(?<![\\w])(' + classNames116.keySet()
+    .sort { -it.length() }.collect { java.util.regex.Pattern.quote(it) }.join('|') + ')(?![\\w])')
+def renamedSources = layout.buildDirectory.dir('generated/sources/classNames116')
+def renameClasses = tasks.register('renameClassesFor116', Copy) {
+    from(new File(forgeModern, 'src/main/java'))
+    ['chat-v118', 'permission-legacy', 'singleplayer-v118', 'worldroot'].each { from("../mojang-compat/${it}/java") }
+    into renamedSources
+    inputs.property('classNames', classNames116.toString())
+    filter { String line ->
+        def matcher = classNamePattern.matcher(line)
+        def out = new StringBuffer()
+        while (matcher.find()) {
+            matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(classNames116[matcher.group(1)]))
+        }
+        matcher.appendTail(out)
+        out.toString()
+    }
+}
+sourceSets.main.java.srcDir(renameClasses)
+// Loader-independent mod code (backups, restores, commands), shared with the other loaders.
+sourceSets.main.java.srcDir '../mod-common/src/main/java'
+// mods.toml from forge-modern; this project's pack.mcmeta (1.16's pack format) replaces its own.
+sourceSets.main.resources.srcDir new File(forgeModern, 'src/main/resources')
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${mcVersion}-${project.forge_version}"
+}
+
+// The backup engine (../core) runs as a separate Java process from a jar embedded in the
+// mod (dragonbackup/dragonbackup-cli.jar); see EmbeddedEngine. Built with core's own Gradle wrapper.
+def coreDir = file('../core')
+def coreCliJar = file('../core/build/libs/dragonbackup-cli.jar')
+tasks.register('buildCoreCli', Exec) {
+    workingDir coreDir
+    def windows = System.getProperty('os.name').toLowerCase().contains('win')
+    commandLine windows ? ['cmd', '/c', 'gradlew.bat', '-q', 'cliJar'] : ['./gradlew', '-q', 'cliJar']
+    inputs.dir(new File(coreDir, 'src/main'))
+    inputs.file(new File(coreDir, 'build.gradle'))
+    outputs.file(coreCliJar)
+}
+
+processResources {
+    dependsOn 'buildCoreCli'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(coreCliJar) {
+        into 'dragonbackup'
+    }
+    def props = [version: project.mod_version, minecraft_version: mcVersion, forge_version: project.forge_version,
+                 forge_major: project.forge_version.tokenize('.')[0]]
+    inputs.properties props
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+
+jar {
+    from '../LICENSE'
+    // java -jar <mod jar> runs the embedded engine's command-line interface.
+    manifest {
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine'
+    }
+    finalizedBy 'reobfJar'
+}
+
+// The reobfuscated jar (Forge's runtime names) is the one that runs outside a dev setup.
+tasks.register('packageJar', Copy) {
+    dependsOn 'reobfJar'
+    from(tasks.named('jar').flatMap { it.archiveFile })
+    into layout.buildDirectory.dir('dist')
+    rename { "dragonbackup-${project.mod_version}-mc.${mcVersion}-forge.jar" }
+}
+
+tasks.named('build') {
+    dependsOn 'packageJar'
+}
+
+// ── Test-only autopilot (../test-mods/autopilot-forge-modern) for the singleplayer tests:
+//    ./gradlew autopilotJar → build/libs/dragonbackup-autopilot-forge-1.16.5-0.1.0.jar
+def autopilotDir = file('../test-mods/autopilot-forge-modern')
+sourceSets {
+    autopilot {
+        java.srcDirs = [new File(autopilotDir, 'src/main/java'), new File(autopilotDir, 'src/command-v118/java')]
+        resources.srcDirs = [new File(autopilotDir, 'src/main/resources')]
+        // Compiled against the mod's compat classes, not packaged: the mod ships them.
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+    }
+}
+processAutopilotResources {
+    def props = [minecraft_version: mcVersion, forge_major: project.forge_version.tokenize('.')[0]]
+    inputs.properties props
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+tasks.register('autopilotJar', Jar) {
+    archiveFileName = "dragonbackup-autopilot-forge-${mcVersion}-0.1.0.jar"
+    from sourceSets.autopilot.output
+    finalizedBy 'reobfAutopilotJar'
+}
+reobf {
+    autopilotJar {}
+}

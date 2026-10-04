@@ -2,7 +2,7 @@
 // plugin (Mojang names at compile time, reobfuscated to Forge's runtime names):
 //   ./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
 // The version-specific calls come from ../mojang-compat, shared with the NeoForge mod.
-// (Forge 1.7.10 is ../forge-mod; 1.5.2 and 1.6.4 are ../forge-legacy.)
+// (Forge 1.16.5 is ../forge-1165; 1.12.2 is ../forge-1122; 1.7.10 is ../forge-mod; 1.5.2 and 1.6.4 are ../forge-legacy.)
 plugins {
     id 'java'
     id 'net.neoforged.moddev.legacyforge' version '2.0.148'
@@ -30,6 +30,8 @@ java {
 }
 
 sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
+// Forge 37+ server lifecycle events (../forge-1165 has Forge 36's).
+sourceSets.main.java.srcDir 'src/events-v117/java'
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'
 

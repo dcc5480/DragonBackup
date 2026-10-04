@@ -1,4 +1,4 @@
-"""Singleplayer end-to-end tests on real NeoForge and Forge 1.19.2/1.20.1 clients, driven by the test autopilot.
+"""Singleplayer end-to-end tests on real NeoForge and Forge 1.16.5-1.20.1 clients, driven by the test autopilot.
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer -v -s
 

@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Back up a world series that is too large to keep on disk, one snapshot at a time.
+
+For each snapshot, oldest first: download it (while the previous one is processed),
+extract it, back it up into one store with the Java engine, validate it quickly (what the
+mods run) and fully, restore it and compare the result with the original byte for byte
+(compressed chunk bytes included), then delete the download, the extracted world and the
+restored copy. Only the store and the snapshot being processed (plus the next download)
+are on disk at any time, and the store can restore every snapshot again later.
+
+    python3 tools/ingest_series.py --name NAME URL_OR_ARCHIVE_OR_DIR ...
+
+Sources may be Google Drive file links, other URLs, local archives (.zip, .rar, .7z,
+.tar.*) or world directories (left in place). Each must contain one world (the shallowest
+directory holding level.dat). Rerunning with the same sources resumes after the snapshots
+already in the store. One line per snapshot is printed and appended to --report; per-
+snapshot details go to WORK/ingest.jsonl.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / 'src'))
+sys.path.insert(0, str(REPO / 'tools'))
+
+from compare_worlds import compare  # noqa: E402
+from dragonbackup.backup_policy import DEFAULT_BACKUP_POLICY_FILE, DEFAULT_WORLD_PATTERNS, BackupScanPolicy  # noqa: E402
+from dragonbackup.nbt import parse_nbt  # noqa: E402
+from java_parity import java_command, java_env  # noqa: E402
+
+ARCHIVE_SUFFIXES = ('.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')
+DRIVE_ID = re.compile(r'drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]+)')
+
+
+def curl(url: str, dest_dir: Path) -> Path:
+    """Downloads url into the empty directory dest_dir under the server's file name (curl
+    retries; Google Drive answers urllib's requests with errors at times)."""
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    dest_dir.mkdir(parents=True)
+    subprocess.run(['curl', '-sSfL', '--retry', '10', '--retry-all-errors', '-O', '-J',
+                    '--output-dir', str(dest_dir), url], check=True)
+    files = list(dest_dir.iterdir())
+    if len(files) != 1:
+        raise RuntimeError(f'download of {url} left {files}')
+    return files[0]
+
+
+def drive_download(file_id: str, dest_dir: Path) -> Path:
+    """Downloads a publicly shared Google Drive file, passing the large-file warning page."""
+    url = f'https://drive.usercontent.google.com/download?id={file_id}&export=download'
+    page = subprocess.run(['curl', '-sSfL', '--retry', '5', '--max-filesize', '1000000', url],
+                          capture_output=True, text=True, errors='replace')
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', page.stdout))
+    if 'confirm' in fields:  # large file: Drive asks to confirm that it cannot be virus-scanned
+        url = 'https://drive.usercontent.google.com/download?' + urllib.parse.urlencode(fields)
+    return curl(url, dest_dir)
+
+
+def fetch(source: str, dest_dir: Path) -> Path:
+    match = DRIVE_ID.search(source)
+    if match:
+        return drive_download(match.group(1), dest_dir)
+    if re.match(r'https?://', source):
+        return curl(source, dest_dir)
+    return Path(source)
+
+
+def extract(archive: Path, dest: Path):
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    # Homebrew's 7-Zip has no RAR codec; libarchive's bsdtar (macOS tar) reads RAR 5 and 7.
+    seven_zip = shutil.which('7zz') or shutil.which('7z')
+    if seven_zip and not archive.name.endswith(('.rar', '.tar.zst')):
+        command = [seven_zip, 'x', '-y', '-bso0', '-bsp0', f'-o{dest}', str(archive)]
+    else:
+        command = [shutil.which('bsdtar') or 'tar', '-xf', str(archive), '-C', str(dest)]
+    subprocess.run(command, check=True)
+    # Some Windows zip tools store "world\region\r.0.0.mca"; extracted elsewhere that is
+    # one file name, so turn the backslashes into directories.
+    if os.sep != '\\':
+        for path in sorted(dest.rglob('*\\*'), key=lambda p: -len(p.parts)):
+            target = path.parent.joinpath(*path.name.split('\\'))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(target)
+
+
+def find_world(root: Path) -> Path:
+    candidates = sorted((p.parent for p in root.rglob('level.dat')), key=lambda p: (len(p.parts), str(p)))
+    if not candidates:
+        raise RuntimeError(f'no level.dat under {root}')
+    shallowest = [p for p in candidates if len(p.parts) == len(candidates[0].parts)]
+    if len(shallowest) > 1:
+        raise RuntimeError(f'several worlds under {root}: {[str(p.relative_to(root)) for p in shallowest]}')
+    return shallowest[0]
+
+
+def describe_world(world: Path) -> dict:
+    """Minecraft version and mod list recorded in level.dat (best effort)."""
+    info = {}
+    try:
+        _, root = parse_nbt((world / 'level.dat').read_bytes())
+    except Exception as e:  # noqa: BLE001 - informational only
+        return {'error': f'level.dat unreadable: {e}'}
+    data = root.get('Data', {})
+    version = data.get('Version') or {}
+    info['minecraft'] = version.get('Name') or ('pre-1.9 (no version tag)' if 'DataVersion' not in data else None)
+    info['data_version'] = data.get('DataVersion')
+    mods = (root.get('FML') or {}).get('ModList') or (root.get('fml') or {}).get('LoadingModList') or []
+    if mods:
+        info['mods'] = len(mods)
+        for mod in mods:
+            if mod.get('ModId') in ('Forge', 'forge', 'minecraft', 'mcp'):
+                info[mod['ModId'].lower()] = mod.get('ModVersion')
+    return info
+
+
+def dir_size(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob('*') if p.is_file())
+
+
+def remove(path: Path):
+    for attempt in range(5):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        except OSError:  # a file appeared while deleting (e.g. Spotlight); try again
+            if attempt == 4:
+                raise
+            time.sleep(1)
+
+
+class Prefetcher:
+    """Downloads source i+1 in the background while source i is processed."""
+
+    def __init__(self, sources, start, dest_dir: Path):
+        self.sources, self.dest_dir = sources, dest_dir
+        self.results = {}
+        self.threads = {}
+        self.start(start)
+
+    def start(self, index):
+        if index < len(self.sources) and index not in self.threads:
+            thread = threading.Thread(target=self._run, args=(index,), daemon=True)
+            self.threads[index] = thread
+            thread.start()
+
+    def _run(self, index):
+        began = time.perf_counter()
+        try:
+            self.results[index] = (fetch(self.sources[index], self.dest_dir / str(index)), time.perf_counter() - began)
+        except Exception as e:  # noqa: BLE001 - re-raised in get()
+            self.results[index] = e
+
+    def get(self, index):
+        self.start(index)
+        self.threads[index].join()
+        self.start(index + 1)
+        result = self.results.pop(index)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sources', nargs='+')
+    parser.add_argument('--name', required=True, help='series name: work directory and the constant world name')
+    parser.add_argument('--work', type=Path, help="default: 'Sample Worlds/Tests/NAME'")
+    parser.add_argument('--threads', type=int, help='Java engine worker threads')
+    parser.add_argument('--report', type=Path, default=REPO / 'tmp' / 'series-report.txt')
+    parser.add_argument('--no-restore-check', action='store_true',
+                        help='skip restoring and comparing each snapshot (validation still runs)')
+    args = parser.parse_args()
+
+    work = args.work or REPO / 'Sample Worlds' / 'Tests' / args.name
+    store, world = work / 'store', work / 'world' / args.name
+    downloads, extracted, restored = work / 'downloads', work / 'extracted', work / 'restored'
+    base_cmd = [*java_command(), '-q'] + (['--threads', str(args.threads)] if args.threads else [])
+    env = java_env()
+
+    def cli(*cli_args):
+        began = time.perf_counter()
+        proc = subprocess.run([*base_cmd, '--store', str(store), *cli_args], env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f'{cli_args[0]} failed:\n{proc.stdout[-3000:]}{proc.stderr[-3000:]}')
+        return time.perf_counter() - began
+
+    report = open(args.report, 'a')
+
+    def out(line=''):
+        print(line, flush=True)
+        report.write(line + '\n')
+        report.flush()
+
+    done = len(list((store / 'snapshots').glob('*.json'))) if (store / 'snapshots').exists() else 0
+    if done >= len(args.sources):
+        out(f'{args.name}: all {done} snapshots are already in the store')
+        return
+    out(f'=== {args.name} (ingest): {len(args.sources)} snapshots, starting at {done}, {time.strftime("%Y-%m-%d %H:%M")}')
+    out(f'{"snap":>4} {"world MB":>9} {"download s":>10} {"backup s":>9} {"added MB":>9} {"validate s":>10} '
+        f'{"full val s":>10} {"restore s":>9} {"exact":>6}  version / source')
+    prefetch = Prefetcher(args.sources, done, downloads)
+    for index in range(done, len(args.sources)):
+        source = args.sources[index]
+        fetched, download_seconds = prefetch.get(index)
+        if fetched.is_dir():
+            snapshot_root = fetched
+        else:
+            extract(fetched, extracted)
+            if fetched.is_relative_to(downloads):
+                remove(fetched)
+                if fetched.parent != downloads:
+                    fetched.parent.rmdir()
+            snapshot_root = extracted
+        found = find_world(snapshot_root)
+        info = describe_world(found)
+        remove(world)
+        world.parent.mkdir(parents=True, exist_ok=True)
+        if fetched.is_dir():  # leave the caller's directory in place: clone it (APFS) or copy it
+            if sys.platform == 'darwin':
+                subprocess.run(['cp', '-c', '-R', str(found), str(world)], check=True)
+            else:
+                shutil.copytree(found, world, symlinks=True)
+        else:
+            found.rename(world)
+            remove(extracted)
+        world_bytes = dir_size(world)
+
+        backup_seconds = cli('backup', str(world), '--no-environment')
+        stats = json.load(open(next((store / 'snapshots').glob(f'*_{index}.json'))))['stats']
+        added = sum(stats.get(k, 0) for k in ('added_chunks_size', 'updated_chunks_size', 'diff_chunks_size',
+                                              'added_files_size', 'updated_files_size', 'diff_files_size'))
+        validate_seconds = cli('validate', str(index), str(world))
+        full_seconds = cli('validate', str(index), str(world), '--full-validate')
+        restore_seconds, exact = None, None
+        problems, ignored = [], []
+        if not args.no_restore_check:
+            remove(restored)
+            restore_seconds = cli('restore', str(index), str(restored))
+            # Files the default ignore rules leave out (e.g. mods' own backup/ folders) are not restored.
+            policy = BackupScanPolicy(base_patterns=DEFAULT_WORLD_PATTERNS,
+                                      policy_files=(world / DEFAULT_BACKUP_POLICY_FILE,)).compile(world)
+            ignored = [p.relative_to(world).as_posix() for p in world.rglob('*')
+                       if p.is_file() and policy.should_exclude(p)]
+            problems, summary = compare(world, restored, exact=True, skip=policy.should_exclude)
+            exact = not problems
+            remove(restored)
+        record = {'index': index, 'source': source, 'world': found.name, 'world_bytes': world_bytes,
+                  'download_s': round(download_seconds, 1), 'backup_s': round(backup_seconds, 1),
+                  'added_bytes': added, 'validate_s': round(validate_seconds, 1),
+                  'full_validate_s': round(full_seconds, 1),
+                  'restore_s': restore_seconds and round(restore_seconds, 1), 'exact': exact,
+                  'ignored_by_policy': ignored,
+                  'stats': stats, **info}
+        with open(work / 'ingest.jsonl', 'a') as log:
+            log.write(json.dumps(record) + '\n')
+        version = info.get('minecraft') or '?'
+        if info.get('forge'):
+            version += f" Forge {info['forge']}"
+        if info.get('mods'):
+            version += f" ({info['mods']} mods)"
+        out(f'{index:4d} {world_bytes / 1e6:9.1f} {download_seconds:10.1f} {backup_seconds:9.1f} {added / 1e6:9.2f} '
+            f'{validate_seconds:10.1f} {full_seconds:10.1f} '
+            f'{restore_seconds if restore_seconds is not None else float("nan"):9.1f} '
+            f'{"-" if exact is None else "yes" if exact else "NO":>6}  {version} / {found.name}'
+            + (f' ({len(ignored)} files left out by the ignore rules)' if ignored else ''))
+        if problems:
+            for line in problems[:20]:
+                out('   ' + line)
+            sys.exit(1)
+
+    verify_seconds = cli('verify', 'all', '--deep')
+    out(f'verify all --deep: OK ({verify_seconds:.1f} s); store size {dir_size(store) / 1e6:.1f} MB')
+    remove(world.parent)
+
+
+if __name__ == '__main__':
+    main()

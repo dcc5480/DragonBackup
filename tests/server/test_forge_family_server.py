@@ -1,4 +1,4 @@
-"""End-to-end tests of the NeoForge mod and the Forge 1.19.2/1.20.1 mod (forge-modern) on real
+"""End-to-end tests of the NeoForge mod and the Forge 1.16.5-1.20.1 mod (forge-modern, forge-1165) on real
 headless servers. Both use Mojang's names and share most of their code and test flow.
 
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_forge_family_server.py -v
