@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from conftest import corpus_versions
+from conftest import CORPUS, corpus_versions
 
 from compare_worlds import compare
 from test_chunk_hashes import _java_cli
@@ -143,3 +143,101 @@ def test_import_refuses_ambiguous_sources(tmp_path):
     assert proc.returncode == 1 and 'choose one with --world' in proc.stderr
     proc = _java_cli('--store', str(tmp_path / 'store'), 'import', str(source), '--world', 'world_nether')
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def _java_cli_loud(*args):
+    import subprocess
+    from java_parity import java_command, java_env
+    return subprocess.run([*java_command(), *args], env=java_env(), capture_output=True, text=True)
+
+
+def _set_last_played(world: Path, millis: int):
+    from dragonbackup.nbt import parse_nbt, serialize_nbt
+    name, root = parse_nbt((world / 'level.dat').read_bytes())
+    data = root.get('Data', root)
+    data['LastPlayed'] = millis  # above 2^31, so stored as a long
+    (world / 'level.dat').write_bytes(serialize_nbt(name, root))
+
+
+def _copy_world(source: Path, dest: Path):
+    shutil.copytree(source, dest, copy_function=shutil.copy2)
+
+
+def test_import_orders_by_save_time_and_explains_ties(tmp_path):
+    """Sources named alike (.../monthly.N/world) given out of order: sorted by LastPlayed;
+    ties go by the newest chunk save time, then file times, then the order given (with a
+    warning when the tied worlds differ); identical copies are reported as unchanged."""
+    import os
+    from dragonbackup.restore_v2 import RegionFileWriter
+    base = tmp_path / 'rsnapshot'
+    a = base / 'monthly.4' / 'world'
+    write_world(a, VERSION, 'a')
+    _set_last_played(a, 1_700_000_000_000)
+    b = base / 'monthly.0' / 'world'
+    write_world(b, VERSION, 'b')
+    _set_last_played(b, 1_700_000_100_000)
+    for f in b.rglob('*'):
+        os.utime(f, (1_700_000_100, 1_700_000_100))
+    c = base / 'monthly.1' / 'world'  # an identical copy of b
+    _copy_world(b, c)
+    e = base / 'monthly.2' / 'world'  # differs from b, but nothing inside says which is newer
+    _copy_world(b, e)
+    (e / 'icon.png').write_bytes(b'\x89PNG other')
+    os.utime(e / 'icon.png', (1_700_000_100, 1_700_000_100))
+    d = base / 'monthly.3' / 'world'  # same LastPlayed, but a chunk saved later
+    _copy_world(b, d)
+    writer = RegionFileWriter(d / 'region' / 'r.7.7.mca')
+    writer.add_chunk(0, 0, sorted((CORPUS / VERSION / 'chunks').glob('*.bin'))[0].read_bytes(), timestamp=1_800_000_000)
+    writer.finalize()
+
+    store = tmp_path / 'store'
+    proc = _java_cli_loud('--store', str(store), 'import', str(d), str(b), str(c), str(e), str(a), '--restore-check')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'ordered by save time' in proc.stdout
+    listing = _java_cli('--store', str(store), 'list')
+    assert [line.split()[-1] for line in listing.stdout.splitlines()] == [
+        'monthly.4', 'monthly.0', 'monthly.1', 'monthly.2', 'monthly.3']
+    lines = {line.split()[1]: line for line in proc.stdout.splitlines() if line.startswith('[')}
+    assert 'unchanged' in lines['monthly.1']
+    assert 'monthly.2: saved at the same time as the previous source' in proc.stderr
+    assert 'the order given' in proc.stderr
+    assert 'monthly.3: saved at the same time' not in proc.stderr  # its chunk times decided
+
+
+def test_import_with_environments(tmp_path):
+    """--environment .. backs up each server folder (without the world) as an environment
+    snapshot linked to the world snapshot; both are validated and restore-checked."""
+    sources = []
+    for i, side in enumerate('ab'):
+        root = _server_dir(tmp_path / f'hourly.{1 - i}', side)
+        server = root / 'server'
+        (server / 'mods').mkdir()
+        (server / 'mods' / 'somemod.jar').write_bytes(bytes(range(256)) * (10 + i))
+        (server / 'logs').mkdir()
+        (server / 'logs' / 'latest.log').write_text('log\n')
+        sources.append(server / 'world')
+    store = tmp_path / 'stores' / 'world-store'
+    proc = _java_cli('--store', str(store), 'import', *map(str, sources), '--environment', '..', '--restore-check',
+                     '--report', str(tmp_path / 'report.jsonl'))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'environment: 1 path(s) left out by the ignore rules: logs/latest.log' in proc.stderr
+    env_store = tmp_path / 'stores' / '_environments' / 'server'
+    meta = _snapshot_metadata(store)
+    env_meta = _snapshot_metadata(env_store)
+    assert [m['linked_environment_snapshot_version'] for m in meta] == [0, 1]
+    assert [m['linked_world_snapshot_version'] for m in env_meta] == [0, 1]
+    assert all(m.get('linked_environment_root') is None for m in meta), 'a restore must not target the source'
+    assert all(m['import_restore_checked'] for m in env_meta)
+    records = [json.loads(line) for line in (tmp_path / 'report.jsonl').read_text().splitlines()]
+    assert [r['environment']['snapshot'] for r in records] == [0, 1]
+
+    out = tmp_path / 'restored-env'
+    assert _java_cli('--store', str(env_store), 'restore', '1', str(out)).returncode == 0
+    assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 11
+    assert (out / 'server.properties').exists()
+    assert not (out / 'world').exists() and not (out / 'logs').exists()
+
+    # Rerunning finds both snapshots of every source again instead of adding new ones.
+    proc = _java_cli('--store', str(store), 'import', *map(str, sources), '--environment', '..')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(_snapshot_metadata(env_store)) == 2 and len(_snapshot_metadata(store)) == 2

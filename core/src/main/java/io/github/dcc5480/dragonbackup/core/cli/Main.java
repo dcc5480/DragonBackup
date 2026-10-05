@@ -83,9 +83,11 @@ public final class Main {
         err.println("  restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [--blocks] [--dimension DIR]");
         err.println("         [--no-related] [--dry-run] [--force]");
         err.println("  verify SNAPSHOT|all [--deep]");
-        err.println("  import SOURCE... [--sources-file F] [--sort given|last-played] [--world PATH] [--world-name N]");
+        err.println("  import SOURCE... [--sources-file F] [--sort auto|saved|given] [--world PATH] [--world-name N]");
         err.println("         [--restore-check] [--report F] [--temp-base DIR] [--exclude P]... [--include P]... [--policy-file F]");
-        err.println("         (sources: world folders, archives or URLs, oldest first)");
+        err.println("         [--environment PATH] [--environment-name N] [--environment-store DIR] [--environment-exclude P]...");
+        err.println("         [--environment-include P]... [--environment-policy-file F]");
+        err.println("         (sources: world folders, archives or URLs; --environment is relative to each world, e.g. ..)");
         err.println("  validate SNAPSHOT WORLD [--full-validate]");
         err.println("  mod-backup, mod-backup-environment, snapshot-counts, restore-files, restore-preserve-ignored,");
         err.println("  complete-restore-swap, prune, advance-tempcopy-queue (used by the mods; same options as the Python CLI)");
@@ -274,7 +276,7 @@ public final class Main {
     // backup
     // ------------------------------------------------------------------------------
 
-    private static String sanitizeStoreName(String name) {
+    static String sanitizeStoreName(String name) {
         StringBuilder sb = new StringBuilder();
         for (char c : name.trim().toCharArray()) {
             sb.append(Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : '_');
@@ -369,6 +371,7 @@ public final class Main {
             meta.put("linked_environment_name", environmentName);
             meta.put("policy_files", pathStrings(worldPolicy.policyFiles));
             meta.put("policy_patterns", new ArrayList<>(worldPolicy.patterns));
+            meta.put("world_root", world.toString());
             opt.metadata = meta;
             opt.log = this::log;
             SnapshotCreator creator = new SnapshotCreator(store, opt);

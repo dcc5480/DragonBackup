@@ -190,12 +190,13 @@ java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar --store dragon_backups/<world
 java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar --store dragon_backups/<world> restore 3 /path/to/output
 ```
 
-Existing backups (folders, archives or download links) can be turned into a store, oldest
-first. Each snapshot is validated against its source, and the import stops at the first
-failure:
+Existing backups (folders, archives or download links) can be turned into a store. Folders
+and zips are ordered by when their world was saved. Each snapshot is validated against its
+source, and the import stops at the first failure. `--environment ..` also imports each
+server folder around the world:
 
 ```bash
-java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar --store imported/<world> import /backups/monthly.2 /backups/daily.0.zip
+java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar --store imported/<world> import /backups/*/server/world --environment ..
 ```
 
 See [java-engine.md](java-engine.md#importing-existing-backups) for `import` and all other

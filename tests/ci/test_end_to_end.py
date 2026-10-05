@@ -270,3 +270,31 @@ def test_short_region_files_restore_byte_exact(tmp_path, engine):
             assert not problems, f'{summary}: {problems[:5]}'
         proc = dragonbackup('--store', str(store), 'validate', str(index), str(out))
         assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize('engine', _engine_params())
+def test_unchanged_snapshot_shares_the_previous_payload(tmp_path, engine):
+    """A snapshot identical to the previous one points at its payload file instead of
+    writing the same references again; later snapshots and restores are unaffected."""
+    import json
+    dragonbackup = globals()['dragonbackup'] if engine == 'python' else _java_cli
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    write_world(world, corpus_versions()[0], 'a')
+    for step in range(3):
+        if step == 2:
+            write_world(world, corpus_versions()[0], 'b')
+        proc = dragonbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    manifests = [json.loads(p.read_text()) for p in sorted((store / 'snapshots').glob('*.json'),
+                                                             key=lambda p: int(p.stem.rsplit('_', 1)[1]))]
+    assert manifests[1]['payload_file'] == manifests[0]['payload_file']
+    assert manifests[1]['stats']['manifest_payload_size'] == 0
+    assert manifests[2]['payload_file'] != manifests[0]['payload_file']
+    assert len(list((store / 'snapshots' / 'payloads').glob('*.payload.json.gz'))) == 2
+    assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index, side in ((1, 'a'), (2, 'b')):
+        expected, out = tmp_path / f'expected-{index}', tmp_path / f'restored-{index}'
+        write_world(expected, corpus_versions()[0], side)
+        assert dragonbackup('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        problems, summary = compare(expected, out, exact=True)
+        assert not problems, f'{summary}: {problems[:5]}'

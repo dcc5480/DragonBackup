@@ -462,8 +462,10 @@ def format_size(size_bytes: int) -> str:
 # null meaning removed. A delta always names a full payload (never another delta), so losing
 # one payload file affects at most the snapshots that share its base. A delta is written
 # only while it stays under PAYLOAD_DELTA_MAX_RATIO of the full payload's size; otherwise
-# the payload is full and becomes the base for the next ones. (Deleting a snapshot whose
-# payload is a base must first rewrite the deltas that name it as full payloads.)
+# the payload is full and becomes the base for the next ones. A snapshot identical to the
+# previous one names the previous snapshot's payload file as its own. (Deleting a snapshot
+# must first rewrite the deltas that name its payload as full payloads, and keep its
+# payload file while later snapshots name it.)
 PAYLOAD_DELTA_MAX_RATIO = 0.5
 
 
@@ -1628,8 +1630,14 @@ def create_snapshot_v2(
     regions_data = manifest.pop("regions")
     other_files_data = manifest.pop("other_files")
     region_errors = {k: v for k, v in regions_data.items() if isinstance(v, dict) and "_error" in v}
-    payload_file, payload_size, payload_delta_of = _write_snapshot_payload(
-        store, manifest_path, regions_data, other_files_data, _payload_base_for_next(store, prev_version))
+    if (prev_manifest is not None and isinstance(prev_manifest.get("payload_file"), str)
+            and regions_data == prev_manifest.get("regions") and other_files_data == prev_manifest.get("other_files")):
+        # Nothing changed since the previous snapshot: share its payload file.
+        payload_file, payload_size, payload_delta_of = (
+            prev_manifest["payload_file"], 0, prev_manifest.get("payload_delta_of"))
+    else:
+        payload_file, payload_size, payload_delta_of = _write_snapshot_payload(
+            store, manifest_path, regions_data, other_files_data, _payload_base_for_next(store, prev_version))
     manifest["payload_file"] = payload_file
     manifest["payload_format"] = "json.gz"
     if payload_delta_of is not None:

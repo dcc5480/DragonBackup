@@ -3,8 +3,11 @@ package io.github.dcc5480.dragonbackup.core.cli;
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
+import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
+import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.Log;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -32,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -90,6 +94,70 @@ final class ImportSources {
         String name = s.substring(s.lastIndexOf('/') + 1);
         String suffix = archiveSuffix(name);
         return suffix == null ? name : name.substring(0, name.length() - suffix.length());
+    }
+
+    /**
+     * Short names that tell the sources apart: their last path components without archive
+     * suffixes when those differ, else the part of each path that differs from the others
+     * (".../monthly.39/Minecraft/world" and ".../monthly.40/Minecraft/world" become
+     * "monthly.39" and "monthly.40").
+     */
+    static List<String> labels(List<String> sources) {
+        List<String> plain = new ArrayList<>();
+        for (String s : sources) {
+            plain.add(label(s));
+        }
+        if (new HashSet<>(plain).size() == plain.size()) {
+            return plain;
+        }
+        List<String[]> parts = new ArrayList<>();
+        int shortest = Integer.MAX_VALUE;
+        for (String s : sources) {
+            String path = s;
+            if (isUrl(s)) {
+                try {
+                    path = URLDecoder.decode(s.replaceAll("[?#].*$", ""), "UTF-8");
+                } catch (IllegalArgumentException | java.io.UnsupportedEncodingException e) {
+                    path = s;
+                }
+            }
+            String[] p = path.replace('\\', '/').replaceAll("/+$", "").split("/");
+            String suffix = archiveSuffix(p[p.length - 1]);
+            if (suffix != null) {
+                p[p.length - 1] = p[p.length - 1].substring(0, p[p.length - 1].length() - suffix.length());
+            }
+            parts.add(p);
+            shortest = Math.min(shortest, p.length);
+        }
+        int prefix = 0;
+        while (prefix < shortest - 1 && sameComponent(parts, prefix, false)) {
+            prefix++;
+        }
+        int suffix = 0;
+        while (prefix + suffix < shortest - 1 && sameComponent(parts, suffix, true)) {
+            suffix++;
+        }
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < sources.size(); i++) {
+            String[] p = parts.get(i);
+            String name = String.join("/", Arrays.asList(p).subList(prefix, p.length - suffix));
+            out.add(sources.size() == 1 || name.isEmpty() ? label(sources.get(i)) : name);
+        }
+        return new HashSet<>(out).size() < out.size() ? plain : out;  // the same path twice: plain names
+    }
+
+    /** True if path component k (counted from the end if fromEnd) is the same in all paths. */
+    private static boolean sameComponent(List<String[]> parts, int k, boolean fromEnd) {
+        String first = null;
+        for (String[] p : parts) {
+            String c = p[fromEnd ? p.length - 1 - k : k];
+            if (first == null) {
+                first = c;
+            } else if (!first.equals(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------------------
@@ -557,29 +625,131 @@ final class ImportSources {
                     + " without extracting it (sorting reads directories and .zip files); list the sources oldest first");
         }
         try (ZipFile zip = new ZipFile(source.toFile())) {
-            ZipEntry best = null;
-            int bestDepth = Integer.MAX_VALUE;
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry e = entries.nextElement();
-                String name = e.getName().replace('\\', '/');
-                boolean match = worldPath != null
-                        ? name.equals(worldPath.replace('\\', '/').replaceAll("/+$", "") + "/level.dat")
-                        : name.equals("level.dat") || name.endsWith("/level.dat");
-                int depth = name.split("/").length;
-                if (match && depth < bestDepth) {
-                    best = e;
-                    bestDepth = depth;
-                }
-            }
-            if (best == null) {
-                throw new IOException("no level.dat in " + source);
-            }
+            ZipEntry best = zipLevelDat(zip, source, worldPath);
             try (InputStream in = zip.getInputStream(best)) {
                 Long played = lastPlayed(readAll(in));
                 return played != null ? played : best.getTime();
             }
         }
+    }
+
+    /** The world's level.dat in a zip: under worldPath if given, else the shallowest one. */
+    private static ZipEntry zipLevelDat(ZipFile zip, Path source, String worldPath) throws IOException {
+        ZipEntry best = null;
+        int bestDepth = Integer.MAX_VALUE;
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry e = entries.nextElement();
+            String name = e.getName().replace('\\', '/');
+            boolean match = worldPath != null
+                    ? name.equals(worldPath.replace('\\', '/').replaceAll("/+$", "") + "/level.dat")
+                    : name.equals("level.dat") || name.endsWith("/level.dat");
+            int depth = name.split("/").length;
+            if (match && depth < bestDepth) {
+                best = e;
+                bestDepth = depth;
+            }
+        }
+        if (best == null) {
+            throw new IOException("no level.dat in " + source);
+        }
+        return best;
+    }
+
+    /**
+     * "Forge VERSION" from level.dat's FML mod list, for worlds whose level.dat names no
+     * Minecraft version (before 1.9); null if there is none.
+     */
+    static String forgeVersion(Path world) {
+        try {
+            Map<String, Object> root = Nbt.parse(Compression.decompressNbtContainer(
+                    Files.readAllBytes(world.resolve("level.dat"))).raw).value;
+            Object fml = root.get("FML");
+            Object mods = fml instanceof Map ? ((Map<?, ?>) fml).get("ModList") : null;
+            if (mods instanceof List) {
+                for (Object m : (List<?>) mods) {
+                    if (m instanceof Map && "Forge".equals(((Map<?, ?>) m).get("ModId"))) {
+                        return "Forge " + ((Map<?, ?>) m).get("ModVersion");
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // informational only
+        }
+        return null;
+    }
+
+    /**
+     * For ordering sources saved at the same time (same LastPlayed): the newest chunk save
+     * time in the world's region files (their timestamp tables, written by Minecraft) and
+     * the newest file modification time, in milliseconds. Region files can change without
+     * level.dat being saved, for example when chunks are unloaded between autosaves or a
+     * server stops without saving. Reads directories and .zip files in place.
+     */
+    static long[] contentTimes(Path source, String worldPath) throws IOException {
+        long[] t = {0, 0};
+        if (Files.isDirectory(source)) {
+            Path world = findWorld(source, worldPath);
+            Files.walkFileTree(world, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    if (!SourceScan.EXCLUDED_NAMES.contains(file.getFileName().toString())) {
+                        t[1] = Math.max(t[1], attrs.lastModifiedTime().toMillis());
+                        if (SourceScan.isRegionFile(file) && attrs.size() >= 2 * RegionFile.SECTOR) {
+                            try (InputStream in = Files.newInputStream(file)) {
+                                t[0] = Math.max(t[0], newestTimestamp(in));
+                            }
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+            return t;
+        }
+        try (ZipFile zip = new ZipFile(source.toFile())) {
+            String prefix = zipLevelDat(zip, source, worldPath).getName().replace('\\', '/');
+            prefix = prefix.substring(0, prefix.length() - "level.dat".length());
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry e = entries.nextElement();
+                String name = e.getName().replace('\\', '/');
+                String base = name.substring(name.lastIndexOf('/') + 1);
+                if (e.isDirectory() || !name.startsWith(prefix) || SourceScan.EXCLUDED_NAMES.contains(base)) {
+                    continue;
+                }
+                t[1] = Math.max(t[1], e.getTime());
+                if ((base.endsWith(".mca") || base.endsWith(".mcr")) && e.getSize() >= 2 * RegionFile.SECTOR) {
+                    try (InputStream in = zip.getInputStream(e)) {
+                        t[0] = Math.max(t[0], newestTimestamp(in));
+                    }
+                }
+            }
+        }
+        return t;
+    }
+
+    /** The largest entry of a region file's timestamp table (seconds), in milliseconds. */
+    private static long newestTimestamp(InputStream in) throws IOException {
+        byte[] head = new byte[2 * RegionFile.SECTOR];
+        int n = 0;
+        while (n < head.length) {
+            int r = in.read(head, n, head.length - n);
+            if (r < 0) {
+                return 0;
+            }
+            n += r;
+        }
+        long newest = 0;
+        for (int i = RegionFile.SECTOR; i < head.length; i += 4) {
+            long ts = ((head[i] & 0xFFL) << 24) | ((head[i + 1] & 0xFFL) << 16) | ((head[i + 2] & 0xFFL) << 8) | (head[i + 3] & 0xFFL);
+            newest = Math.max(newest, ts);
+        }
+        return newest * 1000;
     }
 
     /**
@@ -615,57 +785,52 @@ final class ImportSources {
     }
 
     /**
-     * Differences between a world and its restored copy, considering the files a snapshot
-     * includes: region files chunk by chunk (compressed bytes and timestamps), other files
-     * byte for byte. Empty if the restore is exact.
+     * Restores a snapshot in memory and compares it with the world it was taken from,
+     * considering the files the snapshot includes: region files chunk by chunk (compressed
+     * bytes and timestamps), other files byte for byte. Nothing is written to disk. Entries
+     * equal to those of skipLike (an earlier snapshot that passed this check, may be null)
+     * are not restored again: validation has already matched their files to the same
+     * hashes. Empty if the restore is exact.
      */
-    static List<String> differences(Path world, Path restored, ScanPolicy policy, int max) throws IOException {
-        List<String> problems = new ArrayList<>();
-        SourceScan a = SourceScan.scan(world, true, policy);
-        SourceScan b = SourceScan.scan(restored, true, null);
-        Set<String> restoredFiles = new HashSet<>();
-        for (Path p : b.regionFiles) {
-            restoredFiles.add(SourceScan.relative(restored, p));
+    static List<String> restoreCheck(BackupStore store, int threads, int version, Map<String, Object> skipLike,
+                                     Path world, ScanPolicy policy, boolean regions, int max) throws IOException {
+        List<String> problems = Collections.synchronizedList(new ArrayList<>());
+        SourceScan scan = SourceScan.scan(world, regions, policy);
+        Set<String> regionKeys = new HashSet<>();
+        for (Path p : scan.regionFiles) {
+            regionKeys.add(SourceScan.relative(world, p));
         }
-        for (Path p : b.otherFiles) {
-            restoredFiles.add(SourceScan.relative(restored, p));
+        Set<String> expected = new HashSet<>(regionKeys);
+        for (Path p : scan.otherFiles) {
+            expected.add(SourceScan.relative(world, p));
         }
-        Set<String> expected = new HashSet<>();
-        for (Path p : a.regionFiles) {
-            String rel = SourceScan.relative(world, p);
-            expected.add(rel);
-            if (!restoredFiles.contains(rel)) {
-                problems.add(rel + ": not restored");
-            } else {
-                compareRegion(p, restored.resolve(rel), rel, problems);
+        Set<String> seen = Collections.newSetFromMap(new ConcurrentHashMap<>());
+        Restorer.Result r = new Restorer(store, threads, Log::info).restoreTo(version, (key, data) -> {
+            seen.add(key);
+            Path source = world.resolve(key);
+            if (!expected.contains(key)) {
+                problems.add(key + ": restored but not in the world");
+            } else if (regionKeys.contains(key)) {
+                compareRegion(new RegionFile(source), new RegionFile(source, data), key, problems);
+            } else if (!Arrays.equals(Files.readAllBytes(source), data)) {
+                problems.add(key + ": restored bytes differ");
             }
-            if (problems.size() >= max) {
-                return problems;
-            }
-        }
-        for (Path p : a.otherFiles) {
-            String rel = SourceScan.relative(world, p);
-            expected.add(rel);
-            if (!restoredFiles.contains(rel)) {
-                problems.add(rel + ": not restored");
-            } else if (!sameBytes(p, restored.resolve(rel))) {
-                problems.add(rel + ": restored bytes differ");
-            }
-            if (problems.size() >= max) {
-                return problems;
+        }, skipLike);
+        List<String> out = new ArrayList<>(r.errors);
+        out.addAll(problems);
+        Set<String> skipped = new HashSet<>(r.skipped);
+        List<String> missing = new ArrayList<>();
+        for (String key : expected) {
+            if (!seen.contains(key) && !skipped.contains(key)) {
+                missing.add(key + ": not restored");
             }
         }
-        for (String rel : restoredFiles) {
-            if (!expected.contains(rel) && problems.size() < max) {
-                problems.add(rel + ": restored but not in the world");
-            }
-        }
-        return problems;
+        Collections.sort(missing);
+        out.addAll(missing);
+        return out.subList(0, Math.min(max, out.size()));
     }
 
-    private static void compareRegion(Path a, Path b, String rel, List<String> problems) throws IOException {
-        RegionFile ra = new RegionFile(a);
-        RegionFile rb = new RegionFile(b);
+    private static void compareRegion(RegionFile ra, RegionFile rb, String rel, List<String> problems) throws IOException {
         if (ra.isEmpty || rb.isEmpty || ra.damage() != null) {  // a damaged file is restored as it was
             if (!Arrays.equals(ra.data, rb.data)) {
                 problems.add(rel + ": restored bytes differ");
@@ -688,43 +853,6 @@ final class ImportSources {
         }
     }
 
-    private static boolean sameBytes(Path a, Path b) throws IOException {
-        if (Files.size(a) != Files.size(b)) {
-            return false;
-        }
-        try (InputStream ia = new BufferedInputStream(Files.newInputStream(a), 1 << 16);
-             InputStream ib = new BufferedInputStream(Files.newInputStream(b), 1 << 16)) {
-            byte[] ba = new byte[1 << 16];
-            byte[] bb = new byte[1 << 16];
-            while (true) {
-                int na = readBlock(ia, ba);
-                int nb = readBlock(ib, bb);
-                if (na != nb) {
-                    return false;
-                }
-                if (na <= 0) {
-                    return true;
-                }
-                for (int i = 0; i < na; i++) {
-                    if (ba[i] != bb[i]) {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-
-    private static int readBlock(InputStream in, byte[] b) throws IOException {
-        int off = 0;
-        while (off < b.length) {
-            int n = in.read(b, off, b.length - off);
-            if (n < 0) {
-                break;
-            }
-            off += n;
-        }
-        return off;
-    }
 
     static void deleteContents(Path dir) throws IOException {
         if (!Files.exists(dir)) {

@@ -27,8 +27,10 @@ import java.util.zip.GZIPOutputStream;
  * {@code {"delta_of": <that payload, relative to snapshots/>, "regions": {region: {key:
  * value or null} or null}, "other_files": {path: value or null}}}, null meaning removed. A
  * delta always names a full payload, never another delta, and is written only while it
- * stays under {@link #PAYLOAD_DELTA_MAX_RATIO} of the full payload's size. (Deleting a
- * snapshot whose payload is a base must first rewrite the deltas naming it as full ones.)
+ * stays under {@link #PAYLOAD_DELTA_MAX_RATIO} of the full payload's size. A snapshot
+ * identical to the previous one names the previous snapshot's payload file as its own.
+ * (Deleting a snapshot must first rewrite the deltas naming its payload as full ones, and
+ * keep its payload file while later snapshots name it.)
  * Python's dragonbackup.snapshot_v2 implements the same format.
  */
 public final class Manifests {

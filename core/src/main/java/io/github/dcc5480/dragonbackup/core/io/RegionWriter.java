@@ -49,18 +49,29 @@ public final class RegionWriter {
     public void write(Path path) throws IOException {
         Files.createDirectories(path.toAbsolutePath().getParent());
         try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(path), 1 << 16)) {
-            byte[] header = new byte[2 * RegionFile.SECTOR];
-            for (int i = 0; i < 1024; i++) {
-                put32(header, i * 4, locations[i]);
-                put32(header, RegionFile.SECTOR + i * 4, timestamps[i]);
-            }
-            out.write(header);
-            byte[] padding = new byte[RegionFile.SECTOR];
-            for (byte[] blob : blobs) {
-                out.write(blob);
-                int pad = (RegionFile.SECTOR - blob.length % RegionFile.SECTOR) % RegionFile.SECTOR;
-                out.write(padding, 0, pad);
-            }
+            write(out);
+        }
+    }
+
+    /** The region file's bytes (restore checks compare them without writing a file). */
+    public byte[] toBytes() throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(nextSector * RegionFile.SECTOR);
+        write(out);
+        return out.toByteArray();
+    }
+
+    private void write(OutputStream out) throws IOException {
+        byte[] header = new byte[2 * RegionFile.SECTOR];
+        for (int i = 0; i < 1024; i++) {
+            put32(header, i * 4, locations[i]);
+            put32(header, RegionFile.SECTOR + i * 4, timestamps[i]);
+        }
+        out.write(header);
+        byte[] padding = new byte[RegionFile.SECTOR];
+        for (byte[] blob : blobs) {
+            out.write(blob);
+            int pad = (RegionFile.SECTOR - blob.length % RegionFile.SECTOR) % RegionFile.SECTOR;
+            out.write(padding, 0, pad);
         }
     }
 

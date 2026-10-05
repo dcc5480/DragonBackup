@@ -39,9 +39,9 @@ upgraded by Minecraft when it loads them.
 or links to them) into snapshots of one store, oldest first:
 
 ```bash
-core/dragonbackup --store ./store import /backups/monthly.2 /backups/monthly.1 /backups/daily.0.zip
+core/dragonbackup --store ./store import /backups/*/world
 core/dragonbackup --store ./store import --sources-file links.txt --restore-check --report import.jsonl
-core/dragonbackup --store ./store import /backups/* --sort last-played
+core/dragonbackup --store ./store import /backups/*/server/world --environment ..
 ```
 
 - **Sources:**
@@ -53,30 +53,60 @@ core/dragonbackup --store ./store import /backups/* --sort last-played
 - **Finding the world:** the world is the shallowest folder holding `level.dat`; if several
   are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world PATH`
   picks one, and the others are imported into their own stores.
-- **Order:** sources are imported in the order given. `--sort last-played` orders local
-  folders and zips by the time each world was saved (`LastPlayed` in `level.dat`). A world
-  saved earlier than the one before it gets a warning.
-- **Snapshots:** each is named after its source (`monthly.2`) and dated when its world was
-  saved, not when it was imported.
+- **Order** (`--sort`):
+  - `auto` (the default) orders by save time when every source is a folder or a `.zip`
+    (they are read in place), and otherwise keeps the order given. The first line of
+    output says which.
+  - `saved` (alias `last-played`) orders by `LastPlayed` in `level.dat`, the time the game
+    last saved the world. Region files can change without `level.dat` being saved
+    (chunks saved as they unload between autosaves, a server stopped without saving), so
+    sources with the same `LastPlayed` are ordered by the newest chunk save time in their
+    region files' timestamp tables, then by their newest file modification time, then
+    as given. Tied sources with different contents that only the given order could place
+    get a warning.
+  - `given` keeps the order given (URLs and other archives cannot be read in advance).
+  - A world saved earlier than the one before it gets a warning.
+- **Snapshots:** each is named after the part of its path that tells it apart from the
+  other sources (`monthly.2` for `/backups/monthly.2/world`) and dated when its world was
+  saved, not when it was imported. A source identical to the one before it is reported as
+  `unchanged` and costs only its small main manifest.
+- **Environments:** `--environment PATH`, relative to each world (`..` for the server
+  folder holding it), also imports that folder as an environment snapshot linked to the
+  world snapshot, as `backup --environment` does: in `_environments/<name>` next to the
+  store (or `--environment-store`), named after the folder (or `--environment-name`),
+  without the world, the store and the import's own files. Its ignore rules are those of
+  environment backups, changed with `--environment-exclude`, `--environment-include`,
+  `--environment-policy-file` and the folder's own `.dragonbackupignore`. A source without
+  that folder gets a warning and is imported without an environment. Imported snapshots
+  do not record the source as the place to restore to (`linked_environment_root`), so an
+  in-game restore never writes into an archive.
 - **Checks:**
   - Each snapshot is validated against its source before the next one starts (the check
     the mods run after every backup).
-  - `--restore-check` also restores it and compares every file, region files chunk by
-    chunk, byte for byte.
-  - At the end, `verify all --deep` checks the whole store.
+  - `--restore-check` also restores it in memory and compares every file with the
+    source, region files chunk by chunk, byte for byte; nothing is written to disk.
+    Region files and files whose entries are the same as in the previous snapshot, which
+    passed this check, are not restored again: validation has already matched them to
+    the same hashes.
+  - At the end, `verify all --deep` checks the whole store (and the environment store).
   - The first failure stops the import with exit code 1, and a failed download is kept.
 - **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
-  sources out of order and damaged region files (kept as ordinary files, see
-  [validation](validation.md)) go to stderr and the store's log; `--include` and
-  `--policy-file` change the rules as for `backup`.
+  sources out of order or tied, and damaged region files (kept as ordinary files, see
+  [validation](validation.md)) go to stderr and the store's log. `--exclude`,
+  `--include`, `--policy-file` and each world's own `.dragonbackupignore` change the
+  rules as for `backup`; the default rules apply unless a rule overrides them (`!path`).
 - **Files:**
   - Local sources are only read.
   - Downloads and extracted copies go to `--temp-base` (by default
     `.<store name>-import` next to the store) and are deleted once their snapshot is valid.
+- **Metadata:** each snapshot records its source (`import_source`), the source's
+  `LastPlayed` (`source_saved_at`, also the snapshot's `created_at`), when it was
+  imported, and that it was validated (and restore-checked). Ordinary backups record the
+  world's path (`world_root`).
 - **Resuming:** running the same command again skips sources already imported, so an
   interrupted import continues where it stopped.
 - **Report:** `--report` appends one JSON line per snapshot (sizes, timings, ignored
-  paths, backup statistics).
+  paths, backup statistics, and the environment snapshot's).
 
 The other commands and options are those of the Python CLI (`python -m dragonbackup`).
 
@@ -345,7 +375,9 @@ vanilla 1.14.1 series, 0.9 MB on LOTR. A payload may now be a delta against the 
 recent full payload: only the entries that differ from it, with `null` for removed ones.
 A delta always names a full payload, never another delta, so a lost payload file affects
 only the snapshots that share its base. A delta is written while it stays under half
-the size of the full payload; otherwise the payload is full and becomes the new base. The
+the size of the full payload; otherwise the payload is full and becomes the new base. A
+snapshot identical to the previous one (an idle world, or duplicate copies imported in a
+row) writes no payload at all: its `payload_file` names the previous snapshot's. The
 main manifest JSON is also written without indentation.
 
 ### Effect on stored incrementals

@@ -6,6 +6,7 @@ import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
@@ -30,14 +31,24 @@ public final class Restorer {
         public final AtomicLong filesRestored = new AtomicLong();
         public final AtomicLong filesFailed = new AtomicLong();
         public final List<String> errors = Collections.synchronizedList(new ArrayList<>());
+        /** Region and file keys left out because they equal the earlier snapshot's (restoreTo). */
+        public final List<String> skipped = Collections.synchronizedList(new ArrayList<>());
 
         public boolean ok() {
             return chunksFailed.get() == 0 && filesFailed.get() == 0;
         }
     }
 
+    /** Receives restored files instead of a directory: the path in the world ('/'-separated) and the bytes. */
+    public interface Sink {
+        void accept(String key, byte[] data) throws IOException;
+    }
+
     private final BackupStore store;
     private final int threads;
+    /** Set while restoreTo runs: nothing is written to disk. */
+    private Sink sink;
+    private Path output;
     private final Consumer<String> log;
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
@@ -60,16 +71,51 @@ public final class Restorer {
         return r;
     }
 
-    @SuppressWarnings("unchecked")
     public Result restore(int version, Path output, List<String> onlyRegions) throws IOException {
-        Map<String, Object> manifest = Manifests.load(store, version);
         Files.createDirectories(output);
+        return run(version, output, onlyRegions, null, null);
+    }
+
+    /**
+     * Restores a snapshot into the sink instead of a directory (restore checks). Regions and
+     * files whose entries equal those of skipLike (another snapshot's manifest, may be null)
+     * are left out and listed in Result.skipped; regions with .mcc files are always restored.
+     */
+    public Result restoreTo(int version, Sink sink, Map<String, Object> skipLike) throws IOException {
+        return run(version, Paths.get(System.getProperty("java.io.tmpdir"), "dragonbackup-restore-to").toAbsolutePath(),
+                null, sink, skipLike);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Result run(int version, Path output, List<String> onlyRegions, Sink sink, Map<String, Object> skipLike) throws IOException {
+        Map<String, Object> manifest = Manifests.load(store, version);
+        this.sink = sink;
+        this.output = output;
         Map<String, Object> regions = new TreeMap<>((Map<String, Object>) manifest.get("regions"));
         if (onlyRegions != null) {
             regions.keySet().retainAll(onlyRegions);
         }
         Map<String, Object> files = new TreeMap<>((Map<String, Object>) manifest.get("other_files"));
         Result result = new Result();
+        if (skipLike != null) {
+            Map<String, Object> earlierRegions = (Map<String, Object>) skipLike.get("regions");
+            Map<String, Object> earlierFiles = (Map<String, Object>) skipLike.get("other_files");
+            regions.entrySet().removeIf(e -> {
+                boolean same = !(e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.EXTERNAL_KEY))
+                        && earlierRegions.containsKey(e.getKey()) && Manifests.jsonEquals(e.getValue(), earlierRegions.get(e.getKey()));
+                if (same) {
+                    result.skipped.add(e.getKey());
+                }
+                return same;
+            });
+            files.entrySet().removeIf(e -> {
+                boolean same = earlierFiles.containsKey(e.getKey()) && Manifests.jsonEquals(e.getValue(), earlierFiles.get(e.getKey()));
+                if (same) {
+                    result.skipped.add(e.getKey());
+                }
+                return same;
+            });
+        }
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "dragonbackup-restore");
             t.setDaemon(true);
@@ -90,7 +136,7 @@ public final class Restorer {
                 futures.add(pool.submit(() -> {
                     Object info = e.getValue();
                     if (!(info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY))) {
-                        if (restoreFile(reader(), e.getKey(), info, output.resolve(e.getKey()), result)) {
+                        if (restoreFile(reader(), e.getKey(), info, output.resolve(e.getKey()), result, sink)) {
                             result.filesRestored.incrementAndGet();
                         } else {
                             result.filesFailed.incrementAndGet();
@@ -176,9 +222,7 @@ public final class Restorer {
                         ChunkFinisher.Finished finished = finisher.finish(coord, blob);
                         blob = finished.blob;
                         if (finished.mcc != null) {
-                            Path mcc = ChunkRestorer.externalChunkPath(regionPath, x, z);
-                            Files.createDirectories(mcc.toAbsolutePath().getParent());
-                            Files.write(mcc, finished.mcc);
+                            put(ChunkRestorer.externalChunkPath(regionPath, x, z), finished.mcc);
                         }
                     }
                 } catch (Exception | StackOverflowError e) {
@@ -199,15 +243,14 @@ public final class Restorer {
             }
             if (writer.chunkCount() == 0) {
                 if (Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY))) {
-                    Files.createDirectories(regionPath.toAbsolutePath().getParent());
                     Object size = entry.get(Manifests.FILE_SIZE_KEY);
                     if (size instanceof Long && (Long) size == 0) {
-                        Files.write(regionPath, new byte[0]);
+                        put(regionPath, new byte[0]);
                     } else {
                         if (table != null) {
                             writer.setTimestampTable(table);
                         }
-                        writer.write(regionPath);
+                        put(regionPath, writer);
                     }
                 }
                 return;
@@ -215,10 +258,27 @@ public final class Restorer {
             if (table != null) {
                 writer.setTimestampTable(table);
             }
-            writer.write(regionPath);
+            put(regionPath, writer);
         } catch (Exception e) {
             result.chunksFailed.addAndGet(Math.max(1, entry.size()));
             result.errors.add("region " + key + ": " + message(e));
+        }
+    }
+
+    private void put(Path path, byte[] data) throws IOException {
+        if (sink != null) {
+            sink.accept(SourceScan.relative(output, path), data);
+        } else {
+            Files.createDirectories(path.toAbsolutePath().getParent());
+            Files.write(path, data);
+        }
+    }
+
+    private void put(Path path, RegionWriter writer) throws IOException {
+        if (sink != null) {
+            sink.accept(SourceScan.relative(output, path), writer.toBytes());
+        } else {
+            writer.write(path);
         }
     }
 
@@ -229,6 +289,10 @@ public final class Restorer {
 
     /** Restores one file entry; true on success (removed entries count as success). */
     public static boolean restoreFile(BackupStore reader, String key, Object info, Path dest, Result result) {
+        return restoreFile(reader, key, info, dest, result, null);
+    }
+
+    private static boolean restoreFile(BackupStore reader, String key, Object info, Path dest, Result result, Sink sink) {
         Manifests.Ref ref = Manifests.parseFileRef(info);
         if (ref.removed) {
             return true;
@@ -246,6 +310,10 @@ public final class Restorer {
                     result.errors.add("file " + key + " v" + ref.version + ": missing from the store or its diff chain is broken");
                 }
                 return false;
+            }
+            if (sink != null) {
+                sink.accept(key, data);
+                return true;
             }
             Files.createDirectories(dest.toAbsolutePath().getParent());
             Files.write(dest, data);

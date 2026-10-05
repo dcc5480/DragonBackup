@@ -54,9 +54,10 @@ def _payload_files(store):
 def test_unchanged_snapshots_store_small_deltas_against_the_last_full_payload(tmp_path, engine):
     cli = _cli(engine)
     store, world = tmp_path / 'store', tmp_path / 'world'
-    sides = 'aabb'  # unchanged, then every chunk changes, then unchanged again
-    for side in sides:
+    sides = 'aabb'  # one file changes, then every chunk, then one file again
+    for index, side in enumerate(sides):
         write_pairs_world(world, side)
+        (world / 'note.txt').write_text(str(index))  # (an unchanged world would share the payload file)
         proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -82,6 +83,7 @@ def test_unchanged_snapshots_store_small_deltas_against_the_last_full_payload(tm
             assert proc.returncode == 0, proc.stdout + proc.stderr
             if not expected.exists():
                 write_pairs_world(expected, side)
+                (expected / 'note.txt').write_text(str(index))
             problems, summary = compare(expected, out)
             assert not problems, f'{reader} reading snapshot {index}: {summary}'
 
@@ -91,7 +93,8 @@ def test_a_missing_base_payload_is_reported(tmp_path, engine):
     cli = _cli(engine)
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_pairs_world(world, 'a')
-    for _ in range(2):
+    for index in range(2):
+        (world / 'note.txt').write_text(str(index))
         assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     base = _payload_files(store)[1][1]['delta_of']
     (store / 'snapshots' / base).unlink()

@@ -496,6 +496,7 @@ final class ModCommands {
                         : (environmentPath != null ? environmentPath.getFileName().toString() : null));
                 meta.put("policy_files", worldPolicy != null ? strings(worldPolicy.policyFiles) : new ArrayList<>());
                 meta.put("policy_patterns", worldPolicy != null ? new ArrayList<Object>(worldPolicy.patterns) : new ArrayList<>());
+                meta.put("world_root", worldPath.toString());
                 if (rootNames.size() > 1) {
                     meta.put("world_root_names", new ArrayList<Object>(rootNames));
                     meta.put("primary_world_root_name", worldPath.getFileName().toString());

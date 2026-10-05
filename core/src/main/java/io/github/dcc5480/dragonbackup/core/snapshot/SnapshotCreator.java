@@ -229,11 +229,25 @@ public final class SnapshotCreator {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("regions", regions);
         payload.put("other_files", otherFiles);
-        Path payloadPath = store.payloadPath(manifestPath);
-        String payloadBase = prevRegions != null ? Manifests.payloadBaseForNext(store, version - 1) : null;
-        String payloadDeltaOf = Manifests.writePayload(store, payloadPath, payload, payloadBase);
-        long payloadSize = Files.size(payloadPath);
-        manifest.put("payload_file", store.snapshotsDir.relativize(payloadPath).toString().replace('\\', '/'));
+        Map<String, Object> prevMain = prevRegions != null && version > 0 ? Manifests.loadMain(store, version - 1) : null;
+        String payloadFile;
+        String payloadDeltaOf;
+        long payloadSize;
+        if (prevMain != null && prevMain.get("payload_file") instanceof String
+                && Manifests.jsonEquals(regions, prevRegions) && Manifests.jsonEquals(otherFiles, prevFiles)) {
+            // Nothing changed since the previous snapshot: share its payload file.
+            unchanged = true;
+            payloadFile = (String) prevMain.get("payload_file");
+            payloadDeltaOf = prevMain.get("payload_delta_of") instanceof String ? (String) prevMain.get("payload_delta_of") : null;
+            payloadSize = 0;
+        } else {
+            Path payloadPath = store.payloadPath(manifestPath);
+            String payloadBase = prevRegions != null ? Manifests.payloadBaseForNext(store, version - 1) : null;
+            payloadDeltaOf = Manifests.writePayload(store, payloadPath, payload, payloadBase);
+            payloadSize = Files.size(payloadPath);
+            payloadFile = store.snapshotsDir.relativize(payloadPath).toString().replace('\\', '/');
+        }
+        manifest.put("payload_file", payloadFile);
         manifest.put("payload_format", "json.gz");
         if (payloadDeltaOf != null) {
             manifest.put("payload_delta_of", payloadDeltaOf);
@@ -377,6 +391,9 @@ public final class SnapshotCreator {
         double time, addedTime, updatedTime, diffTime, unchangedTime;
         ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
     }
+
+    /** True when the snapshot is identical to the previous one (it shares its payload file). */
+    public boolean unchanged;
 
     /** Warnings about this backup, also written to the store log (region files kept as ordinary files). */
     public final List<String> warnings = new ArrayList<>();

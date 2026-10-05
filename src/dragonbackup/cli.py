@@ -1812,6 +1812,7 @@ def cmd_backup(args):
             'linked_environment_name': args.environment_name or (args.environment.name if args.environment is not None else None),
             'policy_files': [str(path) for path in world_policy.policy_files] if world_policy is not None else [],
             'policy_patterns': list(world_policy.patterns) if world_policy is not None else [],
+            'world_root': str(args.world),
         }
         metadata.update(_world_root_metadata_updates(world_roots))
 
@@ -2236,6 +2237,7 @@ def cmd_mod_backup(args):
             'linked_environment_name': args.environment_name or (args.environment_path.name if args.environment_path is not None else None),
             'policy_files': [str(path) for path in world_policy.policy_files] if world_policy is not None else [],
             'policy_patterns': list(world_policy.patterns) if world_policy is not None else [],
+            'world_root': str(args.world_path),
         }
         if len(effective_world_root_names) > 1:
             world_metadata['world_root_names'] = list(effective_world_root_names)
