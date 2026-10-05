@@ -38,6 +38,8 @@ def _chunks(path: Path, exact: bool = False):
 
 
 def compare_region(a: Path, b: Path, exact: bool = False):
+    if RegionFile(a).find_damage():  # backed up and restored as an ordinary file
+        return ([] if a.read_bytes() == b.read_bytes() else ['bytes differ']), 0
     problems = []
     head_a, head_b = a.read_bytes()[:8192], b.read_bytes()[:8192]
     if len(head_a) != len(head_b):

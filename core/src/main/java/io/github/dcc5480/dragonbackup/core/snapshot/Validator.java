@@ -138,9 +138,14 @@ public final class Validator {
         });
         try {
             List<Future<?>> futures = new ArrayList<>();
+            Map<String, Object> files = (Map<String, Object>) manifest.get("other_files");
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
                 if (!(e.getValue() instanceof Map)) {
                     continue;
+                }
+                Object asFile = files.get(e.getKey());
+                if (asFile != null && !Manifests.parseFileRef(asFile).removed) {
+                    continue;  // backed up as an ordinary file (too short or damaged); the entry only marks removed chunks
                 }
                 futures.add(pool.submit(() -> {
                     try {
@@ -198,8 +203,15 @@ public final class Validator {
     }
 
     private void validateRegion(int snapshotVersion, String key, Map<String, Object> entry, Path source, Result result) throws IOException {
+        if (entry.containsKey(Manifests.ERROR_KEY)) {  // older snapshots left damaged region files out
+            result.error(result.regionErrors, key + " - not backed up: " + entry.get(Manifests.ERROR_KEY));
+            return;
+        }
         Path regionPath = source.resolve(key);
-        if (!Files.exists(regionPath)) {
+        // A region file too short to hold a chunk is backed up as an ordinary file; a
+        // region entry for it (kept from before it shrank) only lists removed chunks.
+        if (!Files.exists(regionPath) || (!Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY))
+                && Files.size(regionPath) < 2 * RegionFile.SECTOR)) {
             int live = 0;
             for (Map.Entry<String, Object> c : entry.entrySet()) {
                 if (!c.getKey().startsWith("_") && !Manifests.parseChunkRef(c.getValue()).removed) {

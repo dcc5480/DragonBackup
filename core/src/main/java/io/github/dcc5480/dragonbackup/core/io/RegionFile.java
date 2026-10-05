@@ -94,6 +94,26 @@ public final class RegionFile {
         return blob;
     }
 
+    /**
+     * Why this file cannot be read as a region file (a chunk whose data runs past the end
+     * of the file, e.g. cut off by a crash), or null.
+     */
+    public String damage() {
+        if (isEmpty) {
+            return null;
+        }
+        for (int i = 0; i < 1024; i++) {
+            long offset = (long) (locations[i] >>> 8) * SECTOR;
+            if (offset == 0 || (locations[i] & 0xFF) == 0 || offset + 5 > data.length) {
+                continue;  // absent, as for chunkBlob
+            }
+            if (offset + 4 + (be32(data, (int) offset) & 0xFFFFFFFFL) > data.length) {
+                return "Truncated chunk data at (" + (i & 31) + ", " + (i >> 5) + ")";
+            }
+        }
+        return null;
+    }
+
     /** All chunks, in location-table order (z outer, x inner). */
     public List<Chunk> chunks() throws IOException {
         List<Chunk> out = new ArrayList<>();

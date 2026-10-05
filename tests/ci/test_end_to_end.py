@@ -206,3 +206,67 @@ def test_environment_backup_and_restore_via_cli(tmp_path, engine):
     assert (out / 'mods' / 'somemod-1.0.jar').read_bytes() == bytes(range(256)) * 40
     assert not (out / 'mods' / 'othermod.jar').exists()
     assert not (out / 'saves').exists(), 'worlds must not be part of environment snapshots'
+
+
+@pytest.mark.parametrize('engine', _engine_params())
+def test_short_region_files_restore_byte_exact(tmp_path, engine):
+    """Region files too short to hold a chunk (crash leftovers, truncated copies) or with a
+    chunk cut off are backed up as ordinary files and come back with their exact bytes, also
+    when they turn into readable region files or back."""
+    dragonbackup = globals()['dragonbackup'] if engine == 'python' else _java_cli
+    chunk = sorted((CORPUS / corpus_versions()[0] / 'chunks').glob('*.bin'))[0].read_bytes()
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    region = world / 'region'
+    region.mkdir(parents=True)
+
+    def real_region(path):
+        writer = RegionFileWriter(path)
+        writer.add_chunk(0, 0, chunk, timestamp=1700000000)
+        writer.add_chunk(1, 0, chunk, timestamp=1700000001)
+        writer.finalize()
+
+    def damaged_region(path):  # the second chunk is cut off
+        real_region(path)
+        data = path.read_bytes()
+        path.write_bytes(data[:len(data) - 4096 + len(chunk) // 2])
+
+    def backup(damaged):
+        proc = dragonbackup('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f'region/{damaged} could not be read as a region file' in proc.stderr
+        return {p.name: p.read_bytes() for p in region.iterdir()}
+
+    # 0: zero bytes, garbage, an all-zero file cut off inside its timestamp table, a short
+    # file with one timestamp, a header-only file and a real region file
+    (region / 'r.0.0.mca').write_bytes(b'')
+    (region / 'r.0.1.mca').write_bytes(bytes(range(100)))
+    (region / 'r.0.2.mca').write_bytes(bytes(7300))
+    (region / 'r.0.3.mca').write_bytes(bytes(4096) + b'\x65\x00\x00\x01' + bytes(3196))
+    (region / 'r.0.4.mca').write_bytes(bytes(8192))
+    real_region(region / 'r.0.5.mca')
+    damaged_region(region / 'r.0.6.mca')
+    real_region(region / 'r.0.7.mca')
+    expected = [backup('r.0.6.mca')]
+    # 1: a short file becomes a real region file and the real one is truncated
+    real_region(region / 'r.0.2.mca')
+    (region / 'r.0.5.mca').write_bytes((region / 'r.0.5.mca').read_bytes()[:5000])
+    # and a damaged file is repaired while a readable one is damaged
+    real_region(region / 'r.0.6.mca')
+    damaged_region(region / 'r.0.7.mca')
+    expected.append(backup('r.0.7.mca'))
+
+    assert dragonbackup('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index, files in enumerate(expected):
+        out = tmp_path / f'restored-{index}'
+        proc = dragonbackup('--store', str(store), 'restore', str(index), str(out))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        restored = {p.name: p.read_bytes() for p in (out / 'region').iterdir()}
+        assert sorted(restored) == sorted(files)
+        for name, data in files.items():
+            if len(data) < 8192 or name in (('r.0.6.mca',), ('r.0.7.mca',))[index]:
+                assert restored[name] == data, f'snapshot {index}: {name}'
+        if index == 1:
+            problems, summary = compare(world, out, exact=True)
+            assert not problems, f'{summary}: {problems[:5]}'
+        proc = dragonbackup('--store', str(store), 'validate', str(index), str(out))
+        assert proc.returncode == 0, proc.stdout + proc.stderr

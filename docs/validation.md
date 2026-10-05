@@ -8,7 +8,8 @@ Restores are **byte-exact**: every chunk's NBT, every region timestamp table, an
 |------|-----------|
 | Region chunks (`.mca`) | Uncompressed NBT bytes are identical: tag types, compound key order, list element types, float bit patterns, and string bytes. Chunks stored in full come back with their original compressed bytes. Chunks rebuilt from diffs are recompressed the way Minecraft does it; see [Compressed bytes](#compressed-bytes). |
 | Region timestamp tables | Identical, including timestamps Minecraft leaves behind for deleted chunks. |
-| Empty region files | Recreated (zero-byte or header-only files). |
+| Empty region files | Header-only files are recreated. Region files too short to hold a chunk (under 8 KiB, for example left by a crash) are backed up as ordinary files and come back byte for byte. |
+| Damaged region files | A region file with a chunk cut off (for example by a crash or an incomplete copy) is backed up as an ordinary file, with a warning, and comes back byte for byte. Minecraft skips the chunks it cannot read either way. |
 | NBT files (`level.dat`, `playerdata/*.dat`, ...) | Identical file bytes, including the compression container (Java-style gzip with its original header, zlib, or uncompressed) and the root tag name. |
 | All other files | Identical file bytes. |
 

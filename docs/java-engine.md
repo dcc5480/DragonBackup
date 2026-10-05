@@ -65,9 +65,10 @@ core/dragonbackup --store ./store import /backups/* --sort last-played
     chunk, byte for byte.
   - At the end, `verify all --deep` checks the whole store.
   - The first failure stops the import with exit code 1, and a failed download is kept.
-- **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example)
-  and sources out of order go to stderr and the store's log; `--include` and `--policy-file`
-  change the rules as for `backup`.
+- **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
+  sources out of order and damaged region files (kept as ordinary files, see
+  [validation](validation.md)) go to stderr and the store's log; `--include` and
+  `--policy-file` change the rules as for `backup`.
 - **Files:**
   - Local sources are only read.
   - Downloads and extracted copies go to `--temp-base` (by default

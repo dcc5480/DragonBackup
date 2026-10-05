@@ -16,6 +16,7 @@ from typing import Callable, Dict, List, Tuple, Optional, Any
 from .store_v2 import BackupStoreV2, store_key_to_path
 from .snapshot_v2 import (
     REGION_EXTERNAL_KEY,
+    REGION_HEADER_SIZE,
     RegionChunkFinisher,
     load_snapshot_v2,
     _get_chunk_blob_v2,
@@ -349,10 +350,21 @@ def validate_snapshot_v2(
     for region_key, chunk_versions in manifest.get("regions", {}).items():
         if not isinstance(chunk_versions, dict):
             continue
+        as_file = manifest.get("other_files", {}).get(region_key)
+        if as_file is not None and not parse_file_manifest_ref(as_file)[2]:
+            continue  # backed up as an ordinary file (too short or damaged); the entry only marks removed chunks
+        if "_error" in chunk_versions:  # older snapshots left damaged region files out
+            result["valid"] = False
+            if len(result["chunk_errors"]) < max_errors:
+                result["chunk_errors"].append(f"{region_key} - not backed up: {chunk_versions['_error']}")
+            continue
         try:
             # Find the original region file
             region_path = original_world / store_key_to_path(region_key)
-            if not region_path.exists():
+            # A region file too short to hold a chunk is backed up as an ordinary file; a
+            # region entry for it (kept from before it shrank) only lists removed chunks.
+            if not region_path.exists() or (not chunk_versions.get('_empty')
+                                            and region_path.stat().st_size < REGION_HEADER_SIZE):
                 live = [c for c, v in chunk_versions.items()
                         if not c.startswith('_') and not parse_chunk_manifest_ref(v)[2]]
                 if live or chunk_versions.get('_empty'):

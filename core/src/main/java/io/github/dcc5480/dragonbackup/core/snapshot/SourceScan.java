@@ -1,5 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.snapshot;
 
+import io.github.dcc5480.dragonbackup.core.io.RegionFile;
+
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -31,6 +33,20 @@ public final class SourceScan {
         String name = p.getFileName().toString();
         int dot = name.lastIndexOf('.');
         return dot >= 0 && REGION_EXTENSIONS.contains(name.substring(dot));
+    }
+
+    /**
+     * False for region files too short to hold a chunk (chunks start after the 8 KiB
+     * header), such as those left by a crash: they are backed up as ordinary files, so a
+     * restore brings back their exact bytes instead of a standard empty header.
+     */
+    static boolean holdsChunks(Path file, BasicFileAttributes attrs) {
+        try {
+            long size = attrs.isSymbolicLink() ? Files.size(file) : attrs.size();
+            return size >= 2 * RegionFile.SECTOR;
+        } catch (IOException e) {
+            return true;  // unreadable either way; keep the old classification
+        }
     }
 
     /** '/'-separated path of p relative to root. */
@@ -67,7 +83,7 @@ public final class SourceScan {
                 if (EXCLUDED_NAMES.contains(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
                 }
-                if (classifyRegions && isRegionFile(file)) {
+                if (classifyRegions && isRegionFile(file) && holdsChunks(file, attrs)) {
                     scan.regionFiles.add(file);
                 } else {
                     scan.otherFiles.add(file);

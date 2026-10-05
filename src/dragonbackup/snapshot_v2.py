@@ -115,7 +115,10 @@ def scan_snapshot_files(
                 result['excluded'].append(path)
                 continue
             
-            if classify_regions and path.suffix in REGION_EXTENSIONS:
+            # Region files too short to hold a chunk (chunks start after the 8 KiB header),
+            # such as those left by a crash, are kept as ordinary files: a restore brings
+            # back their exact bytes instead of a standard empty header.
+            if classify_regions and path.suffix in REGION_EXTENSIONS and path.stat().st_size >= REGION_HEADER_SIZE:
                 result['region_files'].append(path)
             else:
                 result['other_files'].append(path)
@@ -959,6 +962,7 @@ def create_snapshot_v2(
         if prev_manifest else {}
     )
 
+    unreadable_regions = []  # backed up as ordinary files instead
     for region_path in sorted(files['region_files']):
         region_start = perf_counter()
         rel_path = region_path.relative_to(world_path)
@@ -995,6 +999,9 @@ def create_snapshot_v2(
                     continue
 
             region = RegionFile(region_path)
+            damage = region.find_damage()
+            if damage:
+                raise ValueError(damage)  # before anything of it is stored
             if region_file_hash is None:
                 region_file_hash = hash_file(region_path)
             timestamps_ref = _record_region_timestamps(store, region_key, version, region_path, prev_region_entry)
@@ -1227,9 +1234,14 @@ def create_snapshot_v2(
                 print(f" {len(chunk_versions)} chunks{change_str}", file=sys.stderr)
                 
         except Exception as e:
+            # Damaged (e.g. a chunk cut off by a crash): keep its exact bytes. Minecraft skips
+            # chunks it cannot read, so the world loads the same after a restore.
             if verbose:
-                print(f" ERROR: {e}", file=sys.stderr)
-            manifest["regions"][region_key] = {"_error": str(e)}
+                print(f" unreadable", file=sys.stderr)
+            print(f"WARNING: {region_key} could not be read as a region file ({e}); "
+                  "backed up as an ordinary file.", file=sys.stderr)
+            manifest["regions"].pop(region_key, None)
+            unreadable_regions.append(region_path)
         finally:
             if on_region_processed is not None:
                 on_region_processed()
@@ -1315,7 +1327,7 @@ def create_snapshot_v2(
             if parsed[0] is not None:
                 prev_file_versions[path] = parsed
     
-    for file_path in sorted(files['other_files']):
+    for file_path in sorted(files['other_files'] + unreadable_regions):
         file_start = perf_counter()
         rel_path = normalize_store_key(str(file_path.relative_to(world_path)))
         if rel_path in consumed_mcc:

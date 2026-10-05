@@ -42,7 +42,7 @@ class SnapshotEmptyFileTests(unittest.TestCase):
             store_root.mkdir()
 
             region_path = region_root / "r.0.0.mca"
-            region_path.write_bytes(b"test-region-bytes")
+            region_path.write_bytes(b"test-region-bytes".ljust(8192, b"\0"))
 
             iter_calls = []
 

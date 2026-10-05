@@ -371,7 +371,11 @@ public final class Main {
             meta.put("policy_patterns", new ArrayList<>(worldPolicy.patterns));
             opt.metadata = meta;
             opt.log = this::log;
-            int version = new SnapshotCreator(store, opt).create(world);
+            SnapshotCreator creator = new SnapshotCreator(store, opt);
+            int version = creator.create(world);
+            for (String warning : creator.warnings) {
+                err.println("Warning: " + warning);
+            }
             if (environmentStore != null) {
                 Map<String, Object> updates = new LinkedHashMap<>();
                 updates.put("linked_world_snapshot_version", (long) version);

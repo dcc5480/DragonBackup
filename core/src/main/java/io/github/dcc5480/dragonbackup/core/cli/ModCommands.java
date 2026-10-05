@@ -515,7 +515,13 @@ final class ModCommands {
                 if (verbose) {
                     opt.log = err::println;
                 }
-                version = new SnapshotCreator(store, opt).create(backupSource);
+                SnapshotCreator creator = new SnapshotCreator(store, opt);
+                version = creator.create(backupSource);
+                if (verbose) {  // already in the log, as emitWarnings does
+                    for (String warning : creator.warnings) {
+                        err.println("Warning: " + warning);
+                    }
+                }
                 manifest = Manifests.load(store, version);
                 if (progress != null && validate) {
                     long[] counts = fileCounts(manifest);

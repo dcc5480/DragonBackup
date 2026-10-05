@@ -39,6 +39,16 @@ def _server_dir(root: Path, side: str) -> Path:
     return root
 
 
+def _cut_last_chunk(region: Path):
+    data = region.read_bytes()
+    ends = []
+    for i in range(1024):
+        sector = int.from_bytes(data[i * 4:i * 4 + 3], 'big')
+        if sector:
+            ends.append(sector * 4096 + 4 + int.from_bytes(data[sector * 4096:sector * 4096 + 4], 'big'))
+    region.write_bytes(data[:max(ends) - 1])
+
+
 def _serve(directory: Path):
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))
     handler.log_message = lambda *a: None
@@ -63,6 +73,7 @@ def test_import_folders_archives_and_urls(tmp_path):
                 z.write(f, str(f.relative_to(staging)).replace('/', '\\'))
     staging_c = _server_dir(tmp_path / 'staging-c', 'a')
     (staging_c / 'server' / 'world' / 'icon.png').write_bytes(b'\x89PNG third')
+    _cut_last_chunk(staging_c / 'server' / 'world' / 'region' / 'r.1.0.mca')  # as a crash can leave it
     with tarfile.open(sources / 'daily.0.tar.gz', 'w:gz') as t:
         t.add(staging_c / 'server', arcname='server')
     before = {p: p.stat().st_mtime_ns for p in sources.rglob('*')}
@@ -77,6 +88,7 @@ def test_import_folders_archives_and_urls(tmp_path):
         server.shutdown()
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'left out by the ignore rules: backup/' in proc.stderr
+    assert 'daily.0: region/r.1.0.mca could not be read as a region file' in proc.stderr
 
     assert {p: p.stat().st_mtime_ns for p in sources.rglob('*')} == before, 'sources must be left untouched'
     assert not (tmp_path / '.store-import').exists(), 'downloads and extracted copies must be removed'

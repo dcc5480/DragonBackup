@@ -666,7 +666,7 @@ final class ImportSources {
     private static void compareRegion(Path a, Path b, String rel, List<String> problems) throws IOException {
         RegionFile ra = new RegionFile(a);
         RegionFile rb = new RegionFile(b);
-        if (ra.isEmpty || rb.isEmpty) {
+        if (ra.isEmpty || rb.isEmpty || ra.damage() != null) {  // a damaged file is restored as it was
             if (!Arrays.equals(ra.data, rb.data)) {
                 problems.add(rel + ": restored bytes differ");
             }

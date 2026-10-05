@@ -226,8 +226,13 @@ final class ImportCommand {
                         meta.put("imported_at", ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
                         meta.put("policy_patterns", new ArrayList<Object>(policy.patterns));
                         opt.metadata = meta;
-                        s.version = new SnapshotCreator(backupStore, opt).create(world);
+                        SnapshotCreator creator = new SnapshotCreator(backupStore, opt);
+                        s.version = creator.create(world);
                         backupSeconds = seconds(t1);
+                        for (String warning : creator.warnings) {  // already in the log
+                            warnings.add(prefix + ": " + warning);
+                            err.println("Warning: " + prefix + ": " + warning);
+                        }
                     } else {
                         Log.info(prefix + ": snapshot " + s.version + " exists but was not validated; validating it");
                     }

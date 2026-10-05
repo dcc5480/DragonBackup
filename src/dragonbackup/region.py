@@ -293,6 +293,24 @@ class RegionFile:
                         external=bool(blob[4] & EXTERNAL_CHUNK_FLAG),
                     )
     
+    def find_damage(self) -> Optional[str]:
+        """Why this file cannot be read as a region file (a chunk whose data runs past the end
+        of the file, e.g. cut off by a crash), or None."""
+        if self.is_empty:
+            return None
+        size = Path(self.path).stat().st_size
+        with open(self.path, 'rb') as f:
+            for z in range(32):
+                for x in range(32):
+                    sector_offset, sector_count = self.locations[self.chunk_index(x, z)]
+                    byte_offset = sector_offset * self.SECTOR_SIZE
+                    if sector_offset == 0 or sector_count == 0 or byte_offset + 5 > size:
+                        continue  # absent, as for the readers
+                    f.seek(byte_offset)
+                    if byte_offset + 4 + struct.unpack('>I', f.read(4))[0] > size:
+                        return f"Truncated chunk data at ({x}, {z})"
+        return None
+
     def chunk_count(self) -> int:
         """Count the number of chunks in this region."""
         count = 0

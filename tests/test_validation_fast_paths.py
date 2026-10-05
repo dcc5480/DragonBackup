@@ -35,7 +35,7 @@ class ValidationFastPathTests(unittest.TestCase):
             store_root.mkdir()
 
             region_path = region_root / 'r.0.0.mca'
-            region_path.write_bytes(b'test-region-bytes')
+            region_path.write_bytes(b'test-region-bytes'.ljust(8192, b'\0'))
             region_hash = hash_file(region_path)
 
             store = BackupStoreV2(store_root)
@@ -51,7 +51,7 @@ class ValidationFastPathTests(unittest.TestCase):
                                 '0,0': 0,
                                 '1,1': 'R:0',
                                 '_file_hash': region_hash,
-                                '_file_size': len(b'test-region-bytes'),
+                                '_file_size': len(b'test-region-bytes'.ljust(8192, b'\0')),
                             }
                         },
                         'other_files': {},
@@ -79,7 +79,7 @@ class ValidationFastPathTests(unittest.TestCase):
             store_root.mkdir()
 
             region_path = region_root / 'r.0.0.mca'
-            region_path.write_bytes(b'test-region-bytes')
+            region_path.write_bytes(b'test-region-bytes'.ljust(8192, b'\0'))
 
             class FakeChunk:
                 external = False  # not an oversized (.mcc) chunk

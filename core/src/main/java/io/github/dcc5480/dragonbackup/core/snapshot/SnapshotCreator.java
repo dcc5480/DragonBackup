@@ -172,22 +172,33 @@ public final class SnapshotCreator {
         });
         try {
             final Path src = source;
+            List<Path> files = new ArrayList<>();
             runOrdered(pool, scan.regionFiles, path -> processRegion(src, path), result -> {
                 RegionResult rr = (RegionResult) result;
-                writeRegion(rr);
-                regions.put(rr.key, rr.entry);
+                if (rr.unreadable != null) {
+                    // Damaged (e.g. a chunk cut off by a crash): keep its exact bytes. Minecraft
+                    // skips chunks it cannot read, so the world loads the same after a restore.
+                    String warning = rr.key + " could not be read as a region file (" + rr.unreadableReason
+                            + "); backed up as an ordinary file";
+                    warnings.add(warning);
+                    Log.warning(warning);
+                    files.add(rr.unreadable);
+                } else {
+                    writeRegion(rr);
+                    regions.put(rr.key, rr.entry);
+                }
                 if (opt.onRegionProcessed != null) {
                     opt.onRegionProcessed.run();
                 }
             });
             addRemovedChunks(regions);
-            List<Path> files = new ArrayList<>();
             Set<String> consumed = new HashSet<>(consumedMcc);
             for (Path f : scan.otherFiles) {
                 if (!consumed.contains(SourceScan.relative(src, f))) {  // stored with their chunks
                     files.add(f);
                 }
             }
+            files.sort(SourceScan::compareParts);
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
@@ -349,6 +360,9 @@ public final class SnapshotCreator {
 
     static final class RegionResult {
         String key;
+        /** Set when the file could not be read as a region file: it is backed up as an ordinary file instead. */
+        Path unreadable;
+        String unreadableReason;
         Map<String, Object> entry = new LinkedHashMap<>();
         List<ChunkRow> rows = new ArrayList<>();
         byte[] timestamps;
@@ -363,6 +377,9 @@ public final class SnapshotCreator {
         double time, addedTime, updatedTime, diffTime, unchangedTime;
         ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
     }
+
+    /** Warnings about this backup, also written to the store log (region files kept as ordinary files). */
+    public final List<String> warnings = new ArrayList<>();
 
     /** .mcc files stored with their oversized chunks, so not again as files. */
     private final List<String> consumedMcc = new ArrayList<>();
@@ -504,7 +521,8 @@ public final class SnapshotCreator {
         } catch (Exception | StackOverflowError e) {
             RegionResult failed = new RegionResult();
             failed.key = rr.key;
-            failed.entry.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
+            failed.unreadable = path;
+            failed.unreadableReason = e.getMessage() != null ? e.getMessage() : e.toString();
             return failed;
         }
     }
