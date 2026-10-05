@@ -56,6 +56,9 @@ class SnapshotEmptyFileTests(unittest.TestCase):
                     self.path = path
                     self.is_empty = False
 
+                def find_damage(self):
+                    return None
+
                 def iter_chunks(self):
                     iter_calls.append(self.path)
                     yield 0, 0, FakeChunk()
