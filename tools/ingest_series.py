@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from typing import Optional
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -101,7 +102,7 @@ def extract(archive: Path, dest: Path, accept_damaged: bool = False) -> list:
     else:
         command = [shutil.which('bsdtar') or 'tar', '-xf', str(archive), '-C', str(dest)]
     proc = subprocess.run(command, capture_output=True, text=True, errors='replace')
-    damaged = re.findall(r'CRC Failed[^:]*: (.+)', proc.stdout + proc.stderr)
+    damaged = re.findall(r'(?:CRC Failed|Data Error)[^:]*: (.+)', proc.stdout + proc.stderr)
     if proc.returncode != 0 and not (accept_damaged and damaged and seven_zip and command[0] == seven_zip):
         raise RuntimeError(f'extracting {archive.name} failed:\n{(proc.stdout + proc.stderr)[-3000:]}')
     # Some Windows zip tools store "world\region\r.0.0.mca"; extracted elsewhere that is
@@ -114,13 +115,16 @@ def extract(archive: Path, dest: Path, accept_damaged: bool = False) -> list:
     return [d.strip() for d in damaged]
 
 
-def find_world(root: Path) -> Path:
+def find_world(root: Path, choose: Optional[str] = None) -> Path:
     candidates = sorted((p.parent for p in root.rglob('level.dat')), key=lambda p: (len(p.parts), str(p)))
+    if choose:
+        candidates = [p for p in candidates if p.relative_to(root).as_posix().endswith(choose.strip('/'))]
     if not candidates:
-        raise RuntimeError(f'no level.dat under {root}')
+        raise RuntimeError(f'no level.dat under {root}' + (f' in a folder ending in {choose}' if choose else ''))
     shallowest = [p for p in candidates if len(p.parts) == len(candidates[0].parts)]
     if len(shallowest) > 1:
-        raise RuntimeError(f'several worlds under {root}: {[str(p.relative_to(root)) for p in shallowest]}')
+        raise RuntimeError(f'several worlds under {root}: {[str(p.relative_to(root)) for p in shallowest]} '
+                           '(choose one with --world)')
     return shallowest[0]
 
 
@@ -201,6 +205,7 @@ def main():
     parser.add_argument('--work', type=Path, help="default: 'Sample Worlds/Tests/NAME'")
     parser.add_argument('--threads', type=int, help='Java engine worker threads')
     parser.add_argument('--report', type=Path, default=REPO / 'tmp' / 'series-report.txt')
+    parser.add_argument('--world', help='when a source holds several worlds, the one whose folder path ends with this')
     parser.add_argument('--accept-damaged', action='store_true',
                         help='back up snapshots whose archive has members with checksum errors (as extracted)')
     parser.add_argument('--discard-store', action='store_true',
@@ -255,7 +260,7 @@ def main():
                 if fetched.parent != downloads:
                     fetched.parent.rmdir()
             snapshot_root = extracted
-        found = find_world(snapshot_root)
+        found = find_world(snapshot_root, args.world)
         info = describe_world(found)
         remove(world)
         world.parent.mkdir(parents=True, exist_ok=True)
