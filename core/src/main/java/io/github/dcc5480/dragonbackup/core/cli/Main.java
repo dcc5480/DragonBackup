@@ -83,11 +83,12 @@ public final class Main {
         err.println("  restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [--blocks] [--dimension DIR]");
         err.println("         [--no-related] [--dry-run] [--force]");
         err.println("  verify SNAPSHOT|all [--deep]");
-        err.println("  import SOURCE... [--sources-file F] [--sort auto|saved|given] [--world PATH] [--world-name N]");
-        err.println("         [--restore-check] [--report F] [--temp-base DIR] [--exclude P]... [--include P]... [--policy-file F]");
-        err.println("         [--environment PATH] [--environment-name N] [--environment-store DIR] [--environment-exclude P]...");
+        err.println("  import WORLD... [--sources-file F] [--environments ENV...] [--environment-sources-file F]");
+        err.println("         [--environment ENV]... [--sort saved|given] [--world PATH] [--world-name N] [--restore-check]");
+        err.println("         [--report F] [--temp-base DIR] [--exclude P]... [--include P]... [--policy-file F]");
+        err.println("         [--environment-name N] [--environment-store DIR] [--environment-exclude P]...");
         err.println("         [--environment-include P]... [--environment-policy-file F]");
-        err.println("         (sources: world folders, archives or URLs; --environment is relative to each world, e.g. ..)");
+        err.println("         (folders, archives or URLs; environments pair with worlds by position, - for none)");
         err.println("  validate SNAPSHOT WORLD [--full-validate]");
         err.println("  mod-backup, mod-backup-environment, snapshot-counts, restore-files, restore-preserve-ignored,");
         err.println("  complete-restore-swap, prune, advance-tempcopy-queue (used by the mods; same options as the Python CLI)");
@@ -139,7 +140,10 @@ public final class Main {
             "--environment-path", "--environment-store-path", "--environment-restore-path", "--project-root", "--mod-loader",
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
-            "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report");
+            "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
+            "--environment-sources-file");
+    /** Options taking every following value up to the next option ("-" and "" are values). */
+    private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 
     private static Args parse(List<String> argv) {
         Args a = new Args();
@@ -151,7 +155,12 @@ public final class Main {
                 name = s.substring(0, s.indexOf('='));
                 value = s.substring(s.indexOf('=') + 1);
             }
-            if (VALUE_OPTIONS.contains(name)) {
+            if (LIST_OPTIONS.contains(s)) {
+                List<String> values = a.options.computeIfAbsent(s, k -> new ArrayList<>());
+                while (i + 1 < argv.size() && !isOption(argv.get(i + 1))) {
+                    values.add(argv.get(++i));
+                }
+            } else if (VALUE_OPTIONS.contains(name)) {
                 if (value == null) {
                     if (i + 1 >= argv.size()) {
                         throw new UsageException(name + " needs a value");
@@ -166,6 +175,10 @@ public final class Main {
             }
         }
         return a;
+    }
+
+    private static boolean isOption(String s) {
+        return s.startsWith("-") && s.length() > 1 && !isNumber(s);
     }
 
     private static boolean isNumber(String s) {

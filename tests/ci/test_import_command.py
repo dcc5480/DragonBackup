@@ -83,7 +83,7 @@ def test_import_folders_archives_and_urls(tmp_path):
         url = f'http://127.0.0.1:{server.server_address[1]}/daily.0.tar.gz'
         store, report = tmp_path / 'store', tmp_path / 'report.jsonl'
         proc = _java_cli('--store', str(store), 'import', str(folder), str(sources / 'daily.1.zip'), url,
-                         '--restore-check', '--report', str(report))
+                         '--restore-check', '--report', str(report), '--sort', 'given')
     finally:
         server.shutdown()
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -199,45 +199,168 @@ def test_import_orders_by_save_time_and_explains_ties(tmp_path):
         'monthly.4', 'monthly.0', 'monthly.1', 'monthly.2', 'monthly.3']
     lines = {line.split()[1]: line for line in proc.stdout.splitlines() if line.startswith('[')}
     assert 'unchanged' in lines['monthly.1']
-    assert 'monthly.2: saved at the same time as the previous source' in proc.stderr
+    assert 'monthly.2: saved at the same time as the previous world' in proc.stderr
     assert 'the order given' in proc.stderr
     assert 'monthly.3: saved at the same time' not in proc.stderr  # its chunk times decided
 
 
+def _server_with_mods(root: Path, side: str, mod_size: int) -> Path:
+    server = _server_dir(root, side) / 'server'
+    (server / 'mods').mkdir()
+    (server / 'mods' / 'somemod.jar').write_bytes(bytes(range(256)) * mod_size)
+    (server / 'logs').mkdir()
+    (server / 'logs' / 'latest.log').write_text('log\n')
+    return server
+
+
 def test_import_with_environments(tmp_path):
-    """--environment .. backs up each server folder (without the world) as an environment
-    snapshot linked to the world snapshot; both are validated and restore-checked."""
-    sources = []
-    for i, side in enumerate('ab'):
-        root = _server_dir(tmp_path / f'hourly.{1 - i}', side)
-        server = root / 'server'
-        (server / 'mods').mkdir()
-        (server / 'mods' / 'somemod.jar').write_bytes(bytes(range(256)) * (10 + i))
-        (server / 'logs').mkdir()
-        (server / 'logs' / 'latest.log').write_text('log\n')
-        sources.append(server / 'world')
+    """--environments pairs environment sources with the world sources by position ("-" for
+    none); environments left over and --environment ones are standalone snapshots. Paired
+    environments leave out their world, link to the world snapshot, and are validated,
+    restore-checked and found again on rerun."""
+    servers = [_server_with_mods(tmp_path / f'hourly.{2 - i}', side, 10 + i) for i, side in enumerate('aab')]
+    extra = tmp_path / 'spare' / 'server'  # an environment with no world of its own
+    extra.mkdir(parents=True)
+    (extra / 'server.properties').write_text('level-name=other\n')
     store = tmp_path / 'stores' / 'world-store'
-    proc = _java_cli('--store', str(store), 'import', *map(str, sources), '--environment', '..', '--restore-check',
-                     '--report', str(tmp_path / 'report.jsonl'))
+    worlds = [str(s / 'world') for s in servers]
+    args = ['--store', str(store), 'import', *worlds, '--environments', str(servers[0]), '-', str(servers[2]),
+            str(servers[1]), '--environment', str(extra), '--restore-check', '--report', str(tmp_path / 'report.jsonl')]
+    proc = _java_cli(*args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'environment: 1 path(s) left out by the ignore rules: logs/latest.log' in proc.stderr
     env_store = tmp_path / 'stores' / '_environments' / 'server'
     meta = _snapshot_metadata(store)
     env_meta = _snapshot_metadata(env_store)
-    assert [m['linked_environment_snapshot_version'] for m in meta] == [0, 1]
-    assert [m['linked_world_snapshot_version'] for m in env_meta] == [0, 1]
+    assert [m.get('linked_environment_snapshot_version') for m in meta] == [0, None, 1]
+    linked = {m['import_source']: m.get('linked_world_snapshot_version') for m in env_meta}
+    assert linked == {str(servers[0]): 0, str(servers[2]): 2, str(servers[1]): None, str(extra): None}
     assert all(m.get('linked_environment_root') is None for m in meta), 'a restore must not target the source'
     assert all(m['import_restore_checked'] for m in env_meta)
     records = [json.loads(line) for line in (tmp_path / 'report.jsonl').read_text().splitlines()]
-    assert [r['environment']['snapshot'] for r in records] == [0, 1]
+    assert len(records) == 5 and sum(1 for r in records if r['source'] is None) == 2
 
     out = tmp_path / 'restored-env'
     assert _java_cli('--store', str(env_store), 'restore', '1', str(out)).returncode == 0
-    assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 11
+    assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 12
     assert (out / 'server.properties').exists()
     assert not (out / 'world').exists() and not (out / 'logs').exists()
 
-    # Rerunning finds both snapshots of every source again instead of adding new ones.
-    proc = _java_cli('--store', str(store), 'import', *map(str, sources), '--environment', '..')
+    # Rerunning finds every snapshot again instead of adding new ones.
+    proc = _java_cli(*args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert len(_snapshot_metadata(env_store)) == 2 and len(_snapshot_metadata(store)) == 2
+    assert len(_snapshot_metadata(env_store)) == 4 and len(_snapshot_metadata(store)) == 3
+
+
+def test_import_environment_from_the_worlds_archive(tmp_path):
+    """An environment source naming the world's own archive is the archive's top folder,
+    without the world; an environment sources file can have gaps ("-" or empty lines)."""
+    zips = []
+    for i, side in enumerate('ab'):
+        server = _server_with_mods(tmp_path / f'staging-{i}', side, 10 + i)
+        z = tmp_path / f'daily.{1 - i}.zip'
+        with zipfile.ZipFile(z, 'w') as out:
+            for f in sorted(server.rglob('*')):
+                if f.is_file():
+                    out.write(f, str(f.relative_to(server.parent)))
+        zips.append(z)
+    env_list = tmp_path / 'environments.txt'
+    env_list.write_text(f'# first world without one\n-\n{zips[1]}\n\n')
+    store = tmp_path / 'stores' / 'w'
+    proc = _java_cli('--store', str(store), 'import', *map(str, zips), '--environment-sources-file', str(env_list))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    env_store = tmp_path / 'stores' / '_environments' / 'server'
+    assert [m.get('linked_environment_snapshot_version') for m in _snapshot_metadata(store)] == [None, 0]
+    out = tmp_path / 'restored-env'
+    assert _java_cli('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
+    assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 11
+    assert not (out / 'world').exists()
+
+
+def _to_zip64(path: Path):
+    """Rewrites a small zip the way archives over 4 GB are stored: every central directory
+    entry keeps its sizes and offset in a ZIP64 extra field, and a ZIP64 end record and
+    locator precede the end of central directory record."""
+    import struct
+    data = path.read_bytes()
+    eocd = data.rindex(b'PK\x05\x06')
+    entries, cd_size, cd_offset = struct.unpack('<HII', data[eocd + 10:eocd + 20])
+    cd, p, new = data[cd_offset:cd_offset + cd_size], 0, bytearray()
+    for _ in range(entries):
+        head = bytearray(cd[p:p + 46])
+        csize, usize = struct.unpack('<II', head[20:28])
+        nlen, xlen, clen = struct.unpack('<HHH', head[28:34])
+        offset = struct.unpack('<I', head[42:46])[0]
+        name, extra, comment = cd[p + 46:p + 46 + nlen], cd[p + 46 + nlen:p + 46 + nlen + xlen], cd[p + 46 + nlen + xlen:p + 46 + nlen + xlen + clen]
+        z64 = struct.pack('<HHQQQ', 1, 24, usize, csize, offset)
+        head[20:28] = struct.pack('<II', 0xFFFFFFFF, 0xFFFFFFFF)
+        head[42:46] = struct.pack('<I', 0xFFFFFFFF)
+        head[30:32] = struct.pack('<H', xlen + len(z64))
+        new += head + name + z64 + extra + comment
+        p += 46 + nlen + xlen + clen
+    body = data[:cd_offset]
+    eocd64_at = len(body) + len(new)
+    eocd64 = struct.pack('<IQHHIIQQQQ', 0x06064b50, 44, 45, 45, 0, 0, entries, entries, len(new), cd_offset)
+    locator = struct.pack('<IIQI', 0x07064b50, 0, eocd64_at, 1)
+    end = struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    path.write_bytes(body + new + eocd64 + locator + end)
+
+
+class _RangeHandler(http.server.SimpleHTTPRequestHandler):
+    """Serves byte ranges (bytes=a-b and bytes=-n), as most web servers do."""
+
+    def log_message(self, *args):
+        pass
+
+    def send_head(self):
+        rng = self.headers.get('Range')
+        path = Path(self.translate_path(self.path))
+        if not rng or not path.is_file():
+            return super().send_head()
+        data = path.read_bytes()
+        spec = rng.split('=', 1)[1]
+        start, end = spec.split('-')
+        if start == '':
+            start, end = len(data) - int(end), len(data) - 1
+        else:
+            start, end = int(start), int(end) if end else len(data) - 1
+        end = min(end, len(data) - 1)
+        self.send_response(206)
+        self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+        self.send_header('Content-Length', str(end - start + 1))
+        self.end_headers()
+        import io
+        return io.BytesIO(data[start:end + 1])
+
+
+def test_import_orders_zip_links_by_save_time(tmp_path):
+    """Zip links are ordered by their worlds' LastPlayed, read with byte ranges (the zip's
+    directory and level.dat only, ZIP64 included); without range support the import asks
+    for --sort given."""
+    sources = tmp_path / 'sources'
+    sources.mkdir()
+    for name, side, played in (('b.zip', 'b', 1_700_000_200_000), ('a.zip', 'a', 1_700_000_100_000)):
+        world = tmp_path / f'staging-{name}' / 'world'
+        write_world(world, VERSION, side)
+        _set_last_played(world, played)
+        with zipfile.ZipFile(sources / name, 'w', zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(world.rglob('*')):
+                if f.is_file():
+                    z.write(f, str(f.relative_to(world.parent)))
+    _to_zip64(sources / 'a.zip')
+    handler = functools.partial(_RangeHandler, directory=str(sources))
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    plain = _serve(sources)
+    try:
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        store = tmp_path / 'store'
+        proc = _java_cli('--store', str(store), 'import', f'{base}/b.zip', f'{base}/a.zip')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        listing = _java_cli('--store', str(store), 'list')
+        assert [line.split()[-1] for line in listing.stdout.splitlines()] == ['a', 'b']
+        proc = _java_cli('--store', str(tmp_path / 'other'), 'import', f'http://127.0.0.1:{plain.server_address[1]}/b.zip')
+        assert proc.returncode != 0 and '--sort given' in proc.stderr
+    finally:
+        server.shutdown()
+        plain.shutdown()

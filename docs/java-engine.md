@@ -36,12 +36,13 @@ upgraded by Minecraft when it loads them.
 ### Importing existing backups
 
 `import` turns copies of a world that already exist (a folder of daily backups, archives,
-or links to them) into snapshots of one store, oldest first:
+or links to them), and optionally the game folders around them, into snapshots, oldest
+first:
 
 ```bash
 core/dragonbackup --store ./store import /backups/*/world
 core/dragonbackup --store ./store import --sources-file links.txt --restore-check --report import.jsonl
-core/dragonbackup --store ./store import /backups/*/server/world --environment ..
+core/dragonbackup --store ./store import /backups/*/server/world --environments /backups/*/server
 ```
 
 - **Sources:**
@@ -53,33 +54,44 @@ core/dragonbackup --store ./store import /backups/*/server/world --environment .
 - **Finding the world:** the world is the shallowest folder holding `level.dat`; if several
   are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world PATH`
   picks one, and the others are imported into their own stores.
+- **Environments** (the game folder around a world: mods, configs, server files):
+  - `--environments ENV...` lists environment sources (folders, archives or URLs) that
+    pair with the world sources by position: the first with the first world, and so on.
+    It takes every value up to the next option, so it comes after the worlds. `-` (or an
+    empty value) stands for no environment at that position, and `-` among the worlds
+    for an environment without a world. Environments and worlds left over on either side
+    are imported on their own. `--environment-sources-file` lists them one per line, with
+    `-` or an empty line for a gap.
+  - `--environment ENV` (repeatable) adds an environment imported on its own.
+  - An environment naming the same folder or archive as its world is that folder (or the
+    archive's single top-level folder), without the world. Environment snapshots go to
+    `_environments/<name>` next to the store (or `--environment-store`), named after the
+    first environment folder (or `--environment-name`), as `backup --environment` does,
+    and a paired one is linked to its world snapshot.
+  - Their ignore rules are those of environment backups, changed with
+    `--environment-exclude`, `--environment-include`, `--environment-policy-file` and each
+    folder's own `.dragonbackupignore`; the store and the import's own files are left out.
+  - Imported snapshots do not record the source as the place to restore the environment to
+    (`linked_environment_root`), so an in-game restore never writes into an archive.
 - **Order** (`--sort`):
-  - `auto` (the default) orders by save time when every source is a folder or a `.zip`
-    (they are read in place), and otherwise keeps the order given. The first line of
-    output says which.
-  - `saved` (alias `last-played`) orders by `LastPlayed` in `level.dat`, the time the game
-    last saved the world. Region files can change without `level.dat` being saved
-    (chunks saved as they unload between autosaves, a server stopped without saving), so
-    sources with the same `LastPlayed` are ordered by the newest chunk save time in their
-    region files' timestamp tables, then by their newest file modification time, then
-    as given. Tied sources with different contents that only the given order could place
-    get a warning.
-  - `given` keeps the order given (URLs and other archives cannot be read in advance).
+  - `saved` (the default; alias `last-played`) orders by `LastPlayed` in each world's
+    `level.dat`, the time the game last saved the world, read without extracting:
+    folders, `.zip`, `.tar` and `.tar.gz` files in place, and `.zip` links from servers that
+    send byte ranges (only the zip's directory and `level.dat` are fetched). Other sources
+    (other archives or links) need `--sort given`. An environment without a world sorts
+    by its newest file.
+  - Region files can change without `level.dat` being saved (chunks saved as they unload
+    between autosaves, a server stopped without saving), so worlds with the same
+    `LastPlayed` are ordered by the newest chunk save time in their region files'
+    timestamp tables (not read from links), then by their newest file modification time,
+    then as given. Tied worlds with different contents that only the given order could
+    place get a warning.
+  - `given` keeps the order given.
   - A world saved earlier than the one before it gets a warning.
 - **Snapshots:** each is named after the part of its path that tells it apart from the
   other sources (`monthly.2` for `/backups/monthly.2/world`) and dated when its world was
   saved, not when it was imported. A source identical to the one before it is reported as
   `unchanged` and costs only its small main manifest.
-- **Environments:** `--environment PATH`, relative to each world (`..` for the server
-  folder holding it), also imports that folder as an environment snapshot linked to the
-  world snapshot, as `backup --environment` does: in `_environments/<name>` next to the
-  store (or `--environment-store`), named after the folder (or `--environment-name`),
-  without the world, the store and the import's own files. Its ignore rules are those of
-  environment backups, changed with `--environment-exclude`, `--environment-include`,
-  `--environment-policy-file` and the folder's own `.dragonbackupignore`. A source without
-  that folder gets a warning and is imported without an environment. Imported snapshots
-  do not record the source as the place to restore to (`linked_environment_root`), so an
-  in-game restore never writes into an archive.
 - **Checks:**
   - Each snapshot is validated against its source before the next one starts (the check
     the mods run after every backup).

@@ -233,6 +233,33 @@ final class ImportSources {
 
     /** Opens url, following redirects (also between http and https, which Java will not). */
     private static HttpURLConnection open(String url, long rangeStart) throws IOException {
+        return open(url, rangeStart > 0 ? "bytes=" + rangeStart + "-" : null);
+    }
+
+    /**
+     * Bytes start..end (inclusive) of url, or its last -start bytes when start is negative;
+     * null if the server does not send ranges. total[0] receives the file's length.
+     */
+    static byte[] fetchRange(String url, long start, long end, long[] total) throws IOException {
+        HttpURLConnection c = open(url, start < 0 ? "bytes=" + start : "bytes=" + start + "-" + end);
+        try {
+            if (c.getResponseCode() != 206) {
+                return null;
+            }
+            String range = c.getHeaderField("Content-Range");  // bytes a-b/total
+            if (range != null && range.contains("/") && total != null) {
+                String t = range.substring(range.indexOf('/') + 1).trim();
+                total[0] = t.equals("*") ? -1 : Long.parseLong(t);
+            }
+            try (InputStream in = c.getInputStream()) {
+                return readAll(in);
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static HttpURLConnection open(String url, String range) throws IOException {
         String current = url;
         for (int hops = 0; hops < 10; hops++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
@@ -240,8 +267,8 @@ final class ImportSources {
             c.setConnectTimeout(30_000);
             c.setReadTimeout(120_000);
             c.setRequestProperty("User-Agent", "DragonBackup-import");
-            if (rangeStart > 0) {
-                c.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+            if (range != null) {
+                c.setRequestProperty("Range", range);
             }
             int code = c.getResponseCode();
             if (code >= 300 && code < 400 && c.getHeaderField("Location") != null) {
@@ -358,8 +385,33 @@ final class ImportSources {
 
     /** Reads a tar stream: ustar and GNU long names, pax path records. */
     static void extractTar(InputStream in, Path dest) throws IOException {
-        byte[] header = new byte[512];
         byte[] buf = new byte[1 << 16];
+        readTar(in, (name, type, size, mtime, data) -> {
+            Path out = member(dest, name);
+            if (type == '5') {
+                Files.createDirectories(out);
+            } else if (type == '0' || type == '\0' || type == '7') {
+                Files.createDirectories(out.getParent());
+                try (OutputStream o = Files.newOutputStream(out)) {
+                    int n;
+                    while ((n = data.read(buf)) > 0) {
+                        o.write(buf, 0, n);
+                    }
+                }
+                Files.setLastModifiedTime(out, FileTime.fromMillis(mtime * 1000));
+            }
+            // links, devices: not part of a world
+        });
+    }
+
+    /** One tar member: data holds exactly its bytes (what the visitor leaves unread is skipped). */
+    interface TarVisitor {
+        void member(String name, char type, long size, long mtimeSeconds, InputStream data) throws IOException;
+    }
+
+    /** Reads a tar stream (ustar, GNU long names, pax paths), calling the visitor for each member. */
+    static void readTar(InputStream in, TarVisitor visitor) throws IOException {
+        byte[] header = new byte[512];
         String longName = null;
         while (true) {
             if (!readFully(in, header)) {
@@ -400,28 +452,58 @@ final class ImportSources {
                 name = longName;
                 longName = null;
             }
-            Path out = member(dest, name);
-            if (type == '5') {
-                Files.createDirectories(out);
-            } else if (type == '0' || type == '\0' || type == '7') {
-                Files.createDirectories(out.getParent());
-                try (OutputStream o = Files.newOutputStream(out)) {
-                    long left = size;
-                    while (left > 0) {
-                        int n = in.read(buf, 0, (int) Math.min(buf.length, left));
-                        if (n < 0) {
-                            throw new EOFException("archive ends inside " + name);
-                        }
-                        o.write(buf, 0, n);
-                        left -= n;
-                    }
-                }
-                Files.setLastModifiedTime(out, FileTime.fromMillis(mtime * 1000));
-                skipPadding(in, size);
-                continue;
+            boolean hasData = type == '0' || type == '\0' || type == '7';
+            Limited data = new Limited(in, hasData ? size : 0, name);
+            visitor.member(name, type, size, mtime, data);
+            data.skipRest();
+            if (!hasData) {
+                skip(in, size);
             }
-            skip(in, size);  // links, devices: not part of a world
             skipPadding(in, size);
+        }
+    }
+
+    /** The next n bytes of a stream, without closing it. */
+    private static final class Limited extends InputStream {
+        private final InputStream in;
+        private final String name;
+        private long left;
+
+        Limited(InputStream in, long n, String name) {
+            this.in = in;
+            this.left = n;
+            this.name = name;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xFF;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (left <= 0) {
+                return -1;
+            }
+            int n = in.read(b, off, (int) Math.min(len, left));
+            if (n < 0) {
+                throw new EOFException("archive ends inside " + name);
+            }
+            left -= n;
+            return n;
+        }
+
+        void skipRest() throws IOException {
+            byte[] buf = new byte[1 << 16];
+            while (read(buf, 0, buf.length) > 0) {
+                // discard
+            }
+        }
+
+        @Override
+        public void close() {
+            // the archive stream stays open
         }
     }
 
@@ -537,7 +619,7 @@ final class ImportSources {
                 + " other formats need tar or 7-Zip):" + errors);
     }
 
-    private static byte[] readAll(InputStream in) throws IOException {
+    static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
@@ -734,7 +816,7 @@ final class ImportSources {
     }
 
     /** The largest entry of a region file's timestamp table (seconds), in milliseconds. */
-    private static long newestTimestamp(InputStream in) throws IOException {
+    static long newestTimestamp(InputStream in) throws IOException {
         byte[] head = new byte[2 * RegionFile.SECTOR];
         int n = 0;
         while (n < head.length) {

@@ -34,11 +34,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * {@code import SOURCE...}: turns existing world copies (directories, archives, or URLs of
- * archives), oldest first, into snapshots of one store. Each snapshot is validated against
- * its source before the next one starts, and the import stops at the first failure.
- * Sources given as files or directories are only read; downloads and extracted copies are
- * deleted once their snapshot is validated. Rerunning the same command resumes.
+ * {@code import SOURCE... [--environments ENV...]}: turns existing world copies
+ * (directories, archives, or URLs of archives) and the game folders around them into
+ * snapshots, oldest first. Each snapshot is validated against its source before the next
+ * one starts, and the import stops at the first failure. Sources given as files or
+ * directories are only read; downloads and extracted copies are deleted once their
+ * snapshots are validated. Rerunning the same command resumes.
  */
 final class ImportCommand {
     private static final DateTimeFormatter SHOWN_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneOffset.UTC);
@@ -52,6 +53,7 @@ final class ImportCommand {
     private BackupStore envStore;
     private Path envStorePath;
     private String envName;
+    private List<Item> items;
 
     ImportCommand(PrintStream out, PrintStream err, boolean quiet, int threads) {
         this.out = out;
@@ -60,31 +62,45 @@ final class ImportCommand {
         this.threads = threads;
     }
 
-    /** One source as given and what the store already holds for it. */
+    /** One source as given and what the stores already hold for it. */
     private static final class Source {
         final String text;
         final String key;
         String label;
         Integer version;
         boolean validated;
-        /** LastPlayed, then the newest chunk and file times (read only to break ties). */
-        long sortTime;
-        long[] contentTimes;
-        /** For a source saved at the same time as the one before it: what decided their order. */
-        String tieBreak;
 
         Source(String text) {
             this.text = text;
             this.key = ImportSources.isUrl(text) ? text : Paths.get(text).toAbsolutePath().normalize().toString();
         }
 
-        /** Directories and .zip files can be read in place, so they can be ordered by save time. */
-        boolean readableInPlace() {
-            return !isUrl() && (Files.isDirectory(Paths.get(key)) || ".zip".equals(ImportSources.archiveSuffix(Paths.get(key).getFileName().toString())));
-        }
-
         boolean isUrl() {
             return ImportSources.isUrl(text);
+        }
+    }
+
+    /** A world source, an environment source, or both (the environment linked to the world). */
+    private static final class Item {
+        final Source world;
+        final Source env;
+        long sortTime;
+        SourceTimes worldTimes;
+        long[] contentTimes;
+        /** For a world saved at the same time as the one before it: what decided their order. */
+        String tieBreak;
+
+        Item(Source world, Source env) {
+            this.world = world;
+            this.env = env;
+        }
+
+        String label() {
+            return world != null ? world.label : env.label;
+        }
+
+        boolean done() {
+            return (world == null || world.validated) && (env == null || env.validated);
         }
     }
 
@@ -97,50 +113,92 @@ final class ImportCommand {
         }
     }
 
-    int run(Main.ArgsView a, Path storePath) throws IOException {
-        List<String> texts = new ArrayList<>(a.positional());
-        for (String file : a.all("--sources-file")) {
+    /** Values of a list: "-" or "" stand for no source at that position. */
+    private static List<String> withGaps(List<String> values) {
+        List<String> out = new ArrayList<>();
+        for (String v : values) {
+            String t = v.trim();
+            out.add(t.isEmpty() || t.equals("-") ? null : t);
+        }
+        return out;
+    }
+
+    /** Lines of sources files: '#' lines are comments, "-" or empty lines are gaps (trailing ones dropped). */
+    private static List<String> fileLines(List<String> files) throws IOException {
+        List<String> out = new ArrayList<>();
+        for (String file : files) {
+            List<String> lines = new ArrayList<>();
             for (String line : Files.readAllLines(Paths.get(file), StandardCharsets.UTF_8)) {
-                String s = line.trim();
-                if (!s.isEmpty() && !s.startsWith("#")) {
-                    texts.add(s);
+                if (!line.trim().startsWith("#")) {
+                    lines.add(line);
                 }
             }
+            while (!lines.isEmpty() && lines.get(lines.size() - 1).trim().isEmpty()) {
+                lines.remove(lines.size() - 1);
+            }
+            out.addAll(withGaps(lines));
         }
-        if (texts.isEmpty()) {
-            throw new Main.UsageException("import needs sources (files, directories or URLs) or --sources-file");
-        }
-        List<Source> sources = new ArrayList<>();
+        return out;
+    }
+
+    private static List<Source> sources(List<String> texts) {
+        List<String> given = new ArrayList<>();
         for (String t : texts) {
+            if (t != null) {
+                given.add(t);
+            }
+        }
+        List<String> labels = ImportSources.labels(given);
+        List<Source> out = new ArrayList<>();
+        int k = 0;
+        for (String t : texts) {
+            if (t == null) {
+                out.add(null);
+                continue;
+            }
             Source s = new Source(t);
             if (!s.isUrl() && !Files.exists(Paths.get(s.key))) {
                 throw new Main.UsageException("source not found: " + t);
             }
-            sources.add(s);
+            s.label = labels.get(k++);
+            out.add(s);
         }
-        List<String> labels = ImportSources.labels(texts);
-        for (int i = 0; i < sources.size(); i++) {
-            sources.get(i).label = labels.get(i);
+        return out;
+    }
+
+    int run(Main.ArgsView a, Path storePath) throws IOException {
+        List<String> worldTexts = withGaps(a.positional());
+        worldTexts.addAll(fileLines(a.all("--sources-file")));
+        List<String> envTexts = withGaps(a.all("--environments"));
+        envTexts.addAll(fileLines(a.all("--environment-sources-file")));
+        List<Source> worlds = sources(worldTexts);
+        List<Source> envs = sources(envTexts);
+        List<Item> items = new ArrayList<>();
+        for (int i = 0; i < Math.max(worlds.size(), envs.size()); i++) {  // paired by position; the rest stand alone
+            Source w = i < worlds.size() ? worlds.get(i) : null;
+            Source e = i < envs.size() ? envs.get(i) : null;
+            if (w != null || e != null) {
+                items.add(new Item(w, e));
+            }
+        }
+        for (Source e : sources(withGaps(a.all("--environment")))) {
+            if (e != null) {
+                items.add(new Item(null, e));
+            }
+        }
+        this.items = items;
+        if (items.isEmpty()) {
+            throw new Main.UsageException("import needs sources (folders, archives or URLs), --sources-file or --environments");
         }
         String worldPath = a.one("--world");
-        String sort = a.one("--sort") == null ? "auto" : a.one("--sort");
-        boolean allReadable = true;
-        for (Source s : sources) {
-            allReadable &= s.readableInPlace();
-        }
-        if (sort.equals("auto")) {
-            sort = allReadable ? "saved" : "given";
-        } else if (sort.equals("last-played")) {
+        String sort = a.one("--sort") == null ? "saved" : a.one("--sort");
+        if (sort.equals("last-played")) {
             sort = "saved";
         }
         if (sort.equals("saved")) {
-            if (!allReadable) {
-                throw new Main.UsageException("--sort saved reads directories and .zip files in place;"
-                        + " list other sources (URLs, other archives) oldest first with --sort given");
-            }
-            orderBySaveTime(sources, worldPath);
+            orderBySaveTime(items, worldPath);
         } else if (!sort.equals("given")) {
-            throw new Main.UsageException("--sort must be auto, saved (alias last-played) or given");
+            throw new Main.UsageException("--sort must be saved (alias last-played) or given");
         }
         boolean restoreCheck = a.flag("--restore-check");
         Path report = a.one("--report") == null ? null : Paths.get(a.one("--report")).toAbsolutePath();
@@ -152,7 +210,7 @@ final class ImportCommand {
         Log.setup(store, "import");
         Map<String, Object> logArgs = new LinkedHashMap<>();
         logArgs.put("store", store);
-        logArgs.put("sources", sources.size());
+        logArgs.put("sources", items.size());
         logArgs.put("restore_check", restoreCheck);
         Log.commandStart("import", logArgs);
 
@@ -164,64 +222,120 @@ final class ImportCommand {
             t.setDaemon(true);
             return t;
         });
-        Map<Integer, Future<Path>> downloads = new HashMap<>();
+        Map<String, Future<Path>> downloads = new HashMap<>();
         try (BackupStore backupStore = BackupStore.open(store)) {
             String worldName = a.one("--world-name");
             Long previousSavedAt = null;
-            int done = 0;
+            String linkedEnvStore = null;
             for (int v : backupStore.snapshotVersions()) {
                 Map<String, Object> m = Manifests.loadMain(backupStore, v);
                 Object meta = m.get("metadata");
-                Object key = meta instanceof Map ? ((Map<?, ?>) meta).get("import_source") : null;
+                if (!(meta instanceof Map)) {
+                    continue;
+                }
+                Map<?, ?> md = (Map<?, ?>) meta;
                 if (worldName == null && m.get("world_name") instanceof String) {
                     worldName = (String) m.get("world_name");
                 }
-                for (Source s : sources) {
-                    if (s.key.equals(key)) {
-                        s.version = v;
-                        s.validated = Boolean.TRUE.equals(((Map<?, ?>) meta).get("import_validated"));
-                        Object saved = ((Map<?, ?>) meta).get("source_saved_at");
+                if (md.get("linked_environment_store") instanceof String) {
+                    linkedEnvStore = (String) md.get("linked_environment_store");
+                }
+                for (Item it : items) {
+                    if (it.world != null && it.world.key.equals(md.get("import_source"))) {
+                        it.world.version = v;
+                        it.world.validated = Boolean.TRUE.equals(md.get("import_validated"));
+                        Object saved = md.get("source_saved_at");
                         previousSavedAt = saved instanceof Number ? ((Number) saved).longValue() : previousSavedAt;
                     }
                 }
             }
-            for (Source s : sources) {
-                if (s.validated) {
-                    done++;
+            boolean anyEnv = false;
+            for (Item it : items) {
+                anyEnv |= it.env != null;
+            }
+            if (anyEnv && a.one("--environment-store") == null && linkedEnvStore != null && Files.isDirectory(Paths.get(linkedEnvStore))) {
+                openEnvStore(Paths.get(linkedEnvStore), a.one("--environment-name") != null ? a.one("--environment-name")
+                        : Paths.get(linkedEnvStore).getFileName().toString(), store);
+            } else if (anyEnv && a.one("--environment-store") != null) {
+                Path p = Paths.get(a.one("--environment-store")).toAbsolutePath().normalize();
+                openEnvStore(p, a.one("--environment-name") != null ? a.one("--environment-name") : p.getFileName().toString(), store);
+            } else if (anyEnv) {  // the default store of an earlier run, if its name is known before extracting
+                String name = a.one("--environment-name");
+                for (Item it : items) {
+                    if (name == null && it.env != null && !it.env.isUrl() && Files.isDirectory(Paths.get(it.env.key))) {
+                        name = Paths.get(it.env.key).getFileName().toString();
+                    }
+                }
+                Path p = name == null ? null : store.getParent().resolve("_environments").resolve(Main.sanitizeStoreName(name));
+                if (p != null && Files.isDirectory(p)) {
+                    openEnvStore(p, name, store);
                 }
             }
-            say(String.format("Importing %d sources into %s, %s%s", sources.size(), store,
+            int done = 0;
+            for (Item it : items) {
+                done += it.done() ? 1 : 0;
+            }
+            say(String.format("Importing %d source(s) into %s, %s%s", items.size(), store,
                     sort.equals("saved") ? "ordered by save time" : "in the order given",
                     done > 0 ? " (" + done + " already imported)" : ""));
-            for (int i = 0; i < sources.size(); i++) {
-                Source s = sources.get(i);
-                if (s.validated) {
+            for (int i = 0; i < items.size(); i++) {
+                Item it = items.get(i);
+                if (it.done()) {
                     continue;
                 }
-                prefetch(downloader, downloads, sources, i, temp);
-                long t0 = System.nanoTime();
-                Path fetched = s.isUrl() ? waitFor(downloads.remove(i)) : Paths.get(s.key);
-                double fetchSeconds = seconds(t0);
-                Path extracted = null;
-                Path root = fetched;
+                prefetch(downloader, downloads, items, i, temp);
+                String prefix = String.format("[%" + String.valueOf(items.size()).length() + "d/%d] %s", i + 1, items.size(), it.label());
+                Map<String, Path> roots = new HashMap<>();   // source key -> fetched or extracted root
+                List<Path> cleanup = new ArrayList<>();
+                double fetchSeconds = 0;
+                double extractSeconds = 0;
                 try {
-                    if (ImportSources.isArchive(fetched)) {
-                        extracted = temp.resolve("extracted");
-                        ImportSources.deleteTree(extracted);
-                        ImportSources.extract(fetched, extracted);
-                        root = extracted;
+                    for (Source s : new Source[]{it.world, it.env}) {
+                        if (s == null || roots.containsKey(s.key)) {
+                            continue;
+                        }
+                        long t0 = System.nanoTime();
+                        Path fetched = s.isUrl() ? waitFor(downloads.remove(s.key)) : Paths.get(s.key);
+                        fetchSeconds += seconds(t0);
+                        long t1 = System.nanoTime();
+                        Path root = fetched;
+                        if (ImportSources.isArchive(fetched)) {
+                            root = temp.resolve("extracted-" + roots.size());
+                            ImportSources.deleteTree(root);
+                            ImportSources.extract(fetched, root);
+                            cleanup.add(root);
+                        }
+                        extractSeconds += seconds(t1);
+                        roots.put(s.key, root);
                     }
-                    double extractSeconds = seconds(t0) - fetchSeconds;
-                    Path world = ImportSources.findWorld(root, worldPath);
+                    Path world = it.world == null ? null : ImportSources.findWorld(roots.get(it.world.key), worldPath);
+                    Path envDir = it.env == null ? null : environmentRoot(roots.get(it.env.key), it.env, world);
+                    if (envDir != null && world != null && (envDir.equals(world) || envDir.startsWith(world))) {
+                        throw new Main.UsageException(prefix + ": the environment " + it.env.text + " is the world folder or inside it");
+                    }
+
+                    long savedAt = world != null ? ImportSources.savedAt(world) : SourceTimes.read(envDir.toString(), false, null, false).newestFile;
+                    Env env = envDir == null ? null : environment(a, it, prefix, world, envDir, store, temp, savedAt, restoreCheck);
+                    if (world == null) {
+                        imported++;
+                        say(String.format("%s  environment  saved %s  %s%s%s  backup %.1f s  %s  validate %.1f s%s  OK", prefix,
+                                SHOWN_TIME.format(Instant.ofEpochMilli(savedAt)), Main.human(size(envDir)),
+                                it.env.isUrl() ? String.format("  download %.1f s", fetchSeconds) : "",
+                                cleanup.isEmpty() ? "" : String.format("  extract %.1f s", extractSeconds),
+                                env.backupSeconds, env.unchanged ? "unchanged" : "+" + Main.human(env.added), env.validateSeconds,
+                                restoreCheck ? String.format("  restore check %.1f s", env.restoreSeconds) : ""));
+                        writeReport(report, i, it, null, env, savedAt, restoreCheck);
+                        continue;
+                    }
+
                     if (worldName == null) {
                         worldName = world.getFileName().toString();
                     }
+                    Source s = it.world;
                     ScanPolicy policy = ScanPolicy.build(world, ScanPolicy.DEFAULT_WORLD_PATTERNS, store,
                             a.all("--exclude"), a.all("--include"),
                             a.one("--policy-file") == null ? null : Paths.get(a.one("--policy-file")), null);
                     List<String> ignored = ImportSources.ignored(world, policy.compile(world));
-                    long savedAt = ImportSources.savedAt(world);
-                    String prefix = String.format("[%" + String.valueOf(sources.size()).length() + "d/%d] %s", i + 1, sources.size(), s.label);
                     if (!ignored.isEmpty()) {
                         warn(prefix + ": " + ignored.size() + " path(s) left out by the ignore rules: " + preview(ignored), ignored);
                     }
@@ -231,18 +345,6 @@ final class ImportCommand {
                                 + "); are the sources oldest first?", null);
                     }
                     long worldBytes = size(world);
-
-                    Env env = null;
-                    String envOption = a.one("--environment");
-                    if (envOption != null) {
-                        Path envDir = world.resolve(envOption).normalize();
-                        if (Files.isDirectory(envDir) && !envDir.equals(world) && !envDir.startsWith(world)) {
-                            env = environment(a, s, prefix, world, envDir, store, temp, savedAt, restoreCheck);
-                        } else {
-                            warn(prefix + ": no environment folder " + envOption + " from the world (" + envDir
-                                    + "); imported without an environment", null);
-                        }
-                    }
 
                     double backupSeconds = 0;
                     boolean unchanged = false;
@@ -272,10 +374,10 @@ final class ImportCommand {
                         s.version = creator.create(world);
                         backupSeconds = seconds(t1);
                         unchanged = creator.unchanged;
-                        if (s.tieBreak != null && !unchanged) {
-                            String tie = prefix + ": saved at the same time as the previous source (same LastPlayed) but different;"
-                                    + " ordered by " + s.tieBreak;
-                            if (s.tieBreak.equals("the order given")) {
+                        if (it.tieBreak != null && !unchanged) {
+                            String tie = prefix + ": saved at the same time as the previous world (same LastPlayed) but different;"
+                                    + " ordered by " + it.tieBreak;
+                            if (it.tieBreak.equals("the order given")) {
                                 warn(tie + ", since nothing inside tells which is newer", null);
                             } else {
                                 Log.info(tie);
@@ -303,7 +405,7 @@ final class ImportCommand {
                         List<String> errors = new ArrayList<>(r.regionErrors);
                         errors.addAll(r.chunkErrors);
                         errors.addAll(r.fileErrors);
-                        throw failure(prefix, "snapshot " + s.version + " does not match its source", errors, fetched, s);
+                        throw failure(prefix, "snapshot " + s.version + " does not match its source", errors, it, temp);
                     }
                     double restoreSeconds = 0;
                     if (restoreCheck) {
@@ -312,7 +414,7 @@ final class ImportCommand {
                                 restoreChecked(backupStore, s.version - 1), world, policy, true, 20);
                         restoreSeconds = seconds(t3);
                         if (!problems.isEmpty()) {
-                            throw failure(prefix, "snapshot " + s.version + " does not restore exactly", problems, fetched, s);
+                            throw failure(prefix, "snapshot " + s.version + " does not restore exactly", problems, it, temp);
                         }
                     }
                     Map<String, Object> mark = new LinkedHashMap<>();
@@ -332,52 +434,35 @@ final class ImportCommand {
                     String version = manifest.get("minecraft_version") instanceof String ? (String) manifest.get("minecraft_version")
                             : ImportSources.forgeVersion(world) != null ? ImportSources.forgeVersion(world) : "pre-1.9";
                     say(String.format("%s  saved %s  %s  %s%s%s  backup %.1f s  %s  validate %.1f s%s  OK", prefix,
-                            SHOWN_TIME.format(Instant.ofEpochMilli(savedAt)), version,
-                            Main.human(worldBytes), s.isUrl() ? String.format("  download %.1f s", fetchSeconds) : "",
-                            extracted != null ? String.format("  extract %.1f s", extractSeconds) : "",
+                            SHOWN_TIME.format(Instant.ofEpochMilli(savedAt)), version, Main.human(worldBytes),
+                            fetchSeconds >= 0.05 && (s.isUrl() || (it.env != null && it.env.isUrl())) ? String.format("  download %.1f s", fetchSeconds) : "",
+                            cleanup.isEmpty() ? "" : String.format("  extract %.1f s", extractSeconds),
                             backupSeconds, unchanged ? "unchanged" : "+" + Main.human(added), validateSeconds,
                             restoreCheck ? String.format("  restore check %.1f s", restoreSeconds) : "")
                             + (env == null ? "" : String.format("  environment %s", env.unchanged ? "unchanged" : "+" + Main.human(env.added))));
-                    if (report != null) {
-                        Map<String, Object> rec = new LinkedHashMap<>();
-                        rec.put("index", (long) i);
-                        rec.put("source", s.text);
-                        rec.put("snapshot", (long) s.version);
-                        rec.put("saved_at", savedAt);
-                        rec.put("minecraft_version", manifest.get("minecraft_version"));
-                        rec.put("world_bytes", worldBytes);
-                        rec.put("added_bytes", added);
-                        rec.put("unchanged", unchanged);
-                        rec.put("download_s", s.isUrl() ? round(fetchSeconds) : null);
-                        rec.put("extract_s", round(extractSeconds));
-                        rec.put("backup_s", round(backupSeconds));
-                        rec.put("validate_s", round(validateSeconds));
-                        rec.put("restore_check_s", restoreCheck ? round(restoreSeconds) : null);
-                        rec.put("ignored", new ArrayList<Object>(ignored));
-                        if (env != null) {
-                            Map<String, Object> e = new LinkedHashMap<>();
-                            e.put("snapshot", (long) env.version);
-                            e.put("added_bytes", env.added);
-                            e.put("unchanged", env.unchanged);
-                            e.put("backup_s", round(env.backupSeconds));
-                            e.put("validate_s", round(env.validateSeconds));
-                            e.put("restore_check_s", restoreCheck ? round(env.restoreSeconds) : null);
-                            e.put("ignored", new ArrayList<Object>(env.ignored));
-                            rec.put("environment", e);
-                        }
-                        rec.put("stats", stats);
-                        try (Writer w = Files.newBufferedWriter(report, StandardCharsets.UTF_8,
-                                StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
-                            w.write(Json.write(rec, false) + "\n");
-                        }
-                    }
+                    Map<String, Object> rec = new LinkedHashMap<>();
+                    rec.put("snapshot", (long) s.version);
+                    rec.put("minecraft_version", manifest.get("minecraft_version"));
+                    rec.put("world_bytes", worldBytes);
+                    rec.put("added_bytes", added);
+                    rec.put("unchanged", unchanged);
+                    rec.put("download_s", s.isUrl() ? round(fetchSeconds) : null);
+                    rec.put("extract_s", round(extractSeconds));
+                    rec.put("backup_s", round(backupSeconds));
+                    rec.put("validate_s", round(validateSeconds));
+                    rec.put("restore_check_s", restoreCheck ? round(restoreSeconds) : null);
+                    rec.put("ignored", new ArrayList<Object>(ignored));
+                    rec.put("stats", stats);
+                    writeReport(report, i, it, rec, env, savedAt, restoreCheck);
                 } finally {
-                    if (extracted != null) {
-                        ImportSources.deleteTree(extracted);
+                    for (Path p : cleanup) {
+                        ImportSources.deleteTree(p);
                     }
                 }
-                if (s.isUrl() && s.validated) {
-                    ImportSources.deleteTree(fetched.getParent());
+                for (Source s : new Source[]{it.world, it.env}) {
+                    if (s != null && s.isUrl() && it.done()) {
+                        ImportSources.deleteTree(downloadDir(temp, s));
+                    }
                 }
             }
 
@@ -387,11 +472,11 @@ final class ImportCommand {
                 problems.addAll(verifyAll(envStore, "environment snapshot "));
             }
             if (!problems.isEmpty()) {
-                throw failure("verify all --deep", "the store does not verify", problems, null, null);
+                throw failure("verify all --deep", "the store does not verify", problems, null, temp);
             }
             say(String.format("verify all --deep: OK (%.1f s)", seconds(t4)));
             long storeBytes = size(store);
-            say(String.format("Done: %d snapshot(s) imported (%s of worlds), store now %s, %.0f s%s", imported,
+            say(String.format("Done: %d source(s) imported (%s of worlds), store now %s, %.0f s%s", imported,
                     Main.human(worldBytesTotal), Main.human(storeBytes), seconds(began),
                     warnings.isEmpty() ? "" : "; " + warnings.size() + " warning(s), listed in " + Log.file()));
             Map<String, Object> end = new LinkedHashMap<>();
@@ -409,6 +494,79 @@ final class ImportCommand {
             if (envStore != null) {
                 envStore.close();
                 envStore = null;
+            }
+        }
+    }
+
+    /**
+     * The environment folder of an environment source: a folder as given (when the world
+     * comes from the same folder, the world inside it is left out); for an archive, its
+     * single top-level folder if it has one, else everything extracted.
+     */
+    private static Path environmentRoot(Path root, Source env, Path world) throws IOException {
+        if (!env.isUrl() && Files.isDirectory(Paths.get(env.key))) {
+            return root;
+        }
+        try (java.util.stream.Stream<Path> children = Files.list(root)) {
+            List<Path> all = new ArrayList<>();
+            children.forEach(all::add);
+            return all.size() == 1 && Files.isDirectory(all.get(0)) && (world == null || !world.equals(all.get(0))) ? all.get(0) : root;
+        }
+    }
+
+    private void writeReport(Path report, int index, Item it, Map<String, Object> world, Env env, long savedAt,
+                             boolean restoreCheck) throws IOException {
+        if (report == null) {
+            return;
+        }
+        Map<String, Object> rec = new LinkedHashMap<>();
+        rec.put("index", (long) index);
+        rec.put("source", it.world != null ? it.world.text : null);
+        rec.put("saved_at", savedAt);
+        if (world != null) {
+            rec.putAll(world);
+        }
+        if (env != null) {
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("source", it.env.text);
+            e.put("snapshot", (long) env.version);
+            e.put("added_bytes", env.added);
+            e.put("unchanged", env.unchanged);
+            e.put("backup_s", round(env.backupSeconds));
+            e.put("validate_s", round(env.validateSeconds));
+            e.put("restore_check_s", restoreCheck ? round(env.restoreSeconds) : null);
+            e.put("ignored", new ArrayList<Object>(env.ignored));
+            rec.put("environment", e);
+        }
+        try (Writer w = Files.newBufferedWriter(report, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+            w.write(Json.write(rec, false) + "\n");
+        }
+    }
+
+    /** Opens the environment store and marks the environment sources it already holds (resuming). */
+    private void openEnvStore(Path path, String name, Path store) throws IOException {
+        if (path.equals(store)) {
+            throw new Main.UsageException("the environment store must be separate from the world store");
+        }
+        envStorePath = path;
+        envName = name;
+        envStore = BackupStore.open(path);
+        findEnvironments(items);
+    }
+
+    /** Marks environment sources the environment store already holds (resuming). */
+    private void findEnvironments(List<Item> items) throws IOException {
+        for (int v : envStore.snapshotVersions()) {
+            Object meta = Manifests.loadMain(envStore, v).get("metadata");
+            if (!(meta instanceof Map)) {
+                continue;
+            }
+            for (Item it : items) {
+                if (it.env != null && it.env.key.equals(((Map<?, ?>) meta).get("import_source"))) {
+                    it.env.version = v;
+                    it.env.validated = Boolean.TRUE.equals(((Map<?, ?>) meta).get("import_validated"));
+                }
             }
         }
     }
@@ -446,47 +604,40 @@ final class ImportCommand {
     }
 
     /**
-     * The environment snapshot for a source (found again when resuming, else created),
-     * validated against envDir and, with --restore-check, restored in memory and compared.
+     * The environment snapshot of an item (found again when resuming, else created; linked
+     * to the item's world when it has one), validated against envDir and, with
+     * --restore-check, restored in memory and compared.
      */
-    private Env environment(Main.ArgsView a, Source s, String prefix, Path world, Path envDir, Path store, Path temp,
+    private Env environment(Main.ArgsView a, Item it, String prefix, Path world, Path envDir, Path store, Path temp,
                             long savedAt, boolean restoreCheck) throws IOException {
+        Source s = it.env;
         if (envStore == null) {
-            envName = a.one("--environment-name") != null ? a.one("--environment-name") : envDir.getFileName().toString();
-            envStorePath = a.one("--environment-store") != null
-                    ? Paths.get(a.one("--environment-store")).toAbsolutePath().normalize()
-                    : store.getParent().resolve("_environments").resolve(Main.sanitizeStoreName(envName));
-            if (envStorePath.equals(store)) {
-                throw new Main.UsageException("the environment store must be separate from the world store");
-            }
-            envStore = BackupStore.open(envStorePath);
+            String name = a.one("--environment-name") != null ? a.one("--environment-name")
+                    : temp.equals(envDir.getParent()) ? s.label  // an archive with several top-level entries
+                    : envDir.getFileName().toString();
+            openEnvStore(store.getParent().resolve("_environments").resolve(Main.sanitizeStoreName(name)), name, store);
+        }
+        List<Path> excludes = new ArrayList<>(java.util.Arrays.asList(store, temp, envStorePath));
+        if (world != null) {
+            excludes.add(world);
         }
         ScanPolicy policy = ScanPolicy.build(envDir, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, envStorePath,
                 a.all("--environment-exclude"), a.all("--environment-include"),
-                a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")),
-                java.util.Arrays.asList(world, store, temp));
+                a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")), excludes);
         Env env = new Env();
         for (String p : ImportSources.ignored(envDir, policy.compile(envDir))) {
-            Path ignoredPath = envDir.resolve(p).normalize();
-            if (!ignoredPath.equals(world) && !ignoredPath.equals(store) && !ignoredPath.equals(temp)) {
+            if (!excludes.contains(envDir.resolve(p).normalize())) {
                 env.ignored.add(p);
             }
         }
         if (!env.ignored.isEmpty()) {
             warn(prefix + ": environment: " + env.ignored.size() + " path(s) left out by the ignore rules: " + preview(env.ignored), env.ignored);
         }
-        Integer version = null;
-        for (int v : envStore.snapshotVersions()) {
-            Object meta = Manifests.loadMain(envStore, v).get("metadata");
-            if (meta instanceof Map && s.key.equals(((Map<?, ?>) meta).get("import_source"))) {
-                version = v;
-            }
-        }
         long t0 = System.nanoTime();
-        if (version == null) {
+        if (s.version == null) {
             SnapshotCreator.Options opt = new SnapshotCreator.Options();
             opt.snapshotKind = "environment";
-            opt.name = s.label;
+            opt.name = it.label();
             opt.worldName = envName;
             opt.policy = policy;
             opt.threads = threads;
@@ -494,21 +645,23 @@ final class ImportCommand {
             opt.log = Log::info;
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("import_source", s.key);
-            meta.put("import_environment", a.one("--environment"));
             meta.put("source_saved_at", savedAt);
             meta.put("imported_at", ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
             meta.put("linked_environment_name", envName);
-            meta.put("linked_world_store", store.toString());
+            if (world != null) {
+                meta.put("linked_world_store", store.toString());
+            }
             meta.put("policy_patterns", new ArrayList<Object>(policy.patterns));
             opt.metadata = meta;
             SnapshotCreator creator = new SnapshotCreator(envStore, opt);
-            version = creator.create(envDir);
+            s.version = creator.create(envDir);
             env.unchanged = creator.unchanged;
             for (String warning : creator.warnings) {
                 warnings.add(prefix + ": environment: " + warning);
                 err.println("Warning: " + prefix + ": environment: " + warning);
             }
         }
+        int version = s.version;
         env.version = version;
         env.backupSeconds = seconds(t0);
         Object stats = Manifests.loadMain(envStore, version).get("stats");
@@ -523,7 +676,7 @@ final class ImportCommand {
             List<String> errors = new ArrayList<>(r.regionErrors);
             errors.addAll(r.chunkErrors);
             errors.addAll(r.fileErrors);
-            throw failure(prefix, "environment snapshot " + version + " does not match its source", errors, null, s);
+            throw failure(prefix, "environment snapshot " + version + " does not match its source", errors, it, temp);
         }
         Map<String, Object> mark = new LinkedHashMap<>();
         mark.put("import_validated", Boolean.TRUE);
@@ -533,39 +686,58 @@ final class ImportCommand {
                     envDir, policy, false, 20);
             env.restoreSeconds = seconds(t2);
             if (!problems.isEmpty()) {
-                throw failure(prefix, "environment snapshot " + version + " does not restore exactly", problems, null, s);
+                throw failure(prefix, "environment snapshot " + version + " does not restore exactly", problems, it, temp);
             }
             mark.put("import_restore_checked", Boolean.TRUE);
         }
         Main.updateMetadata(envStore, version, mark);
+        s.validated = true;
         return env;
     }
 
     /**
-     * Orders sources by LastPlayed. Sources saved at the same time are ordered by their
-     * newest chunk save time, then by their newest file time, then as given; tieBreak
-     * records which decided.
+     * Orders items by save time: a world's LastPlayed, or an environment's newest file time.
+     * Worlds saved at the same time are ordered by their newest chunk save time, then by
+     * their newest file time, then as given; tieBreak records which decided.
      */
-    private static void orderBySaveTime(List<Source> sources, String worldPath) throws IOException {
-        for (Source s : sources) {
-            s.sortTime = ImportSources.savedAtWithoutExtracting(Paths.get(s.key), worldPath);
+    private static void orderBySaveTime(List<Item> items, String worldPath) throws IOException {
+        for (Item it : items) {
+            if (it.world != null) {
+                it.worldTimes = SourceTimes.read(it.world.key, true, worldPath, false);
+                it.sortTime = it.worldTimes.sortTime();
+            } else {
+                it.sortTime = SourceTimes.read(it.env.key, false, null, false).sortTime();
+            }
         }
-        sources.sort(Comparator.comparingLong(s -> s.sortTime));
-        for (int i = 0; i < sources.size(); ) {
+        items.sort(Comparator.comparingLong(it -> it.sortTime));
+        for (int i = 0; i < items.size(); ) {
             int j = i + 1;
-            while (j < sources.size() && sources.get(j).sortTime == sources.get(i).sortTime) {
+            while (j < items.size() && items.get(j).sortTime == items.get(i).sortTime) {
                 j++;
             }
-            if (j - i > 1) {
-                List<Source> tied = sources.subList(i, j);
-                for (Source s : tied) {
-                    s.contentTimes = ImportSources.contentTimes(Paths.get(s.key), worldPath);
+            List<Item> tied = new ArrayList<>();
+            for (Item it : items.subList(i, j)) {
+                if (it.world != null) {
+                    tied.add(it);
                 }
-                tied.sort(Comparator.<Source>comparingLong(s -> s.contentTimes[0]).thenComparingLong(s -> s.contentTimes[1]));
-                for (int k = 1; k < tied.size(); k++) {
-                    long[] a = tied.get(k - 1).contentTimes;
-                    long[] b = tied.get(k).contentTimes;
-                    tied.get(k).tieBreak = a[0] != b[0] ? "chunk save times" : a[1] != b[1] ? "file modification times" : "the order given";
+            }
+            if (tied.size() > 1) {
+                for (Item it : tied) {
+                    SourceTimes t = SourceTimes.read(it.world.key, true, worldPath, true);
+                    it.contentTimes = new long[]{t.newestChunk, t.newestFile};
+                }
+                List<Item> sorted = new ArrayList<>(tied);
+                sorted.sort(Comparator.<Item>comparingLong(it -> it.contentTimes[0]).thenComparingLong(it -> it.contentTimes[1]));
+                for (int k = 1; k < sorted.size(); k++) {
+                    long[] x = sorted.get(k - 1).contentTimes;
+                    long[] y = sorted.get(k).contentTimes;
+                    sorted.get(k).tieBreak = x[0] != y[0] ? "chunk save times" : x[1] != y[1] ? "file modification times" : "the order given";
+                }
+                int k = 0;  // the tied worlds take their new order in the tied positions
+                for (int p = i; p < j; p++) {
+                    if (items.get(p).world != null) {
+                        items.set(p, sorted.get(k++));
+                    }
                 }
             }
             i = j;
@@ -582,17 +754,23 @@ final class ImportCommand {
                 ? Manifests.load(store, version) : null;
     }
 
-    /** Starts downloading the next URL source while the current one is processed. */
-    private void prefetch(ExecutorService downloader, Map<Integer, Future<Path>> downloads, List<Source> sources, int current,
+    private static Path downloadDir(Path temp, Source s) {
+        return temp.resolve("download-" + Integer.toHexString(s.key.hashCode()));
+    }
+
+    /** Starts downloading the URL sources of the current and next items. */
+    private void prefetch(ExecutorService downloader, Map<String, Future<Path>> downloads, List<Item> items, int current,
                           Path temp) {
-        for (int i = current; i < sources.size() && i <= current + 1; i++) {
-            Source s = sources.get(i);
-            if (s.isUrl() && !s.validated && !downloads.containsKey(i)) {
-                Path dir = temp.resolve("download-" + i);
-                downloads.put(i, downloader.submit(() -> {
-                    ImportSources.deleteTree(dir);
-                    return ImportSources.download(s.text, dir, msg -> Log.warning(s.label + ": " + msg));
-                }));
+        for (int i = current; i < items.size() && i <= current + 1; i++) {
+            Item it = items.get(i);
+            for (Source s : new Source[]{it.world, it.env}) {
+                if (s != null && s.isUrl() && !it.done() && !downloads.containsKey(s.key)) {
+                    Path dir = downloadDir(temp, s);
+                    downloads.put(s.key, downloader.submit(() -> {
+                        ImportSources.deleteTree(dir);
+                        return ImportSources.download(s.text, dir, msg -> Log.warning(s.label + ": " + msg));
+                    }));
+                }
             }
         }
     }
@@ -609,14 +787,18 @@ final class ImportCommand {
         }
     }
 
-    private Failed failure(String prefix, String what, List<String> details, Path fetched, Source s) {
+    private Failed failure(String prefix, String what, List<String> details, Item it, Path temp) {
         StringBuilder msg = new StringBuilder(prefix + ": " + what);
         for (String d : details.subList(0, Math.min(20, details.size()))) {
             msg.append("\n  ").append(d);
             Log.error(prefix + ": " + d);
         }
-        if (s != null && s.isUrl() && fetched != null) {
-            msg.append("\nThe download is kept for inspection: ").append(fetched);
+        if (it != null) {
+            for (Source s : new Source[]{it.world, it.env}) {
+                if (s != null && s.isUrl()) {
+                    msg.append("\nThe download is kept for inspection: ").append(downloadDir(temp, s));
+                }
+            }
         }
         msg.append("\nThe import stopped here; rerunning the command validates this snapshot again and continues.");
         Log.error(prefix + ": " + what);
