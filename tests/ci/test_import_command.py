@@ -145,6 +145,43 @@ def test_import_refuses_ambiguous_sources(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_import_names_unreadable_sources(tmp_path):
+    """A zip cut off while it was being written (as a backup copied mid-write leaves it) or an
+    empty one is named with the reason before anything is imported; --skip-unreadable imports
+    the rest and reports what it left out."""
+    good = tmp_path / 'good' / 'world'
+    write_world(good, VERSION, 'a')
+    archive = tmp_path / 'backups' / 'Backup-world-1.zip'
+    archive.parent.mkdir()
+    shutil.make_archive(str(archive.with_suffix('')), 'zip', good.parent, 'world')
+    cut = tmp_path / 'backups' / 'Backup-world-2.zip'
+    cut.write_bytes(archive.read_bytes()[:archive.stat().st_size // 2])
+    empty = tmp_path / 'backups' / 'Backup-world-3.zip'
+    empty.write_bytes(b'')
+    store, report = tmp_path / 'store', tmp_path / 'report.jsonl'
+
+    proc = _java_cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good))
+    assert proc.returncode == 1
+    assert '2 source(s) cannot be read, so nothing was imported' in proc.stderr
+    assert f'{cut}: the zip file is cut off' in proc.stderr and f'{empty}: the file is empty' in proc.stderr
+    assert '--skip-unreadable' in proc.stderr and not store.exists()
+
+    proc = _java_cli('--store', str(store), 'import', str(cut), str(archive), '--sort', 'given')
+    assert proc.returncode == 1 and f'{cut}: the zip file is cut off' in proc.stderr
+
+    proc = _java_cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good),
+                     '--skip-unreadable', '--report', str(report))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stderr.count('which cannot be read') == 2
+    assert len(_snapshot_metadata(store)) == 2
+    skipped = [r['source'] for r in map(json.loads, report.read_text().splitlines()) if 'skipped' in r]
+    assert skipped == [str(cut), str(empty)]
+
+    # A world folder given as its own environment is refused before anything is read.
+    proc = _java_cli('--store', str(tmp_path / 'store2'), 'import', str(good), '--environments', str(good))
+    assert proc.returncode == 2 and 'is the world folder' in proc.stderr
+
+
 def _java_cli_loud(*args):
     import subprocess
     from java_parity import java_command, java_env

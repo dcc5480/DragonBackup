@@ -344,12 +344,50 @@ final class ImportSources {
     }
 
     private static void extractZip(Path archive, Path dest) throws IOException {
-        try (ZipFile zip = new ZipFile(archive.toFile(), StandardCharsets.UTF_8)) {
+        try (ZipFile zip = openZip(archive, StandardCharsets.UTF_8)) {
             extractZipEntries(zip, dest);
         } catch (IllegalArgumentException e) {  // names that are not UTF-8: old zip tools wrote CP437
-            try (ZipFile zip = new ZipFile(archive.toFile(), java.nio.charset.Charset.forName("IBM437"))) {
+            try (ZipFile zip = openZip(archive, java.nio.charset.Charset.forName("IBM437"))) {
                 extractZipEntries(zip, dest);
             }
+        }
+    }
+
+    /** Opens a zip file; when that fails, the error names the file and says why if it can tell. */
+    static ZipFile openZip(Path archive, java.nio.charset.Charset names) throws IOException {
+        try {
+            return new ZipFile(archive.toFile(), names);
+        } catch (java.util.zip.ZipException e) {  // Java 8 says only "error in opening zip file"
+            throw new IOException(archive + ": " + zipProblem(archive, e.getMessage()), e);
+        }
+    }
+
+    private static String zipProblem(Path archive, String message) {
+        try (java.nio.channels.SeekableByteChannel ch = Files.newByteChannel(archive)) {
+            long size = ch.size();
+            if (size == 0) {
+                return "the file is empty";
+            }
+            java.nio.ByteBuffer head = java.nio.ByteBuffer.allocate((int) Math.min(4, size));
+            ch.read(head);
+            if (size < 4 || head.getInt(0) != 0x504b0304 && head.getInt(0) != 0x504b0506) {
+                return "not a zip file";
+            }
+            int tail = (int) Math.min(size, 22 + 0xffff);  // the end record and the longest comment
+            java.nio.ByteBuffer end = java.nio.ByteBuffer.allocate(tail);
+            ch.position(size - tail);
+            while (end.hasRemaining() && ch.read(end) > 0) {
+                // fill
+            }
+            byte[] b = end.array();
+            for (int i = tail - 22; i >= 0; i--) {
+                if (b[i] == 'P' && b[i + 1] == 'K' && b[i + 2] == 5 && b[i + 3] == 6) {
+                    return "not a readable zip file (" + message + ")";
+                }
+            }
+            return "the zip file is cut off (it has no end record), for example copied while it was still being written";
+        } catch (IOException e) {
+            return "not a readable zip file (" + message + ")";
         }
     }
 
@@ -697,47 +735,6 @@ final class ImportSources {
         return played != null ? played : Files.getLastModifiedTime(levelDat).toMillis();
     }
 
-    /** For sorting local sources before importing: the world's save time, read in place. */
-    static long savedAtWithoutExtracting(Path source, String worldPath) throws IOException {
-        if (Files.isDirectory(source)) {
-            return savedAt(findWorld(source, worldPath));
-        }
-        if (!".zip".equals(archiveSuffix(source.getFileName().toString()))) {
-            throw new IOException("cannot read the save time inside " + source.getFileName()
-                    + " without extracting it (sorting reads directories and .zip files); list the sources oldest first");
-        }
-        try (ZipFile zip = new ZipFile(source.toFile())) {
-            ZipEntry best = zipLevelDat(zip, source, worldPath);
-            try (InputStream in = zip.getInputStream(best)) {
-                Long played = lastPlayed(readAll(in));
-                return played != null ? played : best.getTime();
-            }
-        }
-    }
-
-    /** The world's level.dat in a zip: under worldPath if given, else the shallowest one. */
-    private static ZipEntry zipLevelDat(ZipFile zip, Path source, String worldPath) throws IOException {
-        ZipEntry best = null;
-        int bestDepth = Integer.MAX_VALUE;
-        Enumeration<? extends ZipEntry> entries = zip.entries();
-        while (entries.hasMoreElements()) {
-            ZipEntry e = entries.nextElement();
-            String name = e.getName().replace('\\', '/');
-            boolean match = worldPath != null
-                    ? name.equals(worldPath.replace('\\', '/').replaceAll("/+$", "") + "/level.dat")
-                    : name.equals("level.dat") || name.endsWith("/level.dat");
-            int depth = name.split("/").length;
-            if (match && depth < bestDepth) {
-                best = e;
-                bestDepth = depth;
-            }
-        }
-        if (best == null) {
-            throw new IOException("no level.dat in " + source);
-        }
-        return best;
-    }
-
     /**
      * "Forge VERSION" from level.dat's FML mod list, for worlds whose level.dat names no
      * Minecraft version (before 1.9); null if there is none.
@@ -759,60 +756,6 @@ final class ImportSources {
             // informational only
         }
         return null;
-    }
-
-    /**
-     * For ordering sources saved at the same time (same LastPlayed): the newest chunk save
-     * time in the world's region files (their timestamp tables, written by Minecraft) and
-     * the newest file modification time, in milliseconds. Region files can change without
-     * level.dat being saved, for example when chunks are unloaded between autosaves or a
-     * server stops without saving. Reads directories and .zip files in place.
-     */
-    static long[] contentTimes(Path source, String worldPath) throws IOException {
-        long[] t = {0, 0};
-        if (Files.isDirectory(source)) {
-            Path world = findWorld(source, worldPath);
-            Files.walkFileTree(world, new SimpleFileVisitor<Path>() {
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (!SourceScan.EXCLUDED_NAMES.contains(file.getFileName().toString())) {
-                        t[1] = Math.max(t[1], attrs.lastModifiedTime().toMillis());
-                        if (SourceScan.isRegionFile(file) && attrs.size() >= 2 * RegionFile.SECTOR) {
-                            try (InputStream in = Files.newInputStream(file)) {
-                                t[0] = Math.max(t[0], newestTimestamp(in));
-                            }
-                        }
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException exc) {
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-            return t;
-        }
-        try (ZipFile zip = new ZipFile(source.toFile())) {
-            String prefix = zipLevelDat(zip, source, worldPath).getName().replace('\\', '/');
-            prefix = prefix.substring(0, prefix.length() - "level.dat".length());
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry e = entries.nextElement();
-                String name = e.getName().replace('\\', '/');
-                String base = name.substring(name.lastIndexOf('/') + 1);
-                if (e.isDirectory() || !name.startsWith(prefix) || SourceScan.EXCLUDED_NAMES.contains(base)) {
-                    continue;
-                }
-                t[1] = Math.max(t[1], e.getTime());
-                if ((base.endsWith(".mca") || base.endsWith(".mcr")) && e.getSize() >= 2 * RegionFile.SECTOR) {
-                    try (InputStream in = zip.getInputStream(e)) {
-                        t[0] = Math.max(t[0], newestTimestamp(in));
-                    }
-                }
-            }
-        }
-        return t;
     }
 
     /** The largest entry of a region file's timestamp table (seconds), in milliseconds. */

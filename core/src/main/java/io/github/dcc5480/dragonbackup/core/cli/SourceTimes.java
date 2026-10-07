@@ -189,6 +189,7 @@ final class SourceTimes {
     private static final class LocalZip implements Listing {
         private final Path path;
         private final Map<String, ZipEntry> byName = new HashMap<>();
+        private Charset names = StandardCharsets.UTF_8;
 
         LocalZip(Path path) {
             this.path = path;
@@ -197,7 +198,7 @@ final class SourceTimes {
         @Override
         public List<Entry> entries() throws IOException {
             List<Entry> out = new ArrayList<>();
-            try (ZipFile zip = new ZipFile(path.toFile())) {
+            try (ZipFile zip = ImportSources.openZip(path, names)) {
                 Enumeration<? extends ZipEntry> all = zip.entries();
                 while (all.hasMoreElements()) {
                     ZipEntry z = all.nextElement();
@@ -207,13 +208,20 @@ final class SourceTimes {
                         out.add(new Entry(name, z.getSize(), z.getTime()));
                     }
                 }
+            } catch (IllegalArgumentException e) {  // names that are not UTF-8: old zip tools wrote CP437
+                if (names.equals(StandardCharsets.UTF_8)) {
+                    names = Charset.forName("IBM437");
+                    byName.clear();
+                    return entries();
+                }
+                throw new IOException(path + ": unreadable file names", e);
             }
             return out;
         }
 
         @Override
         public byte[] read(Entry e, int max) throws IOException {
-            try (ZipFile zip = new ZipFile(path.toFile()); InputStream in = zip.getInputStream(byName.get(e.name))) {
+            try (ZipFile zip = ImportSources.openZip(path, names); InputStream in = zip.getInputStream(byName.get(e.name))) {
                 return head(in, max);
             }
         }

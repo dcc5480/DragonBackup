@@ -102,6 +102,10 @@ core/dragonbackup --store ./store import /backups/*/server/world --environments 
     the same hashes.
   - At the end, `verify all --deep` checks the whole store (and the environment store).
   - The first failure stops the import with exit code 1, and a failed download is kept.
+  - Sources that cannot be read, such as a zip cut off because it was copied while it was
+    still being written, are listed with the reason before anything is imported (with
+    `--sort given`, when their turn comes). `--skip-unreadable` imports the rest instead
+    and lists them as warnings and in the report (`"skipped"`).
 - **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
   sources out of order or tied, and damaged region files (kept as ordinary files, see
   [validation](validation.md)) go to stderr and the store's log. `--exclude`,

@@ -87,7 +87,7 @@ public final class Main {
         err.println("         [--environment ENV]... [--sort saved|given] [--world PATH] [--world-name N] [--restore-check]");
         err.println("         [--report F] [--temp-base DIR] [--exclude P]... [--include P]... [--policy-file F]");
         err.println("         [--environment-name N] [--environment-store DIR] [--environment-exclude P]...");
-        err.println("         [--environment-include P]... [--environment-policy-file F]");
+        err.println("         [--environment-include P]... [--environment-policy-file F] [--skip-unreadable]");
         err.println("         (folders, archives or URLs; environments pair with worlds by position, - for none)");
         err.println("  validate SNAPSHOT WORLD [--full-validate]");
         err.println("  mod-backup, mod-backup-environment, snapshot-counts, restore-files, restore-preserve-ignored,");
