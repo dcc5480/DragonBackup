@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
+import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
@@ -51,8 +52,7 @@ public final class SourceScan {
 
     /** '/'-separated path of p relative to root. */
     public static String relative(Path root, Path p) {
-        String rel = root.relativize(p).toString();
-        return rel.replace('\\', '/');
+        return BackupStore.normalizeKey(root.relativize(p).toString());
     }
 
     public static SourceScan scan(Path root, boolean classifyRegions, ScanPolicy policy) throws IOException {

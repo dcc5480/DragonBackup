@@ -6,6 +6,8 @@ import shutil
 
 import pathspec
 
+from .store_v2 import normalize_store_key
+
 
 DEFAULT_BACKUP_POLICY_FILE = ".dragonbackupignore"
 DEFAULT_ENVIRONMENT_POLICY_FILE = DEFAULT_BACKUP_POLICY_FILE
@@ -42,7 +44,7 @@ DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS
 
 
 def _normalize_policy_path(path: str) -> str:
-    normalized = path.replace('\\', '/').strip()
+    normalized = normalize_store_key(path).strip()
     if normalized.startswith('./'):
         normalized = normalized[2:]
     return normalized.rstrip('/')

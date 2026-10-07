@@ -430,12 +430,14 @@ public final class Manifests {
             regions = (Map<String, Object>) manifest.getOrDefault("regions", new LinkedHashMap<>());
             otherFiles = (Map<String, Object>) manifest.getOrDefault("other_files", new LinkedHashMap<>());
         }
-        manifest.put("regions", normalizeKeys(regions));
-        manifest.put("other_files", normalizeKeys(otherFiles));
+        boolean exact = Boolean.TRUE.equals(manifest.get("keys_exact"));
+        manifest.put("regions", exact ? regions : legacyKeys(regions));
+        manifest.put("other_files", exact ? otherFiles : legacyKeys(otherFiles));
         return manifest;
     }
 
-    private static Map<String, Object> normalizeKeys(Map<String, Object> m) {
+    /** Keys of a manifest from before store format 7, as BackupStore.legacyKey. */
+    private static Map<String, Object> legacyKeys(Map<String, Object> m) {
         boolean needed = false;
         for (String k : m.keySet()) {
             if (k.indexOf('\\') >= 0) {
@@ -448,7 +450,7 @@ public final class Manifests {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         for (Map.Entry<String, Object> e : m.entrySet()) {
-            out.putIfAbsent(BackupStore.normalizeKey(e.getKey()), e.getValue());
+            out.putIfAbsent(BackupStore.legacyKey(e.getKey()), e.getValue());
         }
         return out;
     }

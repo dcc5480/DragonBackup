@@ -1,5 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.snapshot;
 
+import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -100,7 +102,7 @@ public final class ScanPolicy {
     }
 
     private static String normalizePolicyPath(String path) {
-        String n = path.replace('\\', '/').trim();
+        String n = BackupStore.normalizeKey(path).trim();
         if (n.startsWith("./")) {
             n = n.substring(2);
         }

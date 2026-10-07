@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.store;
 
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -48,9 +49,10 @@ public final class BackupStore implements AutoCloseable {
      * are compressed with a built-in dictionary and name their base by version only; 4
      * diffs in the compact layout with dictionary 2 (see DiffCodec), snapshot payloads may
      * be deltas against an earlier full payload; 5 chunk_volatile; 6 large files stored in
-     * parts (files.parts, file_parts; see LargeFiles).
+     * parts (files.parts, file_parts; see LargeFiles); 7 a backslash in a key is part of a
+     * name, not a separator (manifests say so with "keys_exact"; see normalizeKey).
      */
-    public static final int STORE_FORMAT_VERSION = 6;
+    public static final int STORE_FORMAT_VERSION = 7;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -241,7 +243,20 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /**
+     * A store key from a path relative to a world or environment: '/'-separated. A backslash
+     * is a separator only on Windows; elsewhere it is part of a name (some mods write
+     * folders such as "world\\Mod statistics\\" on Linux servers).
+     */
     public static String normalizeKey(String path) {
+        return File.separatorChar == '\\' ? path.replace('\\', '/') : path;
+    }
+
+    /**
+     * A key from a manifest written before store format 7 (no "keys_exact"): those engines
+     * turned every backslash into '/', and the oldest wrote Windows separators as they were.
+     */
+    public static String legacyKey(String path) {
         return path.replace('\\', '/');
     }
 
@@ -540,6 +555,7 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** The key, then (for rows the oldest Windows engines wrote) its backslash-separated form. */
     private static List<String> keyVariants(String path) {
         String normalized = normalizeKey(path);
         String legacy = normalized.replace('/', '\\');

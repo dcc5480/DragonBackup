@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .backup_policy import BackupScanPolicy
 from .region import RegionFile
 from .nbt import parse_nbt
-from .store_v2 import BackupStoreV2, content_hash_bytes, normalize_store_key
+from .store_v2 import BackupStoreV2, content_hash_bytes, legacy_store_key, normalize_store_key
 from .hashing import hash_bytes, hash_file
 from .large_files import content_hash as large_content_hash, is_large as is_large_file, read_parts as read_large_parts
 
@@ -320,10 +320,12 @@ def _choose_file_manifest_ref(existing: Any, incoming: Any) -> Any:
     return _build_file_manifest_entry(chosen_ref, mode=chosen_mode)
 
 
-def _normalize_snapshot_payload_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _normalize_snapshot_payload_keys(payload: Dict[str, Any], exact: bool) -> Dict[str, Any]:
+    """Keys of a manifest payload; those from before store format 7 (not exact) as legacy_store_key."""
+    key_of = str if exact else (lambda k: legacy_store_key(str(k)))
     normalized_regions: Dict[str, Any] = {}
     for raw_region_key, chunk_versions in payload.get('regions', {}).items():
-        region_key = normalize_store_key(str(raw_region_key))
+        region_key = key_of(raw_region_key)
         existing_entry = normalized_regions.get(region_key)
         if not isinstance(chunk_versions, dict):
             if existing_entry is None:
@@ -342,7 +344,7 @@ def _normalize_snapshot_payload_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     normalized_other_files: Dict[str, Any] = {}
     for raw_path, ver_info in payload.get('other_files', {}).items():
-        file_key = normalize_store_key(str(raw_path))
+        file_key = key_of(raw_path)
         existing_ref = normalized_other_files.get(file_key)
         normalized_other_files[file_key] = ver_info if existing_ref is None else _choose_file_manifest_ref(existing_ref, ver_info)
 
@@ -928,6 +930,7 @@ def create_snapshot_v2(
         "created_at": now.isoformat(),
         "enable_diffs": enable_diffs,
         "diff_chain_mode": diff_chain_mode,
+        "keys_exact": True,
         "metadata": metadata or {},
         "regions": {},
         "other_files": {},
@@ -2016,7 +2019,7 @@ def load_snapshot_v2(store: BackupStoreV2, version: int, include_payload: bool =
     manifest = _load_snapshot_manifest(store, version)
     if include_payload:
         payload = _load_snapshot_payload(store, manifest)
-        payload = _normalize_snapshot_payload_keys(payload)
+        payload = _normalize_snapshot_payload_keys(payload, manifest.get('keys_exact') is True)
         manifest["regions"] = payload.get("regions", {})
         manifest["other_files"] = payload.get("other_files", {})
     return manifest

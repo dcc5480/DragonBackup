@@ -487,6 +487,22 @@ folder.
 - Each large file backed up gets a warning with its size, since one in an environment is
   usually an archive that an ignore rule could leave out.
 
+## Store format 7
+
+A backslash in a file or folder name is kept as part of the name, in both engines; format 6
+stores are upgraded in place. Before, every backslash in a path was read as a folder
+separator, so a folder such as `world\Mod statistics\` (which some mods create on Linux
+servers by building paths with backslashes) was stored as `world/Mod statistics/`. The
+snapshot then restored the files into the wrong folder, and the import restore check
+refused it.
+
+- A backslash separates folders only on Windows, where it cannot be part of a name.
+  Manifests written from format 7 on say `"keys_exact": true`; older ones are read as
+  before, so stores from the earliest Windows versions (which kept backslashes as
+  separators) still restore.
+- Imported zips: a backslash separates folders only in a zip with no `/` in any name, as
+  some old Windows tools wrote them. Tar archives always use `/`.
+
 ## Validation after mod backups
 
 `mod-backup` validates each snapshot against its source (the temporary world copy).

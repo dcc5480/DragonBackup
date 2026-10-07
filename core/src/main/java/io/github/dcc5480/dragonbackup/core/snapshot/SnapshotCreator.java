@@ -159,6 +159,7 @@ public final class SnapshotCreator {
                 .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         manifest.put("enable_diffs", opt.enableDiffs);
         manifest.put("diff_chain_mode", opt.diffChainMode);
+        manifest.put("keys_exact", true);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
         manifest.put("engine", "java");
 

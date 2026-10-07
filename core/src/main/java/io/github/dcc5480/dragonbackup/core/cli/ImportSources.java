@@ -341,9 +341,12 @@ final class ImportSources {
         }
     }
 
-    /** Resolves an archive member's name inside dest, refusing names that leave it. */
-    private static Path member(Path dest, String name) throws IOException {
-        String n = name.replace('\\', '/');  // zips made on Windows may use backslashes
+    /**
+     * Resolves an archive member's name inside dest, refusing names that leave it.
+     * windowsNames: the archive separates folders with backslashes (see windowsNames).
+     */
+    private static Path member(Path dest, String name, boolean windowsNames) throws IOException {
+        String n = windowsNames ? name.replace('\\', '/') : name;
         while (n.startsWith("/")) {
             n = n.substring(1);
         }
@@ -402,13 +405,31 @@ final class ImportSources {
         }
     }
 
+    /**
+     * True if a zip separates folders with backslashes, as some old Windows tools wrote them:
+     * no name has a '/'. Otherwise a backslash is part of a name, as on Linux and macOS.
+     */
+    static boolean windowsNames(ZipFile zip) {
+        boolean backslash = false;
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            String name = entries.nextElement().getName();
+            if (name.indexOf('/') >= 0) {
+                return false;
+            }
+            backslash |= name.indexOf('\\') >= 0;
+        }
+        return backslash;
+    }
+
     private static void extractZipEntries(ZipFile zip, Path dest) throws IOException {
         byte[] buf = new byte[1 << 16];
+        boolean windowsNames = windowsNames(zip);
         Enumeration<? extends ZipEntry> entries = zip.entries();
         while (entries.hasMoreElements()) {
             ZipEntry e = entries.nextElement();
-            Path out = member(dest, e.getName());
-            if (e.isDirectory() || e.getName().endsWith("\\")) {
+            Path out = member(dest, e.getName(), windowsNames);
+            if (e.isDirectory() || (windowsNames && e.getName().endsWith("\\"))) {
                 Files.createDirectories(out);
                 continue;
             }
@@ -436,7 +457,7 @@ final class ImportSources {
     static void extractTar(InputStream in, Path dest) throws IOException {
         byte[] buf = new byte[1 << 16];
         readTar(in, (name, type, size, mtime, data) -> {
-            Path out = member(dest, name);
+            Path out = member(dest, name, false);
             if (type == '5') {
                 Files.createDirectories(out);
             } else if (type == '0' || type == '\0' || type == '7') {

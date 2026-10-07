@@ -9,6 +9,7 @@ Schema:
 Version numbers correspond to snapshot numbers (0-indexed).
 """
 
+import os
 import sqlite3
 
 import xxhash
@@ -21,7 +22,20 @@ from typing import Optional, Tuple, Dict, List
 
 
 def normalize_store_key(path: str) -> str:
-    """Normalize manifest/store relative paths to POSIX separators."""
+    """A store key from a path relative to a world or environment: '/'-separated.
+
+    A backslash is a separator only on Windows; elsewhere it is part of a name (some mods
+    write folders such as "world\\Mod statistics\\" on Linux servers).
+    """
+    return path.replace('\\', '/') if os.sep == '\\' else path
+
+
+def legacy_store_key(path: str) -> str:
+    """A key from a manifest written before store format 7 (no "keys_exact").
+
+    Those engines turned every backslash into '/', and the oldest wrote Windows separators
+    as they were.
+    """
     return path.replace('\\', '/')
 
 
@@ -34,7 +48,7 @@ def store_key_to_path(path: str) -> Path:
 
 
 def store_key_variants(path: str) -> List[str]:
-    """Return normalized and legacy separator variants for backwards-compatible lookup."""
+    """The key, then (for rows the oldest Windows engines wrote) its backslash-separated form."""
     normalized = normalize_store_key(path)
     variants = [normalized]
     legacy = normalized.replace('/', '\\')
@@ -51,7 +65,11 @@ def store_key_variants(path: str) -> List[str]:
 #      with a built-in dictionary and name their base by version only
 #   4: diffs in the compact layout with dictionary 2 (dragonbackup.chunk_diff); snapshot
 #      payloads may be deltas against an earlier full payload
-STORE_FORMAT_VERSION = 6
+#   5: chunk_volatile
+#   6: large files stored in parts (files.parts, file_parts; see large_files)
+#   7: a backslash in a key is part of a name, not a separator (manifests say so with
+#      "keys_exact"; see normalize_store_key)
+STORE_FORMAT_VERSION = 7
 
 
 class StoreFormatError(Exception):
