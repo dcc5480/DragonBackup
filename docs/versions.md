@@ -42,11 +42,11 @@ Jars are named `dragonbackup-0.1.0-mc.<version>-neoforge.jar`.
 | 26.1.2 | 26.1-26.1.2 | 26.1.0.19-beta+ | 26.1 |
 | 1.21.11 | 1.21.11 | 21.11.45+ | |
 | 1.21.10 | 1.21.6-1.21.10 | 21.6.20-beta+ | 1.21.6 |
-| 1.21.1 | 1.20.6-1.21.5 | 20.6.141+ | 1.20.6, 1.21.5 |
+| 1.21.1 | 1.20.5-1.21.5 | 20.5.21-beta+ | 1.20.5, 1.20.6, 1.21.5 |
 | 1.20.4 | 1.20.3-1.20.4 | 20.3.8-beta+ | 1.20.3 |
 
-Not covered: 1.20.2 (ModDevGradle cannot set up NeoForge 20.2) and 1.20.5 (beta builds
-only).
+Not covered: 1.20.2 (ModDevGradle cannot set up NeoForge 20.2). NeoForge for 1.20.5 only
+ever had beta builds; the 1.21.1 jar is tested on the last one.
 
 ## Forge
 
