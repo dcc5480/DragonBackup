@@ -7,17 +7,19 @@ backslash as a separator.
 """
 import os
 import shutil
+import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
-from conftest import corpus_versions
+from conftest import REPO, corpus_versions
 
 from compare_worlds import compare
 from test_chunk_hashes import _engines, _java_cli
 from test_end_to_end import dragonbackup, write_world
 
-pytestmark = pytest.mark.skipif(os.sep == '\\', reason='Windows file names cannot hold a backslash')
+WINDOWS = os.sep == '\\'
+posix_only = pytest.mark.skipif(WINDOWS, reason='Windows file names cannot hold a backslash')
 
 VERSION = corpus_versions()[-1]
 
@@ -40,6 +42,7 @@ def _run(engine, *args):
     return dragonbackup(*args) if engine == 'python' else _java_cli(*args)
 
 
+@posix_only
 @pytest.mark.parametrize('engine', _engines())
 def test_backslash_names_survive_backup_and_restore(tmp_path, engine):
     world, store = tmp_path / 'world', tmp_path / 'store'
@@ -62,6 +65,7 @@ def test_backslash_names_survive_backup_and_restore(tmp_path, engine):
         assert not (out / 'Mod statistics').exists() and not (out / 'notes').exists()
 
 
+@posix_only
 @pytest.mark.skipif(not _java_available(), reason='Java CLI not built')
 def test_import_zip_names(tmp_path):
     """A zip with '/' separators keeps backslashes in names; one written with backslash
@@ -93,3 +97,31 @@ def test_import_zip_names(tmp_path):
             assert (out / 'notes' / 'today.txt').read_bytes() == b'notes'
             assert (out / 'region' / 'old' / 'copy.txt').read_bytes() == b'copy'
         shutil.rmtree(out)
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_store_from_linux_keeps_working_on_this_system(tmp_path, engine):
+    """A store made on Linux or macOS with backslash names (tests/fixtures), carried to this
+    system: on Windows such a name becomes folders, as the mod that wrote it meant;
+    elsewhere it is kept. The restore validates, and backups continue in the same store."""
+    with tarfile.open(REPO / 'tests' / 'fixtures' / 'backslash-names-store.tar.gz') as t:
+        t.extractall(tmp_path)
+    store, out = tmp_path / 'store', tmp_path / 'restored'
+    proc = _run(engine, '--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    stats = out / 'Mod statistics' if WINDOWS else out / 'Mod statistics\\'
+    notes = out / 'notes' / 'today.txt' if WINDOWS else out / 'notes\\today.txt'
+    assert (stats / 'player 1234.dat').read_bytes() == b'stats'
+    assert notes.read_bytes() == b'notes'
+    assert (out / 'config' / 'a.cfg').read_bytes() == b'a=1\n'
+    proc = _run(engine, '--store', str(store), 'validate', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    (out / 'config' / 'a.cfg').write_bytes(b'a=2\n')
+    proc = _run(engine, '--store', str(store), 'backup', str(out), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    again = tmp_path / 'restored-again'
+    proc = _run(engine, '--store', str(store), 'restore', '1', str(again))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    problems, summary = compare(out, again, exact=True)
+    assert not problems, f'{summary}: {problems[:5]}'

@@ -3335,6 +3335,7 @@ public class BackupProcess {
     }
 
     static class AbstractBackupTask extends Thread {
+        private static final String ENVIRONMENT_WARNING = "Warning: environment: ";
         /** How long a backup or restore waits for the world save before it gives up. */
         static final long SAVE_OFF_TIMEOUT_MINUTES = 10;
 
@@ -4053,18 +4054,26 @@ public class BackupProcess {
         private int waitForBackupProcess(Process process) {
             try {
                 // Stream output to log — required to avoid blocking the process
-                new Thread(() -> {
+                List<String> environmentWarnings = Collections.synchronizedList(new ArrayList<String>());
+                Thread reader = new Thread(() -> {
                     try (Scanner scanner = new Scanner(process.getInputStream())) {
                         while (scanner.hasNextLine()) {
                             String line = scanner.nextLine();
+                            if (line.startsWith(ENVIRONMENT_WARNING)) {
+                                environmentWarnings.add(line.substring(ENVIRONMENT_WARNING.length()));
+                            }
                             if (DragonBackupConfig.isVerbose()) {
                                 Log.info("[backup] {}", line);
                             }
                         }
                     }
-                }, "DragonBackup-OutputReader").start();
+                }, "DragonBackup-OutputReader");
+                reader.start();
 
-                return process.waitFor();
+                int exitCode = process.waitFor();
+                reader.join(5000);
+                notifyEnvironmentWarnings(environmentWarnings);
+                return exitCode;
 
             } catch (InterruptedException e) {
                 Log.error("Backup process interrupted", e);
@@ -4072,6 +4081,26 @@ public class BackupProcess {
                 Thread.currentThread().interrupt();
                 return -1;
             }
+        }
+
+        /**
+         * Shows operators what the engine found in the environment: an old world or a large
+         * archive left in the server folder is backed up too, unless an ignore rule leaves it
+         * out. The engine reports each one once, when it first appears.
+         */
+        private void notifyEnvironmentWarnings(List<String> warnings) {
+            List<String> copy;
+            synchronized (warnings) {
+                copy = new ArrayList<String>(warnings);
+            }
+            if (copy.isEmpty()) {
+                return;
+            }
+            runServerTaskSafely(() -> {
+                for (String warning : copy) {
+                    broadcastMessage("§e[DragonBackup] Environment: " + warning, true);
+                }
+            }, "broadcast environment warnings");
         }
 
         private void handleBackupResult(int exitCode) {

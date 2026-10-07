@@ -850,9 +850,9 @@ final class ImportSources {
      * hashes. Empty if the restore is exact.
      */
     static List<String> restoreCheck(BackupStore store, int threads, int version, Map<String, Object> skipLike,
-                                     Path world, ScanPolicy policy, boolean regions, int max) throws IOException {
+                                     Path world, ScanPolicy policy, int max) throws IOException {
         List<String> problems = Collections.synchronizedList(new ArrayList<>());
-        SourceScan scan = SourceScan.scan(world, regions, policy);
+        SourceScan scan = SourceScan.scan(world, true, policy);
         Set<String> regionKeys = new HashSet<>();
         for (Path p : scan.regionFiles) {
             regionKeys.add(SourceScan.relative(world, p));

@@ -76,7 +76,13 @@ public final class Restorer {
 
     public Result restore(int version, Path output, List<String> onlyRegions) throws IOException {
         Files.createDirectories(output);
-        return run(version, output, onlyRegions, null, null);
+        return run(version, output, onlyRegions, null, null, null);
+    }
+
+    /** Restores only the given region files and other files (restore-files). */
+    public Result restoreSelected(int version, Path output, List<String> regions, List<String> files) throws IOException {
+        Files.createDirectories(output);
+        return run(version, output, regions, files, null, null);
     }
 
     /**
@@ -86,11 +92,12 @@ public final class Restorer {
      */
     public Result restoreTo(int version, Sink sink, Map<String, Object> skipLike) throws IOException {
         return run(version, Paths.get(System.getProperty("java.io.tmpdir"), "dragonbackup-restore-to").toAbsolutePath(),
-                null, sink, skipLike);
+                null, null, sink, skipLike);
     }
 
     @SuppressWarnings("unchecked")
-    private Result run(int version, Path output, List<String> onlyRegions, Sink sink, Map<String, Object> skipLike) throws IOException {
+    private Result run(int version, Path output, List<String> onlyRegions, List<String> onlyFiles, Sink sink,
+                       Map<String, Object> skipLike) throws IOException {
         Map<String, Object> manifest = Manifests.load(store, version);
         this.sink = sink;
         this.output = output;
@@ -99,6 +106,9 @@ public final class Restorer {
             regions.keySet().retainAll(onlyRegions);
         }
         Map<String, Object> files = new TreeMap<>((Map<String, Object>) manifest.get("other_files"));
+        if (onlyFiles != null) {
+            files.keySet().retainAll(onlyFiles);
+        }
         Result result = new Result();
         if (skipLike != null) {
             Map<String, Object> earlierRegions = (Map<String, Object>) skipLike.get("regions");

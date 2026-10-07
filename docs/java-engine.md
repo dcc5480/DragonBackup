@@ -502,6 +502,14 @@ refused it.
   separators) still restore.
 - Imported zips: a backslash separates folders only in a zip with no `/` in any name, as
   some old Windows tools wrote them. Tar archives always use `/`.
+- A store carried between systems keeps working: on Windows, a name with a backslash
+  from a Linux or macOS store is restored as folders (what the mod that wrote it meant),
+  and later backups store it under that path.
+
+Environment backups also store region files with chunk-level storage now, as world
+backups do (before, a world left in a server folder was stored as ordinary files, so each
+changed region file was stored whole again). `restore-files` restores matching region
+files too, rebuilt whole.
 
 ## Validation after mod backups
 

@@ -137,7 +137,8 @@ public final class SnapshotCreator {
             mcVersion = (String) info[0];
             dataVersion = (Long) info[1];
         }
-        SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, world, opt.policy);
+        // Environments too: a world left in a server folder keeps chunk-level storage.
+        SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
         if (version > 0) {
             try {
                 Map<String, Object> prev = Manifests.load(store, version - 1);
@@ -207,7 +208,7 @@ public final class SnapshotCreator {
                         && !prevFiles.containsKey(fr.key)) {
                     String dir = fr.key.equals("level.dat") ? "the environment folder" : fr.key.substring(0, fr.key.length() - "level.dat".length());
                     warn(dir + " holds a world (it has a level.dat) that the ignore rules do not leave out; it is backed up"
-                            + " as ordinary files, without chunk-level storage");
+                            + " with the environment");
                 }
                 if (opt.onFileProcessed != null) {
                     opt.onFileProcessed.run();

@@ -99,6 +99,8 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     root = server.root
     (root / 'config' / 'marker_a.txt').write_text('v1\n')
     (root / 'mods' / 'extra-notes.txt').write_text('kept in snapshot 0\n')
+    (root / 'old copy').mkdir()  # an old world left in the server folder
+    (root / 'old copy' / 'level.dat').write_bytes(b'old')
     x, y, z = MARKER
     server.start()
     try:
@@ -108,6 +110,8 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
         server.command('dragonbackup start env')
         result = server.wait_for_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
         assert 'fail' not in result.lower(), result
+        # Operators are told about the old world, which is backed up with the environment.
+        server.wait_for_log(r'Environment: old copy/ holds a world', timeout=30, start=mark)
         env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         env_contents = tmp_path / 'env-snapshot-0'
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env_contents))

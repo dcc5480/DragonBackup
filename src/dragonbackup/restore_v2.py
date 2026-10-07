@@ -11,7 +11,7 @@ import struct
 import sys
 import fnmatch
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .store_v2 import BackupStoreV2, normalize_store_key, store_key_to_path
 from .region import external_chunk_path
@@ -133,6 +133,7 @@ def restore_snapshot_v2(
     verbose: bool = False,
     on_region_processed: Optional[Callable[[], None]] = None,
     on_other_file_processed: Optional[Callable[[], None]] = None,
+    files: Optional[List[str]] = None,
 ) -> bool:
     """
     Restore a world from a V2 snapshot.
@@ -143,6 +144,7 @@ def restore_snapshot_v2(
         output_path: Output directory for restored world
         regions: Optional list of specific regions to restore
         verbose: Print progress information
+        files: If given, only these other files are restored (restore-files)
         
     Returns:
         True if restoration was successful
@@ -275,6 +277,8 @@ def restore_snapshot_v2(
     files_failed = 0
     
     other_files = manifest.get("other_files", {})
+    if files is not None:
+        other_files = {k: v for k, v in other_files.items() if k in set(files)}
     
     for file_key, ver_info in sorted(other_files.items()):
         if isinstance(ver_info, dict) and "_error" in ver_info:
@@ -311,25 +315,34 @@ def restore_selected_files_v2(
     manifest = load_snapshot_v2(store, version)
     other_files = manifest.get("other_files", {})
 
-    matched_keys: list[str] = []
-    seen_keys: set[str] = set()
-    for pattern in patterns:
-        for file_key, ver_info in sorted(other_files.items()):
-            if isinstance(ver_info, dict) and "_error" in ver_info:
-                continue
-            if file_key in seen_keys:
-                continue
-            if _file_key_matches_pattern(file_key, pattern):
-                seen_keys.add(file_key)
-                matched_keys.append(file_key)
+    def matching(section: Dict[str, Any]) -> list[str]:
+        matched: list[str] = []
+        seen: set[str] = set()
+        for pattern in patterns:
+            for key, ver_info in sorted(section.items()):
+                if isinstance(ver_info, dict) and "_error" in ver_info:
+                    continue
+                if key not in seen and _file_key_matches_pattern(key, pattern):
+                    seen.add(key)
+                    matched.append(key)
+        return matched
 
-    if not matched_keys:
+    matched_regions = matching(manifest.get("regions", {}))
+    matched_keys = matching(other_files)
+    if not matched_regions and not matched_keys:
         if verbose:
             print("No files matched the requested restore patterns.", file=sys.stderr)
         return False
 
     restored = 0
     failed = 0
+    # Region files (chunk-level storage) are rebuilt whole, like any other matched file.
+    if matched_regions:
+        if restore_snapshot_v2(store, version, output_path, regions=matched_regions, files=[]):
+            restored += len(matched_regions)
+        else:
+            failed += 1
+            restored += len(matched_regions) - 1
     for file_key in matched_keys:
         if _restore_file_entry(store, file_key, other_files[file_key], output_path / store_key_to_path(file_key), verbose=verbose):
             restored += 1

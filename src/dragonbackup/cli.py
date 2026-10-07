@@ -2085,7 +2085,7 @@ def cmd_mod_backup(args):
 
         environment_scan_result = scan_snapshot_files(
             environment_backup_source,
-            classify_regions=False,
+            classify_regions=True,
             policy=environment_policy,
         )
 
@@ -2103,7 +2103,7 @@ def cmd_mod_backup(args):
             progress_reporter.set_phase('backup')
             progress_reporter.add_backup_totals(
                 non_region_total=len(world_scan_result['other_files']) + len(environment_scan_result['other_files']),
-                region_total=len(world_scan_result['region_files']),
+                region_total=len(world_scan_result['region_files']) + len(environment_scan_result['region_files']),
             )
 
         try:

@@ -891,7 +891,7 @@ def create_snapshot_v2(
     # Scan source files
     files = scan_result if scan_result is not None else scan_snapshot_files(
         world_path,
-        classify_regions=snapshot_kind == 'world',
+        classify_regions=True,  # environments too: a world left in a server folder keeps chunk-level storage
         policy=scan_policy,
     )
     
@@ -1542,7 +1542,7 @@ def create_snapshot_v2(
                     and rel_path not in prev_file_versions:
                 folder = 'the environment folder' if rel_path == 'level.dat' else rel_path[:-len('level.dat')]
                 print(f"WARNING: {folder} holds a world (it has a level.dat) that the ignore rules do not leave out; "
-                      "it is backed up as ordinary files, without chunk-level storage", file=sys.stderr)
+                      "it is backed up with the environment", file=sys.stderr)
             files_processed += 1
             file_elapsed = perf_counter() - file_start
             files_total_time += file_elapsed

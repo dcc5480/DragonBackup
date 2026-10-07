@@ -226,7 +226,8 @@ def test_large_files_are_stored_in_parts(tmp_path, engine):
     """Files of 64 MiB or more are stored in 8 MiB parts and never held whole (the Java engine
     runs with a 96 MB heap): a changed byte stores one new part, an unchanged file nothing;
     restores are byte-exact with both engines, verify --deep finds a damaged part, and a large
-    file or a world inside an environment gets a warning."""
+    file or a world inside an environment gets a warning. That world keeps chunk-level
+    storage, and restore-files rebuilds its region files."""
     from dragonbackup.large_files import PART_SIZE, THRESHOLD
     from java_parity import CLI_JAR
     if not CLI_JAR.exists():
@@ -254,6 +255,13 @@ def test_large_files_are_stored_in_parts(tmp_path, engine):
     assert 'world-old.zip (0.08 GB) is backed up in parts' in out
     assert 'world backup 1/ holds a world' in out
     assert _part_count(env_store) == 10
+    from dragonbackup.snapshot_v2 import load_snapshot_v2
+    from dragonbackup.store_v2 import BackupStoreV2
+    s = BackupStoreV2(env_store)
+    try:
+        assert any(k.startswith('world backup 1/region/') for k in load_snapshot_v2(s, 0)['regions'])
+    finally:
+        s.close()
     big[4 * PART_SIZE + 5] ^= 0xFF
     (env / 'world-old.zip').write_bytes(big)
     out = backup()
@@ -270,6 +278,14 @@ def test_large_files_are_stored_in_parts(tmp_path, engine):
             assert proc.returncode == 0, proc.stdout + proc.stderr
             assert (restored / 'world-old.zip').read_bytes() == expected
             assert (restored / 'config' / 'a.cfg').read_text() == 'a=1\n'
+            problems, summary = compare(env / 'world backup 1', restored / 'world backup 1', exact=True)
+            assert not problems, f'{summary}: {problems[:5]}'
+        picked = tmp_path / f'picked-{cli.__name__}'
+        proc = cli('--store', str(env_store), 'restore-files', '2', str(picked), '--path', 'world backup 1/region')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        problems, summary = compare(env / 'world backup 1' / 'region', picked / 'world backup 1' / 'region', exact=True)
+        assert not problems, f'{summary}: {problems[:5]}'
+        assert not (picked / 'config').exists()
 
     import sqlite3
     with sqlite3.connect(env_store / 'store.db') as conn:

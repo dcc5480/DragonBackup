@@ -482,7 +482,7 @@ final class ImportCommand {
                     if (restoreCheck) {
                         long t3 = System.nanoTime();
                         List<String> problems = ImportSources.restoreCheck(backupStore, threads, s.version,
-                                restoreChecked(backupStore, s.version - 1), world, policy, true, 20);
+                                restoreChecked(backupStore, s.version - 1), world, policy, 20);
                         restoreSeconds = seconds(t3);
                         if (!problems.isEmpty()) {
                             throw failure(prefix, "snapshot " + s.version + " does not restore exactly", problems, it, temp);
@@ -774,7 +774,7 @@ final class ImportCommand {
         if (restoreCheck) {
             long t2 = System.nanoTime();
             List<String> problems = ImportSources.restoreCheck(envStore, threads, version, restoreChecked(envStore, version - 1),
-                    envDir, policy, false, 20);
+                    envDir, policy, 20);
             env.restoreSeconds = seconds(t2);
             if (!problems.isEmpty()) {
                 throw failure(prefix, "environment snapshot " + version + " does not restore exactly", problems, it, temp);

@@ -421,13 +421,14 @@ final class ModCommands {
                     Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath,
                             environmentStorePath, null, null, environmentCleanupRoot);
                 }
-                SourceScan environmentScan = SourceScan.scan(environmentBackupSource, false, environmentPolicy);
+                SourceScan environmentScan = SourceScan.scan(environmentBackupSource, true, environmentPolicy);
                 environmentStore = BackupStore.open(environmentStorePath);
                 emitWarnings(spaceWarnings(environmentBackupSource, environmentStorePath, environmentStore.snapshotVersions().isEmpty(),
                         sourceSize(environmentBackupSource, environmentPolicy)), verbose);
                 if (progress != null) {
                     progress.setPhase("backup");
-                    progress.addTotals("backup", worldScan.otherFiles.size() + environmentScan.otherFiles.size(), worldScan.regionFiles.size());
+                    progress.addTotals("backup", worldScan.otherFiles.size() + environmentScan.otherFiles.size(),
+                            worldScan.regionFiles.size() + environmentScan.regionFiles.size());
                 }
                 try {
                     Map<String, Object> meta = new LinkedHashMap<>();
@@ -456,10 +457,9 @@ final class ModCommands {
                     }
                     SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
                     environmentVersion = envCreator.create(environmentBackupSource);
-                    if (verbose) {  // already in the log
-                        for (String warning : envCreator.warnings) {
-                            err.println("Warning: environment: " + warning);
-                        }
+                    // Also in the log; the mod shows these to operators after the backup.
+                    for (String warning : envCreator.warnings) {
+                        err.println("Warning: environment: " + warning);
                     }
                     environmentManifest = Manifests.load(environmentStore, environmentVersion);
                     if (progress != null && validate) {
@@ -825,8 +825,8 @@ final class ModCommands {
             opt.metadata = meta;
             SnapshotCreator creator = new SnapshotCreator(store, opt);
             int version = creator.create(source);
-            for (String warning : creator.warnings) {  // already in the log
-                err.println("Warning: " + warning);
+            for (String warning : creator.warnings) {  // also in the log; the mod shows these to operators
+                err.println("Warning: environment: " + warning);
             }
             Map<String, Object> manifest = Manifests.load(store, version);
             if (validate) {
@@ -1120,38 +1120,47 @@ final class ModCommands {
         if (patterns.isEmpty()) {
             throw new Main.UsageException("--path is required");
         }
+        List<String> regions;
+        List<String> files;
         try (BackupStore store = BackupStore.open(storePath)) {
-            Map<String, Object> files = new TreeMap<>((Map<String, Object>) Manifests.load(store, version).get("other_files"));
-            List<String> matched = new ArrayList<>();
-            Set<String> seen = new HashSet<>();
-            for (String pattern : patterns) {
-                for (Map.Entry<String, Object> e : files.entrySet()) {
-                    if (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY)) {
-                        continue;
-                    }
-                    if (!seen.contains(e.getKey()) && keyMatches(e.getKey(), pattern)) {
-                        seen.add(e.getKey());
-                        matched.add(e.getKey());
-                    }
-                }
-            }
-            if (matched.isEmpty()) {
-                if (!quiet) {
-                    err.println("No files matched the requested restore patterns.");
-                }
-                return 1;
-            }
-            int failed = 0;
-            for (String key : matched) {
-                if (!Restorer.restoreFile(store, key, files.get(key), output.resolve(key), null)) {
-                    failed++;
-                }
-            }
-            if (!quiet) {
-                err.println("Restored selected files: " + (matched.size() - failed) + " restored, " + failed + " failed");
-            }
-            return failed == 0 ? 0 : 1;
+            Map<String, Object> manifest = Manifests.load(store, version);
+            regions = matchingKeys((Map<String, Object>) manifest.get("regions"), patterns);
+            files = matchingKeys((Map<String, Object>) manifest.get("other_files"), patterns);
         }
+        if (regions.isEmpty() && files.isEmpty()) {
+            if (!quiet) {
+                err.println("No files matched the requested restore patterns.");
+            }
+            return 1;
+        }
+        // Region files (chunk-level storage) are rebuilt whole, like any other matched file.
+        try (BackupStore store = BackupStore.open(storePath)) {
+            Restorer.Result r = new Restorer(store, threads, null).restoreSelected(version, output, regions, files);
+            reportProblems("Restore error", r.errors);
+            long failed = r.filesFailed.get() + (r.chunksFailed.get() > 0 ? 1 : 0);
+            if (!quiet) {
+                err.println("Restored selected files: " + (regions.size() + files.size() - failed) + " restored, " + failed + " failed");
+            }
+            return r.ok() ? 0 : 1;
+        }
+    }
+
+    /** Keys of a manifest section matching any pattern (see keyMatches), without error entries. */
+    private static List<String> matchingKeys(Map<String, Object> section, List<String> patterns) {
+        List<String> matched = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String pattern : patterns) {
+            for (Map.Entry<String, Object> e : new TreeMap<>(section).entrySet()) {
+                if (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY)) {
+                    continue;
+                }
+                if (!seen.contains(e.getKey()) && keyMatches(e.getKey(), pattern)) {
+                    seen.add(e.getKey());
+                    matched.add(e.getKey());
+                }
+            }
+        }
+        return matched;
     }
 
     /** Exact key, directory prefix, or fnmatch-style glob (as Python's fnmatch). */
