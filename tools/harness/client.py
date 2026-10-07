@@ -78,8 +78,10 @@ def built_forge_legacy_autopilot_jar(mc_version: str) -> Path:
 
 
 def built_neoforge_autopilot_jar(mc_version: str) -> Path:
-    """Build the NeoForge autopilot for mc_version (versions from the NeoForge CI matrix)."""
-    from .server import neoforge_targets
+    """Build the NeoForge autopilot for mc_version (versions from the NeoForge CI matrix; a
+    tested version gets its target's autopilot)."""
+    from .server import neoforge_runtime_versions, neoforge_targets
+    mc_version = neoforge_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = neoforge_targets()[mc_version]
     project = REPO / 'test-mods' / 'autopilot-neoforge'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
@@ -90,17 +92,20 @@ def built_neoforge_autopilot_jar(mc_version: str) -> Path:
 
 def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
     """Build the Forge 1.16.5-1.20.1 autopilot for mc_version (versions from the forge-modern CI
-    matrix; forge-1165 builds 1.16.5's from the same sources)."""
-    from .server import forge_modern_targets, gradle_env
-    entry = forge_modern_targets()[mc_version]
+    matrix; forge-1165 builds 1.16.5's from the same sources). The autopilot is built for the
+    version it runs on, since sending commands changed within the mod jars' ranges (forge-1165
+    builds only its own version's)."""
+    from .server import forge_modern_runtime_versions, forge_modern_targets, gradle_env
+    target, build = forge_modern_runtime_versions().get(mc_version, (mc_version, None))
+    entry = forge_modern_targets()[target]
     if 'project' in entry:
         project = REPO / entry['project']
         subprocess.run(['./gradlew', 'autopilotJar', '--no-daemon', '-q'], cwd=project, env=gradle_env(entry),
                        check=True, stdout=subprocess.DEVNULL)
-        return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{mc_version}-0.1.0.jar'
+        return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{target}-0.1.0.jar'
     project = REPO / 'test-mods' / 'autopilot-forge-modern'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
-                    f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
+                    f"-Pforge_version={build or entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=project, check=True, stdout=subprocess.DEVNULL)
     return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{mc_version}-0.1.0.jar'
 
@@ -148,9 +153,9 @@ class TestClient:
         self.username = username
         self.loader = loader
         if loader == 'forge' and loader_version is None:
-            from .server import forge_modern_targets
-            entry = forge_modern_targets().get(mc_version)
-            self.loader_version = f"{mc_version}-{entry['forge_version']}" if entry else None
+            from .server import forge_modern_runtime_versions
+            entry = forge_modern_runtime_versions().get(mc_version)
+            self.loader_version = f"{mc_version}-{entry[1]}" if entry else None
         self.process: Optional[subprocess.Popen] = None
         self.lines: List[str] = []
         self._lock = threading.Lock()
@@ -199,8 +204,8 @@ class TestClient:
         if self.loader == 'forge':
             version = f'forge:{self.loader_version or self.mc_version}'
         elif self.loader == 'neoforge':
-            from .server import neoforge_targets
-            version = f"neoforge:{self.loader_version or neoforge_targets()[self.mc_version]['neo_version']}"
+            from .server import neoforge_runtime_versions
+            version = f"neoforge:{self.loader_version or neoforge_runtime_versions()[self.mc_version][1]}"
         else:
             version = f'fabric:{self.mc_version}' + (f':{self.loader_version}' if self.loader_version else '')
         cmd = fetch.portablemc_command(self.mc_version) + ['--main-dir', str(fetch.CACHE / 'portablemc'),
@@ -218,6 +223,7 @@ class TestClient:
         # A new autopilot instance must not replay the previous session's last request.
         (self.root / 'autopilot' / 'request.txt').unlink(missing_ok=True)
         log = open(self.root / 'harness-client.log', 'a')
+        previous_log = self._latest_log_identity()
         # Own process group: portablemc starts the game as a child process, and cleanup
         # must kill that too (killing only portablemc leaves an orphaned game window).
         self.process = subprocess.Popen(cmd, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -236,7 +242,7 @@ class TestClient:
         if self.loader == 'neoforge' or (self.loader == 'forge' and fetch.release(self.mc_version) >= (17, 0)):
             # (Neo)Forge stops writing the game log to stdout once the game starts; follow
             # logs/latest.log (recreated at each start) as well.
-            threading.Thread(target=self._follow_latest_log, args=(self.process, time.time()), daemon=True).start()
+            threading.Thread(target=self._follow_latest_log, args=(self.process, previous_log), daemon=True).start()
         if server is not None:
             self.wait_log(r'\[Autopilot\] event joined', timeout=timeout)
             # Vanilla 1.14 clients sometimes crash a moment after joining (render races).
@@ -246,13 +252,28 @@ class TestClient:
         else:
             self.wait_log(r'\[Autopilot\] event title_screen', timeout=timeout)
 
-    def _follow_latest_log(self, process, started: float) -> None:
+    def _latest_log_identity(self):
+        """(inode, size) of logs/latest.log, or None if there is none."""
+        try:
+            st = (self.root / 'logs' / 'latest.log').stat()
+        except FileNotFoundError:
+            return None
+        return st.st_ino, st.st_size
+
+    def _follow_latest_log(self, process, previous) -> None:
+        """Follows the latest.log this start creates. The previous start's file stays until the
+        game rotates it, so a file is new when it is another file (or shorter) than previous."""
         path = self.root / 'logs' / 'latest.log'
-        while process.poll() is None and not (path.exists() and path.stat().st_mtime >= started - 1):
-            time.sleep(0.5)
-        if not path.exists():
+        while process.poll() is None:
+            current = self._latest_log_identity()
+            if current is not None and (previous is None or current[0] != previous[0] or current[1] < previous[1]):
+                break
+            time.sleep(0.2)
+        try:
+            handle = open(path, encoding='utf-8', errors='replace')
+        except FileNotFoundError:
             return
-        with open(path, encoding='utf-8', errors='replace') as handle:
+        with handle:
             while True:
                 line = handle.readline()
                 if line:

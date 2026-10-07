@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from harness.server import (REPO, TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar,
-                            forge_modern_targets, neoforge_targets)
+                            forge_modern_runtime_versions, neoforge_runtime_versions, version_key)
 from harness.world import block_at, day_time, entities_in_chunk
 from test_fabric_server import wait_for_restore_state
 
@@ -33,7 +33,8 @@ def start_backup(server):
     return server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
 
 
-TARGETS = [('neoforge', v) for v in sorted(neoforge_targets())] + [('forge', v) for v in sorted(forge_modern_targets())]
+TARGETS = ([('neoforge', v) for v in sorted(neoforge_runtime_versions(), key=version_key)]
+           + [('forge', v) for v in sorted(forge_modern_runtime_versions(), key=version_key)])
 IDS = [f'{loader}-{version}' for loader, version in TARGETS]
 
 

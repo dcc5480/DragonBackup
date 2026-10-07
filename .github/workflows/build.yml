@@ -104,13 +104,40 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # minecraft_range (a Maven range) and loader_min: the Minecraft versions and oldest
+          # NeoForge build the jar accepts; the server and singleplayer tests also run it on
+          # tested_versions (version=NeoForge build, the other end of that range).
           - mc_version: "1.21.1"
             neo_version: "21.1.252"
             java_release: "21"
+            minecraft_range: "[1.20.6,1.21.5]"
+            loader_min: "20.6.141"
+            tested_versions: "1.20.6=20.6.141 1.21.5=21.5.98"
+
+          - mc_version: "1.21.10"
+            neo_version: "21.10.64"
+            java_release: "21"
+            minecraft_range: "[1.21.6,1.21.10]"
+            loader_min: "21.6.20-beta"
+            tested_versions: "1.21.6=21.6.20-beta"
+
+          - mc_version: "1.21.11"
+            neo_version: "21.11.45"
+            java_release: "21"
+
+          - mc_version: "26.1.2"
+            neo_version: "26.1.2.114"
+            java_release: "25"
+            minecraft_range: "[26.1,26.1.2]"
+            loader_min: "26.1.0.19-beta"
+            tested_versions: "26.1=26.1.0.19-beta"
 
           - mc_version: "26.3"
             neo_version: "26.3.0.43-beta"
             java_release: "25"
+            minecraft_range: "[26.2,26.3]"
+            loader_min: "26.2.0.88"
+            tested_versions: "26.2=26.2.0.88"
 
     steps:
       - uses: actions/checkout@v4
@@ -134,7 +161,9 @@ jobs:
           ./gradlew build --no-daemon \
             -Pminecraft_version=${{ matrix.mc_version }} \
             -Pneo_version=${{ matrix.neo_version }} \
-            -Pjava_release=${{ matrix.java_release }}
+            -Pjava_release=${{ matrix.java_release }} \
+            -Pminecraft_range="${{ matrix.minecraft_range }}" \
+            -Ploader_min="${{ matrix.loader_min }}"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -149,15 +178,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # minecraft_range, loader_min and tested_versions (version=Forge build) as for NeoForge.
           - mc_version: "1.20.1"
             forge_version: "47.4.10"
             java_release: "17"
+            minecraft_range: "[1.20,1.20.1]"
+            loader_min: "46.0.14"
+            tested_versions: "1.20=46.0.14"
           - mc_version: "1.19.2"
             forge_version: "43.5.0"
             java_release: "17"
+            minecraft_range: "[1.19,1.19.4]"
+            loader_min: "41.1.0"
+            tested_versions: "1.19=41.1.0 1.19.4=45.4.5"
           - mc_version: "1.18.2"
             forge_version: "40.3.0"
             java_release: "17"
+            minecraft_range: "[1.18,1.18.2]"
+            loader_min: "38.0.17"
+            tested_versions: "1.18=38.0.17"
           # ModDevGradle cannot set up Minecraft before 1.17: ForgeGradle 6 (Gradle 8, which
           # runs on Java 17-24) builds 1.16.5 from forge-modern's sources.
           - mc_version: "1.16.5"
@@ -165,6 +204,9 @@ jobs:
             java_release: "8"
             project: "forge-1165"
             gradle_java: "21"
+            minecraft_range: "[1.16.1,1.16.5]"
+            loader_min: "32.0.108"
+            tested_versions: "1.16.1=32.0.108"
 
     steps:
       - uses: actions/checkout@v4
@@ -188,7 +230,9 @@ jobs:
           ./gradlew build --no-daemon \
             -Pminecraft_version=${{ matrix.mc_version }} \
             -Pforge_version=${{ matrix.forge_version }} \
-            -Pjava_release=${{ matrix.java_release }}
+            -Pjava_release=${{ matrix.java_release }} \
+            -Pminecraft_range="${{ matrix.minecraft_range }}" \
+            -Ploader_min="${{ matrix.loader_min }}"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -339,7 +383,8 @@ jobs:
             loom_version: "1.15.5"
             yarn_use_v2: "true"
             experimental: false
-            # Not 1.17: its world save with flush never finishes (in Minecraft's entity storage).
+            minecraft_range: ">=1.17 <=1.17.1"
+            tested_versions: "1.17"
 
           - mc_version: "1.16.5"
             yarn_mappings: "1.16.5+build.10"

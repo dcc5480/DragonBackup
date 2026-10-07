@@ -12,9 +12,9 @@ be selected; see [Python engine](#optional-python-engine).)
 
 | Mod | Minecraft versions | Loader | Jar |
 |-----|-------------|----------|----------|
-| Fabric mod | 1.14.1; 1.14.2-1.15.2 (the 1.14.4 jar); 1.16-1.16.5; 1.17.1; 1.18-1.18.2; 1.19-1.19.4; 1.20-1.20.2 (the 1.20.1 jar); 1.20.3-1.20.4; 1.20.5-1.21.1 (the 1.21.1 jar); 1.21.2-1.21.5; 1.21.6-1.21.10; 1.21.11; 26.1-26.1.2; 26.2-26.3 (the 26.3 jar) | Fabric Loader + Fabric API | `dragonbackup-0.1.0-mc.<version>-fabric.jar` (named after the version it was built for) |
-| NeoForge mod | 1.21.1, 26.3 (one jar per version) | NeoForge 21.1.252+, 26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
-| Forge mod  | 1.16.5, 1.18.2, 1.19.2, 1.20.1 (one jar per version) | Minecraft Forge 36.2.42+, 40.3.0+, 43.5.0+, 47.4.10+ | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
+| Fabric mod | 1.14.1; 1.14.2-1.15.2 (the 1.14.4 jar); 1.16-1.16.5; 1.17-1.17.1 (the 1.17.1 jar); 1.18-1.18.2; 1.19-1.19.4; 1.20-1.20.2 (the 1.20.1 jar); 1.20.3-1.20.4; 1.20.5-1.21.1 (the 1.21.1 jar); 1.21.2-1.21.5; 1.21.6-1.21.10; 1.21.11; 26.1-26.1.2; 26.2-26.3 (the 26.3 jar) | Fabric Loader + Fabric API | `dragonbackup-0.1.0-mc.<version>-fabric.jar` (named after the version it was built for) |
+| NeoForge mod | 1.20.6-1.21.5 (the 1.21.1 jar); 1.21.6-1.21.10; 1.21.11; 26.1-26.1.2; 26.2-26.3 (the 26.3 jar) | NeoForge 20.6.141+, 21.6.20-beta+, 21.11.45+, 26.1.0.19-beta+, 26.2.0.88+ (per jar) | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
+| Forge mod  | 1.16.1-1.16.5 (the 1.16.5 jar); 1.18-1.18.2 (the 1.18.2 jar); 1.19-1.19.4 (the 1.19.2 jar); 1.20-1.20.1 (the 1.20.1 jar) | Minecraft Forge 32.0.108+, 38.0.17+, 41.1.0+, 46.0.14+ (per jar) | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
 | Forge mod  | 1.12.2 | Minecraft Forge 14.23.5.2860 | `dragonbackup-forge-1122-0.1.0.jar` |
 | Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `dragonbackup-forge-1710-0.1.0.jar` |
 | Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `dragonbackup-forge-164-0.1.0.jar` |

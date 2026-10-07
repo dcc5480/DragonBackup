@@ -93,7 +93,16 @@ Fabric compiles one jar per Minecraft version from the same sources. Calls whose
 signatures changed live in `fabric-mod/src/compat/<feature>-<variant>/`, and
 `fabric-mod/build.gradle` picks one variant per feature by version. Calls are direct, so
 Loom remaps them. Reflection by Yarn name does not work in production, where names are
-intermediary.
+intermediary. One variant works around a Minecraft bug: on 1.17 a flush save never
+finishes (the entity storage waits for chunk loads that complete on the server thread it
+blocks; fixed in 1.17.1), so `save-v117` saves without flush there, completes the loads by
+running their server tasks itself, saves the chunks they loaded and waits for the writes.
+Its private storage fields and the one method 1.17.1 changed are found by type and shape.
+
+Each jar declares the range of Minecraft versions it accepts (`minecraft_range` in the CI
+matrix) and the tests run it at both ends of the range (`tested_versions`); the NeoForge
+and Forge jars do the same with a Maven range and the oldest loader build tested
+(`loader_min`).
 
 Minecraft 26.1 and later ship without obfuscation, so there are no Yarn names for them:
 the Fabric mod builds those versions from `src/unobf` (Mojang names, first converted from
@@ -105,7 +114,9 @@ chosen per version in their build.gradle.
 ## NeoForge
 
 `neoforge-mod/` builds with ModDevGradle, per version with `-Pminecraft_version`,
-`-Pneo_version` and `-Pjava_release` (the versions are in the CI matrix). It needs no
+`-Pneo_version` and `-Pjava_release` (the versions are in the CI matrix), plus
+`-Pminecraft_range` and `-Ploader_min` for the versions each jar accepts. NeoForge
+1.20.2-1.20.4 is not built: its tick events are the older `TickEvent` classes. It needs no
 mixins: NeoForge's `ServerStoppedEvent` fires after `MinecraftServer.stopServer()` has
 saved and closed every world, which is where a deferred restore swaps the world folder,
 and `ClientTickEvent.Post` drives singleplayer restores. NeoForge's own API changed between
@@ -123,9 +134,11 @@ compiles against Mojang names and reobfuscates the jar to Forge's runtime (SRG) 
 the older calls in `mojang-compat/singleplayer-v119`; 1.19.x also takes `chat-v119`
 (`sendSuccess` takes the message itself rather than a supplier), and 1.18.x `chat-v118`
 and `singleplayer-v118` (chat components before `Component.literal`, `loadLevel` to open
-a world). `mods.toml` requires the FML language provider of the Forge version built
-against (40, 43, 47). The build accepts 1.18-1.20.1; other Forge versions need their own
-compat variants first. Forge renamed its server lifecycle events in 37 (1.17), so those
+a world). `mods.toml` requires the FML language provider of the oldest Forge version the
+jar accepts (38, 41, 46). Forge's runtime (SRG) names of the members the mod calls are the
+same across each jar's range, so the 1.18.2 jar runs on 1.18-1.18.2, the 1.19.2 jar on
+1.19-1.19.4 and the 1.20.1 jar on 1.20-1.20.1 (the 1.16.5 jar on 1.16.1-1.16.5); other
+Forge versions need their own builds first. Forge renamed its server lifecycle events in 37 (1.17), so those
 few calls live in `ForgeServerEvents` (`src/events-v117` here, Forge 36's in `forge-1165`).
 
 ## Forge 1.16.5

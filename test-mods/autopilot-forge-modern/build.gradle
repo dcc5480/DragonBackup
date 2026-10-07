@@ -19,8 +19,9 @@ java {
 def mcParts = mcVersion.tokenize('.').collect { it as int } + [0]
 def mcRelease = mcParts[1] * 100 + mcParts[2]
 sourceSets.main.java.srcDir(mcRelease < 1900 ? '../../mojang-compat/singleplayer-v118/java' : '../../mojang-compat/singleplayer-v119/java')
-// Sending commands changed in 1.19 and again in 1.19.3.
-sourceSets.main.java.srcDir(mcRelease < 1900 ? 'src/command-v118/java' : mcRelease < 1903 ? 'src/command-v119/java' : 'src/command-v120/java')
+// Sending commands changed in 1.19, 1.19.1 and 1.19.3.
+sourceSets.main.java.srcDir(mcRelease < 1900 ? 'src/command-v118/java' : mcRelease < 1901 ? 'src/command-v1190/java'
+    : mcRelease < 1903 ? 'src/command-v119/java' : 'src/command-v120/java')
 
 legacyForge {
     version = "${mcVersion}-${project.forge_version}"

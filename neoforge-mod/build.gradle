@@ -8,6 +8,12 @@ plugins {
 }
 
 def mcVersion = project.minecraft_version
+// -Pminecraft_range: the Minecraft versions the jar accepts, as a Maven range ("[1.21,1.21.1]";
+// default: minecraft_version only); -Ploader_min: the oldest loader build it accepts (default:
+// the one it is built with). Both come from the CI matrix, where tested_versions runs the jar
+// at the other end of the range.
+def mcRange = project.findProperty('minecraft_range') ?: "[${mcVersion}]"
+def loaderMin = project.findProperty('loader_min') ?: project.neo_version
 def javaRelease = (project.findProperty('java_release') ?: '21') as int
 def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
 while (parts.size() < 3) { parts << 0 }
@@ -64,7 +70,7 @@ processResources {
     from(coreCliJar) {
         into 'dragonbackup'
     }
-    def props = [version: project.mod_version, minecraft_version: mcVersion, neo_version: project.neo_version]
+    def props = [version: project.mod_version, minecraft_range: mcRange, loader_min: loaderMin]
     inputs.properties props
     filesMatching('META-INF/neoforge.mods.toml') {
         expand props

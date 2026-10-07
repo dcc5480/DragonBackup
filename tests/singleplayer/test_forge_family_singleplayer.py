@@ -4,18 +4,21 @@
 
 A game window opens during each test. The first run downloads the client (cached).
 """
+import os
 import re
+import sys
 import time
 
 import pytest
 
 from harness.client import TestClient, built_forge_modern_autopilot_jar, built_neoforge_autopilot_jar, install_world
-from harness.server import (TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar, forge_modern_targets,
-                            neoforge_targets)
+from harness.server import (TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar,
+                            forge_modern_runtime_versions, neoforge_runtime_versions, version_key)
 from harness.world import block_at, day_time
 
 WORLD = 'SpTest'
-TARGETS = [('neoforge', v) for v in sorted(neoforge_targets())] + [('forge', v) for v in sorted(forge_modern_targets())]
+TARGETS = ([('neoforge', v) for v in sorted(neoforge_runtime_versions(), key=version_key)]
+           + [('forge', v) for v in sorted(forge_modern_runtime_versions(), key=version_key)])
 IDS = [f'{loader}-{version}' for loader, version in TARGETS]
 X, Y, Z = 3, 100, 3
 
@@ -42,6 +45,10 @@ def chat_after(client, mark, pattern):
 
 @pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
 def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
+    if sys.platform == 'darwin' and os.uname().machine == 'arm64' and mc_version in ('1.16', '1.16.1'):
+        # x86-64 Java 8 under Rosetta: their LWJGL's GLFW reports a display error before init,
+        # which these versions treat as fatal, before any mod runs.
+        pytest.skip('Minecraft 1.16.1 clients crash at startup on Apple Silicon (x86-64 Java 8)')
     client = TestClient(tmp_path / 'client', mc_version, client_mods(loader, mc_version),
                         dragonbackup_config=TestServer.engine_config(), loader=loader)
     client.prepare()

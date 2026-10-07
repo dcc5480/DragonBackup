@@ -11,7 +11,7 @@ description = "Test-only: lets the test harness drive a singleplayer client. Nev
 [[dependencies.dragonbackup_autopilot]]
 modId = "minecraft"
 type = "required"
-versionRange = "[${minecraft_version}]"
+versionRange = "[0,)"  # test-only: runs wherever the mod jar it drives does
 ordering = "NONE"
 side = "CLIENT"
 

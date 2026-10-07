@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import fetch
 
@@ -106,13 +106,41 @@ def forge_modern_targets() -> Dict[str, Dict[str, str]]:
     return ci_targets('build-forge-modern')
 
 
+def loader_runtime_versions(job: str, build_key: str) -> Dict[str, Tuple[str, str]]:
+    """Minecraft version -> (target whose jar runs it, loader build) for a Forge or NeoForge CI
+    job: every target with its own build, plus its tested_versions ("1.21=21.0.167", the
+    other end of the range its jar declares)."""
+    result = {}
+    for target, entry in ci_targets(job).items():
+        result[target] = (target, entry[build_key])
+        for pair in entry.get('tested_versions', '').split():
+            version, build = pair.split('=')
+            result[version] = (target, build)
+    return result
+
+
+def neoforge_runtime_versions() -> Dict[str, Tuple[str, str]]:
+    return loader_runtime_versions('build-neoforge', 'neo_version')
+
+
+def forge_modern_runtime_versions() -> Dict[str, Tuple[str, str]]:
+    return loader_runtime_versions('build-forge-modern', 'forge_version')
+
+
+def range_args(entry: Dict[str, str]) -> List[str]:
+    """Gradle arguments for the Minecraft range and oldest loader build a matrix entry declares."""
+    return [f'-P{key}={entry[key]}' for key in ('minecraft_range', 'loader_min') if key in entry]
+
+
 def built_neoforge_mod_jar(mc_version: str) -> Path:
-    """Build (if needed) and return the NeoForge mod jar for mc_version (versions from the CI matrix)."""
+    """Build (if needed) and return the NeoForge mod jar that runs mc_version (a target in the CI
+    matrix, or a version in a target's tested_versions)."""
+    mc_version = neoforge_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = neoforge_targets()[mc_version]
     jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-neoforge.jar'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
-                    f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}"],
-                   cwd=REPO / 'neoforge-mod', check=True)
+                    f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}",
+                    *range_args(entry)], cwd=REPO / 'neoforge-mod', check=True)
     return jar
 
 
@@ -126,14 +154,15 @@ def gradle_env(entry: Dict[str, str]) -> Optional[Dict[str, str]]:
 
 
 def built_forge_modern_mod_jar(mc_version: str) -> Path:
-    """Build (if needed) and return the Forge 1.16.5-1.20.1 mod jar (versions from the CI matrix;
-    1.16.5 is built by its own project, forge-1165)."""
+    """Build (if needed) and return the Forge 1.16.5-1.20.1 mod jar that runs mc_version (versions
+    from the CI matrix, as for NeoForge; 1.16.5 is built by its own project, forge-1165)."""
+    mc_version = forge_modern_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = forge_modern_targets()[mc_version]
     project = REPO / entry.get('project', 'forge-modern')
     jar = project / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-forge.jar'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
-                    f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
-                   cwd=project, env=gradle_env(entry), check=True)
+                    f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}",
+                    *range_args(entry)], cwd=project, env=gradle_env(entry), check=True)
     return jar
 
 
@@ -237,11 +266,11 @@ class TestServer:
         self.dragonbackup_config = dragonbackup_config
         self.memory = memory
         self.fabric_loader_version = fabric_loader_version
-        if loader == 'forge' and forge_version is None and mc_version in forge_modern_targets():
-            forge_version = f"{mc_version}-{forge_modern_targets()[mc_version]['forge_version']}"
+        if loader == 'forge' and forge_version is None and mc_version in forge_modern_runtime_versions():
+            forge_version = f"{mc_version}-{forge_modern_runtime_versions()[mc_version][1]}"
         self.forge_version = forge_version
         if loader == 'neoforge' and neoforge_version is None:
-            neoforge_version = neoforge_targets()[mc_version]['neo_version']
+            neoforge_version = neoforge_runtime_versions()[mc_version][1]
         self.neoforge_version = neoforge_version
         self.process: Optional[subprocess.Popen] = None
         self.lines: List[str] = []

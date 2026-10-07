@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.compat.ChatCompat;
 import io.github.dcc5480.dragonbackup.compat.PermissionCompat;
+import io.github.dcc5480.dragonbackup.compat.SaveCompat;
 import io.github.dcc5480.dragonbackup.compat.VersionCompat;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import net.fabricmc.api.EnvType;
@@ -142,10 +143,10 @@ final class FabricServerPlatform implements ServerPlatform {
     }
 
     @Override
-    public void flushAndPauseSaving() {
+    public void flushAndPauseSaving() throws Exception {
         // Equivalent to /save-all flush, then /save-off.
         server.getPlayerManager().saveAllPlayerData();
-        boolean saved = server.save(true, true, true);
+        boolean saved = SaveCompat.saveAndFlush(server);
         Log.info("Flushed player data and worlds (save returned {})", saved);
         for (ServerWorld world : server.getWorlds()) {
             world.savingDisabled = true;

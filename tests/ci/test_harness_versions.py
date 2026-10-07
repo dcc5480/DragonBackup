@@ -1,7 +1,8 @@
 """The test harness's reading of the CI matrix and of the Minecraft ranges jars declare."""
 import re
 
-from harness.server import ci_targets, fabric_runtime_versions, fabric_targets, in_range
+from harness.server import (ci_targets, fabric_runtime_versions, fabric_targets, forge_modern_runtime_versions,
+                            in_range, neoforge_runtime_versions, version_key)
 
 from build_fabric_matrix import fabric_matrix
 
@@ -38,3 +39,28 @@ def test_declared_ranges_do_not_overlap():
     for version in fabric_runtime_versions():
         claims = [e['mc_version'] for e in entries if in_range(version, e.get('minecraft_range', e['mc_version']))]
         assert len(claims) == 1, (version, claims)
+
+
+def _in_maven_range(version, spec):
+    """Whether version is in a Maven range of the form "[a]" or "[a,b]" (the only forms used)."""
+    low, _, high = spec.strip('[]').partition(',')
+    return version_key(low) <= version_key(version) <= version_key(high or low)
+
+
+def test_forge_family_ranges():
+    """Each Forge or NeoForge jar is tested at its range's ends, accepts the loader builds it is
+    tested on, and no two jars of a loader claim the same Minecraft version."""
+    for job, runtime in (('build-neoforge', neoforge_runtime_versions()),
+                         ('build-forge-modern', forge_modern_runtime_versions())):
+        targets = ci_targets(job)
+        for version, (target, build) in runtime.items():
+            entry = targets[target]
+            spec = entry.get('minecraft_range', f'[{target}]')
+            assert _in_maven_range(version, spec), (version, spec)
+            loader_min = entry.get('loader_min', build)
+            assert version_key(loader_min) <= version_key(build), (version, build, loader_min)
+            claims = [t for t, e in targets.items() if _in_maven_range(version, e.get('minecraft_range', f'[{t}]'))]
+            assert claims == [target], (version, claims)
+        for target, entry in targets.items():
+            ends = entry.get('minecraft_range', f'[{target}]').strip('[]').split(',')
+            assert all(end in runtime for end in ends), (target, ends)

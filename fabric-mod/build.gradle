@@ -36,6 +36,8 @@ def compatVariants = [
     // Leaving a singleplayer world to the title screen and opening one again.
     'singleplayer': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(19, 0) ? 'v119'
         : mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114',
+    // Saving before a copy: 1.17's flush never finishes.
+    'save': mcAtLeast(17, 0) && !mcAtLeast(18, 0) ? 'v117' : 'flush',
 ]
 if (unobfuscated) {
     // Version-specific calls in Mojang names, shared with the NeoForge mod (mojang-compat/).
