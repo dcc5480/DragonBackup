@@ -219,6 +219,15 @@ jobs:
             minecraft_range: "[1.16.1,1.16.5]"
             loader_min: "32.0.108"
             tested_versions: "1.16.1=32.0.108"
+          # forge-1165 also builds 1.15.2, with 1.15's game calls (src/compat-v115).
+          - mc_version: "1.15.2"
+            forge_version: "31.2.57"
+            java_release: "8"
+            project: "forge-1165"
+            gradle_java: "21"
+            minecraft_range: "[1.14.4,1.15.2]"
+            loader_min: "28.2.26"
+            tested_versions: "1.14.4=28.2.26"
 
     steps:
       - uses: actions/checkout@v4

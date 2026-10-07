@@ -11,7 +11,7 @@ The mods for different loaders and Minecraft versions share almost all of their 
 | `forge-modern/` | Forge 1.17.1-1.20.1 adapter, one jar per version range (see [versions](versions.md)). | Forge, Mojang names (reobfuscated to SRG names in the jar) |
 | `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod`, `forge-modern` and the Fabric 26.x build. | Minecraft (Mojang names) |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
-| `forge-1165/` | Forge 1.16.5 build of `forge-modern/`'s code, plus Forge 36's server lifecycle events. | Forge, Mojang member names with MCP class names (reobfuscated to SRG names in the jar) |
+| `forge-1165/` | Forge 1.14.4-1.16.5 builds of `forge-modern/`'s code, plus Forge 31's and 36's server events and 1.15's game calls. | Forge, Mojang member names with MCP class names (reobfuscated to SRG names in the jar) |
 | `forge-1122/` | Forge 1.12.2 adapter (the 1.7.10 one with 1.12's renamed packages, chat and command classes). | Forge, MCP names |
 | `forge-legacy/` | Forge 1.6.4 and 1.5.2 adapter (one project, built per version). | Forge, MCP names |
 | `bukkit-plugin/` | Bukkit plugin (Spigot, Paper and forks), 1.8.8 and later. | Bukkit API |
@@ -149,7 +149,7 @@ Forge versions need their own builds first. Forge's server lifecycle events move
 `ForgeServerEvents` (`src/events-v117` and `src/events-v118` here, Forge 36's in
 `forge-1165`); 1.17.1 takes the 1.18 compat variants.
 
-## Forge 1.16.5
+## Forge 1.14.4-1.16.5
 
 ModDevGradle cannot set up Minecraft before 1.17, so `forge-1165/` builds `forge-modern/`'s
 code (with the 1.18 compat variants) with ForgeGradle 6. Forge's "official" mappings for
@@ -158,6 +158,11 @@ code (with the 1.18 compat variants) with ForgeGradle 6. Forge's "official" mapp
 build compiles a copy of those sources with a fixed table of class references renamed
 (`renameClassesFor116` in `forge-1165/build.gradle`). The same project builds the
 singleplayer test autopilot from `test-mods/autopilot-forge-modern` (`autopilotJar`).
+
+With `-Pminecraft_version=1.15.2` it builds the 1.15.2 jar (which also runs on 1.14.4):
+1.15's chat, world folder and singleplayer calls come from `src/compat-v115` (written in
+Forge's names, so not renamed), and Forge 31 registers commands as the server starts
+(`src/events-v115`) instead of through `RegisterCommandsEvent`.
 
 ## Forge 1.12.2
 

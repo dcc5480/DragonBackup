@@ -161,7 +161,7 @@ final class ForgeServerPlatform implements ServerPlatform {
 
     @Override
     public long worldTime() {
-        return server.overworld().getLevelData().getGameTime();
+        return VersionCompat.gameTime(server);
     }
 
     /**

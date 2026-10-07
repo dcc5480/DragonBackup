@@ -57,6 +57,7 @@ ever had beta builds; the 1.21.1 jar is tested on the last one.
 | `dragonbackup-0.1.0-mc.1.18.2-forge.jar` | 1.18-1.18.2 | 38.0.17+ | 1.18 |
 | `dragonbackup-0.1.0-mc.1.17.1-forge.jar` | 1.17.1 | 37.1.1+ | |
 | `dragonbackup-0.1.0-mc.1.16.5-forge.jar` | 1.16.1-1.16.5 | 32.0.108+ | 1.16.1 |
+| `dragonbackup-0.1.0-mc.1.15.2-forge.jar` | 1.14.4-1.15.2 | 28.2.26+ | 1.14.4 |
 | `dragonbackup-forge-1122-0.1.0.jar` | 1.12.2 | 14.23.5.2860 | |
 | `dragonbackup-forge-1710-0.1.0.jar` | 1.7.10 | 10.13.4.1614+ | |
 | `dragonbackup-forge-164-0.1.0.jar` | 1.6.4 | 9.11.1.1345 | |
@@ -64,7 +65,7 @@ ever had beta builds; the 1.21.1 jar is tested on the last one.
 
 Not covered yet: Forge 1.20.2 and later (ModDevGradle's Forge plugin, which builds 1.17.1-1.20.1,
 stops at 1.20.1, so they need a ForgeGradle build; NeoForge covers those versions), and
-Forge 1.8.9-1.11.2, 1.13-1.15.2 and before 1.5.2 (the engine's command line still backs up their worlds).
+Forge 1.8.9-1.11.2, 1.13-1.14.3 and before 1.5.2 (the engine's command line still backs up their worlds).
 
 ## Bukkit (Spigot, Paper and forks)
 

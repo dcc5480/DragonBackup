@@ -409,11 +409,12 @@ def portablemc_start_options(mc_version: str) -> list:
         # Java 17 runs natively on Apple Silicon, but these versions' LWJGL 3.2 has no
         # arm64 natives; portablemc swaps in LWJGL 3.3.1 (the version 1.19 ships).
         return ['--lwjgl', '3.3.1']
-    if platform.system() == 'Darwin' and (mc_version in ('1.16', '1.16.1') or required_java(mc_version) == 16):
+    if platform.system() == 'Darwin' and 13 <= minor <= 17:
         # Their GLFW (in LWJGL 3.2) looks up display names in a way recent macOS fails
-        # ("Failed to find service port for display"), and 1.16.1 and 1.17.x treat any GLFW
-        # error as fatal. GLFW 3.3.3+ asks NSScreen instead, so LWJGL loads GLFW 3.3.8 (Java 16
-        # exists here only for Intel, which matches these versions' Intel-only LWJGL natives).
+        # ("Failed to find service port for display"), and 1.16.1, 1.17.x and Forge's early
+        # loading window (1.14-1.16) turn that GLFW error into a crash. GLFW 3.3.3+ asks
+        # NSScreen instead, so LWJGL loads GLFW 3.3.8 (Java 8 and 16 run here as Intel, which
+        # matches these versions' Intel-only LWJGL natives).
         return [f'--jvm-args=-Dorg.lwjgl.glfw.libname={glfw_mac_library()}']
     if platform.system() != 'Darwin' or minor > 12:
         return []

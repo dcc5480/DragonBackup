@@ -14,7 +14,7 @@ be selected; see [Python engine](#optional-python-engine).)
 |-----|-------------|----------|
 | Fabric mod | every release from 1.14.1 to 26.3 | `dragonbackup-0.1.0-mc.<version>-fabric.jar` |
 | NeoForge mod | 1.20.3-26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
-| Forge mod | 1.16.1-1.16.5, 1.17.1, 1.18-1.20.1 | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
+| Forge mod | 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1, 1.18-1.20.1 | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
 | Forge mod | 1.12.2, 1.7.10, 1.6.4, 1.5.2 | `dragonbackup-forge-<version>-0.1.0.jar` |
 | Bukkit plugin | 1.8.8 and later (Spigot, Paper and forks; not Folia yet) | `dragonbackup-bukkit-0.1.0.jar` |
 
@@ -247,7 +247,7 @@ cd forge-modern
 # build/dist/dragonbackup-0.1.0-mc.1.20.1-forge.jar
 ```
 
-### Forge 1.16.5
+### Forge 1.15.2 and 1.16.5
 
 ForgeGradle 6 runs on Gradle 8, so JDK 17 to 24 (Gradle downloads a Java 8 toolchain for
 compiling):
@@ -256,6 +256,8 @@ compiling):
 cd forge-1165
 ./gradlew build
 # build/dist/dragonbackup-0.1.0-mc.1.16.5-forge.jar
+./gradlew build -Pminecraft_version=1.15.2 -Pforge_version=31.2.57
+# build/dist/dragonbackup-0.1.0-mc.1.15.2-forge.jar
 ```
 
 ### Forge 1.7.10 and 1.12.2
