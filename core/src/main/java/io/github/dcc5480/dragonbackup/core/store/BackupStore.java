@@ -16,6 +16,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -30,7 +31,8 @@ import java.util.regex.Pattern;
  * other's stores.
  *
  * <p>Tables: regions(region_id, path); chunks(region_id, cx, cz, version, is_diff, data,
- * content_hash, blob_hash); files(path, version, is_diff, data, content_hash);
+ * content_hash, blob_hash); files(path, version, is_diff, data, content_hash, parts);
+ * file_parts(key, data) (store format 6; see LargeFiles);
  * region_timestamps(region_id, version, data); chunk_volatile(region_id, version, data)
  * (store format 5; see VolatileFields); store_meta(key, value).
  *
@@ -45,9 +47,10 @@ public final class BackupStore implements AutoCloseable {
      * compressed bytes) instead of content_hash, so backups need not decompress them; diffs
      * are compressed with a built-in dictionary and name their base by version only; 4
      * diffs in the compact layout with dictionary 2 (see DiffCodec), snapshot payloads may
-     * be deltas against an earlier full payload.
+     * be deltas against an earlier full payload; 5 chunk_volatile; 6 large files stored in
+     * parts (files.parts, file_parts; see LargeFiles).
      */
-    public static final int STORE_FORMAT_VERSION = 5;
+    public static final int STORE_FORMAT_VERSION = 6;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -62,6 +65,8 @@ public final class BackupStore implements AutoCloseable {
 
     private PreparedStatement insertChunk;
     private PreparedStatement insertFile;
+    private PreparedStatement insertPart;
+    private PreparedStatement selectPart;
     private PreparedStatement selectChunk;
     private PreparedStatement selectFile;
     private PreparedStatement selectFileChain;
@@ -157,6 +162,8 @@ public final class BackupStore implements AutoCloseable {
                     + "is_diff INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, PRIMARY KEY (path, version))");
             ensureColumn(st, "files", "is_diff", "INTEGER NOT NULL DEFAULT 0");
             ensureColumn(st, "files", "content_hash", "BLOB");
+            ensureColumn(st, "files", "parts", "INTEGER NOT NULL DEFAULT 0");
+            st.execute("CREATE TABLE IF NOT EXISTS file_parts (key BLOB PRIMARY KEY, data BLOB NOT NULL)");
             st.execute("CREATE TABLE IF NOT EXISTS region_timestamps (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
                     + "data BLOB NOT NULL, PRIMARY KEY (region_id, version))");
             st.execute("CREATE TABLE IF NOT EXISTS chunk_volatile (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
@@ -306,12 +313,19 @@ public final class BackupStore implements AutoCloseable {
         public final boolean isDiff;
         public final byte[] contentHash;
         public final byte[] blobHash;
+        /** A file stored in parts: data holds the parts' keys (see LargeFiles). */
+        public final boolean parts;
 
         Row(byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash) {
+            this(data, isDiff, contentHash, blobHash, false);
+        }
+
+        Row(byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash, boolean parts) {
             this.data = data;
             this.isDiff = isDiff;
             this.contentHash = contentHash;
             this.blobHash = blobHash;
+            this.parts = parts;
         }
     }
 
@@ -412,15 +426,21 @@ public final class BackupStore implements AutoCloseable {
     // ------------------------------------------------------------------------------
 
     public void putFile(String path, int version, byte[] data, boolean isDiff, byte[] contentHash) {
+        putFile(path, version, data, isDiff, contentHash, false);
+    }
+
+    /** With parts, data is the keys of parts already stored with {@link #putPart}. */
+    public void putFile(String path, int version, byte[] data, boolean isDiff, byte[] contentHash, boolean parts) {
         try {
             if (insertFile == null) {
-                insertFile = conn.prepareStatement("INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash) VALUES (?, ?, ?, ?, ?)");
+                insertFile = conn.prepareStatement("INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts) VALUES (?, ?, ?, ?, ?, ?)");
             }
             insertFile.setString(1, normalizeKey(path));
             insertFile.setInt(2, version);
             insertFile.setInt(3, isDiff ? 1 : 0);
             insertFile.setBytes(4, data);
             insertFile.setBytes(5, contentHash);
+            insertFile.setInt(6, parts ? 1 : 0);
             insertFile.executeUpdate();
             afterWrite();
         } catch (SQLException e) {
@@ -431,20 +451,50 @@ public final class BackupStore implements AutoCloseable {
     public Row getFile(String path, int version) {
         try {
             if (selectFile == null) {
-                selectFile = conn.prepareStatement("SELECT data, is_diff, content_hash FROM files WHERE path = ? AND version = ?");
+                selectFile = conn.prepareStatement("SELECT data, is_diff, content_hash, parts FROM files WHERE path = ? AND version = ?");
             }
             for (String variant : keyVariants(path)) {
                 selectFile.setString(1, variant);
                 selectFile.setInt(2, version);
                 try (ResultSet rs = selectFile.executeQuery()) {
                     if (rs.next()) {
-                        return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3), null);
+                        return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3), null, rs.getInt(4) != 0);
                     }
                 }
             }
             return null;
         } catch (SQLException e) {
             throw new StoreException("Cannot read file " + path, e);
+        }
+    }
+
+    /** Stores a part of a large file under its key, unless a part with that key is stored. */
+    public void putPart(byte[] key, byte[] data, int length) {
+        try {
+            if (insertPart == null) {
+                insertPart = conn.prepareStatement("INSERT OR IGNORE INTO file_parts (key, data) VALUES (?, ?)");
+            }
+            insertPart.setBytes(1, key);
+            insertPart.setBytes(2, length == data.length ? data : Arrays.copyOf(data, length));
+            insertPart.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot store a file part", e);
+        }
+    }
+
+    /** A part of a large file, or null if none is stored under the key. */
+    public byte[] getPart(byte[] key) {
+        try {
+            if (selectPart == null) {
+                selectPart = conn.prepareStatement("SELECT data FROM file_parts WHERE key = ?");
+            }
+            selectPart.setBytes(1, key);
+            try (ResultSet rs = selectPart.executeQuery()) {
+                return rs.next() ? rs.getBytes(1) : null;
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read a file part", e);
         }
     }
 

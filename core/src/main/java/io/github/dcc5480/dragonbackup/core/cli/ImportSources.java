@@ -3,6 +3,7 @@ package io.github.dcc5480.dragonbackup.core.cli;
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
+import io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles;
 import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
@@ -31,6 +32,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -97,53 +99,62 @@ final class ImportSources {
     }
 
     /**
-     * Short names that tell the sources apart: their last path components without archive
-     * suffixes when those differ, else the part of each path that differs from the others
-     * (".../monthly.39/Minecraft/world" and ".../monthly.40/Minecraft/world" become
-     * "monthly.39" and "monthly.40").
+     * Snapshot names: each source's file or folder name without its archive suffix; sources
+     * that share a name also get the folders where their paths differ, with the folders
+     * they share after that shown as "..." (".../monthly.39/Minecraft/world" and
+     * ".../monthly.40/Minecraft/world" become "monthly.39/.../world" and
+     * "monthly.40/.../world").
      */
     static List<String> labels(List<String> sources) {
-        List<String> plain = new ArrayList<>();
-        for (String s : sources) {
-            plain.add(label(s));
+        List<String> out = new ArrayList<>();
+        Map<String, List<Integer>> byName = new LinkedHashMap<>();
+        for (int i = 0; i < sources.size(); i++) {
+            out.add(label(sources.get(i)));
+            byName.computeIfAbsent(out.get(i), k -> new ArrayList<>()).add(i);
         }
-        if (new HashSet<>(plain).size() == plain.size()) {
-            return plain;
-        }
-        List<String[]> parts = new ArrayList<>();
-        int shortest = Integer.MAX_VALUE;
-        for (String s : sources) {
-            String path = s;
-            if (isUrl(s)) {
-                try {
-                    path = URLDecoder.decode(s.replaceAll("[?#].*$", ""), "UTF-8");
-                } catch (IllegalArgumentException | java.io.UnsupportedEncodingException e) {
-                    path = s;
+        for (List<Integer> same : byName.values()) {
+            if (same.size() < 2) {
+                continue;
+            }
+            List<String[]> dirs = new ArrayList<>();
+            int shortest = Integer.MAX_VALUE;
+            for (int i : same) {
+                String[] p = folders(sources.get(i));
+                dirs.add(p);
+                shortest = Math.min(shortest, p.length);
+            }
+            int prefix = 0;
+            while (prefix < shortest - 1 && sameComponent(dirs, prefix, false)) {
+                prefix++;
+            }
+            int suffix = 0;
+            while (prefix + suffix < shortest && sameComponent(dirs, suffix, true)) {
+                suffix++;
+            }
+            for (int k = 0; k < same.size(); k++) {
+                String[] p = dirs.get(k);
+                String differing = String.join("/", Arrays.asList(p).subList(Math.min(prefix, p.length), p.length - suffix));
+                int i = same.get(k);
+                if (!differing.isEmpty()) {
+                    out.set(i, differing + (suffix > 0 ? "/.../" : "/") + out.get(i));
                 }
             }
-            String[] p = path.replace('\\', '/').replaceAll("/+$", "").split("/");
-            String suffix = archiveSuffix(p[p.length - 1]);
-            if (suffix != null) {
-                p[p.length - 1] = p[p.length - 1].substring(0, p[p.length - 1].length() - suffix.length());
+        }
+        return out;
+    }
+
+    /** The folders of a source's path (of a URL, its path), without the last component. */
+    private static String[] folders(String source) {
+        String path = source;
+        if (isUrl(source)) {
+            try {
+                path = URLDecoder.decode(source.replaceAll("[?#].*$", ""), "UTF-8");
+            } catch (IllegalArgumentException | java.io.UnsupportedEncodingException e) {
+                path = source;
             }
-            parts.add(p);
-            shortest = Math.min(shortest, p.length);
         }
-        int prefix = 0;
-        while (prefix < shortest - 1 && sameComponent(parts, prefix, false)) {
-            prefix++;
-        }
-        int suffix = 0;
-        while (prefix + suffix < shortest - 1 && sameComponent(parts, suffix, true)) {
-            suffix++;
-        }
-        List<String> out = new ArrayList<>();
-        for (int i = 0; i < sources.size(); i++) {
-            String[] p = parts.get(i);
-            String name = String.join("/", Arrays.asList(p).subList(prefix, p.length - suffix));
-            out.add(sources.size() == 1 || name.isEmpty() ? label(sources.get(i)) : name);
-        }
-        return new HashSet<>(out).size() < out.size() ? plain : out;  // the same path twice: plain names
+        String[] p = path.replace('\\', '/').replaceAll("/+$", "").split("/");
+        return Arrays.copyOf(p, p.length - 1);
     }
 
     /** True if path component k (counted from the end if fromEnd) is the same in all paths. */
@@ -830,15 +841,37 @@ final class ImportSources {
             expected.add(SourceScan.relative(world, p));
         }
         Set<String> seen = Collections.newSetFromMap(new ConcurrentHashMap<>());
-        Restorer.Result r = new Restorer(store, threads, Log::info).restoreTo(version, (key, data) -> {
-            seen.add(key);
-            Path source = world.resolve(key);
-            if (!expected.contains(key)) {
-                problems.add(key + ": restored but not in the world");
-            } else if (regionKeys.contains(key)) {
-                compareRegion(new RegionFile(source), new RegionFile(source, data), key, problems);
-            } else if (!Arrays.equals(Files.readAllBytes(source), data)) {
-                problems.add(key + ": restored bytes differ");
+        Restorer.Result r = new Restorer(store, threads, Log::info).restoreTo(version, new Restorer.Sink() {
+            @Override
+            public void accept(String key, byte[] data) throws IOException {
+                Path source = world.resolve(key);
+                if (expected(key)) {
+                    if (regionKeys.contains(key)) {
+                        compareRegion(new RegionFile(source), new RegionFile(source, data), key, problems);
+                    } else if (!Arrays.equals(Files.readAllBytes(source), data)) {
+                        problems.add(key + ": restored bytes differ");
+                    }
+                }
+            }
+
+            @Override
+            public void accept(String key, InputStream data) throws IOException {
+                if (expected(key)) {
+                    try (InputStream source = Files.newInputStream(world.resolve(key))) {
+                        if (!LargeFiles.sameBytes(source, data)) {
+                            problems.add(key + ": restored bytes differ");
+                        }
+                    }
+                }
+            }
+
+            private boolean expected(String key) {
+                seen.add(key);
+                if (!expected.contains(key)) {
+                    problems.add(key + ": restored but not in the world");
+                    return false;
+                }
+                return true;
             }
         }, skipLike);
         List<String> out = new ArrayList<>(r.errors);

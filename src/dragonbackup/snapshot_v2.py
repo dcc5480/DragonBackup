@@ -22,6 +22,7 @@ from .region import RegionFile
 from .nbt import parse_nbt
 from .store_v2 import BackupStoreV2, content_hash_bytes, normalize_store_key
 from .hashing import hash_bytes, hash_chunk_canonical, hash_file
+from .large_files import content_hash as large_content_hash, is_large as is_large_file, read_parts as read_large_parts
 
 
 # Files to exclude from backup (system/temp files that shouldn't be backed up)
@@ -71,8 +72,23 @@ def _record_region_timestamps(store: BackupStoreV2, region_key: str, version: in
     return version
 
 
+def _fml_minecraft_version(nbt) -> Optional[str]:
+    """The Minecraft version of a Forge world from before 1.9, whose level.dat names none:
+    FML 4.x-8.x numbers itself after it (FML 7.10.99.99 is Minecraft 1.7.10)."""
+    try:
+        for mod in nbt.get('FML', {}).get('ModList', []):
+            if mod.get('ModId') == 'FML':
+                parts = str(mod.get('ModVersion', '')).split('.')
+                if len(parts) >= 2 and parts[0] in ('4', '5', '6', '7', '8') and parts[1].isdigit():
+                    return f"1.{parts[0]}.{parts[1]}"
+    except (AttributeError, TypeError):
+        pass
+    return None
+
+
 def get_minecraft_version(world_path: Path) -> Tuple[Optional[str], Optional[int]]:
-    """Extract Minecraft version info from level.dat."""
+    """Extract Minecraft version info from level.dat (before 1.9 there is none, except what
+    a Forge world's FML version tells; DataVersion began in 1.9)."""
     level_dat = world_path / "level.dat"
     if not level_dat.exists():
         return None, None
@@ -82,7 +98,7 @@ def get_minecraft_version(world_path: Path) -> Tuple[Optional[str], Optional[int
         
         data = nbt.get('Data', nbt)
         version_info = data.get('Version', {})
-        version_name = version_info.get('Name')
+        version_name = version_info.get('Name') or _fml_minecraft_version(nbt)
         data_version = data.get('DataVersion')
         
         return version_name, data_version
@@ -915,7 +931,6 @@ def create_snapshot_v2(
         "data_version": data_version,
         "world_name": manifest_world_name,
         "created_at": now.isoformat(),
-        "normalize_profile": "strict",
         "enable_diffs": enable_diffs,
         "diff_chain_mode": diff_chain_mode,
         "metadata": metadata or {},
@@ -1339,8 +1354,9 @@ def create_snapshot_v2(
         
         try:
             current_mode = file_path.stat().st_mode & 0o7777
-            file_data = file_path.read_bytes()
-            file_hash = hash_bytes(file_data)
+            large = is_large_file(file_path.stat().st_size)  # stored in parts, never read whole
+            file_data = b'' if large else file_path.read_bytes()
+            file_hash = None if large else hash_bytes(file_data)
             
             # Check against previous version
             prev_info = prev_file_versions.get(rel_path)
@@ -1355,7 +1371,7 @@ def create_snapshot_v2(
             
             if prev_info is not None:
                 prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload, prev_mode = prev_info
-                prev_data = store.files.get(rel_path, prev_ver)
+                prev_data = None if large or store.files.is_parts(rel_path, prev_ver) else store.files.get(rel_path, prev_ver)
                 if prev_data is not None:
                     # If previous was a diff, we need to resolve it first
                     if prev_was_diff:
@@ -1363,7 +1379,35 @@ def create_snapshot_v2(
                     if prev_data is not None:
                         prev_file_hash = hash_bytes(prev_data)
             
-            if prev_file_hash is not None and prev_file_hash == file_hash:
+            if large:
+                # Parts already stored are not stored again, so an unchanged file adds nothing.
+                keys = read_large_parts(file_path, store.files.put_part)
+                parts_hash = large_content_hash(keys)
+                if prev_ver is not None and store.files.get_content_hash(rel_path, prev_ver) == parts_hash:
+                    manifest["other_files"][rel_path] = _build_file_manifest_entry(prev_ver, mode=current_mode)
+                    files_unchanged += 1
+                    binary_files_unchanged += 1
+                    file_result = "unchanged"
+                else:
+                    store.files.put(rel_path, version, keys, content_hash=parts_hash, parts=True)
+                    manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
+                    size = file_path.stat().st_size
+                    if prev_ver is not None:
+                        files_updated += 1
+                        files_updated_size += size
+                        binary_files_updated += 1
+                        binary_files_updated_size += size
+                        file_result = "updated"
+                    else:
+                        files_added += 1
+                        files_added_size += size
+                        binary_files_added += 1
+                        binary_files_added_size += size
+                        file_result = "added"
+                    print(f"WARNING: {rel_path} ({size / 1e9:.2f} GB) is backed up in parts; if it is a backup or "
+                          "an archive that need not be kept, an ignore rule can leave it out", file=sys.stderr)
+                binary_files_total += 1
+            elif prev_file_hash is not None and prev_file_hash == file_hash:
                 # Unchanged - reference previous version
                 from .chunk_diff import is_nbt_file, is_nbt_data
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
@@ -1400,7 +1444,8 @@ def create_snapshot_v2(
                     diff_base_version = _select_file_diff_base_version(
                         store, rel_path, prev_ver, diff_chain_mode
                     )
-                    base_for_diff = store.files.get(rel_path, diff_base_version)
+                    base_for_diff = None if store.files.is_parts(rel_path, diff_base_version) \
+                        else store.files.get(rel_path, diff_base_version)
                     if base_for_diff is None:
                         base_for_diff = prev_data
                         diff_base_version = prev_ver
@@ -1495,6 +1540,11 @@ def create_snapshot_v2(
                 manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
                 file_result = "added"
             
+            if snapshot_kind == 'environment' and (rel_path == 'level.dat' or rel_path.endswith('/level.dat')) \
+                    and rel_path not in prev_file_versions:
+                folder = 'the environment folder' if rel_path == 'level.dat' else rel_path[:-len('level.dat')]
+                print(f"WARNING: {folder} holds a world (it has a level.dat) that the ignore rules do not leave out; "
+                      "it is backed up as ordinary files, without chunk-level storage", file=sys.stderr)
             files_processed += 1
             file_elapsed = perf_counter() - file_start
             files_total_time += file_elapsed
@@ -1909,6 +1959,8 @@ def _resolve_file_diff(
     data = store.files.get(path, version)
     if data is None:
         return None
+    if store.files.is_parts(path, version):
+        raise ValueError(f"{path} v{version} is stored in parts (a large file): read it with large_files.iter_stored")
     
     is_diff = store.files.is_diff(path, version)
     
@@ -2000,7 +2052,6 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
                 "world_name": manifest.get("world_name"),
                 "created_at": manifest.get("created_at"),
                 "minecraft_version": manifest.get("minecraft_version"),
-                "normalize_profile": manifest.get("normalize_profile", "strict"),
                 "enable_diffs": manifest.get("enable_diffs", False),
                 "chunks": stats.get("total_chunks", 0),
                 "added_chunks": stats.get("added_chunks", 0),

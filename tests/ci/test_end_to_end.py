@@ -208,6 +208,77 @@ def test_environment_backup_and_restore_via_cli(tmp_path, engine):
     assert not (out / 'saves').exists(), 'worlds must not be part of environment snapshots'
 
 
+def _java_cli_small_heap(*args):
+    """The Java CLI with a heap far smaller than the large file: it must never hold it whole."""
+    from java_parity import java_command, java_env
+    java, *rest = java_command()
+    return subprocess.run([java, '-Xmx96m', *rest, *args], env=java_env(), capture_output=True, text=True)
+
+
+def _part_count(store: Path) -> int:
+    import sqlite3
+    with sqlite3.connect(store / 'store.db') as conn:
+        return conn.execute('SELECT COUNT(*) FROM file_parts').fetchone()[0]
+
+
+@pytest.mark.parametrize('engine', _engine_params())
+def test_large_files_are_stored_in_parts(tmp_path, engine):
+    """Files of 64 MiB or more are stored in 8 MiB parts and never held whole (the Java engine
+    runs with a 96 MB heap): a changed byte stores one new part, an unchanged file nothing;
+    restores are byte-exact with both engines, verify --deep finds a damaged part, and a large
+    file or a world inside an environment gets a warning."""
+    from dragonbackup.large_files import PART_SIZE, THRESHOLD
+    from java_parity import CLI_JAR
+    if not CLI_JAR.exists():
+        pytest.skip('Java CLI not built')
+    own = globals()['dragonbackup'] if engine == 'python' else _java_cli_small_heap
+    other = _java_cli if engine == 'python' else globals()['dragonbackup']
+    env = tmp_path / 'game'
+    (env / 'config').mkdir(parents=True)
+    (env / 'config' / 'a.cfg').write_text('a=1\n')
+    write_world(env / 'world backup 1', corpus_versions()[0], 'a')  # an old copy left in the folder
+    big = bytearray(os.urandom(THRESHOLD + PART_SIZE + 1000))  # 10 parts, the last one short
+    (env / 'world-old.zip').write_bytes(big)
+    world = tmp_path / 'world'
+    write_world(world, corpus_versions()[0], 'a')
+    store = tmp_path / 'store'
+    env_store = tmp_path / '_environments' / 'game'
+
+    def backup():
+        proc = own('--store', str(store), 'backup', str(world), '--environment', str(env), '--environment-name', 'game')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return proc.stderr
+
+    out = backup()
+    original = bytes(big)
+    assert 'world-old.zip (0.08 GB) is backed up in parts' in out
+    assert 'world backup 1/ holds a world' in out
+    assert _part_count(env_store) == 10
+    big[4 * PART_SIZE + 5] ^= 0xFF
+    (env / 'world-old.zip').write_bytes(big)
+    out = backup()
+    assert _part_count(env_store) == 11, 'only the changed part is stored again'
+    assert 'world backup 1/ holds a world' not in out, 'warned once'
+    backup()
+    assert _part_count(env_store) == 11, 'an unchanged large file stores nothing'
+
+    for cli in (own, other):
+        assert cli('--store', str(env_store), 'verify', 'all', '--deep').returncode == 0
+        for snapshot, expected in ((0, original), (2, bytes(big))):
+            restored = tmp_path / f'restored-{snapshot}-{cli.__name__}'
+            proc = cli('--store', str(env_store), 'restore', str(snapshot), str(restored))
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            assert (restored / 'world-old.zip').read_bytes() == expected
+            assert (restored / 'config' / 'a.cfg').read_text() == 'a=1\n'
+
+    import sqlite3
+    with sqlite3.connect(env_store / 'store.db') as conn:
+        conn.execute("UPDATE file_parts SET data = zeroblob(length(data)) WHERE rowid = (SELECT MIN(rowid) FROM file_parts)")
+    for cli in (own, other):
+        proc = cli('--store', str(env_store), 'verify', 'all', '--deep')
+        assert proc.returncode != 0, 'a damaged part must fail verify --deep'
+
+
 @pytest.mark.parametrize('engine', _engine_params())
 def test_short_region_files_restore_byte_exact(tmp_path, engine):
     """Region files too short to hold a chunk (crash leftovers, truncated copies) or with a

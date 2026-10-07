@@ -42,6 +42,9 @@ public final class Restorer {
     /** Receives restored files instead of a directory: the path in the world ('/'-separated) and the bytes. */
     public interface Sink {
         void accept(String key, byte[] data) throws IOException;
+
+        /** A large file (see LargeFiles), read part by part; the stream is closed afterwards. */
+        void accept(String key, java.io.InputStream data) throws IOException;
     }
 
     private final BackupStore store;
@@ -304,7 +307,20 @@ public final class Restorer {
             return false;
         }
         try {
-            byte[] data = ref.isDiff ? Chains.fileData(reader, key, ref.version) : rowData(reader, key, ref.version);
+            BackupStore.Row row = ref.isDiff ? null : reader.getFile(key, ref.version);
+            if (row != null && row.parts) {
+                try (java.io.InputStream in = LargeFiles.open(reader, key, row.data)) {
+                    if (sink != null) {
+                        sink.accept(key, in);
+                        return true;
+                    }
+                    Files.createDirectories(dest.toAbsolutePath().getParent());
+                    Files.copy(in, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                applyMode(dest, ref.mode);
+                return true;
+            }
+            byte[] data = ref.isDiff ? Chains.fileData(reader, key, ref.version) : row == null ? null : row.data;
             if (data == null) {
                 if (result != null) {
                     result.errors.add("file " + key + " v" + ref.version + ": missing from the store or its diff chain is broken");
@@ -325,11 +341,6 @@ public final class Restorer {
             }
             return false;
         }
-    }
-
-    private static byte[] rowData(BackupStore reader, String key, int version) {
-        BackupStore.Row row = reader.getFile(key, version);
-        return row == null ? null : row.data;
     }
 
     static void applyMode(Path path, Integer mode) {

@@ -15,6 +15,7 @@ from typing import Callable, Dict, List, Optional
 
 from .store_v2 import BackupStoreV2, normalize_store_key, store_key_to_path
 from .region import external_chunk_path
+from .large_files import stored_or_part_keys
 from .snapshot_v2 import (
     RegionChunkFinisher,
     load_snapshot_v2,
@@ -462,7 +463,7 @@ def verify_snapshot_v2(
             deep_check(
                 'file', file_key, file_version,
                 (lambda: _resolve_file_diff(store, file_key, file_version)) if file_is_diff
-                else (lambda: store.files.get(file_key, file_version)),
+                else (lambda: stored_or_part_keys(store.files, file_key, file_version)),
                 store.files.get_content_hash(file_key, file_version) if deep else None,
             )
         else:

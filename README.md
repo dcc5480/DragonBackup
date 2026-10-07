@@ -90,7 +90,7 @@ When a world snapshot is linked to an environment snapshot, validation runs in s
 
 World and environment filtering both use gitignore-style rules. For world backups, place `.dragonbackupignore` in the world root and optionally add more rules with `--exclude`, `--include`, and `--policy-file`. For environment backups, place `.dragonbackupignore` in the environment root and optionally add more rules with `--environment-exclude`, `--environment-include`, and `--environment-policy-file`.
 
-By default, both world and environment scans exclude internal backup directories plus common transient folders such as `cache/` and `backups/`. Environment scans also exclude common world-save directories such as `saves/`, `world/`, `world_nether/`, and `world_the_end/`.
+By default, both world and environment scans exclude internal backup directories plus common transient folders such as `cache/` and `backups/`. Environment scans also exclude the common world-save directories at the top of the environment (`/saves/`, `/world/`, `/world_nether/` and `/world_the_end/`), the world being backed up wherever it is, and nothing else: a mod's own `world` folder inside `config/` is kept, and another world left in the folder is backed up as ordinary files with a warning. Files of 64 MiB or more are stored in 8 MiB parts and never read into memory whole; each one backed up gets a warning, since such a file in an environment is usually an archive that need not be kept.
 
 Example `.dragonbackupignore`:
 

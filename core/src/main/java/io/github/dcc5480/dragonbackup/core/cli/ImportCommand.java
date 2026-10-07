@@ -502,8 +502,9 @@ final class ImportCommand {
                     imported++;
                     worldBytesTotal += worldBytes;
 
-                    String version = manifest.get("minecraft_version") instanceof String ? (String) manifest.get("minecraft_version")
-                            : ImportSources.forgeVersion(world) != null ? ImportSources.forgeVersion(world) : "pre-1.9";
+                    String forge = ImportSources.forgeVersion(world);
+                    String version = (manifest.get("minecraft_version") instanceof String ? (String) manifest.get("minecraft_version")
+                            : "pre-1.9") + (forge != null ? " " + forge : "");
                     say(String.format("%s  saved %s  %s  %s%s%s  backup %.1f s  %s  validate %.1f s%s  OK", prefix,
                             SHOWN_TIME.format(Instant.ofEpochMilli(savedAt)), version, Main.human(worldBytes),
                             fetchSeconds >= 0.05 && (s.isUrl() || (it.env != null && it.env.isUrl())) ? String.format("  download %.1f s", fetchSeconds) : "",

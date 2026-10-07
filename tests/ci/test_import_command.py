@@ -233,12 +233,12 @@ def test_import_orders_by_save_time_and_explains_ties(tmp_path):
     assert 'ordered by save time' in proc.stdout
     listing = _java_cli('--store', str(store), 'list')
     assert [line.split()[-1] for line in listing.stdout.splitlines()] == [
-        'monthly.4', 'monthly.0', 'monthly.1', 'monthly.2', 'monthly.3']
+        'monthly.4/world', 'monthly.0/world', 'monthly.1/world', 'monthly.2/world', 'monthly.3/world']
     lines = {line.split()[1]: line for line in proc.stdout.splitlines() if line.startswith('[')}
-    assert 'unchanged' in lines['monthly.1']
-    assert 'monthly.2: saved at the same time as the previous world' in proc.stderr
+    assert 'unchanged' in lines['monthly.1/world']
+    assert 'monthly.2/world: saved at the same time as the previous world' in proc.stderr
     assert 'the order given' in proc.stderr
-    assert 'monthly.3: saved at the same time' not in proc.stderr  # its chunk times decided
+    assert 'monthly.3/world: saved at the same time' not in proc.stderr  # its chunk times decided
 
 
 def _server_with_mods(root: Path, side: str, mod_size: int) -> Path:
@@ -313,6 +313,24 @@ def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
         (str(servers[1] / 'world'), None)]
     env_meta = _snapshot_metadata(tmp_path / 'stores' / '_environments' / 'server')
     assert [(m['import_source'], m.get('linked_world_snapshot_version')) for m in env_meta] == [(str(servers[0]), None)]
+
+
+def test_import_large_environment_file(tmp_path):
+    """A large file in an environment (an old world archive left in the server folder) is
+    stored in parts, validated and restore-checked part by part, and reported."""
+    import os
+    from dragonbackup.large_files import THRESHOLD
+    server = _server_dir(tmp_path / 'hourly.0', 'a') / 'server'
+    big = os.urandom(THRESHOLD + 12345)
+    (server / 'world-20190426.zip').write_bytes(big)
+    store = tmp_path / 'stores' / 'world-store'
+    proc = _java_cli_loud('--store', str(store), 'import', str(server / 'world'), '--environments', str(server),
+                          '--restore-check')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'world-20190426.zip (0.07 GB) is backed up in parts' in proc.stderr
+    out = tmp_path / 'restored'
+    assert _java_cli('--store', str(tmp_path / 'stores' / '_environments' / 'server'), 'restore', '0', str(out)).returncode == 0
+    assert (out / 'world-20190426.zip').read_bytes() == big
 
 
 def test_import_environment_from_the_worlds_archive(tmp_path):

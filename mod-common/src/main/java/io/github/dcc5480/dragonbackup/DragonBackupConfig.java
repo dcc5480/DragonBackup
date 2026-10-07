@@ -46,10 +46,10 @@ public class DragonBackupConfig {
         "[Bb]ackup/",
         "[Bb]ackups/",
         "latest.log",
-        "saves/",
-        "world/",
-        "world_nether/",
-        "world_the_end/"
+        "/saves/",
+        "/world/",
+        "/world_nether/",
+        "/world_the_end/"
     };
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
         ".temp-copies/",

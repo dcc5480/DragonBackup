@@ -7,6 +7,7 @@ import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -417,6 +418,10 @@ public final class Validator {
         boolean nbtExt = ChunkDiffs.isNbtFile(key);
         byte[] origData;
         try {
+            if (LargeFiles.isLarge(Files.size(orig))) {
+                validateLargeFile(snapshotVersion, key, ref, orig, result);
+                return;
+            }
             origData = Files.readAllBytes(orig);
         } catch (IOException e) {
             countFile(result, nbtExt, false, key + " - Error reading original: " + e.getMessage());
@@ -448,6 +453,30 @@ public final class Validator {
         boolean ok = Arrays.equals(origData, stored);
         countFile(result, isNbt, ok, key + " - " + (ok ? "" : (origData.length != stored.length
                 ? "Size mismatch: " + origData.length + " vs " + stored.length : "content differs")));
+    }
+
+    /** A large file (see LargeFiles), compared part by part, never read whole. */
+    private void validateLargeFile(int snapshotVersion, String key, Manifests.Ref ref, Path orig, Result result) throws IOException {
+        BackupStore reader = reader();
+        BackupStore.Row row = reader.getFile(key, ref.version);
+        if (row == null) {
+            countFile(result, false, false, key + " - Not found in store");
+            return;
+        }
+        boolean ok;
+        try {
+            if (!row.parts || !full && ref.version != snapshotVersion && row.contentHash != null) {
+                ok = row.contentHash != null && Arrays.equals(LargeFiles.fileHash(orig), row.contentHash);
+            } else {
+                try (InputStream a = Files.newInputStream(orig); InputStream b = LargeFiles.open(reader, key, row.data)) {
+                    ok = LargeFiles.sameBytes(a, b);
+                }
+            }
+        } catch (IOException e) {
+            countFile(result, false, false, key + " - " + e.getMessage());
+            return;
+        }
+        countFile(result, false, ok, key + " - content differs");
     }
 
     private static void countFile(Result r, boolean nbt, boolean ok, String error) {

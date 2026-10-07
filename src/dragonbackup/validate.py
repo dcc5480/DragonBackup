@@ -27,6 +27,7 @@ from .snapshot_v2 import (
     parse_file_manifest_ref,
 )
 from .region import RegionFile, external_chunk_path
+from .large_files import iter_stored, same_as_file
 from .nbt import parse_nbt, serialize_nbt_canonical
 from .hashing import decompress_chunk_blob, hash_bytes, hash_file
 
@@ -311,13 +312,9 @@ def validate_snapshot_v2(
     
     manifest = load_snapshot_v2(store, version)
     
-    # Get normalization profile from manifest (kept for backwards-compat record-keeping)
-    normalize_profile = manifest.get('normalize_profile', 'strict')
-    
     result = {
         "version": version,
         "original_world": str(original_world),
-        "normalize_profile": normalize_profile,
         "chunks_total": 0,
         "chunks_manifest_total": 0,
         "chunks_removed": 0,
@@ -539,6 +536,23 @@ def validate_snapshot_v2(
             if file_version is None:
                 # Unknown version format - skip without counting
                 result["files_total"] -= 1
+                continue
+
+            if not is_diff and store.files.is_parts(file_key, file_version):
+                # A large file: compared part by part, never read whole.
+                try:
+                    keys = store.files.get(file_key, file_version)
+                    is_valid, issue = same_as_file(iter_stored(store.files, file_key, keys), orig_file), "content differs"
+                except Exception as e:
+                    is_valid, issue = False, str(e)
+                result["binary_files_total"] += 1
+                result["binary_files_valid" if is_valid else "binary_files_invalid"] += 1
+                result["files_valid" if is_valid else "files_invalid"] += 1
+                if not is_valid:
+                    result["valid"] = False
+                    for errors in (result["binary_file_errors"], result["file_errors"]):
+                        if len(errors) < max_errors:
+                            errors.append(f"{file_key} - {issue}")
                 continue
 
             try:

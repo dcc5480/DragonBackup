@@ -157,7 +157,6 @@ public final class SnapshotCreator {
         manifest.put("world_name", opt.worldName != null ? opt.worldName : source.getFileName().toString());
         manifest.put("created_at", (opt.createdAt != null ? opt.createdAt : ZonedDateTime.now(ZoneOffset.UTC))
                 .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
-        manifest.put("normalize_profile", "strict");
         manifest.put("enable_diffs", opt.enableDiffs);
         manifest.put("diff_chain_mode", opt.diffChainMode);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
@@ -203,6 +202,12 @@ public final class SnapshotCreator {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
                 otherFiles.put(fr.key, fr.entry);
+                if (!world && fr.key.endsWith("level.dat") && (fr.key.equals("level.dat") || fr.key.endsWith("/level.dat"))
+                        && !prevFiles.containsKey(fr.key)) {
+                    String dir = fr.key.equals("level.dat") ? "the environment folder" : fr.key.substring(0, fr.key.length() - "level.dat".length());
+                    warn(dir + " holds a world (it has a level.dat) that the ignore rules do not leave out; it is backed up"
+                            + " as ordinary files, without chunk-level storage");
+                }
                 if (opt.onFileProcessed != null) {
                     opt.onFileProcessed.run();
                 }
@@ -314,6 +319,26 @@ public final class SnapshotCreator {
         }
     }
 
+    /**
+     * The Minecraft version of a Forge world from before 1.9, whose level.dat names none:
+     * FML 4.x-8.x numbers itself after it (FML 7.10.99.99 is Minecraft 1.7.10).
+     */
+    static String fmlMinecraftVersion(Map<String, Object> root) {
+        Object fml = root.get("FML");
+        Object mods = fml instanceof Map ? ((Map<?, ?>) fml).get("ModList") : null;
+        if (mods instanceof List) {
+            for (Object m : (List<?>) mods) {
+                if (m instanceof Map && "FML".equals(((Map<?, ?>) m).get("ModId"))) {
+                    String[] parts = String.valueOf(((Map<?, ?>) m).get("ModVersion")).split("\\.");
+                    if (parts.length >= 2 && parts[0].matches("[4-8]") && parts[1].matches("\\d+")) {
+                        return "1." + parts[0] + "." + parts[1];
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     static Object[] minecraftVersion(Path worldPath) {
         Path levelDat = worldPath.resolve("level.dat");
         if (!Files.exists(levelDat)) {
@@ -331,6 +356,9 @@ public final class SnapshotCreator {
             Object ver = data.get("Version");
             if (ver instanceof Map && ((Map<?, ?>) ver).get("Name") instanceof String) {
                 name = (String) ((Map<?, ?>) ver).get("Name");
+            }
+            if (name == null) {
+                name = fmlMinecraftVersion(root);
             }
             Object dv = data.get("DataVersion");
             Long dataVersion = dv instanceof Number ? ((Number) dv).longValue() : null;
@@ -803,6 +831,8 @@ public final class SnapshotCreator {
         String key;
         Object entry;
         byte[] data;
+        /** A large file to store in parts (see LargeFiles), read again when it is written. */
+        Path large;
         boolean isDiff;
         byte[] hash;
         String result = "";
@@ -813,7 +843,20 @@ public final class SnapshotCreator {
     }
 
     private void writeFile(FileResult fr) {
-        if (fr.data != null) {
+        if (fr.large != null) {
+            try {
+                byte[] keys = LargeFiles.read(fr.large, (key, data, length) -> store.putPart(key, data, length));
+                fr.hash = LargeFiles.contentHash(keys);  // of the bytes stored, should the file have changed since
+                store.putFile(fr.key, version, keys, false, fr.hash, true);
+                warn(String.format("%s (%.2f GB) is backed up in parts; if it is a backup or an archive that need not be kept,"
+                        + " an ignore rule can leave it out", fr.key, fr.storedSize / 1e9));
+            } catch (IOException | RuntimeException e) {
+                Map<String, Object> err = new LinkedHashMap<>();
+                err.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
+                fr.entry = err;
+                fr.result = "";
+            }
+        } else if (fr.data != null) {
             store.putFile(fr.key, version, fr.data, fr.isDiff, fr.hash);
         }
         verifyStats.add(fr.verify);
@@ -949,6 +992,12 @@ public final class SnapshotCreator {
         fr.key = SourceScan.relative(source, path);
         try {
             Integer mode = fileMode(path);
+            long size = Files.size(path);
+            if (LargeFiles.isLarge(size)) {
+                processLargeFile(fr, path, size, mode);
+                fr.time = (System.nanoTime() - t0) / 1e9;
+                return fr;
+            }
             byte[] data = Files.readAllBytes(path);
             byte[] hash = XXHash.xxh3Digest(data);
             Object prevInfo = prevFiles.get(fr.key);
@@ -1030,6 +1079,27 @@ public final class SnapshotCreator {
         }
         fr.time = (System.nanoTime() - t0) / 1e9;
         return fr;
+    }
+
+    /** A large file: hashed part by part here; stored part by part by writeFile if it changed. */
+    private void processLargeFile(FileResult fr, Path path, long size, Integer mode) throws IOException {
+        fr.hash = LargeFiles.contentHash(LargeFiles.read(path, null));
+        Object prevInfo = prevFiles.get(fr.key);
+        Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
+        if (prev != null && prev.version != null && Arrays.equals(reader().getFileHash(fr.key, prev.version), fr.hash)) {
+            fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), mode);
+            fr.result = "unchanged";
+            return;
+        }
+        fr.large = path;
+        fr.entry = Manifests.fileEntry((long) version, mode);
+        fr.result = prev != null && prev.version != null ? "updated" : "added";
+        fr.storedSize = size;
+    }
+
+    private void warn(String warning) {
+        warnings.add(warning);
+        Log.warning(warning);
     }
 
     private static byte[] resolveOrNull(BackupStore reader, String key, int version) {

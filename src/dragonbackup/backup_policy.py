@@ -23,11 +23,13 @@ DEFAULT_SHARED_BACKUP_PATTERNS = (
     "latest.log",
 )
 DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS
+# World folders at the top of the environment only: a mod's own "world" folder (for
+# example config/<mod>/world/) is part of the environment.
 DEFAULT_ENVIRONMENT_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS + (
-    "saves/",
-    "world/",
-    "world_nether/",
-    "world_the_end/",
+    "/saves/",
+    "/world/",
+    "/world_nether/",
+    "/world_the_end/",
 )
 DEFAULT_SHARED_RESTORE_PATTERNS = (
     ".temp-copies/",

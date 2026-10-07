@@ -88,9 +88,11 @@ core/dragonbackup --store ./store import /backups/*/server/world --environments 
     place get a warning.
   - `given` keeps the order given.
   - A world saved earlier than the one before it gets a warning.
-- **Snapshots:** each is named after the part of its path that tells it apart from the
-  other sources (`monthly.2` for `/backups/monthly.2/world`) and dated when its world was
-  saved, not when it was imported. A source identical to the one before it is reported as
+- **Snapshots:** each is named after its source's file or folder name without the archive
+  suffix (`Backup-world-2021-12-3` for `.../Backup-world-2021-12-3.zip`); sources that share
+  a name also get the folders where their paths differ, with the folders they share after
+  that shown as `...` (`monthly.2/.../world` for `/backups/monthly.2/srv/world`). Each is
+  dated when its world was saved, not when it was imported. A source identical to the one before it is reported as
   `unchanged` and costs only its small main manifest.
 - **Checks:**
   - Each snapshot is validated against its source before the next one starts (the check
@@ -463,6 +465,27 @@ the old generated series where only time passes); where every saved chunk also c
 nothing changes. Backups took the same time or less (no diff is computed for these
 chunks); restoring the newest vanilla 1.14.1 snapshot took 2.4 s instead of 2.3 s, since
 those chunks are recompressed.
+
+## Store format 6
+
+Files of 64 MiB or more are stored in parts, in both engines; format 5 stores are upgraded
+in place. Before, such a file was read into memory whole, which needs as much memory as
+the file per backup thread, and from 2 GiB (Java's array limit) or about 1 GB (SQLite's
+default blob limit) it could not be backed up at all. Such files are rarely part of a
+world, but environments often hold one, such as an old world archive left in the server
+folder.
+
+- A large file is read in 8 MiB parts (the last one shorter). Each part is stored once in
+  table `file_parts` under a 16-byte key: its XXH3-64 then its XXH64, big-endian. The
+  file's row in `files` has `parts = 1` and holds the parts' keys in order; its content
+  hash is the XXH3-64 of those keys. A changed byte stores one new part, and an unchanged
+  file stores nothing (`large_files.py`, `LargeFiles.java`).
+- Restores, validation, `verify --deep` and the import restore check read the parts one
+  at a time and check each against its key. NBT diffs are not made for these files.
+- The Java engine hashes such a file in its worker thread to tell whether it changed and
+  reads it again to store it, so no thread holds more than one part.
+- Each large file backed up gets a warning with its size, since one in an environment is
+  usually an archive that an ignore rule could leave out.
 
 ## Validation after mod backups
 

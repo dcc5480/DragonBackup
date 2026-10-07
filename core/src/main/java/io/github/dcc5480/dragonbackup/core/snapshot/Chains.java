@@ -147,6 +147,9 @@ public final class Chains {
         if (row == null) {
             return null;
         }
+        if (row.parts) {
+            throw new IOException(path + " v" + version + " is stored in parts (a large file): read it with LargeFiles.open");
+        }
         if (!row.isDiff) {
             return row.data;
         }

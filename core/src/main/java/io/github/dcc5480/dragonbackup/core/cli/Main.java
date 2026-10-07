@@ -367,8 +367,12 @@ public final class Main {
                 meta.put("linked_world_store", storeReal.toString());
                 meta.put("linked_world_root", world.toString());
                 env.metadata = meta;
-                environmentVersion = new SnapshotCreator(environmentStore, env).create(environment);
+                SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
+                environmentVersion = envCreator.create(environment);
                 log("Environment snapshot version " + environmentVersion + " (" + environmentStorePath + ")");
+                for (String warning : envCreator.warnings) {
+                    err.println("Warning: environment: " + warning);
+                }
             }
             ScanPolicy worldPolicy = ScanPolicy.build(world, ScanPolicy.DEFAULT_WORLD_PATTERNS, storeReal,
                     a.all("--exclude"), a.all("--include"),

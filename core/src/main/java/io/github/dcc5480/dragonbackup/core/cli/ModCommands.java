@@ -454,7 +454,13 @@ final class ModCommands {
                     if (progress != null) {
                         env.onFileProcessed = () -> progress.advance("backup_non_region_completed");
                     }
-                    environmentVersion = new SnapshotCreator(environmentStore, env).create(environmentBackupSource);
+                    SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
+                    environmentVersion = envCreator.create(environmentBackupSource);
+                    if (verbose) {  // already in the log
+                        for (String warning : envCreator.warnings) {
+                            err.println("Warning: environment: " + warning);
+                        }
+                    }
                     environmentManifest = Manifests.load(environmentStore, environmentVersion);
                     if (progress != null && validate) {
                         long[] counts = fileCounts(environmentManifest);
@@ -817,7 +823,11 @@ final class ModCommands {
             opt.worldName = environmentName;
             opt.policy = policy;
             opt.metadata = meta;
-            int version = new SnapshotCreator(store, opt).create(source);
+            SnapshotCreator creator = new SnapshotCreator(store, opt);
+            int version = creator.create(source);
+            for (String warning : creator.warnings) {  // already in the log
+                err.println("Warning: " + warning);
+            }
             Map<String, Object> manifest = Manifests.load(store, version);
             if (validate) {
                 Validator.Result r = new Validator(store, threads, a.flag("--full-validate")).validate(version, source, 100);
@@ -1049,7 +1059,6 @@ final class ModCommands {
                 info.put("world_name", m.get("world_name"));
                 info.put("created_at", m.get("created_at"));
                 info.put("minecraft_version", m.get("minecraft_version"));
-                info.put("normalize_profile", m.getOrDefault("normalize_profile", "strict"));
                 info.put("enable_diffs", m.getOrDefault("enable_diffs", false));
                 info.put("chunks", num(s, "total_chunks"));
                 info.put("added_chunks", num(s, "added_chunks"));

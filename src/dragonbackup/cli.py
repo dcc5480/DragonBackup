@@ -3462,11 +3462,10 @@ def cmd_list(args):
             print("No snapshots found.")
             return 0
         
-        print(f"{'Ver':<5} {'Name':<15} {'Profile':<12} {'Chunks':>7} {'Added':>6} {'Upd':>4} {'Diff':>5}   {'Files':>5} {'Add':>4} {'Upd':>4} {'Diff':>4} {'Size':>10} {'EnvFiles':>8} {'EnvSize':>10}")
-        print("-" * 121)
+        print(f"{'Ver':<5} {'Name':<15} {'Chunks':>7} {'Added':>6} {'Upd':>4} {'Diff':>5}   {'Files':>5} {'Add':>4} {'Upd':>4} {'Diff':>4} {'Size':>10} {'EnvFiles':>8} {'EnvSize':>10}")
+        print("-" * 108)
         for s in snapshots:
             name = (s.get('name') or '')[:15]
-            profile = s.get('normalize_profile', 'strict')[:12]
             total_size = s.get('total_new_size', 0)
             added = s.get('added_chunks', 0)
             updated = s.get('updated_chunks', 0)
@@ -3479,11 +3478,11 @@ def cmd_list(args):
             environment_size = s.get('environment_total_new_size')
             env_files_display = '-' if environment_files is None else str(environment_files)
             env_size_display = '-' if environment_size is None else format_size(environment_size)
-            print(f"{s['version']:<5} {name:<15} {profile:<12} {s.get('chunks', 0):>7} {added:>6} {updated:>4} {diff_chunks:>5}   {files:>5} {added_files:>4} {updated_files:>4} {diff_files:>4} {format_size(total_size):>10} {env_files_display:>8} {env_size_display:>10}")
+            print(f"{s['version']:<5} {name:<15} {s.get('chunks', 0):>7} {added:>6} {updated:>4} {diff_chunks:>5}   {files:>5} {added_files:>4} {updated_files:>4} {diff_files:>4} {format_size(total_size):>10} {env_files_display:>8} {env_size_display:>10}")
         
         total_all = sum(s.get('total_new_size', 0) for s in snapshots)
-        print("-" * 121)
-        print(f"{'Total':<5} {'':<15} {'':<12} {'':<7} {'':<6} {'':<4} {'':<5}   {'':<5} {'':<4} {'':<4} {'':<4} {format_size(total_all):>10} {'':>8} {'':>10}")
+        print("-" * 108)
+        print(f"{'Total':<5} {'':<15} {'':<7} {'':<6} {'':<4} {'':<5}   {'':<5} {'':<4} {'':<4} {'':<4} {format_size(total_all):>10} {'':>8} {'':>10}")
     
     return 0
 
@@ -3688,7 +3687,6 @@ def cmd_info(args):
         print(f"  World: {manifest.get('world_name')}")
         print(f"  Minecraft: {manifest.get('minecraft_version')}")
         print(f"  Created: {manifest.get('created_at')}")
-        print(f"  Normalize: {manifest.get('normalize_profile', 'strict')}")
         print(f"  Diffs: {'enabled' if manifest.get('enable_diffs') else 'disabled'}")
         print(f"  Regions: {manifest.get('regions_count', len(manifest.get('regions', {})))}")
         print(f"  Other files: {manifest.get('other_files_count', len(manifest.get('other_files', {})))}")

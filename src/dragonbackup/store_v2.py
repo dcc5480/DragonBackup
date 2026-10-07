@@ -51,7 +51,7 @@ def store_key_variants(path: str) -> List[str]:
 #      with a built-in dictionary and name their base by version only
 #   4: diffs in the compact layout with dictionary 2 (dragonbackup.chunk_diff); snapshot
 #      payloads may be deltas against an earlier full payload
-STORE_FORMAT_VERSION = 5
+STORE_FORMAT_VERSION = 6
 
 
 class StoreFormatError(Exception):
@@ -536,6 +536,12 @@ class FileStoreV2:
         except sqlite3.OperationalError:
             pass  # Column already exists
         _ensure_content_hash_column(self.conn, 'files')
+        # Store format 6: large files stored in parts (see large_files.py).
+        try:
+            self.conn.execute("ALTER TABLE files ADD COLUMN parts INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+        self.conn.execute("CREATE TABLE IF NOT EXISTS file_parts (key BLOB PRIMARY KEY, data BLOB NOT NULL)")
         self.conn.commit()
     
     def has(self, path: str, version: int) -> bool:
@@ -550,8 +556,9 @@ class FileStoreV2:
         return False
     
     def put(self, path: str, version: int, data: bytes, is_diff: bool = False,
-            content_hash: Optional[bytes] = None) -> None:
-        """Store a file version. content_hash is content_hash_bytes() of the full file."""
+            content_hash: Optional[bytes] = None, parts: bool = False) -> None:
+        """Store a file version. content_hash is content_hash_bytes() of the full file; with
+        parts, data is the keys of parts stored with put_part (see large_files.py)."""
         target_path = None
         for variant in store_key_variants(path):
             cursor = self.conn.execute(
@@ -565,10 +572,28 @@ class FileStoreV2:
             target_path = normalize_store_key(path)
 
         self.conn.execute(
-            "INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash) VALUES (?, ?, ?, ?, ?)",
-            (target_path, version, 1 if is_diff else 0, data, content_hash)
+            "INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts) VALUES (?, ?, ?, ?, ?, ?)",
+            (target_path, version, 1 if is_diff else 0, data, content_hash, 1 if parts else 0)
         )
         self.commit_batcher.after_write(self.conn)
+
+    def put_part(self, key: bytes, data: bytes) -> None:
+        """Store a part of a large file under its key, unless a part with that key is stored."""
+        self.conn.execute("INSERT OR IGNORE INTO file_parts (key, data) VALUES (?, ?)", (key, data))
+        self.commit_batcher.after_write(self.conn)
+
+    def get_part(self, key: bytes) -> Optional[bytes]:
+        row = self.conn.execute("SELECT data FROM file_parts WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def is_parts(self, path: str, version: int) -> bool:
+        """Whether a file version is stored in parts (its data is the parts' keys)."""
+        for variant in store_key_variants(path):
+            row = self.conn.execute(
+                "SELECT parts FROM files WHERE path = ? AND version = ?", (variant, version)).fetchone()
+            if row:
+                return bool(row[0])
+        return False
 
     def get_content_hash(self, path: str, version: int) -> Optional[bytes]:
         """Recorded hash of a file version's full bytes (None for older stores)."""
@@ -664,8 +689,15 @@ class FileStoreV2:
         return {path: ver for path, ver in cursor.fetchall()}
     
     def copy_to(self, path: str, version: int, dest_path: Path) -> bool:
-        """Copy a stored file to a destination path."""
+        """Copy a stored file to a destination path (a large one part by part)."""
         data = self.get(path, version)
+        if data is not None and self.is_parts(path, version):
+            from .large_files import iter_stored
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest_path, 'wb') as handle:
+                for part in iter_stored(self, path, data):
+                    handle.write(part)
+            return True
         if data is not None:
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             dest_path.write_bytes(data)
