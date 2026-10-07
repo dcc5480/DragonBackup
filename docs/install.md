@@ -13,7 +13,7 @@ be selected; see [Python engine](#optional-python-engine).)
 | Mod | Minecraft versions | Jar |
 |-----|-------------|----------|
 | Fabric mod | every release from 1.14.1 to 26.3 | `dragonbackup-0.1.0-mc.<version>-fabric.jar` |
-| NeoForge mod | 1.20.3-26.3 except 1.20.2 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
+| NeoForge mod | 1.20.3-26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
 | Forge mod | 1.16.1-1.16.5, 1.17.1, 1.18-1.20.1 | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
 | Forge mod | 1.12.2, 1.7.10, 1.6.4, 1.5.2 | `dragonbackup-forge-<version>-0.1.0.jar` |
 | Bukkit plugin | 1.8.8 and later (Spigot, Paper and forks; not Folia yet) | `dragonbackup-bukkit-0.1.0.jar` |
