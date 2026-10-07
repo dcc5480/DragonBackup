@@ -7,7 +7,6 @@ See: https://wiki.vg/RCON
 
 import socket
 import struct
-import time
 from typing import Optional
 
 
@@ -133,38 +132,3 @@ class RconClient:
             data += chunk
         return data
 
-
-def wait_for_rcon(host: str = 'localhost', port: int = 25575,
-                  password: str = '', timeout: float = 120.0,
-                  retry_interval: float = 2.0) -> RconClient:
-    """
-    Wait for the RCON server to become available and return a connected client.
-    
-    Useful when starting a server and waiting for it to finish loading.
-    
-    Args:
-        host: Server host
-        port: RCON port
-        password: RCON password
-        timeout: Maximum time to wait in seconds
-        retry_interval: Time between connection attempts
-        
-    Returns:
-        Connected RconClient
-        
-    Raises:
-        RconError: If timeout is exceeded
-    """
-    start_time = time.time()
-    last_error = None
-    
-    while time.time() - start_time < timeout:
-        try:
-            client = RconClient(host, port, password, timeout=5.0)
-            client.connect()
-            return client
-        except (ConnectionRefusedError, socket.timeout, OSError, RconError) as e:
-            last_error = e
-            time.sleep(retry_interval)
-    
-    raise RconError(f"RCON server not available after {timeout}s: {last_error}")

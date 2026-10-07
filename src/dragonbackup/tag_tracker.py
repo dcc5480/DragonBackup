@@ -7,8 +7,7 @@ identify patterns for fixed-size lists, identity-indexed lists, etc.
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
-import json
+from typing import Any, Dict, List, Optional, Tuple
 
 from .nbt import ByteArray, IntArray, LongArray
 from .chunk_diff import FIXED_SIZE_LISTS, LIST_IDENTITY_KEYS

@@ -13,7 +13,6 @@ import time
 
 import pytest
 
-from harness import fetch
 from harness.server import (REPO, TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, built_forge_modern_mod_jar,
                             fabric_api_jar_for,
                             built_neoforge_mod_jar)

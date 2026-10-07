@@ -27,7 +27,7 @@ try:
 except ImportError:
     HAS_LZ4 = False
 
-from .nbt import parse_nbt, serialize_nbt, NBTReader, NBTWriter
+from .nbt import NBTReader
 
 
 class CompressionType(IntEnum):
@@ -188,15 +188,6 @@ class RegionFile:
     def chunk_index(x: int, z: int) -> int:
         """Convert chunk coordinates to location table index."""
         return (x & 31) + (z & 31) * 32
-    
-    @staticmethod
-    def region_coords_from_path(path: Path) -> Tuple[int, int]:
-        """Extract region coordinates from filename (e.g., r.0.-1.mca -> (0, -1))."""
-        name = path.stem
-        parts = name.split('.')
-        if len(parts) >= 3 and parts[0] == 'r':
-            return int(parts[1]), int(parts[2])
-        raise ValueError(f"Invalid region filename: {path.name}")
     
     def has_chunk(self, x: int, z: int) -> bool:
         """Check if a chunk exists at the given coordinates."""
@@ -386,25 +377,6 @@ class RegionFileWriter:
         """
         self.chunks[(x, z)] = (compressed_data, compression, timestamp)
     
-    def add_chunk_blob(self, x: int, z: int, blob: bytes, timestamp: int = 0) -> None:
-        """
-        Add a chunk from a stored blob (includes length + compression header).
-        
-        Args:
-            x: Chunk X coordinate (0-31)
-            z: Chunk Z coordinate (0-31)
-            blob: Full chunk blob as stored
-            timestamp: Modification timestamp
-        """
-        if len(blob) < 5:
-            raise ValueError("Blob too small")
-        
-        length = struct.unpack('>I', blob[:4])[0]
-        compression = CompressionType(blob[4])
-        compressed_data = blob[5:4 + length]
-        
-        self.chunks[(x, z)] = (compressed_data, compression, timestamp)
-    
     def finalize(self) -> None:
         """Write all chunks to the region file."""
         # Calculate sector assignments
@@ -454,26 +426,3 @@ class RegionFileWriter:
                     f.write(b'\x00' * (expected_pos - current_pos))
                 f.write(data)
 
-
-def find_region_files(world_path: Path) -> Iterator[Tuple[str, Path]]:
-    """
-    Find all region files in a world directory.
-    
-    Yields:
-        Tuples of (region_type, path) where region_type is 'region', 'entities', or 'poi'
-    """
-    # Main overworld
-    for region_type in ['region', 'entities', 'poi']:
-        region_dir = world_path / region_type
-        if region_dir.exists():
-            for mca in region_dir.glob('*.mca'):
-                yield region_type, mca
-    
-    # Dimensions (DIM-1 = Nether, DIM1 = End, DIM* = modded)
-    for dim_dir in world_path.iterdir():
-        if dim_dir.is_dir() and dim_dir.name.startswith('DIM'):
-            for region_type in ['region', 'entities', 'poi']:
-                region_dir = dim_dir / region_type
-                if region_dir.exists():
-                    for mca in region_dir.glob('*.mca'):
-                        yield f"{dim_dir.name}/{region_type}", mca

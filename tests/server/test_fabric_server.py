@@ -12,7 +12,6 @@ import time
 
 import pytest
 
-from harness import fetch
 from harness.server import REPO, TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
 from harness.world import block_at, day_time, entities_in_chunk
 

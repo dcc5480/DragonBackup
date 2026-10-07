@@ -18,7 +18,7 @@ before. The Java engine (core/.../snapshot/VolatileFields.java) writes the same 
 from __future__ import annotations
 
 import struct
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import xxhash
 

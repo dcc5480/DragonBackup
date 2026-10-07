@@ -21,7 +21,7 @@ from .backup_policy import BackupScanPolicy
 from .region import RegionFile
 from .nbt import parse_nbt
 from .store_v2 import BackupStoreV2, content_hash_bytes, normalize_store_key
-from .hashing import hash_bytes, hash_chunk_canonical, hash_file
+from .hashing import hash_bytes, hash_file
 from .large_files import content_hash as large_content_hash, is_large as is_large_file, read_parts as read_large_parts
 
 
@@ -140,11 +140,6 @@ def scan_snapshot_files(
                 result['other_files'].append(path)
     
     return result
-
-
-def scan_world_files(world_path: Path) -> Dict[str, List[Path]]:
-    """Scan a Minecraft world directory for all files."""
-    return scan_snapshot_files(world_path, classify_regions=True)
 
 
 def parse_diff_ref(value: str) -> Tuple[Optional[int], Optional[int]]:
@@ -1135,7 +1130,7 @@ def create_snapshot_v2(
                         chunk_versions[coord] = prev_ver
                 elif prev_ver is not None and enable_diffs:
                     # Changed - try to compute diff (we already have prev_blob from above)
-                    from .chunk_diff import compute_chunk_diff, serialize_diff
+                    from .chunk_diff import compute_chunk_diff
                     
                     if prev_blob is None:
                         prev_blob = _get_chunk_blob_v2(store, region_key, x, z, prev_ver)
@@ -1434,7 +1429,7 @@ def create_snapshot_v2(
                 file_result = "unchanged"
             elif prev_ver is not None and enable_diffs:
                 # Changed - try to compute diff for NBT files
-                from .chunk_diff import is_nbt_file, compute_nbt_file_diff, serialize_diff
+                from .chunk_diff import is_nbt_file, compute_nbt_file_diff
                 
                 # Check if NBT by extension AND content
                 from .chunk_diff import is_nbt_data

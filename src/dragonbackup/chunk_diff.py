@@ -10,7 +10,7 @@ Key concepts:
 - Diff normalization: Optionally ignores volatile fields when computing diffs
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 import copy
@@ -20,7 +20,7 @@ import zlib
 import numpy as np
 
 from .nbt import (
-    parse_nbt, serialize_nbt, NBTValue,
+    parse_nbt, serialize_nbt,
     IntArray, LongArray, ByteArray,
     EmptyList, RawString, SCALAR_TYPES, SCALAR_CLASSES, nbt_equals,
     decompress_nbt_container, compress_nbt_container,
@@ -119,16 +119,6 @@ class IdentityIndexedItem:
     id_value: Any  # The identity value (single value or tuple)
 
 
-@dataclass 
-class DecodedSection:
-    """A chunk section with decoded block data."""
-    y: int
-    blocks: List[str]  # 4096 global block IDs (e.g., "minecraft:stone")
-    block_properties: List[Optional[Dict[str, str]]]  # Properties for each block
-    block_light: Optional[bytes] = None
-    sky_light: Optional[bytes] = None
-    
-    
 # Fixed-size position/rotation lists that should be diffed element-wise (case-insensitive)
 # Maps lowercase key name (or path suffix like "tag.in") to expected length
 FIXED_SIZE_LISTS: Dict[str, int] = {
@@ -165,31 +155,6 @@ def _escape_key(key: str) -> str:
         return EMPTY_KEY_ESCAPE
     # Escape backslashes first, then dots
     return key.replace('\\', '\\\\').replace('.', '\\.')
-
-
-def _unescape_key(key: str) -> str:
-    """Unescape a key from a diff path.
-    
-    Reverses the escaping done by _escape_key.
-    """
-    result = []
-    i = 0
-    while i < len(key):
-        if key[i] == '\\' and i + 1 < len(key):
-            next_char = key[i + 1]
-            if next_char == '.':
-                result.append('.')
-                i += 2
-            elif next_char == '\\':
-                result.append('\\')
-                i += 2
-            else:
-                result.append(key[i])
-                i += 1
-        else:
-            result.append(key[i])
-            i += 1
-    return ''.join(result)
 
 
 def _build_path(parent: str, key: str) -> str:
@@ -310,275 +275,6 @@ def _pack_palette_indices(indices: List[int], bits_per_entry: int,
         high = values[spans] >> (np.uint64(64) - offset[spans])
         np.bitwise_or.at(longs, long_idx[spans] + 1, high)
     return LongArray(longs.view(np.int64).tolist())
-
-
-def decode_block_states(palette: List[Dict], block_states: LongArray,
-                        padded: bool = False) -> List[Dict]:
-    """
-    Decode palette-indexed BlockStates to a list of block state entries.
-    
-    Args:
-        palette: List of block state compounds with 'Name' and optional 'Properties'
-        block_states: LongArray of bit-packed palette indices
-        
-    Returns:
-        List of 4096 block state dicts, each with 'Name' and optional 'Properties'
-    """
-    if not palette or not block_states:
-        return []
-    
-    palette_size = len(palette)
-    bits_per_block = max(4, (palette_size - 1).bit_length())
-    blocks = []
-    for value in _decode_palette_indices(block_states, bits_per_block, 4096, padded=padded):
-        if value < palette_size:
-            blocks.append(dict(palette[value]))
-        else:
-            blocks.append({'Name': 'minecraft:air'})
-    return blocks
-
-
-def encode_block_states(blocks: List[Dict]) -> Tuple[List[Dict], LongArray]:
-    """
-    Encode block state entries back to palette + BlockStates.
-    
-    Args:
-        blocks: List of 4096 block state dicts with 'Name' and optional 'Properties'
-        
-    Returns:
-        Tuple of (palette, block_states_long_array)
-        
-    Note: Palette is sorted alphabetically by Name then Properties to ensure
-    consistent ordering across re-encoding. This is critical for diff chains
-    where intermediate states are reconstructed via _reencode_blocks.
-    """
-    if not blocks:
-        # Return minimal air-only palette for empty input
-        return [{'Name': 'minecraft:air'}], LongArray([0])
-    
-    # First pass: collect unique block states
-    unique_entries = {}
-    for entry in blocks:
-        if not isinstance(entry, dict):
-            entry = {'Name': 'minecraft:air'}
-        block_name = entry.get('Name', 'minecraft:air')
-        props = entry.get('Properties')
-        
-        # Create hashable key for deduplication
-        key = (block_name, tuple(sorted(props.items())) if props else None)
-        
-        if key not in unique_entries:
-            unique_entries[key] = entry
-    
-    # Sort palette entries alphabetically by Name, then by Properties
-    def palette_sort_key(key_entry):
-        key, entry = key_entry
-        name = key[0]
-        props = key[1] if key[1] else ()
-        return (name, props)
-    
-    sorted_entries = sorted(unique_entries.items(), key=palette_sort_key)
-    
-    # Build palette and index mapping
-    palette = []
-    palette_map = {}
-    for i, (key, entry) in enumerate(sorted_entries):
-        palette.append(entry)
-        palette_map[key] = i
-    
-    # Second pass: build indices
-    indices = []
-    for entry in blocks:
-        if not isinstance(entry, dict):
-            entry = {'Name': 'minecraft:air'}
-        block_name = entry.get('Name', 'minecraft:air')
-        props = entry.get('Properties')
-        key = (block_name, tuple(sorted(props.items())) if props else None)
-        indices.append(palette_map[key])
-    
-    palette_size = len(palette)
-    bits_per_block = max(4, (palette_size - 1).bit_length())
-    
-    def to_signed(val):
-        """Convert unsigned 64-bit to signed 64-bit."""
-        if val >= (1 << 63):
-            return val - (1 << 64)
-        return val
-    
-    # Pack indices into longs, handling spanning across long boundaries
-    # This mirrors the decode logic which reads indices that span longs
-    longs = []
-    current_long = 0
-    bits_used = 0
-    
-    for index in indices:
-        if bits_used + bits_per_block <= 64:
-            # Index fits entirely in current long
-            current_long |= (index << bits_used)
-            bits_used += bits_per_block
-        else:
-            # Index spans across two longs
-            bits_in_first = 64 - bits_used
-            bits_in_second = bits_per_block - bits_in_first
-            
-            # Put lower bits in current long
-            current_long |= (index & ((1 << bits_in_first) - 1)) << bits_used
-            longs.append(to_signed(current_long))
-            
-            # Put upper bits in next long
-            current_long = index >> bits_in_first
-            bits_used = bits_in_second
-        
-        # Flush when long is full
-        if bits_used == 64:
-            longs.append(to_signed(current_long))
-            current_long = 0
-            bits_used = 0
-    
-    if bits_used > 0:
-        longs.append(to_signed(current_long))
-    
-    return palette, LongArray(longs)
-
-
-def _encode_block_states_with_palette(blocks: List[Dict], palette: List[Dict]) -> LongArray:
-    """
-    Encode block state entries back to BlockStates using an EXISTING palette.
-    
-    This preserves the original palette ordering by looking up each block
-    in the provided palette rather than building a new one.
-    
-    Args:
-        blocks: List of 4096 block state dicts with 'Name' and optional 'Properties'
-        palette: Existing palette to use for encoding
-        
-    Returns:
-        LongArray of bit-packed palette indices
-    """
-    if not blocks or not palette:
-        return LongArray([0])
-    
-    # Build lookup map from palette entries to indices
-    palette_map = {}
-    for i, entry in enumerate(palette):
-        block_name = entry.get('Name', 'minecraft:air')
-        props = entry.get('Properties')
-        key = (block_name, tuple(sorted(props.items())) if props else None)
-        if key not in palette_map:
-            palette_map[key] = i
-    
-    # Convert blocks to palette indices
-    indices = []
-    for entry in blocks:
-        if not isinstance(entry, dict):
-            entry = {'Name': 'minecraft:air'}
-        block_name = entry.get('Name', 'minecraft:air')
-        props = entry.get('Properties')
-        key = (block_name, tuple(sorted(props.items())) if props else None)
-        
-        if key in palette_map:
-            indices.append(palette_map[key])
-        else:
-            # Block not in palette - use air (index 0 typically)
-            # This shouldn't happen if diffs are applied correctly
-            indices.append(0)
-    
-    # Pack indices into LongArray
-    palette_size = len(palette)
-    bits_per_block = max(4, (palette_size - 1).bit_length())
-    
-    def to_signed(val):
-        if val >= (1 << 63):
-            return val - (1 << 64)
-        return val
-    
-    longs = []
-    current_long = 0
-    bits_used = 0
-    
-    for index in indices:
-        if bits_used + bits_per_block <= 64:
-            current_long |= (index << bits_used)
-            bits_used += bits_per_block
-        else:
-            bits_in_first = 64 - bits_used
-            bits_in_second = bits_per_block - bits_in_first
-            current_long |= (index & ((1 << bits_in_first) - 1)) << bits_used
-            longs.append(to_signed(current_long))
-            current_long = index >> bits_in_first
-            bits_used = bits_in_second
-        
-        if bits_used == 64:
-            longs.append(to_signed(current_long))
-            current_long = 0
-            bits_used = 0
-    
-    if bits_used > 0:
-        longs.append(to_signed(current_long))
-    
-    return LongArray(longs)
-
-
-def _encode_biome_data_with_palette(biomes: List[str], palette: List[str]) -> LongArray:
-    """
-    Encode biome entries back to packed data using an EXISTING palette.
-    
-    Args:
-        biomes: List of 64 biome strings
-        palette: Existing biome palette to use for encoding
-        
-    Returns:
-        LongArray of bit-packed palette indices
-    """
-    if not biomes or not palette:
-        return LongArray([0])
-    
-    # Build lookup map from palette entries to indices
-    palette_map = {b: i for i, b in enumerate(palette)}
-    
-    # Convert biomes to palette indices
-    indices = []
-    for biome in biomes:
-        if biome in palette_map:
-            indices.append(palette_map[biome])
-        else:
-            # Biome not in palette - use first entry
-            indices.append(0)
-    
-    # Pack indices into LongArray
-    palette_size = len(palette)
-    bits_per_entry = max(1, (palette_size - 1).bit_length())
-    
-    def to_signed(val):
-        if val >= (1 << 63):
-            return val - (1 << 64)
-        return val
-    
-    longs = []
-    current_long = 0
-    bits_used = 0
-    
-    for index in indices:
-        if bits_used + bits_per_entry <= 64:
-            current_long |= (index << bits_used)
-            bits_used += bits_per_entry
-        else:
-            bits_in_first = 64 - bits_used
-            bits_in_second = bits_per_entry - bits_in_first
-            current_long |= (index & ((1 << bits_in_first) - 1)) << bits_used
-            longs.append(to_signed(current_long))
-            current_long = index >> bits_in_first
-            bits_used = bits_in_second
-        
-        if bits_used == 64:
-            longs.append(to_signed(current_long))
-            current_long = 0
-            bits_used = 0
-    
-    if bits_used > 0:
-        longs.append(to_signed(current_long))
-    
-    return LongArray(longs)
 
 
 def _pack_block_indices(indices: List[int], palette_size: int,
@@ -896,76 +592,6 @@ def _copy_chunk_for_section_modification(
     return nbt_data
 
 
-def canonicalize_chunk_level2_for_hash(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = False) -> Dict[str, Any]:
-    """
-    Apply Level 2 canonicalization using hashes for FAST change detection.
-    
-    This is optimized for hashing/comparison only - NOT for diffing.
-    Each block position is replaced with a 64-bit hash of the block state.
-    
-    Note: By default, this modifies nbt_data in place for performance.
-    All current callers use the pattern `nbt = func(nbt)` so the original is discarded.
-    Copy modes:
-    - False: modify in place
-    - 'shallow': copy only the root/level/sections structure
-    - True: full deepcopy
-    
-    Benefits:
-    - Hash each palette entry once (not 4096 times)
-    - Store 4096 integers instead of 4096 dict objects
-    - Integer comparison is much faster than dict comparison
-    
-    Note: List sorting is disabled since we use positional diffing which
-    preserves list order. Sorting was causing hash mismatches for chunks
-    with TileEntities that sorted to different positions.
-    """
-    if not _chunk_uses_level2_storage(nbt_data):
-        return _canonicalize_nbt_for_hash(nbt_data, sort_lists=False)
-
-    result = _copy_chunk_for_section_modification(nbt_data, deepcopy)
-    
-    level = result.get('Level', result)
-    sections = level.get('Sections', level.get('sections', []))
-    padded_legacy = _uses_padded_packing(nbt_data)
-    
-    # Process sections to decode BlockStates with ORIGINAL Palette order
-    # (Palette is an index lookup table - sorting it would break BlockStates indices)
-    for section in sections:
-        palette = section.get('Palette', section.get('palette', []))
-        block_states = section.get('BlockStates')
-        
-        if not block_states and 'block_states' in section:
-            bs_compound = section['block_states']
-            if isinstance(bs_compound, dict):
-                palette = bs_compound.get('palette', [])
-                block_states = bs_compound.get('data')
-        
-        if palette and block_states:
-            is_new_format = 'block_states' in section and isinstance(section.get('block_states'), dict)
-            # Replace with hash-based representation (no collision check needed for hashing)
-            hashed_blocks, _ = decode_block_states_hashed(palette, block_states, padded=is_new_format or padded_legacy)
-            section['decoded_blocks'] = hashed_blocks
-            # Remove originals (not needed for hashing)
-            for key in ['block_states', 'BlockStates', 'Palette', 'palette']:
-                section.pop(key, None)
-        
-        # Handle biomes similarly
-        biomes = section.get('biomes')
-        if isinstance(biomes, dict) and 'palette' in biomes and 'data' in biomes:
-            biome_palette = biomes['palette']
-            biome_data = biomes['data']
-            if biome_palette and biome_data:
-                # Hash biomes too (no collision check needed for hashing)
-                biome_hashes, _ = _decode_biome_hashed(biome_palette, biome_data, padded=True)
-                section['decoded_biomes'] = biome_hashes
-                del section['biomes']
-    
-    # Apply canonicalization without list sorting (positional diffing preserves order)
-    result = _canonicalize_nbt_for_hash(result, sort_lists=False)
-    
-    return result
-
-
 def exact_palettes(diffs) -> bool:
     """Whether a diff chain replays with exact palettes: only when every diff in it is in the
     store format 4 layout. Older diffs were computed (and verified) without them, and must
@@ -1069,27 +695,6 @@ def canonicalize_chunk_level2(nbt_data: Dict[str, Any], deepcopy: Union[bool, st
     return result
 
 
-def _decode_biome_palette(palette: List[str], data: LongArray,
-                          padded: bool = False) -> List[str]:
-    """
-    Decode palette-indexed biome data.
-    
-    Biomes are stored as 4x4x4 sections (64 biomes per section).
-    """
-    if not palette or not data:
-        return []
-    
-    palette_size = len(palette)
-    bits_per_biome = max(1, (palette_size - 1).bit_length())
-    biomes = []
-    for value in _decode_palette_indices(data, bits_per_biome, 64, padded=padded):
-        if value < palette_size:
-            biomes.append(palette[value])
-        else:
-            biomes.append('minecraft:plains')  # Default biome
-    return biomes
-
-
 def _decode_biome_hashed(palette: List[str], data: LongArray,
                           check_collision: bool = False,
                           padded: bool = False) -> Tuple[LongArray, bool]:
@@ -1157,45 +762,6 @@ def _get_key_ci(d: Dict, *keys: str) -> Optional[Any]:
     return None
 
 
-def _has_key_ci(d: Dict, *keys: str) -> bool:
-    """Check if dict has any of the keys (case-insensitive)."""
-    return _get_key_ci(d, *keys) is not None
-
-
-def _get_item_identity(item: Dict) -> Optional[Tuple[str, Any]]:
-    """
-    Extract a unique identity from a list item for matching.
-    Returns (identity_type, identity_value) or None if no identity found.
-    """
-    if not isinstance(item, dict):
-        return None
-    
-    for key_variants, is_composite in LIST_IDENTITY_KEYS:
-        if is_composite:
-            # Need all keys present to form composite identity
-            if key_variants == ('UUIDLeast', 'UUIDMost', 'uuid_least', 'uuid_most'):
-                # UUID as two longs
-                least = _get_key_ci(item, 'UUIDLeast', 'uuid_least')
-                most = _get_key_ci(item, 'UUIDMost', 'uuid_most')
-                if least is not None and most is not None:
-                    return ('uuid_pair', (least, most))
-            elif key_variants == ('x', 'y', 'z'):
-                # Position coordinates
-                x = _get_key_ci(item, 'x')
-                y = _get_key_ci(item, 'y')
-                z = _get_key_ci(item, 'z')
-                if x is not None and y is not None and z is not None:
-                    return ('xyz', (x, y, z))
-        else:
-            # Single key identity
-            for key in key_variants:
-                val = _get_key_ci(item, key)
-                if val is not None:
-                    return (key.lower(), val)
-    
-    return None
-
-
 def _canonicalize_for_hash(item: Any) -> str:
     """
     Canonicalize an NBT value to a string for hashing/comparison.
@@ -1232,120 +798,6 @@ def _is_ordered_list_of_lists(path: str) -> bool:
 
 # Sentinel to indicate duplicate identities were found (fall back to REPLACE)
 _DUPLICATE_IDENTITY = object()
-
-
-def _diff_list_by_identity(
-    old_list: List[Dict],
-    new_list: List[Dict],
-    path: str
-) -> Optional[List[Tuple[str, DiffOperation, Any]]]:
-    """
-    Diff lists by matching items using identity keys (UUID, Slot, xyz).
-    
-    Returns:
-        - operations list if identity matching works
-        - _DUPLICATE_IDENTITY sentinel if duplicate identities found (caller should REPLACE)
-        - None if items don't have identity keys
-    """
-    # Build identity maps, checking for duplicates
-    old_by_id = {}
-    new_by_id = {}
-    has_duplicate = False
-    
-    for i, item in enumerate(old_list):
-        identity = _get_item_identity(item)
-        if identity is None:
-            return None  # Can't use identity matching
-        if identity in old_by_id:
-            has_duplicate = True
-        old_by_id[identity] = (i, item)
-    
-    for i, item in enumerate(new_list):
-        identity = _get_item_identity(item)
-        if identity is None:
-            return None  # Can't use identity matching
-        if identity in new_by_id:
-            has_duplicate = True
-        new_by_id[identity] = (i, item)
-    
-    if has_duplicate:
-        return _DUPLICATE_IDENTITY  # Caller should fall back to REPLACE
-    
-    operations = []
-    old_ids = set(old_by_id.keys())
-    new_ids = set(new_by_id.keys())
-    
-    # Items removed
-    for identity in old_ids - new_ids:
-        id_type, id_val = identity
-        if isinstance(id_val, tuple):
-            id_str = ','.join(str(v) for v in id_val)
-        else:
-            id_str = str(id_val)
-        operations.append((f"{path}[{id_type}={id_str}]", DiffOperation.DELETE, None))
-    
-    # Items added
-    for identity in new_ids - old_ids:
-        id_type, id_val = identity
-        if isinstance(id_val, tuple):
-            id_str = ','.join(str(v) for v in id_val)
-        else:
-            id_str = str(id_val)
-        _, item = new_by_id[identity]
-        operations.append((f"{path}[{id_type}={id_str}]", DiffOperation.SET, item))
-    
-    # Items in both - diff them
-    for identity in old_ids & new_ids:
-        id_type, id_val = identity
-        if isinstance(id_val, tuple):
-            id_str = ','.join(str(v) for v in id_val)
-        else:
-            id_str = str(id_val)
-        _, old_item = old_by_id[identity]
-        _, new_item = new_by_id[identity]
-        item_path = f"{path}[{id_type}={id_str}]"
-        child_ops = compute_nbt_diff(old_item, new_item, item_path)
-        operations.extend(child_ops)
-    
-    return operations
-
-
-def _diff_list_set_fallback(
-    old_list: List,
-    new_list: List,
-    path: str
-) -> Optional[List[Tuple[str, DiffOperation, Any]]]:
-    """
-    Fallback set diff for lists without identity keys.
-    Canonicalizes items and computes add/remove operations.
-    
-    Returns None if duplicates are detected (caller should use positional diff).
-    """
-    # Check for duplicates by comparing list length to set size
-    old_hashes = [_canonicalize_for_hash(item) for item in old_list]
-    new_hashes = [_canonicalize_for_hash(item) for item in new_list]
-    
-    if len(old_hashes) != len(set(old_hashes)) or len(new_hashes) != len(set(new_hashes)):
-        # Duplicates exist - set operations won't preserve them correctly
-        return None
-    
-    old_canonical = {h: item for h, item in zip(old_hashes, old_list)}
-    new_canonical = {h: item for h, item in zip(new_hashes, new_list)}
-    
-    old_set = set(old_hashes)
-    new_set = set(new_hashes)
-    
-    operations = []
-    
-    # Items removed
-    for h in old_set - new_set:
-        operations.append((path, DiffOperation.REMOVE, old_canonical[h]))
-    
-    # Items added
-    for h in new_set - old_set:
-        operations.append((path, DiffOperation.INSERT, new_canonical[h]))
-    
-    return operations
 
 
 def _diff_list_positional(
@@ -3098,60 +2550,6 @@ def _reencode_blocks(nbt_data: Dict[str, Any], deepcopy: Union[bool, str] = Fals
             section.pop(internal_key, None)
     
     return result
-
-
-def _encode_biome_palette(biomes: List[str]) -> Tuple[List[str], LongArray]:
-    """
-    Encode biome list back to palette format.
-    
-    Returns (palette, data) where data is a LongArray.
-    """
-    if not biomes:
-        return [], LongArray([])
-    
-    # Build palette from unique biomes
-    palette = []
-    palette_map = {}
-    indices = []
-    
-    for biome in biomes:
-        if biome not in palette_map:
-            palette_map[biome] = len(palette)
-            palette.append(biome)
-        indices.append(palette_map[biome])
-    
-    # Calculate bits per biome
-    palette_size = len(palette)
-    bits_per_biome = max(1, (palette_size - 1).bit_length())
-    
-    # Pack indices into longs
-    longs = []
-    current_long = 0
-    bit_index = 0
-    
-    for idx in indices:
-        current_long |= (idx << bit_index)
-        bit_index += bits_per_biome
-        
-        if bit_index >= 64:
-            longs.append(current_long & ((1 << 64) - 1))
-            # Handle overflow bits
-            overflow_bits = bit_index - 64
-            current_long = idx >> (bits_per_biome - overflow_bits) if overflow_bits > 0 else 0
-            bit_index = overflow_bits
-    
-    # Don't forget remaining bits
-    if bit_index > 0:
-        longs.append(current_long & ((1 << 64) - 1))
-    
-    # Convert to signed longs for NBT
-    signed_longs = []
-    for val in longs:
-        if val >= (1 << 63):
-            val -= (1 << 64)
-        signed_longs.append(val)
-    
-    return palette, LongArray(signed_longs)
 
 
 # NBT file extensions that can be diffed

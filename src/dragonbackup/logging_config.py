@@ -12,7 +12,6 @@ import logging
 import os
 import re
 import shutil
-import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -159,11 +158,6 @@ def log_warning(message: str) -> None:
 def log_error(message: str, exc_info: bool = False) -> None:
     """Log an error message, optionally with exception info."""
     get_logger().error(message, exc_info=exc_info)
-
-
-def log_debug(message: str) -> None:
-    """Log a debug message."""
-    get_logger().debug(message)
 
 
 def log_exception(message: str) -> None:

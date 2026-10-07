@@ -49,7 +49,7 @@ from .backup_policy import (
     move_restore_preserved_paths,
 )
 from .store_v2 import BackupStoreV2
-from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, parse_chunk_manifest_ref, parse_diff_ref, parse_file_manifest_ref, scan_snapshot_files
+from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, parse_chunk_manifest_ref, parse_file_manifest_ref, scan_snapshot_files
 from .restore_v2 import restore_selected_files_v2, restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
 from .logging_config import setup_logging, log_info, log_error, log_warning, log_exception, log_command_start, log_command_end, get_log_file
@@ -537,10 +537,6 @@ def _default_environment_store_path(world_store_path: Path, environment_path: Pa
 
 def _store_logs_dir(store_path: Path) -> Path:
     return store_path.resolve() / 'logs'
-
-
-def _store_notify_dir(store_path: Path) -> Path:
-    return _store_logs_dir(store_path) / 'notify'
 
 
 def _shared_backup_root(store_path: Path) -> Path:
@@ -1534,27 +1530,6 @@ def _resolve_linked_environment(manifest: dict, environment_override: Path | Non
         'store_path': Path(store_path),
         'environment_root': environment_root,
         'environment_name': linked_name if isinstance(linked_name, str) else None,
-    }
-
-
-def _resolve_linked_world(manifest: dict) -> dict[str, object] | None:
-    metadata = manifest.get('metadata')
-    if not isinstance(metadata, dict):
-        return None
-
-    version = metadata.get('linked_world_snapshot_version')
-    store_path = metadata.get('linked_world_store')
-    if version is None or not isinstance(store_path, str) or not store_path:
-        return None
-
-    world_root = Path(metadata['linked_world_root']) if isinstance(metadata.get('linked_world_root'), str) else None
-    world_name = metadata.get('linked_world_name')
-    return {
-        'version': int(version),
-        'store_path': Path(store_path),
-        'world_root': world_root,
-        'world_name': world_name if isinstance(world_name, str) else None,
-        'world_root_names': _manifest_world_root_names(manifest),
     }
 
 
@@ -3706,114 +3681,6 @@ def cmd_info(args):
     return 0
 
 
-def cmd_recompress_v2(args):
-    """Recompress/decompress chunk data in a V2 database."""
-    from .store_v2 import (
-        BackupStoreV2, decompress_chunk_for_storage, recompress_chunk_from_storage
-    )
-    
-    store = BackupStoreV2(args.store)
-    
-    # Get count first (lightweight)
-    total = store.conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-    
-    if not args.quiet:
-        mode = "decompressing" if args.decompress else "recompressing"
-        print(f"{mode.capitalize()} {total} chunks...", file=sys.stderr)
-    
-    processed = 0
-    skipped = 0
-    errors = 0
-    old_size = 0
-    new_size = 0
-    
-    # Process in batches to avoid loading entire DB into memory
-    BATCH_SIZE = 1000
-    offset = 0
-    
-    while True:
-        # Fetch one batch at a time
-        cursor = store.conn.execute(
-            "SELECT region_id, cx, cz, version, is_diff, data FROM chunks LIMIT ? OFFSET ?",
-            (BATCH_SIZE, offset)
-        )
-        batch = cursor.fetchall()
-        
-        if not batch:
-            break
-        
-        for region_id, cx, cz, version, is_diff, data in batch:
-            try:
-                old_size += len(data)
-                
-                # Skip diffs - they're stored as-is
-                if is_diff:
-                    new_size += len(data)
-                    skipped += 1
-                    continue
-                
-                if args.decompress:
-                    # Decompress: convert from region format to raw NBT
-                    new_data = decompress_chunk_for_storage(data)
-                else:
-                    # Recompress: convert from raw NBT back to region format
-                    new_data = recompress_chunk_from_storage(data)
-                
-                new_size += len(new_data)
-                
-                if new_data != data:
-                    store.conn.execute(
-                        "UPDATE chunks SET data = ? WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?",
-                        (new_data, region_id, cx, cz, version)
-                    )
-                    processed += 1
-                else:
-                    skipped += 1
-                    
-            except Exception as e:
-                if not args.quiet:
-                    print(f"  Error processing chunk: {e}", file=sys.stderr)
-                errors += 1
-        
-        offset += BATCH_SIZE
-        
-        # Commit after each batch to avoid large transactions
-        store.conn.commit()
-        
-        # Checkpoint WAL to keep it from growing too large
-        # TRUNCATE mode resets WAL to zero size after checkpoint
-        store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        
-        if not args.quiet:
-            print(f"  Progress: {min(offset, total)}/{total}", file=sys.stderr)
-    
-    store.vacuum()
-    store.close()
-    
-    if not args.quiet:
-        mode = "Decompression" if args.decompress else "Recompression"
-        print(f"\n{mode} complete:", file=sys.stderr)
-        print(f"  Processed: {processed}", file=sys.stderr)
-        print(f"  Skipped: {skipped}", file=sys.stderr)
-        print(f"  Errors: {errors}", file=sys.stderr)
-        print(f"  Old total size: {format_size(old_size)}", file=sys.stderr)
-        print(f"  New total size: {format_size(new_size)}", file=sys.stderr)
-        if old_size > 0:
-            ratio = new_size / old_size * 100
-            print(f"  Ratio: {ratio:.1f}%", file=sys.stderr)
-    
-    if args.json:
-        print(json.dumps({
-            "processed": processed,
-            "skipped": skipped,
-            "errors": errors,
-            "old_size": old_size,
-            "new_size": new_size,
-        }, indent=2))
-    
-    return 0 if errors == 0 else 1
-
-
 def cmd_dump_chunk(args):
     """Dump a chunk's NBT structure as JSON for inspection."""
     from .nbt import parse_nbt
@@ -3962,57 +3829,6 @@ def cmd_dump_chunk(args):
         
     except Exception as e:
         print(f"Error parsing chunk: {e}", file=sys.stderr)
-        return 1
-
-
-def cmd_migrate(args):
-    """Migrate a store from file-based to SQLite format."""
-    from .store_sqlite import migrate_to_sqlite
-    
-    if not args.source.exists():
-        print(f"Error: Source store not found: {args.source}", file=sys.stderr)
-        return 1
-    
-    if args.dest.exists() and (args.dest / "store.db").exists():
-        print(f"Error: Destination already has a database: {args.dest}", file=sys.stderr)
-        return 1
-    
-    if not args.quiet:
-        print(f"Migrating {args.source} to SQLite at {args.dest}...")
-    
-    try:
-        stats = migrate_to_sqlite(args.source, args.dest, verbose=not args.quiet)
-        
-        if not args.quiet:
-            print(f"\nMigration complete:")
-            print(f"  Chunks: {stats['chunks']}")
-            print(f"  Files: {stats['files']}")
-            print(f"  Diffs: {stats['diffs']}")
-            print(f"  Snapshots: {stats['snapshots']}")
-            
-            # Show size comparison
-            import os
-            source_size = sum(
-                os.path.getsize(os.path.join(dirpath, filename))
-                for dirpath, _, filenames in os.walk(args.source)
-                for filename in filenames
-            )
-            dest_size = sum(
-                os.path.getsize(os.path.join(dirpath, filename))
-                for dirpath, _, filenames in os.walk(args.dest)
-                for filename in filenames
-            )
-            print(f"\nStorage comparison:")
-            print(f"  Source (file-based): {format_size(source_size)}")
-            print(f"  Destination (SQLite): {format_size(dest_size)}")
-            print(f"  Savings: {format_size(source_size - dest_size)} ({(1 - dest_size/source_size)*100:.1f}%)")
-        
-        if args.json:
-            print(json.dumps(stats, indent=2))
-        
-        return 0
-    except Exception as e:
-        print(f"Error: {e}", file=sys.stderr)
         return 1
 
 
@@ -4313,13 +4129,6 @@ Examples:
     p_info.add_argument('snapshot', help='Snapshot ID')
     p_info.set_defaults(func=cmd_info)
     
-    # recompress command
-    p_recompress_v2 = subparsers.add_parser('recompress-v2', 
-                                             help='Toggle compression mode in V2 database')
-    p_recompress_v2.add_argument('--decompress', '-d', action='store_true',
-                                  help='Decompress chunks (remove internal compression for whole-DB compression)')
-    p_recompress_v2.set_defaults(func=cmd_recompress_v2)
-    
     # dump-chunk command
     p_dump = subparsers.add_parser('dump-chunk', help='Dump chunk NBT structure as JSON')
     p_dump.add_argument('region', help='Region file path or region key (with --from-store)')
@@ -4358,14 +4167,6 @@ Examples:
     p_scan_orphaned_rows.add_argument('--temp-base', type=Path, default=Path('.temp-copies'),
                                       help='Temp copy base directory to scan for queued/orphaned temp copies (default: ./.temp-copies)')
     p_scan_orphaned_rows.set_defaults(func=cmd_scan_orphaned_rows)
-    
-    # migrate command
-    p_migrate = subparsers.add_parser('migrate', help='Migrate store between file-based and SQLite formats')
-    p_migrate.add_argument('source', type=Path, help='Source store directory')
-    p_migrate.add_argument('dest', type=Path, help='Destination store directory')
-    p_migrate.add_argument('--to-sqlite', action='store_true', default=True,
-                           help='Migrate to SQLite format (default)')
-    p_migrate.set_defaults(func=cmd_migrate)
     
     args = parser.parse_args()
     

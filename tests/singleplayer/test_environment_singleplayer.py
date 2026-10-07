@@ -12,7 +12,6 @@ import time
 
 import pytest
 
-from harness import fetch
 from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import REPO, TestServer, built_fabric_mod_jar
 from harness.world import block_at

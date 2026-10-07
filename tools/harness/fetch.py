@@ -118,17 +118,6 @@ def required_java(mc_version: str) -> int:
 # Fabric
 # ---------------------------------------------------------------------------
 
-def fabric_server_jar(mc_version: str, loader_version: Optional[str] = None) -> Path:
-    """Fabric's server launcher for mc_version (downloads the game on first start)."""
-    if loader_version is None:
-        loaders = _get_json(f'{FABRIC_META}/versions/loader/{mc_version}')
-        loader_version = next(l['loader']['version'] for l in loaders if l['loader'].get('stable', True))
-    installers = _get_json(f'{FABRIC_META}/versions/installer')
-    installer = next(i['version'] for i in installers if i.get('stable', True))
-    url = f'{FABRIC_META}/versions/loader/{mc_version}/{loader_version}/{installer}/server/jar'
-    return download(url, CACHE / 'fabric' / f'fabric-server-{mc_version}-{loader_version}-{installer}.jar')
-
-
 def modrinth_file(project: str, version_number: str) -> Path:
     """Download the primary file of a Modrinth project version (sha1-verified)."""
     import urllib.parse

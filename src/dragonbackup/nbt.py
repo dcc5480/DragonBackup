@@ -22,7 +22,6 @@ that fits (the historical behavior), so untyped callers keep working.
 from __future__ import annotations
 
 import gzip
-import io
 import re
 import struct
 import zlib
@@ -597,16 +596,6 @@ def serialize_nbt(name: str, value: Dict[str, Any], compress: bool = True,
     return data
 
 
-def serialize_nbt_canonical(name: str, value: Dict[str, Any]) -> bytes:
-    """
-    Serialize NBT data with canonical (sorted) key ordering.
-
-    This produces deterministic output suitable for hashing.
-    Keys in compound tags are sorted alphabetically.
-    """
-    return _serialize_root(name, value, sort_keys=True)
-
-
 # ---------------------------------------------------------------------------
 # Stream wrappers (kept for existing callers)
 # ---------------------------------------------------------------------------
@@ -624,16 +613,6 @@ class NBTReader:
         if start is not None:
             self.stream.seek(start + consumed)
         return name, value
-
-
-class NBTWriter:
-    """Writes one named root compound to a binary stream."""
-
-    def __init__(self, stream: BinaryIO):
-        self.stream = stream
-
-    def write_named_tag(self, name: str, value: Dict[str, Any], sort_keys: bool = False) -> None:
-        self.stream.write(_serialize_root(name, value, sort_keys))
 
 
 def nbt_equals(a: NBTValue, b: NBTValue) -> bool:

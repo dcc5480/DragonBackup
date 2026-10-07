@@ -195,7 +195,7 @@ Additional documentation lives under `docs/`:
 - `docs/mod-interface.md` for the engine subprocess contract used by the mods
 - `docs/validation.md` for validation semantics and guarantees
 - `docs/future-work.md` for planned work (Folia, versions between the build targets) and `docs/size-ideas.md` for ways to shrink backups further
-- `PROJECT_OUTLINE.md` for broader implementation notes
+- `docs/chunk_diff.md` for how chunks are diffed, `docs/mod-architecture.md` for how the mods are built, and `docs/testing.md` for the test suites
 
 ## Requirements
 

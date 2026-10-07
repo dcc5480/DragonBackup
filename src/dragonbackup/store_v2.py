@@ -17,7 +17,7 @@ import re
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Set, Tuple, Dict, List
+from typing import Optional, Tuple, Dict, List
 
 
 def normalize_store_key(path: str) -> str:
@@ -234,10 +234,6 @@ class RegionStore:
                 return region_id
         return None
     
-    def get_path(self, region_id: int) -> Optional[str]:
-        """Get path for a region_id, or None if not exists."""
-        return self._reverse_cache.get(region_id)
-    
     def list_all(self) -> List[Tuple[int, str]]:
         """List all (region_id, path) pairs."""
         return list(self._reverse_cache.items())
@@ -401,28 +397,6 @@ class ChunkStoreV2:
         row = cursor.fetchone()
         return bool(row[0]) if row else False
     
-    def get_latest_version(self, region_path: str, cx: int, cz: int, 
-                           max_version: Optional[int] = None) -> Optional[int]:
-        """Get the latest version number for a chunk, optionally up to max_version."""
-        region_id = self.regions.get_id(region_path)
-        if region_id is None:
-            return None
-        
-        if max_version is not None:
-            cursor = self.conn.execute(
-                """SELECT MAX(version) FROM chunks 
-                   WHERE region_id = ? AND cx = ? AND cz = ? AND version <= ?""",
-                (region_id, cx, cz, max_version)
-            )
-        else:
-            cursor = self.conn.execute(
-                "SELECT MAX(version) FROM chunks WHERE region_id = ? AND cx = ? AND cz = ?",
-                (region_id, cx, cz)
-            )
-        
-        row = cursor.fetchone()
-        return row[0] if row and row[0] is not None else None
-    
     def get_previous_version(self, region_path: str, cx: int, cz: int, 
                              version: int) -> Optional[int]:
         """Get the version before the given version for a chunk."""
@@ -469,31 +443,6 @@ class ChunkStoreV2:
             )
 
         return [(ver, bool(is_diff)) for ver, is_diff in cursor.fetchall()]
-    
-    def get_region_chunks(self, region_path: str, version: int) -> Dict[Tuple[int, int], Tuple[int, bool]]:
-        """
-        Get all chunks in a region at a specific snapshot version.
-        
-        Returns dict of (cx, cz) -> (chunk_version, is_diff)
-        where chunk_version is the latest version <= snapshot version.
-        """
-        region_id = self.regions.get_id(region_path)
-        if region_id is None:
-            return {}
-        
-        # Get latest version of each chunk up to the given version
-        cursor = self.conn.execute(
-            """SELECT cx, cz, MAX(version), is_diff FROM chunks
-               WHERE region_id = ? AND version <= ?
-               GROUP BY cx, cz""",
-            (region_id, version)
-        )
-        
-        result = {}
-        for cx, cz, chunk_ver, is_diff in cursor.fetchall():
-            result[(cx, cz)] = (chunk_ver, bool(is_diff))
-        
-        return result
     
     def count(self) -> int:
         """Return total number of chunk versions stored."""
@@ -630,25 +579,6 @@ class FileStoreV2:
                 return bool(row[0])
         return False
     
-    def get_latest_version(self, path: str, max_version: Optional[int] = None) -> Optional[int]:
-        """Get the latest version number for a file."""
-        latest_version = None
-        for variant in store_key_variants(path):
-            if max_version is not None:
-                cursor = self.conn.execute(
-                    "SELECT MAX(version) FROM files WHERE path = ? AND version <= ?",
-                    (variant, max_version)
-                )
-            else:
-                cursor = self.conn.execute(
-                    "SELECT MAX(version) FROM files WHERE path = ?",
-                    (variant,)
-                )
-            row = cursor.fetchone()
-            if row and row[0] is not None:
-                latest_version = row[0] if latest_version is None else max(latest_version, row[0])
-        return latest_version
-
     def get_version_chain(self, path: str, max_version: Optional[int] = None) -> List[Tuple[int, bool]]:
         """Get all stored versions for a file in ascending order."""
         versions: Dict[int, bool] = {}
@@ -671,22 +601,6 @@ class FileStoreV2:
                 versions[ver] = bool(is_diff)
 
         return sorted(versions.items())
-    
-    def list_files_at_version(self, version: int) -> Dict[str, int]:
-        """
-        Get all files at a specific snapshot version.
-        
-        Returns dict of path -> file_version
-        where file_version is the latest version <= snapshot version.
-        """
-        cursor = self.conn.execute(
-            """SELECT path, MAX(version) FROM files
-               WHERE version <= ?
-               GROUP BY path""",
-            (version,)
-        )
-        
-        return {path: ver for path, ver in cursor.fetchall()}
     
     def copy_to(self, path: str, version: int, dest_path: Path) -> bool:
         """Copy a stored file to a destination path (a large one part by part)."""
@@ -899,10 +813,6 @@ class BackupStoreV2:
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
         return self.snapshots_path / f"{timestamp}_{version}.json"
 
-    def get_snapshot_regions_path(self, manifest_path: Path) -> Path:
-        """Get the compressed regions sidecar path for a snapshot manifest."""
-        return self.snapshot_regions_path / f"{manifest_path.stem}.regions.json.gz"
-
     def get_snapshot_payload_path(self, manifest_path: Path) -> Path:
         """Get the compressed payload sidecar path for a snapshot manifest."""
         return self.snapshot_payloads_path / f"{manifest_path.stem}.payload.json.gz"
@@ -924,18 +834,6 @@ class BackupStoreV2:
                     pass
         return sorted(versions)
     
-    def list_snapshots(self) -> List[Tuple[str, int]]:
-        """List all snapshots as (timestamp, version) pairs."""
-        snapshots = []
-        for p in self.snapshots_path.glob("*_*.json"):
-            match = re.match(r'(.+)_(\d+)\.json$', p.name)
-            if match:
-                try:
-                    snapshots.append((match.group(1), int(match.group(2))))
-                except ValueError:
-                    pass
-        return sorted(snapshots, key=lambda x: x[1])
-    
     def stats(self) -> dict:
         """Get storage statistics."""
         return {
@@ -947,28 +845,6 @@ class BackupStoreV2:
             "snapshots": len(self.list_snapshot_versions()),
         }
     
-    def vacuum(self, incremental: bool = True):
-        """Reclaim unused space in the database.
-        
-        Args:
-            incremental: If True, use incremental vacuum (lower memory, disk space efficient).
-                        If False, use full VACUUM (may use more temp space).
-        """
-        if incremental:
-            # Enable auto_vacuum in incremental mode if not already set
-            # This allows incremental_vacuum to work
-            current_mode = self.conn.execute("PRAGMA auto_vacuum").fetchone()[0]
-            if current_mode == 0:  # NONE
-                # Can't change auto_vacuum on existing DB without VACUUM
-                # Fall back to full VACUUM this time, but set for future
-                self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
-                self.conn.execute("VACUUM")
-            else:
-                # Run incremental vacuum to reclaim free pages
-                self.conn.execute("PRAGMA incremental_vacuum")
-        else:
-            self.conn.execute("VACUUM")
-
     def flush_pending_writes(self):
         """Flush any batched SQLite writes to disk immediately."""
         self.commit_batcher.flush(self.conn)

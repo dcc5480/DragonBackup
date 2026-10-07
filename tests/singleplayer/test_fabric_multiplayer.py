@@ -6,7 +6,6 @@ import time
 
 import pytest
 
-from harness import fetch
 from harness.client import TestClient, built_autopilot_jar
 from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for
 
