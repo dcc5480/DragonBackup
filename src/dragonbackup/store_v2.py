@@ -48,8 +48,11 @@ def store_key_to_path(path: str) -> Path:
 
 
 def store_key_variants(path: str) -> List[str]:
-    """The key, then (for rows the oldest Windows engines wrote) its backslash-separated form."""
-    normalized = normalize_store_key(path)
+    """The key as it is, then its backslash-separated form (rows the oldest Windows engines wrote).
+
+    Keys are never converted again: on Windows a key from a Linux store may hold a backslash.
+    """
+    normalized = path
     variants = [normalized]
     legacy = normalized.replace('/', '\\')
     if legacy != normalized:
@@ -231,8 +234,6 @@ class RegionStore:
             if variant in self._cache:
                 return self._cache[variant]
 
-        path = normalize_store_key(path)
-        
         cursor = self.conn.execute(
             "INSERT INTO regions (path) VALUES (?)",
             (path,)
@@ -536,7 +537,7 @@ class FileStoreV2:
                 target_path = variant
                 break
         if target_path is None:
-            target_path = normalize_store_key(path)
+            target_path = path
 
         self.conn.execute(
             "INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts) VALUES (?, ?, ?, ?, ?, ?)",

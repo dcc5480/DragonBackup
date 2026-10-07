@@ -261,7 +261,6 @@ public final class BackupStore implements AutoCloseable {
     }
 
     private int regionId(String key, boolean create) throws SQLException {
-        key = normalizeKey(key);
         Integer id = regionIds.get(key);
         if (id != null) {
             return id;
@@ -450,7 +449,7 @@ public final class BackupStore implements AutoCloseable {
             if (insertFile == null) {
                 insertFile = conn.prepareStatement("INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts) VALUES (?, ?, ?, ?, ?, ?)");
             }
-            insertFile.setString(1, normalizeKey(path));
+            insertFile.setString(1, path);
             insertFile.setInt(2, version);
             insertFile.setInt(3, isDiff ? 1 : 0);
             insertFile.setBytes(4, data);
@@ -555,9 +554,13 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** The key, then (for rows the oldest Windows engines wrote) its backslash-separated form. */
+    /**
+     * The key as it is (keys are never converted again: on Windows a key from a Linux store
+     * may hold a backslash), then its backslash-separated form, for rows the oldest Windows
+     * engines wrote.
+     */
     private static List<String> keyVariants(String path) {
-        String normalized = normalizeKey(path);
+        String normalized = path;
         String legacy = normalized.replace('/', '\\');
         if (legacy.equals(normalized)) {
             return Collections.singletonList(normalized);

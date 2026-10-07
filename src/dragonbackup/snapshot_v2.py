@@ -962,7 +962,7 @@ def create_snapshot_v2(
     prev_versions: Dict[Tuple[str, str], Tuple[int, bool, bool, Optional[int], Optional[str]]] = {}
     if prev_manifest:
         for raw_region_key, chunks in prev_manifest.get("regions", {}).items():
-            region_key = normalize_store_key(raw_region_key)
+            region_key = raw_region_key
             if isinstance(chunks, dict):
                 for coord, ver_info in chunks.items():
                     if coord.startswith('_'):
@@ -973,7 +973,7 @@ def create_snapshot_v2(
     
     # Process region files
     prev_regions = (
-        {normalize_store_key(region_key): entry for region_key, entry in prev_manifest.get("regions", {}).items()}
+        dict(prev_manifest.get("regions", {}))
         if prev_manifest else {}
     )
 
@@ -1337,7 +1337,7 @@ def create_snapshot_v2(
     prev_file_versions: Dict[str, Tuple[int, bool, bool, Optional[int], Optional[str], Optional[int]]] = {}
     if prev_manifest:
         for raw_path, ver_info in prev_manifest.get("other_files", {}).items():
-            path = normalize_store_key(raw_path)
+            path = raw_path
             parsed = parse_file_manifest_ref(ver_info)
             if parsed[0] is not None:
                 prev_file_versions[path] = parsed
@@ -1584,7 +1584,7 @@ def create_snapshot_v2(
     # Track removed files - files that were in previous manifest but not in current world
     if prev_manifest:
         for raw_file_path, ver_info in prev_manifest.get("other_files", {}).items():
-            file_path = normalize_store_key(raw_file_path)
+            file_path = raw_file_path
             if isinstance(ver_info, dict) and '_error' in ver_info:
                 continue
             
