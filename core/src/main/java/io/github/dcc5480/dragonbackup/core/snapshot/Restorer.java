@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.io.RegionWriter;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.PortableNames;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -129,6 +130,10 @@ public final class Restorer {
                 return same;
             });
         }
+        if (sink == null && PortableNames.WINDOWS) {
+            refuseWindowsNames(regions, result, true);
+            refuseWindowsNames(files, result, false);
+        }
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "dragonbackup-restore");
             t.setDaemon(true);
@@ -174,6 +179,20 @@ public final class Restorer {
             closeReaders();
         }
         return result;
+    }
+
+    /** Leaves out (as failures, by name) entries whose path Windows cannot hold; see PortableNames. */
+    private static void refuseWindowsNames(Map<String, Object> entries, Result result, boolean regions) {
+        entries.entrySet().removeIf(e -> {
+            String problem = PortableNames.windowsProblem(e.getKey());
+            if (problem == null || (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY))) {
+                return false;
+            }
+            result.errors.add((regions ? "region " : "file ") + e.getKey() + ": not restored, " + problem
+                    + " (the store was made on another system; restore it on Linux or macOS to get this file)");
+            (regions ? result.chunksFailed : result.filesFailed).incrementAndGet();
+            return true;
+        });
     }
 
     private void closeReaders() {

@@ -1,9 +1,10 @@
-"""A backslash in a file or folder name is part of the name, except on Windows.
+"""File names that only some systems allow.
 
 Some mods build paths with backslashes on Linux servers and so create folders such as
 'world\\Mod statistics\\'. Backups, restores and validation must keep such names, in
 both engines; only zips written by old Windows tools (no '/' in any name) use the
-backslash as a separator.
+backslash as a separator. Names Windows cannot hold (a ':' in a name, for example) are
+refused by name when a store made elsewhere is restored on Windows.
 """
 import os
 import shutil
@@ -99,23 +100,49 @@ def test_import_zip_names(tmp_path):
         shutil.rmtree(out)
 
 
+@pytest.mark.parametrize('name, problem', [
+    ('config/a.cfg', None),
+    ('Mod statistics\\/player 1234.dat', None),
+    ('console.txt', None),
+    ('data/minecraft:overworld.dat', 'the name "minecraft:overworld.dat" contains \':\', which Windows does not allow'),
+    ('maps/what?.png', 'the name "what?.png" contains \'?\', which Windows does not allow'),
+    ('notes/trailing.', 'the name "trailing." ends with a dot, which Windows does not allow'),
+    ('notes/trailing ', 'the name "trailing " ends with a space, which Windows does not allow'),
+    ('aux.txt', '"aux.txt" is a reserved device name on Windows'),
+    ('stats/COM1', '"COM1" is a reserved device name on Windows'),
+])
+def test_windows_name_rules(name, problem):
+    """The same cases and messages as PortableNamesTest (Java engine)."""
+    from dragonbackup.store_v2 import windows_name_problem
+    assert windows_name_problem(name) == problem
+
+
 @pytest.mark.parametrize('engine', _engines())
 def test_store_from_linux_keeps_working_on_this_system(tmp_path, engine):
-    """A store made on Linux or macOS with backslash names (tests/fixtures), carried to this
-    system: on Windows such a name becomes folders, as the mod that wrote it meant;
-    elsewhere it is kept. The restore validates, and backups continue in the same store."""
-    with tarfile.open(REPO / 'tests' / 'fixtures' / 'backslash-names-store.tar.gz') as t:
+    """A store made on Linux or macOS (tests/fixtures/posix-names-store.tar.gz), carried to
+    this system. On Windows a backslash name becomes folders, as the mod that wrote it
+    meant, and 'data/minecraft:overworld.dat' (which Windows cannot hold) is refused by
+    name while the rest is restored; elsewhere every name is kept and the restore
+    validates. Backups continue in the same store."""
+    with tarfile.open(REPO / 'tests' / 'fixtures' / 'posix-names-store.tar.gz') as t:
         t.extractall(tmp_path)
     store, out = tmp_path / 'store', tmp_path / 'restored'
     proc = _run(engine, '--store', str(store), 'restore', '0', str(out))
-    assert proc.returncode == 0, proc.stdout + proc.stderr
     stats = out / 'Mod statistics' if WINDOWS else out / 'Mod statistics\\'
     notes = out / 'notes' / 'today.txt' if WINDOWS else out / 'notes\\today.txt'
     assert (stats / 'player 1234.dat').read_bytes() == b'stats'
     assert notes.read_bytes() == b'notes'
     assert (out / 'config' / 'a.cfg').read_bytes() == b'a=1\n'
-    proc = _run(engine, '--store', str(store), 'validate', '0', str(out))
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    if WINDOWS:
+        assert proc.returncode != 0, 'a file left out must fail the restore'
+        assert 'data/minecraft:overworld.dat: not restored, the name "minecraft:overworld.dat" contains \':\'' \
+            in proc.stderr, proc.stderr
+        assert not (out / 'data').exists() or not any((out / 'data').iterdir())
+    else:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (out / 'data' / 'minecraft:overworld.dat').read_bytes() == b'dim'
+        proc = _run(engine, '--store', str(store), 'validate', '0', str(out))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
 
     (out / 'config' / 'a.cfg').write_bytes(b'a=2\n')
     proc = _run(engine, '--store', str(store), 'backup', str(out), '--no-environment')

@@ -31,3 +31,13 @@ light data, dropping rarely visited chunks).
   outright (sections whose palettes share no block states, a large DataVersion change)
   could remove the rest, but it changes which chunks get diffs, so it needs measuring
   on real series first.
+
+## Import
+
+- **Recovering cut-off zips**: a zip copied while it was still being written (for example
+  by rsync while a backup mod was writing it) has no central directory at its end, so
+  `import` names it and skips it (`--skip-unreadable`). The members written before the
+  cut are usually intact, each with its own local header and checksum, so most of such
+  a world could be recovered by reading the local headers in order and keeping each
+  member whose data and CRC check out. The snapshot would then be marked as partial
+  (which files are missing is not knowable from the zip alone).

@@ -505,6 +505,11 @@ refused it.
 - A store carried between systems keeps working: on Windows, a name with a backslash
   from a Linux or macOS store is restored as folders (what the mod that wrote it meant),
   and later backups store it under that path.
+- Names Windows cannot hold (a `<>:"|?*` or control character, a trailing dot or space,
+  or a device name such as `aux.txt`) are refused by name when such a store is restored
+  on Windows: the rest is restored and the restore reports the files it left out
+  (`PortableNames`, `windows_name_problem`). Without this, a ':' in a name would have
+  written an NTFS alternate data stream of another file.
 
 Environment backups also store region files with chunk-level storage now, as world
 backups do (before, a world left in a server folder was stored as ordinary files, so each

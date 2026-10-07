@@ -13,7 +13,7 @@ import fnmatch
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from .store_v2 import BackupStoreV2, normalize_store_key, store_key_to_path
+from .store_v2 import BackupStoreV2, normalize_store_key, store_key_to_path, windows_refusal
 from .region import external_chunk_path
 from .large_files import stored_or_part_keys
 from .snapshot_v2 import (
@@ -177,6 +177,14 @@ def restore_snapshot_v2(
                 on_region_processed()
             continue
         
+        refusal = windows_refusal(region_key)
+        if refusal is not None:
+            print(f"Error: region {refusal}", file=sys.stderr)
+            chunks_failed += 1
+            if on_region_processed is not None:
+                on_region_processed()
+            continue
+
         region_path = output_path / store_key_to_path(region_key)
         
         if verbose:
@@ -285,11 +293,16 @@ def restore_snapshot_v2(
             if on_other_file_processed is not None:
                 on_other_file_processed()
             continue
-        dest_path = output_path / store_key_to_path(file_key)
-        if _restore_file_entry(store, file_key, ver_info, dest_path, verbose=verbose):
-            files_restored += 1
-        else:
+        refusal = windows_refusal(file_key)
+        if refusal is not None:
+            print(f"Error: file {refusal}", file=sys.stderr)
             files_failed += 1
+        else:
+            dest_path = output_path / store_key_to_path(file_key)
+            if _restore_file_entry(store, file_key, ver_info, dest_path, verbose=verbose):
+                files_restored += 1
+            else:
+                files_failed += 1
         if on_other_file_processed is not None:
             on_other_file_processed()
     
@@ -344,6 +357,11 @@ def restore_selected_files_v2(
             failed += 1
             restored += len(matched_regions) - 1
     for file_key in matched_keys:
+        refusal = windows_refusal(file_key)
+        if refusal is not None:
+            print(f"Error: file {refusal}", file=sys.stderr)
+            failed += 1
+            continue
         if _restore_file_entry(store, file_key, other_files[file_key], output_path / store_key_to_path(file_key), verbose=verbose):
             restored += 1
         else:

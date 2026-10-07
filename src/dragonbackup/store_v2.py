@@ -47,6 +47,41 @@ def store_key_to_path(path: str) -> Path:
     return Path(*normalized.split('/'))
 
 
+_WINDOWS_RESERVED = re.compile(r'(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?')
+
+
+def windows_name_problem(key: str) -> Optional[str]:
+    """Why Windows cannot hold the store key's path, or None if it can.
+
+    A store made on Linux or macOS may contain such names (a ':' in a name, a name ending
+    in a dot, "aux.txt"); restoring one on Windows would fail or, with a ':', write an NTFS
+    alternate data stream of another file instead. Restores on Windows refuse them by name.
+    """
+    for part in re.split(r'[/\\]', key):
+        if not part:
+            continue
+        for c in part:
+            if ord(c) < 32 or c in '<>:"|?*':
+                what = 'a control character' if ord(c) < 32 else f"'{c}'"
+                return f'the name "{part}" contains {what}, which Windows does not allow'
+        if part[-1] in '. ':
+            return f'the name "{part}" ends with {"a dot" if part[-1] == "." else "a space"}, which Windows does not allow'
+        if _WINDOWS_RESERVED.fullmatch(part.lower()):
+            return f'"{part}" is a reserved device name on Windows'
+    return None
+
+
+def windows_refusal(key: str) -> Optional[str]:
+    """On Windows, the message for a key that cannot be restored there; otherwise None."""
+    if os.sep != '\\':
+        return None
+    problem = windows_name_problem(key)
+    if problem is None:
+        return None
+    return (f'{key}: not restored, {problem} (the store was made on another system; '
+            'restore it on Linux or macOS to get this file)')
+
+
 def store_key_variants(path: str) -> List[str]:
     """The key as it is, then its backslash-separated form (rows the oldest Windows engines wrote).
 
