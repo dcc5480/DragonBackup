@@ -4,9 +4,7 @@
 
 A game window opens during each test. The first run downloads the client (cached).
 """
-import os
 import re
-import sys
 import time
 
 import pytest
@@ -45,10 +43,6 @@ def chat_after(client, mark, pattern):
 
 @pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
 def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
-    if sys.platform == 'darwin' and os.uname().machine == 'arm64' and mc_version in ('1.16', '1.16.1'):
-        # x86-64 Java 8 under Rosetta: their LWJGL's GLFW reports a display error before init,
-        # which these versions treat as fatal, before any mod runs.
-        pytest.skip('Minecraft 1.16.1 clients crash at startup on Apple Silicon (x86-64 Java 8)')
     client = TestClient(tmp_path / 'client', mc_version, client_mods(loader, mc_version),
                         dragonbackup_config=TestServer.engine_config(), loader=loader)
     client.prepare()

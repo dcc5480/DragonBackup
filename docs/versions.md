@@ -1,0 +1,78 @@
+# Version coverage
+
+Which jar runs which Minecraft version, and how each is tested. The CI matrix in
+`.github/workflows/build.yml` is the source: every jar declares the range in its mod
+metadata (`minecraft_range`, and for Forge and NeoForge the oldest loader build,
+`loader_min`), and the server and singleplayer tests run it at both ends of the range
+(`tested_versions`; see [testing](testing.md)). `tests/ci/test_harness_versions.py` checks
+that the matrix entries agree with each other.
+
+The backup engine itself reads and writes every Java Edition world format, from Alpha to
+26.x, whichever jar runs it.
+
+## Fabric (Fabric Loader + Fabric API)
+
+Jars are named `dragonbackup-0.1.0-mc.<version>-fabric.jar` after the version they were
+built for. Together they cover every release from 1.14.1 to 26.3.
+
+| Jar | Minecraft versions | Also tested on |
+|---|---|---|
+| 26.3 | 26.2-26.3 | 26.2 |
+| 26.1.2 | 26.1-26.1.2 | 26.1 |
+| 1.21.11 | 1.21.11 | |
+| 1.21.10 | 1.21.6-1.21.10 | 1.21.6 |
+| 1.21.5 | 1.21.2-1.21.5 | 1.21.2 |
+| 1.21.1 | 1.20.5-1.21.1 | 1.20.5, 1.21 |
+| 1.20.4 | 1.20.3-1.20.4 | 1.20.3 |
+| 1.20.1 | 1.20-1.20.2 | 1.20, 1.20.2 |
+| 1.19.4 | 1.19-1.19.4 | 1.19 |
+| 1.18.2 | 1.18-1.18.2 | 1.18 |
+| 1.17.1 | 1.17-1.17.1 | 1.17 |
+| 1.16.5 | 1.16-1.16.5 | 1.16 |
+| 1.14.4 | 1.14.2-1.15.2 | 1.14.2, 1.15.2 |
+| 1.14.1 | 1.14.1 | |
+
+## NeoForge
+
+Jars are named `dragonbackup-0.1.0-mc.<version>-neoforge.jar`.
+
+| Jar | Minecraft versions | NeoForge | Also tested on |
+|---|---|---|---|
+| 26.3 | 26.2-26.3 | 26.2.0.88+ | 26.2 |
+| 26.1.2 | 26.1-26.1.2 | 26.1.0.19-beta+ | 26.1 |
+| 1.21.11 | 1.21.11 | 21.11.45+ | |
+| 1.21.10 | 1.21.6-1.21.10 | 21.6.20-beta+ | 1.21.6 |
+| 1.21.1 | 1.20.6-1.21.5 | 20.6.141+ | 1.20.6, 1.21.5 |
+| 1.20.4 | 1.20.3-1.20.4 | 20.3.8-beta+ | 1.20.3 |
+
+Not covered: 1.20.2 (ModDevGradle cannot set up NeoForge 20.2) and 1.20.5 (beta builds
+only).
+
+## Forge
+
+| Jar | Minecraft versions | Forge | Also tested on |
+|---|---|---|---|
+| `dragonbackup-0.1.0-mc.1.20.1-forge.jar` | 1.20-1.20.1 | 46.0.14+ | 1.20 |
+| `dragonbackup-0.1.0-mc.1.19.2-forge.jar` | 1.19-1.19.4 | 41.1.0+ | 1.19, 1.19.4 |
+| `dragonbackup-0.1.0-mc.1.18.2-forge.jar` | 1.18-1.18.2 | 38.0.17+ | 1.18 |
+| `dragonbackup-0.1.0-mc.1.17.1-forge.jar` | 1.17.1 | 37.1.1+ | |
+| `dragonbackup-0.1.0-mc.1.16.5-forge.jar` | 1.16.1-1.16.5 | 32.0.108+ | 1.16.1 |
+| `dragonbackup-forge-1122-0.1.0.jar` | 1.12.2 | 14.23.5.2860 | |
+| `dragonbackup-forge-1710-0.1.0.jar` | 1.7.10 | 10.13.4.1614+ | |
+| `dragonbackup-forge-164-0.1.0.jar` | 1.6.4 | 9.11.1.1345 | |
+| `dragonbackup-forge-152-0.1.0.jar` | 1.5.2 | 7.8.1.738 | |
+
+Not covered yet: Forge 1.20.2 and later (ModDevGradle's Forge plugin, which builds 1.17.1-1.20.1,
+stops at 1.20.1, so they need a ForgeGradle build; NeoForge covers those versions), and
+Forge 1.8.9-1.11.2, 1.13-1.15.2 and before 1.5.2 (the engine's command line still backs up their worlds).
+
+## Bukkit (Spigot, Paper and forks)
+
+`dragonbackup-bukkit-0.1.0.jar` uses only the Spigot API calls of 1.8.8, so one jar runs
+on 1.8.8 and later. Tested on Paper 1.8.8, 1.12.2, 1.21.1 and 26.3, Purpur 1.21.11 and
+26.3, and Spigot 1.21.1. Folia is not supported yet ([future work](future-work.md)).
+
+## Command line
+
+The engine's command-line interface (`java -jar` on any mod jar, or the Python engine)
+backs up, restores, imports and validates worlds of every format without a running game.

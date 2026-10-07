@@ -2,8 +2,6 @@ package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.compat.SingleplayerCompat;
 import net.minecraft.client.Minecraft;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}): leaving the
@@ -14,7 +12,7 @@ final class NeoForgeClient {
     }
 
     static void register() {
-        NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> tick(Minecraft.getInstance()));
+        NeoForgeClientTicks.afterClientTick(() -> tick(Minecraft.getInstance()));
     }
 
     private static void tick(Minecraft client) {

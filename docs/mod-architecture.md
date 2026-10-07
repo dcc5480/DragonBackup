@@ -7,8 +7,8 @@ The mods for different loaders and Minecraft versions share almost all of their 
 | `core/` | The backup engine and its command-line interface. Built as `dragonbackup-cli.jar` and embedded in every mod jar. | none |
 | `mod-common/` | Everything the mods do: backup and restore tasks, the engine process, deferred restore swaps, notifications, the `/dragonbackup` command, the schedule, configuration. | none (Gson only) |
 | `fabric-mod/` | Fabric adapter, one jar per Minecraft version (1.14–26.3): `src/main` in Yarn names up to 1.21.11, `src/unobf` in Mojang names from 26.1. | Fabric, Yarn or Mojang names |
-| `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version (1.21.1, 26.3). | NeoForge, Mojang names |
-| `forge-modern/` | Forge 1.18.2, 1.19.2 and 1.20.1 adapter, one jar per version. | Forge, Mojang names (reobfuscated to SRG names in the jar) |
+| `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version range (see [versions](versions.md)). | NeoForge, Mojang names |
+| `forge-modern/` | Forge 1.17.1-1.20.1 adapter, one jar per version range (see [versions](versions.md)). | Forge, Mojang names (reobfuscated to SRG names in the jar) |
 | `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod`, `forge-modern` and the Fabric 26.x build. | Minecraft (Mojang names) |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
 | `forge-1165/` | Forge 1.16.5 build of `forge-modern/`'s code, plus Forge 36's server lifecycle events. | Forge, Mojang member names with MCP class names (reobfuscated to SRG names in the jar) |
@@ -115,8 +115,14 @@ chosen per version in their build.gradle.
 
 `neoforge-mod/` builds with ModDevGradle, per version with `-Pminecraft_version`,
 `-Pneo_version` and `-Pjava_release` (the versions are in the CI matrix), plus
-`-Pminecraft_range` and `-Ploader_min` for the versions each jar accepts. NeoForge
-1.20.2-1.20.4 is not built: its tick events are the older `TickEvent` classes. It needs no
+`-Pminecraft_range` and `-Ploader_min` for the versions each jar accepts. Before NeoForge
+20.5 a tick was one `TickEvent` with a phase rather than an event per phase, so tick
+listeners are registered through `NeoForgeTicks` (`src/ticks-v202`, `src/ticks-v205`).
+The metadata file was also `META-INF/mods.toml`, with required dependencies marked
+`mandatory = true`; the build renames and rewrites `neoforge.mods.toml` for those versions
+and adds a `pack.mcmeta`, without which NeoForge 20.3's first builds stop the client at a
+warning screen.
+1.20.2 is not built: ModDevGradle cannot set up NeoForge 20.2. It needs no
 mixins: NeoForge's `ServerStoppedEvent` fires after `MinecraftServer.stopServer()` has
 saved and closed every world, which is where a deferred restore swaps the world folder,
 and `ClientTickEvent.Post` drives singleplayer restores. NeoForge's own API changed between
@@ -124,7 +130,7 @@ and `ClientTickEvent.Post` drives singleplayer restores. NeoForge's own API chan
 `NeoForgeServerPlatform.runningOnClient` looks up reflectively; that is safe because
 NeoForge's classes are never renamed.
 
-## Forge 1.18.2, 1.19.2 and 1.20.1
+## Forge 1.17.1-1.20.1
 
 `forge-modern/` is the NeoForge mod's structure on Forge's API (the event classes moved
 from `net.neoforged` to `net.minecraftforge`, and ticks are `TickEvent` with a phase). It
@@ -138,8 +144,10 @@ a world). `mods.toml` requires the FML language provider of the oldest Forge ver
 jar accepts (38, 41, 46). Forge's runtime (SRG) names of the members the mod calls are the
 same across each jar's range, so the 1.18.2 jar runs on 1.18-1.18.2, the 1.19.2 jar on
 1.19-1.19.4 and the 1.20.1 jar on 1.20-1.20.1 (the 1.16.5 jar on 1.16.1-1.16.5); other
-Forge versions need their own builds first. Forge renamed its server lifecycle events in 37 (1.17), so those
-few calls live in `ForgeServerEvents` (`src/events-v117` here, Forge 36's in `forge-1165`).
+Forge versions need their own builds first. Forge's server lifecycle events moved twice
+(Forge 37 still had FML's, Forge 38 renamed them), so those few calls live in
+`ForgeServerEvents` (`src/events-v117` and `src/events-v118` here, Forge 36's in
+`forge-1165`); 1.17.1 takes the 1.18 compat variants.
 
 ## Forge 1.16.5
 

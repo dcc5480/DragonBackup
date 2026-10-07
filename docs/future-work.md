@@ -10,9 +10,9 @@ Planned or considered, not yet done.
   reworking how saving is paused while a backup copies the worlds.
 - **Minecraft versions without a jar yet**: each Fabric jar covers a range in which the
   game calls it uses are unchanged and the tests pass at both ends (see `minecraft_range`
-  in the CI matrix), and together they cover every release from 1.14.1 to 26.3. The
-  NeoForge jars cover 1.20.6-26.3; 1.20.2-1.20.4 would need a variant for NeoForge's
-  older tick events.
+  in the CI matrix), and together they cover every release from 1.14.1 to 26.3; see
+  [version coverage](versions.md) for the NeoForge, Forge and Bukkit jars. Forge 1.20.2
+  and later would need a ForgeGradle build (ModDevGradle's Forge plugin stops at 1.20.1).
 
 ## Backup size
 

@@ -392,6 +392,22 @@ LWJGL2_MAC_NATIVES = ('https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-pla
                       'lwjgl-platform-2.9.2-nightly-20140822-natives-osx.jar')
 
 
+GLFW_MAC = 'https://github.com/glfw/glfw/releases/download/3.3.8/glfw-3.3.8.bin.MACOS.zip'
+GLFW_MAC_SHA1 = '68f75362e2dc8e52f31e83b4faef9fe21bf8aabb'
+
+
+def glfw_mac_library() -> Path:
+    """The official GLFW 3.3.8 macOS build (universal library), extracted once."""
+    out = CACHE / 'natives' / 'glfw-3.3.8-macos' / 'libglfw.3.dylib'
+    if not out.exists():
+        archive = download(GLFW_MAC, CACHE / 'natives' / 'glfw-3.3.8.bin.MACOS.zip', GLFW_MAC_SHA1)
+        with zipfile.ZipFile(archive) as z:
+            data = z.read('glfw-3.3.8.bin.MACOS/lib-universal/libglfw.3.dylib')
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+    return out
+
+
 def portablemc_start_options(mc_version: str) -> list:
     """Extra 'portablemc start' options a client needs on this machine.
 
@@ -400,10 +416,16 @@ def portablemc_start_options(mc_version: str) -> list:
     """
     minor = release(mc_version)[0]
     if platform.system() == 'Darwin' and platform.machine() == 'arm64' and 13 <= minor <= 18 \
-            and required_java(mc_version) >= 16:
-        # Java 16+ runs natively on Apple Silicon, but these versions' LWJGL 3.2 has no
+            and required_java(mc_version) >= 17:
+        # Java 17 runs natively on Apple Silicon, but these versions' LWJGL 3.2 has no
         # arm64 natives; portablemc swaps in LWJGL 3.3.1 (the version 1.19 ships).
         return ['--lwjgl', '3.3.1']
+    if platform.system() == 'Darwin' and (mc_version in ('1.16', '1.16.1') or required_java(mc_version) == 16):
+        # Their GLFW (in LWJGL 3.2) looks up display names in a way recent macOS fails
+        # ("Failed to find service port for display"), and 1.16.1 and 1.17.x treat any GLFW
+        # error as fatal. GLFW 3.3.3+ asks NSScreen instead, so LWJGL loads GLFW 3.3.8 (Java 16
+        # exists here only for Intel, which matches these versions' Intel-only LWJGL natives).
+        return [f'--jvm-args=-Dorg.lwjgl.glfw.libname={glfw_mac_library()}']
     if platform.system() != 'Darwin' or minor > 12:
         return []
     if mc_version in ('1.5.2', '1.6.4'):

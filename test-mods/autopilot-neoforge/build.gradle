@@ -11,7 +11,8 @@ def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
 while (parts.size() < 3) { parts << 0 }
 def release = parts[0] >= 26 ? 2600 + parts[1] : parts[1] * 100 + parts[2]
 // Opening and leaving worlds: the same calls the mod uses (../../mojang-compat).
-def singleplayer = release >= 2602 ? 'singleplayer-v262' : release >= 2106 ? 'singleplayer-v1216' : 'singleplayer-v1203'
+def singleplayer = release >= 2602 ? 'singleplayer-v262' : release >= 2106 ? 'singleplayer-v1216'
+    : release >= 2006 ? 'singleplayer-v1206' : 'singleplayer-v1203'
 
 version = '0.1.0'
 base {
@@ -21,6 +22,11 @@ java {
     toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
 }
 sourceSets.main.java.srcDir "../../mojang-compat/${singleplayer}/java"
+sourceSets.main.java.srcDir(release >= 2005 ? 'src/ticks-v205/java' : 'src/ticks-v202/java')
+// The mod's pack.mcmeta for NeoForge 20.3-20.4 (see ../../neoforge-mod/build.gradle).
+if (release < 2005) {
+    sourceSets.main.resources.srcDir '../../neoforge-mod/src/meta-v202/resources'
+}
 
 neoForge {
     version = project.neo_version
@@ -37,5 +43,10 @@ processResources {
     inputs.properties props
     filesMatching('META-INF/neoforge.mods.toml') {
         expand props
+        // As in the mod: NeoForge 20.2-20.4 read META-INF/mods.toml with "mandatory = true".
+        if (release < 2005) {
+            path = 'META-INF/mods.toml'
+            filter { it == 'type = "required"' ? 'mandatory = true' : it }
+        }
     }
 }

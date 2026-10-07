@@ -1,4 +1,4 @@
-// Dragon Backup for Forge 1.18-1.20.1, built per Minecraft version with ModDevGradle's Forge
+// Dragon Backup for Forge 1.17-1.20.1, built per Minecraft version with ModDevGradle's Forge
 // plugin (Mojang names at compile time, reobfuscated to Forge's runtime names):
 //   ./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
 // The version-specific calls come from ../mojang-compat, shared with the NeoForge mod.
@@ -19,8 +19,8 @@ def javaRelease = (project.findProperty('java_release') ?: '17') as int
 def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
 while (parts.size() < 3) { parts << 0 }
 def release = parts[1] * 100 + parts[2]
-if (release < 1800) {
-    throw new GradleException("forge-modern has compat variants for Minecraft 1.18-1.20.1 only, not ${mcVersion}")
+if (release < 1700) {
+    throw new GradleException("forge-modern has compat variants for Minecraft 1.17-1.20.1 only, not ${mcVersion}")
 }
 def compat = [release < 1900 ? 'chat-v118' : release < 2000 ? 'chat-v119' : 'chat-v121', 'permission-legacy',
               release < 1900 ? 'singleplayer-v118' : 'singleplayer-v119', 'worldroot']
@@ -36,8 +36,9 @@ java {
 }
 
 sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
-// Forge 37+ server lifecycle events (../forge-1165 has Forge 36's).
-sourceSets.main.java.srcDir 'src/events-v117/java'
+// Server lifecycle events: Forge 37 (1.17.1) still had FML's; Forge 38 renamed them
+// (../forge-1165 has Forge 36's).
+sourceSets.main.java.srcDir(release < 1800 ? 'src/events-v117/java' : 'src/events-v118/java')
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'
 

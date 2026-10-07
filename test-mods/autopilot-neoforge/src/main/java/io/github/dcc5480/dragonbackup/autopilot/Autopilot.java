@@ -2,10 +2,7 @@ package io.github.dcc5480.dragonbackup.autopilot;
 
 import io.github.dcc5480.dragonbackup.compat.SingleplayerCompat;
 import net.minecraft.client.Minecraft;
-import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.common.NeoForge;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -20,7 +17,7 @@ import java.nio.file.Paths;
  * on the client thread and is acknowledged in the log as "[Autopilot] ack <id> ok|error",
  * and state changes are logged as "[Autopilot] event title_screen|joined|left".
  */
-@Mod(value = "dragonbackup_autopilot", dist = Dist.CLIENT)
+@Mod("dragonbackup_autopilot")
 public final class Autopilot {
     private static final org.apache.logging.log4j.Logger LOGGER = org.apache.logging.log4j.LogManager.getLogger("autopilot");
     private static final Path REQUEST = Paths.get("autopilot", "request.txt");
@@ -30,7 +27,7 @@ public final class Autopilot {
     private static int tickCounter;
 
     public Autopilot() {
-        NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> tick(Minecraft.getInstance()));
+        AutopilotTicks.afterClientTick(() -> tick(Minecraft.getInstance()));
     }
 
     private static void tick(Minecraft client) {

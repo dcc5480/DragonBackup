@@ -4,17 +4,13 @@
 
 A game window opens during each test. The first run downloads the client (cached).
 """
-import os
 import re
-import subprocess
-import sys
 import time
 
 import pytest
 
-from harness import fetch
 from harness.client import TestClient, built_autopilot_jar, install_world
-from harness.server import REPO, TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
+from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
 from harness.world import block_at, day_time
 
 # Every Fabric target, plus the ends of each jar's declared range (see test_fabric_server).
@@ -39,10 +35,6 @@ def chat_after(client, mark, pattern):
 
 @pytest.mark.parametrize('mc_version', FABRIC_TARGETS)
 def test_singleplayer_backup_and_restore(tmp_path, mc_version):
-    if sys.platform == 'darwin' and os.uname().machine == 'arm64' and mc_version.startswith('1.17'):
-        # Java 16 exists only for x86-64 here; under Rosetta 1.17's RenderSystem fails to
-        # initialize before any mod runs.
-        pytest.skip('Minecraft 1.17 clients crash at startup on Apple Silicon (x86-64 Java 16)')
     mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version),
             built_autopilot_jar(mc_version)]
     client = TestClient(tmp_path / 'client', mc_version, mods, dragonbackup_config=TestServer.engine_config())

@@ -3,7 +3,7 @@ package io.github.dcc5480.dragonbackup.compat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 
-/** Singleplayer client actions for Minecraft 1.20.3-1.21.5, in Mojang names. */
+/** Singleplayer client actions for Minecraft 1.20.3-1.20.4, in Mojang names. */
 public final class SingleplayerCompat {
     private SingleplayerCompat() {
     }
@@ -21,6 +21,6 @@ public final class SingleplayerCompat {
 
     /** Opens a singleplayer world by its folder name in the saves directory. */
     public static void openWorld(Minecraft client, String worldFolder) {
-        client.createWorldOpenFlows().openWorld(worldFolder, () -> client.setScreen(new TitleScreen()));
+        client.createWorldOpenFlows().checkForBackupAndLoad(worldFolder, () -> client.setScreen(new TitleScreen()));
     }
 }

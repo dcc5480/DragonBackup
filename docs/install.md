@@ -10,16 +10,16 @@ The backup engine is built into the mod jar and runs with the game's own Java, s
 else needs to be installed. (An older Python implementation of the same engine can still
 be selected; see [Python engine](#optional-python-engine).)
 
-| Mod | Minecraft versions | Loader | Jar |
-|-----|-------------|----------|----------|
-| Fabric mod | 1.14.1; 1.14.2-1.15.2 (the 1.14.4 jar); 1.16-1.16.5; 1.17-1.17.1 (the 1.17.1 jar); 1.18-1.18.2; 1.19-1.19.4; 1.20-1.20.2 (the 1.20.1 jar); 1.20.3-1.20.4; 1.20.5-1.21.1 (the 1.21.1 jar); 1.21.2-1.21.5; 1.21.6-1.21.10; 1.21.11; 26.1-26.1.2; 26.2-26.3 (the 26.3 jar) | Fabric Loader + Fabric API | `dragonbackup-0.1.0-mc.<version>-fabric.jar` (named after the version it was built for) |
-| NeoForge mod | 1.20.6-1.21.5 (the 1.21.1 jar); 1.21.6-1.21.10; 1.21.11; 26.1-26.1.2; 26.2-26.3 (the 26.3 jar) | NeoForge 20.6.141+, 21.6.20-beta+, 21.11.45+, 26.1.0.19-beta+, 26.2.0.88+ (per jar) | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
-| Forge mod  | 1.16.1-1.16.5 (the 1.16.5 jar); 1.18-1.18.2 (the 1.18.2 jar); 1.19-1.19.4 (the 1.19.2 jar); 1.20-1.20.1 (the 1.20.1 jar) | Minecraft Forge 32.0.108+, 38.0.17+, 41.1.0+, 46.0.14+ (per jar) | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
-| Forge mod  | 1.12.2 | Minecraft Forge 14.23.5.2860 | `dragonbackup-forge-1122-0.1.0.jar` |
-| Forge mod  | 1.7.10 | Minecraft Forge 10.13.4.1614+ | `dragonbackup-forge-1710-0.1.0.jar` |
-| Forge mod  | 1.6.4 | Minecraft Forge 9.11.1.1345 | `dragonbackup-forge-164-0.1.0.jar` |
-| Forge mod  | 1.5.2 | Minecraft Forge 7.8.1.738 | `dragonbackup-forge-152-0.1.0.jar` |
-| Bukkit plugin | 1.8.8 and later (tested on Paper 1.8.8, 1.12.2, 1.21.1, 26.3, Purpur 1.21.11, 26.3 and Spigot 1.21.1) | Spigot, Paper or a fork (not Folia yet; see [future work](future-work.md)) | `dragonbackup-bukkit-0.1.0.jar` |
+| Mod | Minecraft versions | Jar |
+|-----|-------------|----------|
+| Fabric mod | every release from 1.14.1 to 26.3 | `dragonbackup-0.1.0-mc.<version>-fabric.jar` |
+| NeoForge mod | 1.20.3-1.20.4 and 1.20.6-26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
+| Forge mod | 1.16.1-1.16.5, 1.17.1, 1.18-1.20.1 | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
+| Forge mod | 1.12.2, 1.7.10, 1.6.4, 1.5.2 | `dragonbackup-forge-<version>-0.1.0.jar` |
+| Bukkit plugin | 1.8.8 and later (Spigot, Paper and forks; not Folia yet) | `dragonbackup-bukkit-0.1.0.jar` |
+
+Each jar covers a range of versions: [version coverage](versions.md) lists which jar to
+use for each Minecraft version, the loader builds it needs and the versions it is tested on.
 
 The mod works on dedicated servers and in singleplayer (which runs an integrated server
 inside the game). On a dedicated server, players do not need it on their clients.
