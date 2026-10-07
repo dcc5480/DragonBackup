@@ -102,6 +102,31 @@ final class ImportCommand {
         boolean done() {
             return (world == null || world.validated) && (env == null || env.validated);
         }
+
+        /** This item without the given source (one that cannot be read), or null if nothing is left. */
+        Item without(Source s) {
+            Item rest = new Item(s == world ? null : world, s == env ? null : env);
+            if (rest.world == null && rest.env == null) {
+                return null;
+            }
+            rest.worldTimes = rest.world != null ? worldTimes : null;
+            rest.sortTime = sortTime;
+            return rest;
+        }
+    }
+
+    /** A source that cannot be read, found while ordering; rest is what of its item is imported. */
+    private static final class Unreadable {
+        final Source source;
+        final boolean world;
+        final String problem;
+        Item rest;
+
+        Unreadable(Source source, boolean world, String problem) {
+            this.source = source;
+            this.world = world;
+            this.problem = problem;
+        }
     }
 
     /** A validation or comparison failure: the import stops with exit code 1. */
@@ -205,7 +230,7 @@ final class ImportCommand {
             sort = "saved";
         }
         boolean skipUnreadable = a.flag("--skip-unreadable");
-        Map<Item, String> unreadable = new LinkedHashMap<>();
+        List<Unreadable> unreadable = new ArrayList<>();
         if (sort.equals("saved")) {
             orderBySaveTime(items, worldPath, unreadable);
         } else if (!sort.equals("given")) {
@@ -213,8 +238,8 @@ final class ImportCommand {
         }
         if (!unreadable.isEmpty() && !skipUnreadable) {
             StringBuilder msg = new StringBuilder(unreadable.size() + " source(s) cannot be read, so nothing was imported:");
-            for (String problem : unreadable.values()) {
-                msg.append("\n  ").append(problem);
+            for (Unreadable u : unreadable) {
+                msg.append("\n  ").append(u.problem);
             }
             throw new IOException(msg.append("\nLeave them out, or add --skip-unreadable to import the rest.").toString());
         }
@@ -231,9 +256,8 @@ final class ImportCommand {
         logArgs.put("sources", items.size());
         logArgs.put("restore_check", restoreCheck);
         Log.commandStart("import", logArgs);
-        for (Map.Entry<Item, String> u : unreadable.entrySet()) {
-            warn("skipped " + u.getKey().label() + ", which cannot be read: " + u.getValue(), null);
-            writeSkipped(report, u.getKey(), u.getValue());
+        for (Unreadable u : unreadable) {
+            skip(report, u.source.label, u.source, u.world, u.problem, u.rest);
         }
 
         long began = System.nanoTime();
@@ -312,37 +336,49 @@ final class ImportCommand {
                 double fetchSeconds = 0;
                 double extractSeconds = 0;
                 try {
-                    Path world;
-                    Path envDir;
-                    try {
-                        for (Source s : new Source[]{it.world, it.env}) {
-                            if (s == null || roots.containsKey(s.key)) {
-                                continue;
-                            }
-                            long t0 = System.nanoTime();
-                            Path fetched = s.isUrl() ? waitFor(downloads.remove(s.key)) : Paths.get(s.key);
-                            fetchSeconds += seconds(t0);
-                            long t1 = System.nanoTime();
-                            Path root = fetched;
-                            if (ImportSources.isArchive(fetched)) {
-                                root = temp.resolve("extracted-" + roots.size());
-                                ImportSources.deleteTree(root);
-                                ImportSources.extract(fetched, root);
-                                cleanup.add(root);
-                            }
-                            extractSeconds += seconds(t1);
-                            roots.put(s.key, root);
+                    Path world = null;
+                    Path envDir = null;
+                    for (Source s : new Source[]{it.world, it.env}) {
+                        if (s == null) {
+                            continue;
                         }
-                        world = it.world == null ? null : ImportSources.findWorld(roots.get(it.world.key), worldPath);
-                        envDir = it.env == null ? null : environmentRoot(roots.get(it.env.key), it.env, world);
-                    } catch (IOException e) {
-                        String problem = e.getMessage() != null ? e.getMessage() : e.toString();
-                        if (!skipUnreadable) {
-                            throw failure(prefix, "cannot be read (add --skip-unreadable to import the rest)",
-                                    Collections.singletonList(problem), it, temp);
+                        boolean isWorld = s == it.world;
+                        try {
+                            if (!roots.containsKey(s.key)) {
+                                long t0 = System.nanoTime();
+                                Path fetched = s.isUrl() ? waitFor(downloads.remove(s.key)) : Paths.get(s.key);
+                                fetchSeconds += seconds(t0);
+                                long t1 = System.nanoTime();
+                                Path root = fetched;
+                                if (ImportSources.isArchive(fetched)) {
+                                    root = temp.resolve("extracted-" + roots.size());
+                                    ImportSources.deleteTree(root);
+                                    ImportSources.extract(fetched, root);
+                                    cleanup.add(root);
+                                }
+                                extractSeconds += seconds(t1);
+                                roots.put(s.key, root);
+                            }
+                            if (isWorld) {
+                                world = ImportSources.findWorld(roots.get(s.key), worldPath);
+                            } else {
+                                envDir = environmentRoot(roots.get(s.key), s, world);
+                            }
+                        } catch (IOException e) {
+                            String problem = describe(s, e);
+                            if (!skipUnreadable) {
+                                throw failure(prefix, "cannot be read (add --skip-unreadable to import the rest)",
+                                        Collections.singletonList(problem), it, temp);
+                            }
+                            it = it.without(s);
+                            skip(report, prefix, s, isWorld, problem, it);
+                            if (it == null) {
+                                break;
+                            }
+                            items.set(i, it);
                         }
-                        warn(prefix + ": skipped, cannot be read: " + problem, null);
-                        writeSkipped(report, it, problem);
+                    }
+                    if (it == null) {
                         continue;
                     }
                     if (envDir != null && world != null && (envDir.equals(world) || envDir.startsWith(world))) {
@@ -549,14 +585,18 @@ final class ImportCommand {
         }
     }
 
-    /** A report line for a source left out by --skip-unreadable. */
-    private static void writeSkipped(Path report, Item it, String problem) throws IOException {
+    /**
+     * Warns about a source left out by --skip-unreadable, saying what of its item is still
+     * imported (rest, null if nothing), and adds a report line for it.
+     */
+    private void skip(Path report, String prefix, Source s, boolean world, String problem, Item rest) throws IOException {
+        warn(prefix + ": skipped the " + (world ? "world" : "environment") + ", which cannot be read: " + problem
+                + (rest == null ? "" : world ? "; its environment is imported on its own" : "; its world is imported without it"), null);
         if (report == null) {
             return;
         }
         Map<String, Object> rec = new LinkedHashMap<>();
-        rec.put("source", it.world != null ? it.world.text : null);
-        rec.put("environment_source", it.env != null ? it.env.text : null);
+        rec.put(world ? "source" : "environment_source", s.text);
         rec.put("skipped", problem);
         try (Writer w = Files.newBufferedWriter(report, StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
@@ -748,28 +788,44 @@ final class ImportCommand {
     /**
      * Orders items by save time: a world's LastPlayed, or an environment's newest file time.
      * Worlds saved at the same time are ordered by their newest chunk save time, then by
-     * their newest file time, then as given; tieBreak records which decided. Items with a
-     * source that cannot be read are moved from items to unreadable, with the reason.
+     * their newest file time, then as given; tieBreak records which decided. Sources that
+     * cannot be read are added to unreadable and taken out of their items (an item with
+     * nothing left is removed).
      */
-    private static void orderBySaveTime(List<Item> items, String worldPath, Map<Item, String> unreadable) throws IOException {
-        for (java.util.Iterator<Item> i = items.iterator(); i.hasNext(); ) {
+    private static void orderBySaveTime(List<Item> items, String worldPath, List<Unreadable> unreadable) throws IOException {
+        for (java.util.ListIterator<Item> i = items.listIterator(); i.hasNext(); ) {
             Item it = i.next();
-            Source s = it.world != null ? it.world : it.env;
-            try {
-                if (it.world != null) {
+            Item rest = it;
+            List<Unreadable> found = new ArrayList<>();
+            if (it.world != null) {
+                try {
                     it.worldTimes = SourceTimes.read(it.world.key, true, worldPath, false);
                     it.sortTime = it.worldTimes.sortTime();
-                    s = it.env;
-                    if (s != null && !s.isUrl() && ".zip".equals(ImportSources.archiveSuffix(s.key))) {
-                        ImportSources.openZip(Paths.get(s.key), StandardCharsets.UTF_8).close();
-                    }
-                } else {
-                    it.sortTime = SourceTimes.read(it.env.key, false, null, false).sortTime();
+                } catch (IOException e) {
+                    found.add(new Unreadable(it.world, true, describe(it.world, e)));
+                    rest = rest.without(it.world);
                 }
-            } catch (IOException e) {
-                String problem = e.getMessage() != null ? e.getMessage() : e.toString();
-                unreadable.put(it, problem.contains(s.key) ? problem : s.text + ": " + problem);
+            }
+            if (it.env != null) {
+                try {
+                    if (rest.world == null) {
+                        rest.sortTime = SourceTimes.read(it.env.key, false, null, false).sortTime();
+                    } else if (!it.env.isUrl() && ".zip".equals(ImportSources.archiveSuffix(it.env.key))) {
+                        ImportSources.openZip(Paths.get(it.env.key), StandardCharsets.UTF_8).close();
+                    }
+                } catch (IOException e) {
+                    found.add(new Unreadable(it.env, false, describe(it.env, e)));
+                    rest = rest.without(it.env);
+                }
+            }
+            for (Unreadable u : found) {
+                u.rest = rest;
+                unreadable.add(u);
+            }
+            if (rest == null) {
                 i.remove();
+            } else if (rest != it) {
+                i.set(rest);
             }
         }
         items.sort(Comparator.comparingLong(it -> it.sortTime));
@@ -805,6 +861,12 @@ final class ImportCommand {
             }
             i = j;
         }
+    }
+
+    /** The reason a source cannot be read, naming it. */
+    private static String describe(Source s, IOException e) {
+        String problem = e.getMessage() != null ? e.getMessage() : e.toString();
+        return problem.contains(s.key) ? problem : s.text + ": " + problem;
     }
 
     /** The manifest of the given snapshot if an import restore-checked it, else null. */

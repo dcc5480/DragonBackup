@@ -172,9 +172,9 @@ def test_import_names_unreadable_sources(tmp_path):
     proc = _java_cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good),
                      '--skip-unreadable', '--report', str(report))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert proc.stderr.count('which cannot be read') == 2
+    assert proc.stderr.count('skipped the world, which cannot be read') == 2
     assert len(_snapshot_metadata(store)) == 2
-    skipped = [r['source'] for r in map(json.loads, report.read_text().splitlines()) if 'skipped' in r]
+    skipped = [r.get('source') for r in map(json.loads, report.read_text().splitlines()) if 'skipped' in r]
     assert skipped == [str(cut), str(empty)]
 
     # A world folder given as its own environment is refused before anything is read.
@@ -287,6 +287,32 @@ def test_import_with_environments(tmp_path):
     proc = _java_cli(*args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert len(_snapshot_metadata(env_store)) == 4 and len(_snapshot_metadata(store)) == 3
+
+
+@pytest.mark.parametrize('sort', ['saved', 'given'])
+def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
+    """With --skip-unreadable, a world whose zip is cut off still has its environment imported
+    on its own, and an environment whose zip is cut off still has its world imported, both
+    when ordering reads the sources first and when extraction finds the problem."""
+    servers = [_server_with_mods(tmp_path / f'hourly.{1 - i}', side, 10 + i) for i, side in enumerate('ab')]
+    cut = []
+    for name, folder in (('world-0', servers[0] / 'world'), ('server-1', servers[1])):
+        z = Path(shutil.make_archive(str(tmp_path / name), 'zip', folder.parent, folder.name))
+        z.write_bytes(z.read_bytes()[:z.stat().st_size // 2])
+        cut.append(z)
+    store = tmp_path / 'stores' / 'world-store'
+    proc = _java_cli('--store', str(store), 'import', str(cut[0]), str(servers[1] / 'world'),
+                     '--environments', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f'skipped the world, which cannot be read: {cut[0]}: the zip file is cut off' in proc.stderr
+    assert 'its environment is imported on its own' in proc.stderr
+    assert f'skipped the environment, which cannot be read: {cut[1]}: the zip file is cut off' in proc.stderr
+    assert 'its world is imported without it' in proc.stderr
+    meta = _snapshot_metadata(store)
+    assert [(m['import_source'], m.get('linked_environment_snapshot_version')) for m in meta] == [
+        (str(servers[1] / 'world'), None)]
+    env_meta = _snapshot_metadata(tmp_path / 'stores' / '_environments' / 'server')
+    assert [(m['import_source'], m.get('linked_world_snapshot_version')) for m in env_meta] == [(str(servers[0]), None)]
 
 
 def test_import_environment_from_the_worlds_archive(tmp_path):
