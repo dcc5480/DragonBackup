@@ -3700,6 +3700,8 @@ public class BackupProcess {
                 command.add(forceValidate || cfg.validate ? "--validate" : "--no-validate");
                 command.add("--diff-chain");
                 command.add(DragonBackupConfig.getDiffChain());
+                command.add("--diff-threshold");
+                command.add(String.valueOf(DragonBackupConfig.load().diffThreshold));
                 command.add("--notify-failure-path");
                 command.add(notifyPath);
                 if (DragonBackupConfig.isVerbose()) {
@@ -3824,6 +3826,8 @@ public class BackupProcess {
 
                 command.add("--diff-chain");
                 command.add(DragonBackupConfig.getDiffChain());
+                command.add("--diff-threshold");
+                command.add(String.valueOf(DragonBackupConfig.load().diffThreshold));
                 command.add("--notify-failure-path");
                 command.add(notifyPath);
                 if (progressPath != null && !progressPath.isEmpty()) {

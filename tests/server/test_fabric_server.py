@@ -39,8 +39,9 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
     # DRAGONBACKUP_TEST_MOD_JAR tests a prebuilt jar instead (e.g. an older release; use -k to pick the version).
     mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
     api = fabric_api_jar_for(mc_version)
+    # A diffThreshold other than the default, which the engine must be given.
     server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api],
-                        dragonbackup_config=TestServer.engine_config())
+                        dragonbackup_config=TestServer.engine_config(diffThreshold=0.4))
     x, y, z = MARKER
     with server:
         server.command('forceload add 0 0')
@@ -51,6 +52,7 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
         # No save-all: the mod itself must flush this state before copying the world.
         result = start_backup(server)
         assert 'succeeded' in result, result
+        server.wait_for_log(r'Spawning backup process: .* --diff-threshold 0\.4 ', timeout=1)
         # Changes after the backup must not appear in the restored snapshot.
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
 

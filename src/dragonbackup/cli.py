@@ -3838,20 +3838,19 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Create a backup
-  python -m dragonbackup backup /path/to/world --store ./backups --name "Before boss fight"
+  # Back up a world (and, with --environment, the game folder around it)
+  python -m dragonbackup --store ./backups backup /path/to/world --no-environment --name "Before boss fight"
 
-  # List all snapshots
-  python -m dragonbackup list --store ./backups
+  # List the snapshots
+  python -m dragonbackup --store ./backups list
 
-  # Restore a snapshot
-  python -m dragonbackup restore 2024-01-15T10-30-00Z /path/to/output --store ./backups
+  # Restore snapshot 3 into a new folder
+  python -m dragonbackup --store ./backups restore 3 /path/to/output
 
-  # Compare two snapshots
-  python -m dragonbackup compare snapshot1 snapshot2 --store ./backups
+  # Check the store, rebuilding every stored chunk and file
+  python -m dragonbackup --store ./backups verify all --deep
 
-  # Show store statistics
-  python -m dragonbackup stats --store ./backups
+The mods' command-line tool (java -jar <mod jar> help) has the same commands, and import.
 """
     )
     
