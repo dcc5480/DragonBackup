@@ -8,16 +8,43 @@ Planned or considered, not yet done.
   does not declare Folia support, so Folia refuses to load it. Supporting it means
   replacing the main-thread scheduling with Folia's region and global schedulers and
   reworking how saving is paused while a backup copies the worlds.
-- **Minecraft versions without a jar yet**: each Fabric jar covers a range in which the
-  game calls it uses are unchanged and the tests pass at both ends (see `minecraft_range`
-  in the CI matrix), and together they cover every release from 1.14.1 to 26.3; see
-  [version coverage](versions.md) for the NeoForge, Forge and Bukkit jars. Forge 1.20.2
-  and later would need a ForgeGradle build (ModDevGradle's Forge plugin stops at 1.20.1).
+- **Minecraft versions without a jar yet**: Forge 1.9.4, 1.11.2 and 1.13-1.14.3, and
+  NeoForge 1.20.2 (ModDevGradle cannot set up NeoForge 20.2); see
+  [version coverage](versions.md).
+
+## Permissions
+
+- **Worlds opened to LAN**: in singleplayer `/dragonbackup` needs no cheats, but the check
+  (`DragonBackupCommands.canUse`) allows every player of the integrated server, so guests
+  on a world opened to LAN can use it too, restores included. Once the world is opened
+  to LAN it should need operator permission (or be limited to the host). Each loader
+  adapter needs a version-specific "is published" (or "is the host") call for that.
 
 ## Backup size
 
-See [size-ideas.md](size-ideas.md): lossless improvements and opt-in lossy ones (dropping
-light data, dropping rarely visited chunks).
+See [size-ideas.md](size-ideas.md): lossless improvements (files other than chunks stored
+by content, compressed, and as appended bytes) and opt-in lossy ones (dropping light data,
+dropping rarely visited chunks).
+
+## Removing backups (pruning)
+
+Never on by default. Two operations, both in the command-line tool first:
+
+1. **Forget paths**: remove files matching a pattern from every snapshot (or chosen ones),
+   for the case that matters most: something backed up by mistake, such as a world zip
+   left in the server folder. The manifests' entries for those paths are removed, then
+   their rows (and their parts, once no file uses them) are deleted.
+2. **Delete snapshots**: remove chosen snapshots, then delete every stored version that no
+   remaining snapshot needs. A version still needed as the base of a kept diff stays,
+   so deleting snapshots between kept ones frees little unless the kept diffs are rebuilt
+   against kept bases (rebased), which costs a restore and a backup of each.
+
+Both write the new manifests first (a delta payload whose base goes is rewritten as a
+full one) and delete rows after, so an interruption leaves only unreferenced rows, which
+the next run removes. A dry run reports what would be freed. SQLite reuses the freed pages;
+shrinking the file needs `VACUUM`, which rewrites the whole store and needs as much free
+space, so it would be a separate, explicit step. Retention schedules (keep hourly backups
+for a day, daily for a month, ...) could follow, also opt-in.
 
 ## Backup speed
 

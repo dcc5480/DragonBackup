@@ -1,0 +1,138 @@
+# Building from source
+
+Each mod build also builds the engine (`core/`) and embeds it. Which project builds which
+jar, and the exact loader versions, are in the CI matrix (`.github/workflows/build.yml`)
+and [version coverage](versions.md); [mod architecture](mod-architecture.md) explains how
+the projects share their code.
+
+| Project | Gradle runs on | Jars |
+|---|---|---|
+| `core/` | JDK 17+ | `build/libs/dragonbackup-cli.jar` (the engine and command-line tool) |
+| `fabric-mod/` | JDK 21 | Fabric, every jar |
+| `neoforge-mod/` | JDK 21+ | NeoForge, every jar |
+| `forge-modern/` | JDK 21+ | Forge 1.17.1-1.20.1 |
+| `forge-1165/` | JDK 17-24 | Forge 1.14.4-1.16.5 |
+| `forge-1202/` | JDK 17-24 | Forge 1.20.2-1.21.10 |
+| `forge-12111/` | JDK 21 or 25 | Forge 1.21.11 and 26.x |
+| `forge-mod/`, `forge-1122/` | JDK 25 | Forge 1.7.10, 1.12.2 |
+| `forge-1102/` | JDK 17-24 | Forge 1.10.2, 1.8.9 |
+| `forge-legacy/` | JDK 21 | Forge 1.6.4, 1.5.2 |
+| `bukkit-plugin/` | JDK 21 | Bukkit (Spigot, Paper) |
+
+Gradle downloads the Java toolchains the jars are compiled for (8, 17, 21 or 25), and the
+first build of each Minecraft version downloads its files (about 400 MB for the Forge
+versions built with RetroFuturaGradle).
+
+## The engine
+
+```bash
+cd core
+./gradlew test cliJar          # build/libs/dragonbackup-cli.jar
+./dragonbackup help            # runs it
+```
+
+## Fabric
+
+```bash
+cd fabric-mod
+./gradlew build                # Minecraft 1.20.1 (gradle.properties)
+```
+
+Other versions take their values from the CI matrix:
+
+```bash
+python3 tools/build_fabric_matrix.py --task build 1.21.11
+# fabric-mod/build/dist/dragonbackup-0.1.0-mc.1.21.11-fabric.jar
+```
+
+Version-specific API calls live in `fabric-mod/src/compat/<feature>-<variant>/`; the
+build picks one variant per feature by Minecraft version (see `fabric-mod/build.gradle`).
+
+## NeoForge
+
+```bash
+cd neoforge-mod
+./gradlew build -Pminecraft_version=1.21.1 -Pneo_version=21.1.252 -Pjava_release=21
+# build/dist/dragonbackup-0.1.0-mc.1.21.1-neoforge.jar
+```
+
+## Forge 1.17.1-1.20.1
+
+```bash
+cd forge-modern
+./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
+# build/dist/dragonbackup-0.1.0-mc.1.20.1-forge.jar
+```
+
+## Forge 1.14.4-1.16.5
+
+```bash
+cd forge-1165
+./gradlew build
+# build/dist/dragonbackup-0.1.0-mc.1.16.5-forge.jar
+./gradlew build -Pminecraft_version=1.15.2 -Pforge_version=31.2.57
+# build/dist/dragonbackup-0.1.0-mc.1.15.2-forge.jar
+```
+
+## Forge 1.20.2 and later
+
+```bash
+cd forge-1202
+./gradlew build -Pminecraft_version=1.21.1 -Pforge_version=52.1.0 -Pjava_release=21
+# build/dist/dragonbackup-0.1.0-mc.1.21.1-forge.jar
+
+cd forge-12111
+./gradlew build -Pminecraft_version=26.3 -Pforge_version=66.0.9 -Pjava_release=25
+# build/dist/dragonbackup-0.1.0-mc.26.3-forge.jar
+```
+
+## Forge 1.7.10 and 1.12.2
+
+RetroFuturaGradle runs only on JDK 25:
+
+```bash
+cd forge-mod      # 1.7.10
+./gradlew build
+# build/libs/dragonbackup-forge-1710-0.1.0.jar
+
+cd forge-1122     # 1.12.2
+./gradlew build
+# build/libs/dragonbackup-forge-1122-0.1.0.jar
+```
+
+## Forge 1.10.2 and 1.8.9
+
+`forge-1102` builds `forge-1122`'s sources with Unimined:
+
+```bash
+cd forge-1102
+./gradlew build                      # build/libs/dragonbackup-forge-1102-0.1.0.jar
+./gradlew build -Pmc_version=1.8.9   # build/libs/dragonbackup-forge-189-0.1.0.jar
+```
+
+## Forge 1.6.4 and 1.5.2
+
+```bash
+cd forge-legacy
+./gradlew build                      # 1.6.4
+./gradlew build -Pmc_version=1.5.2
+```
+
+## Bukkit
+
+```bash
+cd bukkit-plugin
+./gradlew build                      # build/libs/dragonbackup-bukkit-0.1.0.jar
+```
+
+## Python engine
+
+The Python engine needs Python 3.10+ and `requirements.txt`
+(`requirements-dev.txt` adds the test tools):
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+PYTHONPATH=src python -m dragonbackup --help
+python -m pytest -q                  # the CI suite, see testing.md
+```

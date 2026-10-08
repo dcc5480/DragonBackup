@@ -1,15 +1,15 @@
 # Testing
 
-Testing runs in layers, from fast checks that run on every push to real Minecraft servers. Automated layers should catch data-integrity problems before anything is tested by hand in game.
+Testing runs in layers, from fast checks that CI runs to real Minecraft servers. Automated layers should catch data-integrity problems before anything is tested by hand in game.
 
-## 1. Python suite (every push, ~10 s)
+## 1. Python suite (CI, about 5 minutes)
 
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-`pytest.ini` selects `tests/ci/` plus the self-contained legacy unit tests. CI runs this on Linux, Windows and macOS (`python-tests` job in `.github/workflows/build.yml`).
+`pytest.ini` selects `tests/ci/` plus the self-contained legacy unit tests. CI runs this on Linux and Windows (`python-tests` job in `.github/workflows/build.yml`), and on macOS when started by hand (see [CI](#ci)). Build the Java engine first (`cd core && ./gradlew cliJar`): the tests that need it are skipped without it.
 
 `tests/ci/` covers:
 
@@ -21,6 +21,9 @@ python -m pytest
 - **Chunk hashes** (`test_chunk_hashes.py`, both engines): full chunk versions carry the hash of their compressed bytes and diffs the hash of their NBT; chunks recompressed with the same NBT count as unchanged; undecompressable chunks are kept; `verify --deep` catches a changed byte; a store from a newer format is refused.
 - **Diff dictionary** (`test_diff_dictionaries.py`): every new diff uses the built-in dictionary and names its base by version; the shipped dictionary file is unchanged (pinned hash) and the Java jar carries the same bytes; both engines write the same diffs and restore each other's stores; format 2 diffs stay readable; a restore refuses a diff that no longer matches its hash and names the chunk and versions.
 - **Re-saved chunks** (`test_resaved_chunks.py`, both engines): chunks saved again with only `LastUpdate`/`InhabitedTime` changed keep their stored version and get one row per region and snapshot (top-level and `Level` chunk layouts, on top of full versions and of diffs, values carried over unchanged snapshots); every snapshot validates and restores exactly with either engine reading the store; a damaged or missing row fails `verify` and the restore; `restore-chunks` writes a re-saved chunk's values. `test_chunk_restore.py` checks that oversized chunks (`.mcc` files) are stored as chunks and diffed, not as file copies.
+- **Names across systems** (`test_backslash_names.py`, both engines): a backslash in a name is kept, stores carried from Linux or macOS keep working on Windows, names Windows cannot hold are refused by name there (but a file a later snapshot deleted is not), and zips use `\` as a separator only when no name has `/`.
+- **Command-line help** (`test_cli_help.py`): every command of the Java CLI has a help page (`help COMMAND`, `--help`, `-h`), usage errors exit with 2, commands that read a store create none, and `restore` takes `latest`.
+- **CI areas** (`test_ci_areas.py`): which CI jobs a set of changed files runs (`tools/ci_areas.py`).
 - **File retries** (`test_file_retries.py`, and `FileOpsTest` in `core/`): deletes survive files appearing mid-delete (Finder's `.DS_Store`), and renames wait for a file another program holds open (Windows).
 
 ### The fixture corpus
@@ -45,7 +48,7 @@ The generator plays a vanilla server of the given version with deterministic scr
 
 Use at least 4 snapshots: in the jump layout a chunk's diff n is based on diff n − lowbit(n), so the first diff-on-a-diff is its 3rd diff (4th stored version), and three layers need 8.
 
-## 1b. Java engine (every push)
+## 1b. Java engine (CI)
 
 ```bash
 cd core && ./gradlew test                 # unit tests (hashes, pathspec, NBT, msgpack, LZ4)
@@ -53,6 +56,26 @@ python3 tools/java_parity.py              # both engines on every generated seri
 ```
 
 The Java engine (`core/`, see `docs/java-engine.md`) must write exactly what the Python engine writes. `java_parity.py` backs up each generated series with both engines and compares the stores row by row (full/diff choice, content hash, full bytes, diff msgpack payload) and the manifests, then has each engine restore the other's store and compares with the source world. `--preset lotr-1710` / `--preset the-1710-pack` run it on the large real-world series.
+
+## CI
+
+`.github/workflows/build.yml` runs the Python suite (Linux, Windows), the Java engine's
+unit tests and every jar's build. GitHub bills this repository's runs by the minute (macOS
+at ten times Linux, Windows at twice), so a run does only what a push needs:
+
+- A push that changes only Markdown, `docs/`, `LICENSE` or `.gitignore` starts no run.
+- The `changes` job (`tools/ci_areas.py`) compares the push with the last successful
+  run's commit and starts only the job groups whose files changed: the engines (`src/`,
+  `core/`, `tests/`, `tools/`), Bukkit, Fabric, NeoForge or Forge (each loader's projects;
+  `core/`, `mod-common/`, `mojang-compat/` and `test-mods/` start all four). A change to
+  the workflow, or a path no rule knows, starts everything. Since the comparison is with
+  the last successful run, a failed or cancelled run's changes are tested again.
+- A newer push to the same branch cancels the run in progress.
+- macOS runs only in a run started by hand, which runs every job:
+  `gh workflow run build.yml`. The full suite runs locally on macOS before a push.
+
+Push several commits at once rather than one at a time, and run the local suite first.
+`python3 tools/ci_areas.py FILE...` shows which jobs a set of files would start.
 
 ## 2. Headless server tests (on demand)
 
@@ -137,4 +160,4 @@ Still useful for anything the scripts don't cover yet: pause behavior, hardcore/
 | `tools/compare_worlds.py A B` | Compare two worlds at the level restores guarantee (chunk NBT, timestamp tables, file bytes; `--exact` compares compressed chunk bytes). |
 | `tools/bench.py` | Backup/validate/restore timing and store size on the sample series; `--compare OLD NEW` prints a before/after table. Run it before and after changes to the engine. |
 | `tools/build_fabric_matrix.py [versions]` | Compile or build the Fabric mod for any entries of the CI matrix. |
-| `python -m dragonbackup verify all --deep` | Rebuild every stored version and check its content hash. |
+| `core/dragonbackup --store STORE verify all --deep` | Rebuild every stored version and check its content hash. |

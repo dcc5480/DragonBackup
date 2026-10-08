@@ -158,15 +158,12 @@ The `Y` key in Sections is handled separately from `y` in xyz coordinates:
 - `Sections[Y=3]` - Section matching (checks path contains "Sections")
 - `TileEntities[xyz=10,64,-5]` - Position matching (requires all three x,y,z)
 
-### Ignored Fields
+### No field is ignored
 
-Fields can be ignored during diff computation based on normalization level:
-
-| Level | Ignored Fields |
-|-------|----------------|
-| `strict` | None |
-| `standard` | `InhabitedTime`, `LastUpdate` |
-| `aggressive` | Above + `Heightmaps`, lighting fields |
+Diffs are exact: replaying one rebuilds the chunk's NBT field for field, and a diff that
+does not is never stored (verify-on-write). A chunk saved again with only `LastUpdate` and
+`InhabitedTime` changed is not diffed at all; it keeps its stored version and the two
+values are stored on their own ([store format 5](java-engine.md#chunks-saved-again-without-changes)).
 
 ## Usage Example
 
@@ -174,9 +171,7 @@ Fields can be ignored during diff computation based on normalization level:
 from dragonbackup.chunk_diff import compute_chunk_diff, apply_chunk_diff
 
 # Compute diff between two chunk blobs
-diff = compute_chunk_diff(old_blob, new_blob, old_hash,
-                          diff_normalize='aggressive',
-                          use_level2=True)
+diff = compute_chunk_diff(old_blob, new_blob, old_hash, use_level2=True)
 
 # Check if diff is efficient
 if diff and diff.is_efficient(len(new_blob), threshold=0.5):

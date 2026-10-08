@@ -1,0 +1,201 @@
+# Using Dragon Backup
+
+Dragon Backup backs up your Minecraft worlds while you play, keeps every backup, and
+puts any of them back exactly as it was. Each backup stores only what changed since the
+one before, usually a few hundred kilobytes for an hour of play on a large world, so you
+can keep backups as often as you like for as long as you like.
+
+This guide covers the `/dragonbackup` command, singleplayer and servers.
+[Installing](install.md) covers setup and settings; the [command-line guide](command-line.md)
+covers working with backups outside the game.
+
+## Who can use it
+
+- **Singleplayer:** you can, without enabling cheats.
+- **Servers:** operators. On Bukkit servers (Spigot, Paper), anyone with the
+  `dragonbackup.use` permission, which operators have by default.
+- **Hardcore worlds:** backups are off, since a backup would let you undo a death. Turn
+  them on with `allowBackupsInHardcore` in the [settings](install.md#configuration).
+
+## Backing up
+
+```text
+/dragonbackup start
+```
+
+backs up the world (in singleplayer the one you are in, on a server the server's world)
+and the game folder around it (mods, configs, resource packs, scripts: the
+"environment"). Saving pauses for a moment while the world is copied,
+then the game carries on while the copy is backed up. Chat shows when it is done, with
+the backup's number and how much it added:
+
+```text
+[DragonBackup] ✓ Backup #42 complete (14 seconds).
+World source: 8.50 GiB. Added: 441.6 KiB. Store total: 6.91 GiB.
+Environment #17. Source: 571.3 MiB. Added: 5.0 MiB. Store total: 5.40 GiB.
+```
+
+The first backup of a world stores all of it and takes longest (seconds to a few minutes
+for a large world); later ones store only what changed. Each backup is checked against the
+world before it counts as done, so a backup that reports success restores exactly.
+
+| Command | What it does |
+|---|---|
+| `/dragonbackup start` | Backs up this world and the game folder |
+| `/dragonbackup start environment` | Backs up only the game folder |
+| `/dragonbackup start all` | Backs up every world in `saves/`, one after another (run it twice within 60 seconds to confirm) |
+| `/dragonbackup status` | Shows a backup or restore in progress, the last backup and the schedule |
+
+### Scheduled backups
+
+```text
+/dragonbackup schedule 1          every hour of play
+/dragonbackup schedule 0 30       every 30 minutes of play
+/dragonbackup schedule            show the schedule and when the next backup runs
+/dragonbackup schedule off
+```
+
+The schedule belongs to the world, and counts time only while the world is running: a
+paused singleplayer game or a stopped server does not move it forward, so you never come
+back to a pile of identical backups. A scheduled backup that comes due while another
+backup is still running is skipped (chat says so), and the next one runs on time.
+
+## Listing backups
+
+```text
+/dragonbackup list [page]
+/dragonbackup list environment [page]
+```
+
+Each line shows when the snapshot was made, its number and its name, eight to a page.
+World and environment snapshots are numbered separately; `/dragonbackup start` makes one of
+each, and a world restore can name the environment snapshot to restore with it. The
+[command-line tool](command-line.md)'s `list` shows more: the Minecraft version and how
+much each snapshot added.
+
+## Restoring
+
+Read `/dragonbackup restore help` once; it shows the same rules in game.
+
+```text
+/dragonbackup restore 42                 put world snapshot 42 back
+/dragonbackup restore 42 17              world snapshot 42 and environment snapshot 17
+/dragonbackup restore environment 17     only the game folder
+/dragonbackup restore confirm            run the restore you asked for (within 10 minutes)
+```
+
+Every restore first backs up the world as it is now (a "pre-restore" backup), so a restore
+can always be undone by restoring that one. Then:
+
+- **Singleplayer:** the game goes back to the title screen, puts the restored world in
+  place and opens it again.
+- **Server:** the server stops and the restored world is put in place as it shuts down.
+  Start it again as usual.
+- **Environment restores** replace mods and configs the game has loaded, so the game or
+  server closes completely and the files are swapped after it exits. Before such a
+  restore, every other world in `saves/` is backed up too (setting
+  `backupAllWorldsBeforeEnvironmentRestore`), in case the old mods change them.
+
+The world you replaced is kept until the restored world has started, and anything the
+backup left out on purpose (such as a mod's own `backups/` folder) is carried over from
+it into the restored world.
+
+### Restoring part of a world
+
+```text
+/dragonbackup restore chunks 42 -200 -200 150 120
+/dragonbackup restore chunks 42 -50 -50 50 50 the_nether
+```
+
+puts back the area between two corners (block coordinates, as on the F3 screen) from
+snapshot 42, and keeps the rest of the world as it is now: undo a griefed base without
+losing everyone else's work. The dimension is `overworld` (the default), `the_nether`,
+`the_end` or a modded dimension's id. Dragon Backup first shows how many chunks would
+change; `/dragonbackup restore confirm` runs it like a world restore (with a pre-restore
+backup).
+
+It refuses chunks saved by a newer Minecraft version than the world, which the game could
+not load, and on 1.7.10 Forge chunks whose block ids mean other blocks in the world now.
+Add `force` at the end to restore them anyway. Chunks from older versions need nothing:
+Minecraft upgrades them when it loads them.
+
+### Getting back a single file
+
+A player's inventory (`playerdata/<uuid>.dat`), a config file or a mod's data can be
+restored on its own with the command-line tool's `restore-files`, without touching the
+rest: see [the command-line guide](command-line.md#restoring-single-files).
+
+## What is backed up
+
+- **World backups** hold the whole world folder: every dimension, player data, maps,
+  advancements, and data that mods keep in the world.
+- **Environment backups** hold the game folder: `mods/`, `config/`, resource packs,
+  shader packs, scripts, `server.properties`, whitelists, and so on.
+
+Both leave out caches, other backup folders (`backup/`, `backups/`), `latest.log` and
+Dragon Backup's own files. Environment backups also leave out the worlds (`saves/`, and a
+server's world folders), which have their own backups. A world found anywhere else in the
+game folder, such as an old copy, is backed up with the environment, and operators get a
+warning naming it so it can be left out.
+
+### Leaving more out
+
+Rules use the same syntax as `.gitignore` files. Put them in:
+
+| File | Applies to |
+|---|---|
+| `config/dragonbackup/.dragonbackupignore` | Every world backup |
+| `config/dragonbackup/.dragonbackupignore.environment` | Every environment backup |
+| `.dragonbackupignore` in a world folder | That world |
+| `.dragonbackupignore` in the game folder | That game folder |
+
+(On Bukkit servers, the first two are in `plugins/DragonBackup/`.) For example:
+
+```gitignore
+# Old world copies and archives kept in the server folder
+old-worlds/
+*.zip
+
+# A mod's cache that rebuilds itself
+config/somemod/cache/
+
+# Keep this file even though another rule leaves its folder out
+!backups/keep-me.txt
+```
+
+Paths left out of a backup are left as they are by a restore of it.
+`config/dragonbackup/.dragonbackupignore.restore` names paths that should not be carried
+over into a restored world even so.
+
+## Where backups are kept, and how much space they take
+
+Backups are in `dragon_backups/` in the game folder (singleplayer) or the server folder:
+one folder per world (`dragon_backups/<world>`), and the environment backups in
+`dragon_backups/_environments/<game folder>`. Change the place with `backupStore` in the
+[settings](install.md#configuration); `tempCopyBase` is where the short-lived copy of the
+world is made during a backup.
+
+How much space backups take depends on how much of the world changes, not on how often
+you back up. An hour of play usually adds well under 1% of the world. One real example,
+a modded 1.7.10 server over six and a half years: 431 copies of the world, 2,380 GiB of
+world data in all, fit in a 6.9 GiB store, smaller than the 8.5 GiB world itself
+([details](java-engine.md#six-years-of-a-modded-server)).
+
+To keep a second copy of your backups, copy the whole `dragon_backups` folder (while no
+backup is running), for example to an external drive or with a sync tool. A store copied
+between Windows, macOS and Linux keeps working.
+
+### Deleting backups
+
+Dragon Backup keeps every backup; there is no automatic deletion. Deleting a world's
+folder in `dragon_backups/` deletes all of that world's backups. Removing chosen backups
+from a store is planned.
+
+## When something goes wrong
+
+- A backup that fails, or that does not match the world when it is checked, is reported
+  to operators with the reason, and its temporary copy is kept for inspection.
+  `/dragonbackup prune orphaned tempcopies` deletes those copies once you are done with
+  them (with `autoPruneTempCopies`, they are deleted automatically after later backups).
+- See [troubleshooting](install.md#troubleshooting) for common problems. Each store keeps
+  a log, `dragon_backups/<world>/logs/dragonbackup-<year>-<month>.log`.

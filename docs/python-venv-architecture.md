@@ -1,5 +1,8 @@
 # Python venv Architecture Mismatch on Apple Silicon
 
+This applies only to the optional Python engine (`"backupEngine": "python"`); the engine
+built into the mod needs no Python.
+
 ## Problem
 
 When using `/dragonbackup setup` on macOS with Apple Silicon (M1/M2/M3), you may encounter errors like:
@@ -61,11 +64,11 @@ pip install -r requirements.txt
 After recreating the venv, verify the architecture matches:
 
 ```bash
-# Check Python interpreter architecture
-arch -x86_64 python3 -c "import struct; print('x86_64' if struct.calcsize('P') == 8 and 'intel' in open('/proc/cpuinfo').read() else 'arm64')"
+# The interpreter's architecture (x86_64 or arm64)
+.venv/bin/python3 -c "import platform; print(platform.machine())"
 
-# Or simpler: just import the modules
-python3 -c "import blake3, xxhash, numpy; print('All packages loaded successfully')"
+# Whether the native packages load
+.venv/bin/python3 -c "import blake3, xxhash, numpy; print('All packages loaded successfully')"
 ```
 
 If you're using the `/dragonbackup setup` command, it will automatically detect and create the venv with the correct architecture as of the latest version.

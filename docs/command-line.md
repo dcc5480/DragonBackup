@@ -1,0 +1,221 @@
+# The command-line tool
+
+Every Dragon Backup jar (the mods and the Bukkit plugin) is also a command-line tool for
+working with backups without starting Minecraft: list and check them, restore a whole
+world or single files into a folder, back up world folders, and import backups made by
+other tools. It needs Java 8 or newer, which any Minecraft install has.
+
+```bash
+java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar help
+java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar help restore-files
+```
+
+`help` lists the commands, and `help COMMAND` (or `COMMAND --help`) shows a command's
+options and examples. The examples below write `dragonbackup` for
+`java -jar <your Dragon Backup jar>`.
+
+## Stores
+
+A store is the folder holding one world's backups: `store.db` (the stored data) and
+`snapshots/` (what each backup contains). The mods keep:
+
+- `dragon_backups/<world>`: each world's store, in the game folder or server folder;
+- `dragon_backups/_environments/<game folder>`: the environment backups (mods, configs).
+
+Every command takes the store with `--store`. A command that reads a store refuses a
+folder that is not one, and names the stores inside it:
+
+```text
+$ dragonbackup --store dragon_backups list
+Error: no backup store in /srv/mc/dragon_backups (a store is a folder holding store.db); these folders in it are stores, choose one with --store:
+  /srv/mc/dragon_backups/_environments/mc
+  /srv/mc/dragon_backups/world
+```
+
+## Looking at backups
+
+```bash
+dragonbackup --store dragon_backups/world list           # every snapshot
+dragonbackup --store dragon_backups/world info latest    # one snapshot's details (JSON)
+dragonbackup --store dragon_backups/world stats          # sizes
+```
+
+`list` shows each snapshot's number, when it was made (for an imported one, when its world
+was saved), the Minecraft version, the number of chunks and files, how much it added to
+the store and its name. Snapshots
+are named by number; `latest` names the newest.
+
+## Checking backups
+
+```bash
+dragonbackup --store dragon_backups/world verify all          # everything each snapshot needs is there
+dragonbackup --store dragon_backups/world verify all --deep   # and rebuilds to its recorded hash
+```
+
+Every backup the mods make is already checked against the world when it is made. `verify
+--deep` checks the store on its own, for example after copying it to another drive or
+after a disk error. See [validation](validation.md) for what each check covers.
+
+## Restoring
+
+### A whole world
+
+```bash
+dragonbackup --store dragon_backups/world restore 42 restored-world
+```
+
+restores snapshot 42 into the new folder `restored-world`. To use it, stop the server (or
+close the world), move the old world folder away and put the restored one in its place.
+`--restore-environment` also restores the environment snapshot made with it, into a
+folder next to the restored world. (The in-game `/dragonbackup restore` does all of this
+for you, with a backup of the current world first.)
+
+### Restoring single files
+
+`restore-files` restores only the files you name, keeping their folders:
+
+```bash
+# A player's inventory and position (playerdata/<their UUID>.dat), from the world's store
+dragonbackup --store dragon_backups/world restore-files 42 out --path 'playerdata/<uuid>.dat'
+
+# Every config file, from the environment store
+dragonbackup --store dragon_backups/_environments/mc restore-files latest out --path config/
+
+# All advancement files
+dragonbackup --store dragon_backups/world restore-files 42 out --path 'advancements/*.json'
+```
+
+`--path` takes a file, a folder (everything in it) or a pattern with `*`, `?` and `[...]`,
+relative to the world or game folder, and can be given several times. World files are in
+the world's store; mods, configs and other game files in the environment store. Then
+copy the files from `out` into place while the server is stopped (or the world closed).
+
+### Part of a world
+
+```bash
+dragonbackup --store dragon_backups/world restore-chunks 42 world --blocks --from -200,-200 --to 150,120 --dry-run
+dragonbackup --store dragon_backups/world restore-chunks 42 world --blocks --from -200,-200 --to 150,120
+```
+
+puts back the chunks between two corners into the world folder, in place, and leaves the
+rest as it is now. Stop the server (or close the world) first. `--blocks` takes block
+coordinates (as on the F3 screen) instead of chunk coordinates, `--dimension` picks
+`the_nether`, `the_end` or a modded dimension, and `--dry-run` only reports. The region
+files it changes are copied to `world.chunk-restore-backup-<time>/` first.
+
+## Backing up without the mod
+
+```bash
+dragonbackup --store backups/survival backup /srv/survival/world --environment /srv/survival
+```
+
+backs up a world folder (and its game folder) the way the mods do, for example a vanilla
+server's, from a script. Back up a world nothing is writing to: stop the server, or run
+`save-off` and `save-all flush` first and `save-on` after. `--no-environment` backs up
+only the world. The same ignore rules apply ([what is backed up](guide.md#what-is-backed-up)).
+
+## Importing old backups
+
+`import` turns backups you already have (folders of world copies, zip and other archives,
+or links to them) into one store, oldest first. Every snapshot is checked against its
+source before the next one starts, and the store takes a fraction of the space of the
+copies: in one real import, 431 copies of a modded server's world (2,380 GiB in all)
+became a 6.9 GiB store
+([details](java-engine.md#six-years-of-a-modded-server)).
+
+```bash
+dragonbackup --store imported/survival import /backups/*/world
+dragonbackup --store imported/survival import /backups/*/server/world --environments /backups/*/server
+dragonbackup --store imported/survival import --sources-file links.txt --restore-check --report import.jsonl
+```
+
+- **Sources:**
+  - world folders, or folders holding one (a server folder);
+  - archives (`.zip`, `.tar`, `.tar.gz` read directly; `.7z`, `.rar`, `.tar.xz` and others
+    through the system's `tar` or 7-Zip);
+  - `http(s)` links to either;
+  - `--sources-file` lists one per line (`#` starts a comment).
+- **Finding the world:** the world is the shallowest folder holding `level.dat`; if several
+  are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world PATH`
+  picks one, and the others are imported into their own stores.
+- **Environments** (the game folder around a world: mods, configs, server files):
+  - `--environments ENV...` lists environment sources (folders, archives or links) that
+    pair with the world sources by position: the first with the first world, and so on.
+    It takes every value up to the next option, so it comes after the worlds. `-` (or an
+    empty value) stands for no environment at that position, and `-` among the worlds
+    for an environment without a world. Environments and worlds left over on either side
+    are imported on their own. `--environment-sources-file` lists them one per line, with
+    `-` or an empty line for a gap.
+  - `--environment ENV` (repeatable) adds an environment imported on its own.
+  - An environment naming the same folder or archive as its world is that folder (or the
+    archive's single top-level folder), without the world. Environment snapshots go to
+    `_environments/<name>` next to the store (or `--environment-store`), named after the
+    first environment folder (or `--environment-name`), as `backup --environment` does,
+    and a paired one is linked to its world snapshot.
+  - Their ignore rules are those of environment backups, changed with
+    `--environment-exclude`, `--environment-include`, `--environment-policy-file` and each
+    folder's own `.dragonbackupignore`; the store and the import's own files are left out.
+  - Imported snapshots do not record the source as the place to restore the environment to,
+    so an in-game restore never writes into an archive.
+- **Order** (`--sort`):
+  - `saved` (the default) orders by when the game last saved each world (`LastPlayed` in
+    its `level.dat`), read without extracting: folders, `.zip`, `.tar` and `.tar.gz` files
+    in place, and `.zip` links from servers that send byte ranges (only the zip's directory
+    and `level.dat` are fetched). Other sources (other archives or links) need
+    `--sort given`. An environment without a world sorts by its newest file.
+  - Region files can change without `level.dat` being saved (chunks saved as they unload
+    between autosaves, a server stopped without saving), so worlds with the same
+    `LastPlayed` are ordered by the newest chunk save time in their region files (not read
+    from links), then by their newest file's modification time, then as given. Tied worlds
+    with different contents that only the given order could place get a warning.
+  - `given` keeps the order given.
+  - A world saved earlier than the one before it gets a warning.
+- **Snapshots:** each is named after its source's file or folder name without the archive
+  suffix (`Backup-world-2021-12-3` for `.../Backup-world-2021-12-3.zip`); sources that share
+  a name also get the folders where their paths differ, with the folders they share after
+  that shown as `...` (`monthly.2/.../world` for `/backups/monthly.2/srv/world`). Each is
+  dated when its world was saved, not when it was imported. A source identical to the one
+  before it is reported as `unchanged` and costs only a few kilobytes.
+- **Checks:**
+  - Each snapshot is validated against its source before the next one starts (the check
+    the mods run after every backup).
+  - `--restore-check` also restores it in memory and compares every file with the
+    source, region files chunk by chunk, byte for byte; nothing is written to disk.
+    Region files and files whose entries are the same as in the previous snapshot, which
+    passed this check, are not restored again: validation has already matched them to
+    the same hashes.
+  - At the end, `verify all --deep` checks the whole store (and the environment store).
+  - The first failure stops the import with exit status 1, and a failed download is kept.
+  - Sources that cannot be read, such as a zip cut off because it was copied while it was
+    still being written, are listed with the reason before anything is imported (with
+    `--sort given`, when their turn comes). `--skip-unreadable` imports the rest instead
+    and lists them as warnings and in the report (`"skipped"`); when only one source of a
+    world and environment pair cannot be read, the other is still imported on its own.
+- **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
+  sources out of order or tied, and damaged region files (kept as ordinary files, see
+  [validation](validation.md)) go to the terminal and the store's log. `--exclude`,
+  `--include`, `--policy-file` and each world's own `.dragonbackupignore` change the
+  rules as for `backup`.
+- **Files:**
+  - Local sources are only read.
+  - Downloads and extracted copies go to `--temp-base` (by default
+    `.<store name>-import` next to the store) and are deleted once their snapshot is valid.
+- **Resuming:** running the same command again skips sources already imported, so an
+  interrupted import continues where it stopped.
+- **Report:** `--report` appends one JSON line per snapshot (sizes, timings, ignored
+  paths, backup statistics, and the environment snapshot's).
+
+## Moving stores between computers
+
+A store is an ordinary folder: copy it whole (while no backup is running) and point
+`--store` or the mod's `backupStore` at the copy. Stores work the same on Windows, macOS
+and Linux, and can move between them. One limit: Windows cannot hold some file names that
+Linux and macOS allow (names containing `<>:"|?*`, ending in a dot or space, or device
+names such as `aux.txt`). Restoring on Windows a store made elsewhere skips such files,
+names each one, and reports the restore as failed; restore those on Linux or macOS.
+
+## Exit status
+
+`0` success, `1` failure (with the reason on the terminal), `2` a usage error (or, for
+the mods' `mod-backup`, a validation failure), `3` `restore-chunks` refused chunks
+(see `help restore-chunks`). Errors are printed even with `-q`.

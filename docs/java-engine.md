@@ -11,134 +11,20 @@ Each can read, restore and verify stores written by the other.
 
 ## Command-line use
 
-The CLI works on stores and worlds without running Minecraft:
+The command-line tool is described by itself (`help`, `help COMMAND`; the text is
+`core/src/main/resources/dragonbackup/cli-help.txt`) and in the
+[command-line guide](command-line.md), which also covers `import`. To build and run it
+from this repository:
 
 ```bash
 (cd core && ./gradlew cliJar)            # builds core/build/libs/dragonbackup-cli.jar
-core/dragonbackup --store ./store backup /path/to/world --no-environment
-core/dragonbackup --store ./store list
-core/dragonbackup --store ./store verify all --deep
-core/dragonbackup --store ./store validate 3 /path/to/world
-core/dragonbackup --store ./store restore 3 /path/to/output
-core/dragonbackup --store ./store restore-chunks 3 /path/to/world --from -4,-4 --to 3,3
-core/dragonbackup --store ./store restore-chunks 3 /path/to/world --from -64,-64 --to 63,63 --blocks --dimension the_nether
+core/dragonbackup --store ./store list   # runs it
 ```
 
-`restore-chunks` puts a rectangle of chunks back into an existing (closed) world.
-`--dimension` takes `overworld` (the default), `the_nether`, `the_end`, a dimension id such
-as `mymod:mining`, or a region folder such as `DIM7/region`; names are looked up in the
-snapshot, so they work for every world layout (the 26.1+ `dimensions/minecraft/<name>`
-folders, and Bukkit worlds kept in several folders). It refuses chunks saved by a newer
-Minecraft version than the world, and 1.7.10 Forge worlds whose block id maps conflict,
-with exit code 3; `--force` restores anyway. Chunks from an older version are restored and
-upgraded by Minecraft when it loads them.
-
-### Importing existing backups
-
-`import` turns copies of a world that already exist (a folder of daily backups, archives,
-or links to them), and optionally the game folders around them, into snapshots, oldest
-first:
-
-```bash
-core/dragonbackup --store ./store import /backups/*/world
-core/dragonbackup --store ./store import --sources-file links.txt --restore-check --report import.jsonl
-core/dragonbackup --store ./store import /backups/*/server/world --environments /backups/*/server
-```
-
-- **Sources:**
-  - world folders, or folders holding one (a server folder);
-  - archives (`.zip`, `.tar`, `.tar.gz` read by Java; `.7z`, `.rar`, `.tar.xz` and others
-    through the system's `tar` or 7-Zip);
-  - `http(s)` URLs of either;
-  - `--sources-file` lists one per line (`#` starts a comment).
-- **Finding the world:** the world is the shallowest folder holding `level.dat`; if several
-  are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world PATH`
-  picks one, and the others are imported into their own stores.
-- **Environments** (the game folder around a world: mods, configs, server files):
-  - `--environments ENV...` lists environment sources (folders, archives or URLs) that
-    pair with the world sources by position: the first with the first world, and so on.
-    It takes every value up to the next option, so it comes after the worlds. `-` (or an
-    empty value) stands for no environment at that position, and `-` among the worlds
-    for an environment without a world. Environments and worlds left over on either side
-    are imported on their own. `--environment-sources-file` lists them one per line, with
-    `-` or an empty line for a gap.
-  - `--environment ENV` (repeatable) adds an environment imported on its own.
-  - An environment naming the same folder or archive as its world is that folder (or the
-    archive's single top-level folder), without the world. Environment snapshots go to
-    `_environments/<name>` next to the store (or `--environment-store`), named after the
-    first environment folder (or `--environment-name`), as `backup --environment` does,
-    and a paired one is linked to its world snapshot.
-  - Their ignore rules are those of environment backups, changed with
-    `--environment-exclude`, `--environment-include`, `--environment-policy-file` and each
-    folder's own `.dragonbackupignore`; the store and the import's own files are left out.
-  - Imported snapshots do not record the source as the place to restore the environment to
-    (`linked_environment_root`), so an in-game restore never writes into an archive.
-- **Order** (`--sort`):
-  - `saved` (the default; alias `last-played`) orders by `LastPlayed` in each world's
-    `level.dat`, the time the game last saved the world, read without extracting:
-    folders, `.zip`, `.tar` and `.tar.gz` files in place, and `.zip` links from servers that
-    send byte ranges (only the zip's directory and `level.dat` are fetched). Other sources
-    (other archives or links) need `--sort given`. An environment without a world sorts
-    by its newest file.
-  - Region files can change without `level.dat` being saved (chunks saved as they unload
-    between autosaves, a server stopped without saving), so worlds with the same
-    `LastPlayed` are ordered by the newest chunk save time in their region files'
-    timestamp tables (not read from links), then by their newest file modification time,
-    then as given. Tied worlds with different contents that only the given order could
-    place get a warning.
-  - `given` keeps the order given.
-  - A world saved earlier than the one before it gets a warning.
-- **Snapshots:** each is named after its source's file or folder name without the archive
-  suffix (`Backup-world-2021-12-3` for `.../Backup-world-2021-12-3.zip`); sources that share
-  a name also get the folders where their paths differ, with the folders they share after
-  that shown as `...` (`monthly.2/.../world` for `/backups/monthly.2/srv/world`). Each is
-  dated when its world was saved, not when it was imported. A source identical to the one before it is reported as
-  `unchanged` and costs only its small main manifest.
-- **Checks:**
-  - Each snapshot is validated against its source before the next one starts (the check
-    the mods run after every backup).
-  - `--restore-check` also restores it in memory and compares every file with the
-    source, region files chunk by chunk, byte for byte; nothing is written to disk.
-    Region files and files whose entries are the same as in the previous snapshot, which
-    passed this check, are not restored again: validation has already matched them to
-    the same hashes.
-  - At the end, `verify all --deep` checks the whole store (and the environment store).
-  - The first failure stops the import with exit code 1, and a failed download is kept.
-  - Sources that cannot be read, such as a zip cut off because it was copied while it was
-    still being written, are listed with the reason before anything is imported (with
-    `--sort given`, when their turn comes). `--skip-unreadable` imports the rest instead
-    and lists them as warnings and in the report (`"skipped"`); when only one source of a
-    world and environment pair cannot be read, the other is still imported on its own.
-- **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
-  sources out of order or tied, and damaged region files (kept as ordinary files, see
-  [validation](validation.md)) go to stderr and the store's log. `--exclude`,
-  `--include`, `--policy-file` and each world's own `.dragonbackupignore` change the
-  rules as for `backup`; the default rules apply unless a rule overrides them (`!path`).
-- **Files:**
-  - Local sources are only read.
-  - Downloads and extracted copies go to `--temp-base` (by default
-    `.<store name>-import` next to the store) and are deleted once their snapshot is valid.
-- **Metadata:** each snapshot records its source (`import_source`), the source's
-  `LastPlayed` (`source_saved_at`, also the snapshot's `created_at`), when it was
-  imported, and that it was validated (and restore-checked). Ordinary backups record the
-  world's path (`world_root`).
-- **Resuming:** running the same command again skips sources already imported, so an
-  interrupted import continues where it stopped.
-- **Report:** `--report` appends one JSON line per snapshot (sizes, timings, ignored
-  paths, backup statistics, and the environment snapshot's).
-
-The other commands and options are those of the Python CLI (`python -m dragonbackup`).
-
-- **Global options**:
-  - `--store`
-  - `-q`
-  - `--threads N`: worker threads; the default is the core count, up to 8. The mods pass
-    their `backupThreads` setting here.
-- **Commands for general use**: `backup`, `restore`, `restore-chunks`, `verify`, `validate`,
-  `list`, `info`, `stats`, and `import` (Java only).
-- **Commands the mods call**: `mod-backup`, `mod-backup-environment`, `snapshot-counts`,
-  `restore-files`, `restore-preserve-ignored`, `complete-restore-swap`, `prune`,
-  `advance-tempcopy-queue`, `estimate-size`.
+The Python engine (`python -m dragonbackup`) has the same commands except `import`. The
+commands the mods run (`mod-backup` and others) are in [mod-interface.md](mod-interface.md).
+`--threads N` sets the worker threads; the default is the core count, up to 8, and the
+mods pass their `backupThreads` setting.
 
 ## How the mods run it
 
@@ -216,6 +102,34 @@ engine with 8 threads:
 
 Its restore takes longer per gigabyte than LOTR's because this long-played world has most
 of its chunks stored as diffs, and each is rebuilt and recompressed.
+
+### Six years of a modded server
+
+The largest test: every copy of a modded 1.7.10 Forge server kept from April 2019 to
+December 2025 (hourly, daily, weekly and monthly copies of the server folder, plus the zip
+backups a backup mod made on the server), imported with
+`import --skip-unreadable --restore-check` on a Linux machine, Java engine.
+
+| | |
+|---|---|
+| Sources found | 543: 218 world folders and 325 zips |
+| Unreadable (skipped) | 112 zips cut off while they were copied: 4 archives, each in many copies |
+| Imported | 431 worlds of 3.1-8.6 GiB, 2,380 GiB in all; 315 identical to the one before |
+| World store | 6.9 GiB (1.7 million stored chunk versions) |
+| Hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added |
+| Unchanged copies | 2.7 s each, 2-3 KiB of manifest |
+| Total time | 6 h: extracting zips 1.9 h, backups 1.6 h, validation 0.5 h, restore checks 0.6 h, `verify all --deep` 1 h |
+
+Every snapshot was validated against its source and restored in memory to be compared
+byte for byte; the final `verify all --deep` passed with no errors.
+
+The 88 server folders (environments) went into a 5.4 GiB environment store. Most of that
+is not what an environment store is for: 3.3 GiB are two large archives left in the server
+folder (an old world zip, kept on purpose for the test, and a modpack download), 1.3 GiB
+are the server's log files (`logs/fml-server-*.log`, which grow and rotate and are stored
+whole whenever they change) and 0.33 GiB are mod jars kept twice, in `mods/` and in a dated
+copy of it. [size-ideas.md](size-ideas.md#files-other-than-chunks) describes how the last two
+could cost almost nothing.
 
 - **The first backup** no longer decompresses anything (see
   [store format 3](#store-format-3)). It is bound by reading the world and writing
