@@ -1,0 +1,133 @@
+// ─────────────────────────────────────────────────────────────────
+// DragonBackup — Forge 1.10.2 and 1.8.9 mods
+//
+//   ./gradlew build                      (1.10.2; Gradle 8 on Java 17-24, the mod is compiled for Java 8)
+//   ./gradlew build -Pmc_version=1.8.9
+//
+// The 1.12.2 adapter's sources (../forge-1122) built with Unimined, which sets up FG2-era
+// Forge with MCP names (RetroFuturaGradle, used for 1.7.10 and 1.12.2, supports only those
+// two). The few calls MCP names differently are in src/calls-v1102 and src/calls-v189; for
+// 1.8.9, whose chat classes and some members still had their older names, the build compiles
+// a copy of the sources with those names replaced (renameFor189).
+// ─────────────────────────────────────────────────────────────────
+plugins {
+    id 'java'
+    id 'xyz.wagyourtail.unimined' version '1.4.1'
+}
+
+def mcVersion = project.findProperty('mc_version') ?: '1.10.2'
+def targets = [
+    '1.10.2': [forge: '12.18.3.2511', mcp: '29-1.10.2'],
+    '1.8.9' : [forge: '11.15.1.2318-1.8.9', mcp: '22-1.8.9'],
+]
+def target = targets[mcVersion]
+if (target == null) {
+    throw new GradleException("mc_version must be one of ${targets.keySet()}")
+}
+def tag = mcVersion.replace('.', '')
+version = project.mod_version
+group = project.maven_group
+base {
+    archivesName = "dragonbackup-forge-${tag}"
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(8)
+}
+
+repositories {
+    mavenCentral()
+}
+
+unimined.minecraft {
+    version mcVersion
+    mappings {
+        searge()
+        mcp('stable', target.mcp)
+    }
+    minecraftForge {
+        loader target.forge
+    }
+}
+
+// 1.12.2 names -> 1.8.9 names, whole words only, in one pass.
+def names189 = [
+    'net.minecraft.util.text.TextComponentString': 'net.minecraft.util.ChatComponentText',
+    'net.minecraft.util.text.ITextComponent'     : 'net.minecraft.util.IChatComponent',
+    'net.minecraft.util.text.TextFormatting'     : 'net.minecraft.util.EnumChatFormatting',
+    'net.minecraft.util.text.Style'              : 'net.minecraft.util.ChatStyle',
+    'net.minecraft.util.math.BlockPos'           : 'net.minecraft.util.BlockPos',
+    'TextComponentString'                        : 'ChatComponentText',
+    'ITextComponent'                             : 'IChatComponent',
+    'TextFormatting'                             : 'EnumChatFormatting',
+    'Style'                                      : 'ChatStyle',
+    'worlds'                                     : 'worldServers',
+    'getPlayerList'                              : 'getConfigurationManager',
+    'canUseCommand'                              : 'canCommandSenderUseCommand',
+    'mc.world'                                   : 'mc.theWorld',
+    'mc.player'                                  : 'mc.thePlayer',
+    'getPlayers()'                               : 'playerEntityList',
+    'player.sendMessage'                         : 'player.addChatMessage',
+    'setStyle'                                   : 'setChatStyle',
+]
+def namePattern = java.util.regex.Pattern.compile('(?<![\\w])(' + names189.keySet()
+    .sort { -it.length() }.collect { java.util.regex.Pattern.quote(it) }.join('|') + ')(?![\\w])')
+def renamedSources = layout.buildDirectory.dir('generated/sources/names189')
+def renameFor189 = tasks.register('renameFor189', Sync) {
+    from('../forge-1122/src/main/java') {
+        exclude '**/BackupCommand.java'  // 1.8.9's command API differs too much (src/command-v189)
+    }
+    into renamedSources
+    inputs.property('names', names189.toString())
+    filter { String line ->
+        def matcher = namePattern.matcher(line)
+        def out = new StringBuffer()
+        while (matcher.find()) {
+            matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(names189[matcher.group(1)]))
+        }
+        matcher.appendTail(out)
+        out.toString()
+    }
+}
+sourceSets.main.java.srcDirs = mcVersion == '1.8.9'
+    ? [renameFor189, 'src/calls-v189/java', 'src/command-v189/java', '../mod-common/src/main/java']
+    : ['../forge-1122/src/main/java', 'src/calls-v1102/java', '../mod-common/src/main/java']
+sourceSets.main.resources.srcDirs = ['../forge-1122/src/main/resources']
+
+dependencies {
+    // Gson ships with Minecraft 1.10.2; declared for the IDE (mod-common only uses old Gson API).
+    compileOnly 'com.google.code.gson:gson:2.2.4'
+}
+
+// The backup engine (../core) runs as a separate Java process from a jar embedded in the
+// mod (dragonbackup/dragonbackup-cli.jar); see EmbeddedEngine. Built with core's own Gradle wrapper.
+def coreDir = file('../core')
+def coreCliJar = file('../core/build/libs/dragonbackup-cli.jar')
+tasks.register('buildCoreCli', Exec) {
+    workingDir coreDir
+    def windows = System.getProperty('os.name').toLowerCase().contains('win')
+    commandLine windows ? ['cmd', '/c', 'gradlew.bat', '-q', 'cliJar'] : ['./gradlew', '-q', 'cliJar']
+    inputs.dir(new File(coreDir, 'src/main'))
+    inputs.file(new File(coreDir, 'build.gradle'))
+    outputs.file(coreCliJar)
+}
+
+processResources {
+    dependsOn 'buildCoreCli'
+    from(coreCliJar) {
+        into 'dragonbackup'
+    }
+    def props = ['mod_version': project.mod_version, 'mc_version': mcVersion]
+    inputs.properties props
+    filesMatching('mcmod.info') {
+        expand props
+    }
+}
+
+// java -jar <mod jar> runs the embedded engine's command-line interface.
+jar {
+    from '../LICENSE'
+    manifest {
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
+    }
+}

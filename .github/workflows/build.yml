@@ -187,6 +187,59 @@ jobs:
       matrix:
         include:
           # minecraft_range, loader_min and tested_versions (version=Forge build) as for NeoForge.
+          # Forge 1.21.11 and 26.x: ForgeGradle 7 (Gradle 9) builds forge-modern's code (forge-12111).
+          - mc_version: "26.3"
+            forge_version: "66.0.9"
+            java_release: "25"
+            project: "forge-12111"
+            gradle_java: "25"
+            minecraft_range: "[26.2,26.3]"
+            loader_min: "65.1.0"
+            tested_versions: "26.2=65.1.0"
+          - mc_version: "26.1.2"
+            forge_version: "64.1.0"
+            java_release: "25"
+            project: "forge-12111"
+            gradle_java: "25"
+            minecraft_range: "[26.1,26.1.2]"
+            loader_min: "62.0.9"
+            tested_versions: "26.1=62.0.9"
+          - mc_version: "1.21.11"
+            forge_version: "61.2.0"
+            java_release: "21"
+            project: "forge-12111"
+            gradle_java: "21"
+          # Forge 1.20.2-1.21.10: ForgeGradle 6 (Gradle 8 on Java 21) builds forge-modern's code
+          # (forge-1202).
+          - mc_version: "1.21.10"
+            forge_version: "60.1.0"
+            java_release: "21"
+            project: "forge-1202"
+            gradle_java: "21"
+            minecraft_range: "[1.21.6,1.21.10]"
+            loader_min: "56.0.9"
+            tested_versions: "1.21.6=56.0.9"
+          - mc_version: "1.21.1"
+            forge_version: "52.1.0"
+            java_release: "21"
+            project: "forge-1202"
+            gradle_java: "21"
+            minecraft_range: "[1.20.6,1.21.5]"
+            loader_min: "50.2.0"
+            tested_versions: "1.20.6=50.2.0 1.21.5=55.1.0"
+          - mc_version: "1.20.4"
+            forge_version: "49.2.0"
+            java_release: "17"
+            project: "forge-1202"
+            gradle_java: "21"
+            minecraft_range: "[1.20.3,1.20.4]"
+            loader_min: "49.0.2"
+            tested_versions: "1.20.3=49.0.2"
+          - mc_version: "1.20.2"
+            forge_version: "48.1.0"
+            java_release: "17"
+            project: "forge-1202"
+            gradle_java: "21"
           - mc_version: "1.20.1"
             forge_version: "47.4.10"
             java_release: "17"
@@ -243,7 +296,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: forge-modern-${{ matrix.mc_version }}-${{ hashFiles('forge-modern/**/*.gradle*', 'forge-modern/gradle.properties', 'forge-1165/**/*.gradle*', 'forge-1165/gradle.properties') }}
+          key: forge-modern-${{ matrix.mc_version }}-${{ hashFiles('forge-modern/**/*.gradle*', 'forge-modern/gradle.properties', 'forge-1165/**/*.gradle*', 'forge-1165/gradle.properties', 'forge-1202/**/*.gradle*', 'forge-1202/gradle.properties', 'forge-12111/**/*.gradle*', 'forge-12111/gradle.properties') }}
           restore-keys: forge-modern-${{ matrix.mc_version }}-
       - name: Build Forge ${{ matrix.mc_version }}
         working-directory: ${{ matrix.project || 'forge-modern' }}
@@ -499,6 +552,21 @@ jobs:
           - mc_version: "1.12.2"
             project_dir: "forge-1122"
             java_version: "25"
+            implemented: true
+            experimental: false
+
+          # 1.10.2 and 1.8.9: forge-1122's sources built with Unimined (Gradle 8, so Java 21).
+          - mc_version: "1.10.2"
+            project_dir: "forge-1102"
+            java_version: "21"
+            gradle_args: "-Pmc_version=1.10.2"
+            implemented: true
+            experimental: false
+
+          - mc_version: "1.8.9"
+            project_dir: "forge-1102"
+            java_version: "21"
+            gradle_args: "-Pmc_version=1.8.9"
             implemented: true
             experimental: false
 

@@ -22,6 +22,7 @@ sourceSets.main.java.srcDir(mcRelease < 1900 ? '../../mojang-compat/singleplayer
 // Sending commands changed in 1.19, 1.19.1 and 1.19.3.
 sourceSets.main.java.srcDir(mcRelease < 1900 ? 'src/command-v118/java' : mcRelease < 1901 ? 'src/command-v1190/java'
     : mcRelease < 1903 ? 'src/command-v119/java' : 'src/command-v120/java')
+sourceSets.main.java.srcDir 'src/ticks-v115/java'
 
 legacyForge {
     version = "${mcVersion}-${project.forge_version}"

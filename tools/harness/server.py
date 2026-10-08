@@ -81,6 +81,15 @@ def built_forge_1122_mod_jar() -> Path:
     return next(p for p in (project / 'build' / 'libs').glob('dragonbackup-forge-1122-*.jar') if not p.name.endswith('-dev.jar'))
 
 
+def built_forge_1102_mod_jar(mc_version: str = '1.10.2') -> Path:
+    """Build (if needed) and return the Forge 1.10.2 or 1.8.9 mod jar (Unimined on Gradle 8, so Java 21)."""
+    project = REPO / 'forge-1102'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
+                   stdout=subprocess.DEVNULL, env=gradle_env({'gradle_java': '21'}))
+    tag = mc_version.replace('.', '')
+    return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
+
+
 def ci_targets(job: str) -> Dict[str, Dict[str, str]]:
     """Minecraft version -> matrix entry of one CI build job in .github/workflows/build.yml."""
     import re

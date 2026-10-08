@@ -10,9 +10,12 @@ The mods for different loaders and Minecraft versions share almost all of their 
 | `neoforge-mod/` | NeoForge adapter, one jar per Minecraft version range (see [versions](versions.md)). | NeoForge, Mojang names |
 | `forge-modern/` | Forge 1.17.1-1.20.1 adapter, one jar per version range (see [versions](versions.md)). | Forge, Mojang names (reobfuscated to SRG names in the jar) |
 | `mojang-compat/` | Version-specific Minecraft calls in Mojang names, one `<feature>-<variant>` folder per variant, shared by `neoforge-mod`, `forge-modern` and the Fabric 26.x build. | Minecraft (Mojang names) |
+| `forge-1202/` | Forge 1.20.2-1.21.10 builds of `forge-modern/`'s code (ForgeGradle 6), plus Forge 56's events. | Forge, Mojang names (reobfuscated to SRG names before 1.20.6) |
+| `forge-12111/` | Forge 1.21.11 and 26.x builds of `forge-modern/`'s code (ForgeGradle 7). | Forge, Mojang names |
 | `forge-mod/` | Forge 1.7.10 adapter. | Forge, MCP names |
 | `forge-1165/` | Forge 1.14.4-1.16.5 builds of `forge-modern/`'s code, plus Forge 31's and 36's server events and 1.15's game calls. | Forge, Mojang member names with MCP class names (reobfuscated to SRG names in the jar) |
 | `forge-1122/` | Forge 1.12.2 adapter (the 1.7.10 one with 1.12's renamed packages, chat and command classes). | Forge, MCP names |
+| `forge-1102/` | Forge 1.10.2 and 1.8.9 builds of `forge-1122/`'s code (Unimined). | Forge, MCP names |
 | `forge-legacy/` | Forge 1.6.4 and 1.5.2 adapter (one project, built per version). | Forge, MCP names |
 | `bukkit-plugin/` | Bukkit plugin (Spigot, Paper and forks), 1.8.8 and later. | Bukkit API |
 
@@ -130,6 +133,21 @@ and `ClientTickEvent.Post` drives singleplayer restores. NeoForge's own API chan
 `NeoForgeServerPlatform.runningOnClient` looks up reflectively; that is safe because
 NeoForge's classes are never renamed.
 
+## Forge 1.20.2 and later
+
+ModDevGradle's Forge plugin stops at 1.20.1, so `forge-1202/` builds `forge-modern/`'s code
+for Forge 1.20.2-1.21.10 with ForgeGradle 6, and `forge-12111/` for 1.21.11 and 26.x with
+ForgeGradle 7 (Gradle 9), which those versions need. They pick the `mojang-compat`
+variants as the NeoForge mod does (1.20.2 has its own `singleplayer-v1202`: it leaves a
+world as 1.20.3 does but opens one as 1.19 does). Forge runs on Mojang's names from 1.20.6,
+so only the 1.20.2 and 1.20.4 jars are reobfuscated. Forge 56 (1.21.6) gave every event its
+own bus and split tick events by phase: those builds take `ForgeServerEvents` and
+`ForgeTicks` from `forge-1202/src/events-v1216` and `src/ticks-v1216` (the earlier
+`ForgeTicks` is `forge-modern/src/ticks-v115`). On Forge 26, `ModList`'s lookups became
+static, which `DragonBackupForge.version` handles reflectively. Jars: 1.20.2; 1.20.4
+(1.20.3-1.20.4); 1.21.1 (1.20.6-1.21.5); 1.21.10 (1.21.6-1.21.10); 1.21.11; 26.1.2
+(26.1-26.1.2); 26.3 (26.2-26.3). Both projects also build the singleplayer test autopilot.
+
 ## Forge 1.17.1-1.20.1
 
 `forge-modern/` is the NeoForge mod's structure on Forge's API (the event classes moved
@@ -164,7 +182,7 @@ With `-Pminecraft_version=1.15.2` it builds the 1.15.2 jar (which also runs on 1
 Forge's names, so not renamed), and Forge 31 registers commands as the server starts
 (`src/events-v115`) instead of through `RegisterCommandsEvent`.
 
-## Forge 1.12.2
+## Forge 1.8.9-1.12.2
 
 `forge-1122/` is the 1.7.10 adapter ported to 1.12.2: FML moved from `cpw.mods.fml` to
 `net.minecraftforge.fml`, chat components became `net.minecraft.util.text`, commands
@@ -172,6 +190,14 @@ take the server as an argument, and `/save-off` sets `WorldServer.disableLevelSa
 Both build with RetroFuturaGradle (MCP `stable_12` and `stable_39` names, reobfuscated in
 the jar). On Apple Silicon the test clients for 1.12.2 and older run under Rosetta
 (LWJGL 2 has no arm64 natives).
+
+RetroFuturaGradle supports only 1.7.10 and 1.12.2, so `forge-1102/` builds `forge-1122/`'s
+sources for 1.10.2 and 1.8.9 with Unimined (MCP `stable_29` and `stable_22`). The calls MCP
+names differently, the accepted Minecraft version and Forge's mod id (`Forge` before 1.12)
+are in `VersionCalls` (`src/calls-v1122` in `forge-1122`, `src/calls-v1102` and
+`src/calls-v189` here). For 1.8.9, whose chat classes and some members still had their
+older names, the build compiles a copy of the sources with a fixed table of names replaced
+(`renameFor189`), and 1.8.9's command API has its own `BackupCommand` (`src/command-v189`).
 
 ## World folders
 

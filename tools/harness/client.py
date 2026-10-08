@@ -91,17 +91,18 @@ def built_neoforge_autopilot_jar(mc_version: str) -> Path:
 
 
 def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
-    """Build the Forge 1.16.5-1.20.1 autopilot for mc_version (versions from the forge-modern CI
-    matrix; forge-1165 builds 1.16.5's from the same sources). The autopilot is built for the
-    version it runs on, since sending commands changed within the mod jars' ranges (forge-1165
-    builds only its own version's)."""
+    """Build the Forge autopilot for mc_version (versions from the Forge CI matrix; forge-1165 and
+    forge-1202 build it from the same sources). It is built for the version it runs on, since
+    sending commands changed within the forge-modern jars' ranges (the other projects build
+    their jar's own version's)."""
     from .server import forge_modern_runtime_versions, forge_modern_targets, gradle_env
     target, build = forge_modern_runtime_versions().get(mc_version, (mc_version, None))
     entry = forge_modern_targets()[target]
     if 'project' in entry:
         project = REPO / entry['project']
-        subprocess.run(['./gradlew', 'autopilotJar', '--no-daemon', '-q'], cwd=project, env=gradle_env(entry),
-                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['./gradlew', 'autopilotJar', '--no-daemon', '-q', f'-Pminecraft_version={target}',
+                        f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
+                       cwd=project, env=gradle_env(entry), check=True, stdout=subprocess.DEVNULL)
         return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{target}-0.1.0.jar'
     project = REPO / 'test-mods' / 'autopilot-forge-modern'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
@@ -114,6 +115,17 @@ def built_forge_1710_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1710'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
     return next(p for p in (project / 'build' / 'libs').glob('*.jar') if not p.name.endswith('-dev.jar'))
+
+
+def built_forge_1102_autopilot_jar(mc_version: str = '1.10.2') -> Path:
+    """The Forge 1.10.2 or 1.8.9 autopilot (Unimined on Gradle 8, so Java 21)."""
+    from .server import gradle_env
+    project = REPO / 'test-mods' / 'autopilot-forge-1102'
+    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
+                   stdout=subprocess.DEVNULL, env=gradle_env({'gradle_java': '21'}))
+    tag = mc_version.replace('.', '')
+    return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-autopilot-forge-{tag}-*.jar')
+                if not p.name.endswith('-dev.jar'))
 
 
 def built_forge_1122_autopilot_jar() -> Path:

@@ -1,7 +1,9 @@
 package io.github.dcc5480.dragonbackup;
 
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.Optional;
+import net.minecraftforge.fml.ModContainer;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.loading.FMLPaths;
@@ -9,11 +11,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Forge (1.15.2-1.20.1) entry point. Everything loader-independent lives in mod-common; this
+ * Forge (1.14.4 and later) entry point. Everything loader-independent lives in mod-common; this
  * wires it to Forge's events. The server-stopped event fires after MinecraftServer.stopServer()
  * has saved and closed every world, which is where a deferred restore swaps the world folder.
- * Server lifecycle and command registration events changed between Forge versions; see
- * {@link ForgeServerEvents}.
+ * Server lifecycle, command registration and tick events changed between Forge versions; see
+ * {@link ForgeServerEvents} and {@link ForgeTicks}.
  */
 @Mod(DragonBackupForge.MODID)
 public final class DragonBackupForge {
@@ -40,11 +42,7 @@ public final class DragonBackupForge {
             ForgeCommands::register,
             server -> BackupProcess.onServerStarted(ForgeServerPlatform.of(server)),
             server -> BackupProcess.onServerShutdownComplete(ForgeServerPlatform.of(server)));
-        MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event) -> {
-            if (event.phase == TickEvent.Phase.END) {
-                BackupScheduler.onServerTick(ForgeServerPlatform.of(ForgeServerEvents.currentServer()));
-            }
-        });
+        ForgeTicks.afterServerTick(() -> BackupScheduler.onServerTick(ForgeServerPlatform.of(ForgeServerEvents.currentServer())));
         BackupScheduler.setTickAvailable(true);
         if (ForgeServerPlatform.runningOnClient()) {
             ForgeClient.register();
@@ -52,9 +50,19 @@ public final class DragonBackupForge {
         LOGGER.info("DragonBackup {} initialized", version(MODID));
     }
 
+    /**
+     * A loaded mod's version. ModList.getModContainerById is an instance method up to Forge 61
+     * (ModList.get()) and static from Forge 62 (Minecraft 26); FML's names never change, so
+     * looking it up reflectively is safe.
+     */
     static String version(String modId) {
-        return ModList.get().getModContainerById(modId)
-            .map(c -> c.getModInfo().getVersion().toString())
-            .orElse("unknown");
+        try {
+            Method byId = ModList.class.getMethod("getModContainerById", String.class);
+            Object list = Modifier.isStatic(byId.getModifiers()) ? null : ModList.class.getMethod("get").invoke(null);
+            Optional<?> container = (Optional<?>) byId.invoke(list, modId);
+            return container.map(c -> ((ModContainer) c).getModInfo().getVersion().toString()).orElse("unknown");
+        } catch (ReflectiveOperationException e) {
+            return "unknown";
+        }
     }
 }

@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup;
 
+import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.FMLCommonHandler;
 import net.minecraftforge.fml.common.Loader;
@@ -30,8 +31,8 @@ import net.minecraft.util.text.TextFormatting;
     modid      = DragonBackupMod.MODID,
     name       = "Dragon Backup",
     version    = "@MOD_VERSION@",
-    acceptedMinecraftVersions = "[1.12.2]",
-    dependencies = "required-after:forge",
+    acceptedMinecraftVersions = VersionCalls.MINECRAFT_VERSIONS,
+    dependencies = VersionCalls.DEPENDENCIES,
     acceptableRemoteVersions = "*"
 )
 public class DragonBackupMod {
@@ -58,7 +59,7 @@ public class DragonBackupMod {
     }
 
     public static String getMinecraftVersion() {
-        return "1.12.2";
+        return Loader.MC_VERSION;
     }
 
     private static String readExpandedVersionFromMcmodInfo() {
@@ -219,15 +220,21 @@ public class DragonBackupMod {
         LOGGER.info("DragonBackup mod initialized — use /dragonbackup start to trigger a backup.");
     }
 
+    /** The running server, kept for serverStopped: Forge 1.10.2 and older no longer report it there. */
+    private MinecraftServer server;
+
     @EventHandler
     public void serverStarted(FMLServerStartedEvent event) {
-        BackupProcess.onServerStarted(ForgeServerPlatform.of(FMLCommonHandler.instance().getMinecraftServerInstance()));
+        server = FMLCommonHandler.instance().getMinecraftServerInstance();
+        BackupProcess.onServerStarted(ForgeServerPlatform.of(server));
     }
 
     @EventHandler
     public void serverStopped(FMLServerStoppedEvent event) {
         // After stopServer(): the worlds are saved and closed, so a prepared restore can be swapped in.
-        ForgeServerPlatform platform = ForgeServerPlatform.of(FMLCommonHandler.instance().getMinecraftServerInstance());
+        MinecraftServer stopped = FMLCommonHandler.instance().getMinecraftServerInstance();
+        ForgeServerPlatform platform = ForgeServerPlatform.of(stopped != null ? stopped : server);
+        server = null;
         if (platform != null) {
             platform.tasks.close();
             BackupProcess.onServerShutdownComplete(platform);

@@ -14,8 +14,8 @@ be selected; see [Python engine](#optional-python-engine).)
 |-----|-------------|----------|
 | Fabric mod | every release from 1.14.1 to 26.3 | `dragonbackup-0.1.0-mc.<version>-fabric.jar` |
 | NeoForge mod | 1.20.3-26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
-| Forge mod | 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1, 1.18-1.20.1 | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
-| Forge mod | 1.12.2, 1.7.10, 1.6.4, 1.5.2 | `dragonbackup-forge-<version>-0.1.0.jar` |
+| Forge mod | 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1, 1.18-26.3 | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
+| Forge mod | 1.12.2, 1.10.2, 1.8.9, 1.7.10, 1.6.4, 1.5.2 | `dragonbackup-forge-<version>-0.1.0.jar` |
 | Bukkit plugin | 1.8.8 and later (Spigot, Paper and forks; not Folia yet) | `dragonbackup-bukkit-0.1.0.jar` |
 
 Each jar covers a range of versions: [version coverage](versions.md) lists which jar to
@@ -260,6 +260,22 @@ cd forge-1165
 # build/dist/dragonbackup-0.1.0-mc.1.15.2-forge.jar
 ```
 
+### Forge 1.20.2 and later
+
+ForgeGradle 6 (`forge-1202`, 1.20.2-1.21.10) runs on Gradle 8, so JDK 17 to 24; ForgeGradle 7
+(`forge-12111`, 1.21.11 and 26.x) runs on Gradle 9, JDK 21 or 25. The versions per jar are
+in the CI matrix:
+
+```bash
+cd forge-1202
+./gradlew build -Pminecraft_version=1.21.1 -Pforge_version=52.1.0 -Pjava_release=21
+# build/dist/dragonbackup-0.1.0-mc.1.21.1-forge.jar
+
+cd forge-12111
+./gradlew build -Pminecraft_version=26.3 -Pforge_version=66.0.9 -Pjava_release=25
+# build/dist/dragonbackup-0.1.0-mc.26.3-forge.jar
+```
+
 ### Forge 1.7.10 and 1.12.2
 
 JDK 25 (RetroFuturaGradle runs only on 25 and downloads a Java 8 toolchain for compiling):
@@ -275,6 +291,16 @@ cd forge-1122     # 1.12.2
 ```
 
 The first build downloads about 400 MB of Minecraft files.
+
+### Forge 1.10.2 and 1.8.9
+
+`forge-1102` builds `forge-1122`'s sources with Unimined, on Gradle 8 (JDK 17 to 24):
+
+```bash
+cd forge-1102
+./gradlew build                      # build/libs/dragonbackup-forge-1102-0.1.0.jar
+./gradlew build -Pmc_version=1.8.9   # build/libs/dragonbackup-forge-189-0.1.0.jar
+```
 
 ---
 

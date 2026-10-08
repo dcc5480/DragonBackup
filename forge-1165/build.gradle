@@ -76,6 +76,7 @@ def renameClasses = tasks.register('renameClassesFor116', Sync) {
 }
 sourceSets.main.java.srcDir(renameClasses)
 sourceSets.main.java.srcDir(v115 ? 'src/events-v115/java' : 'src/events-v116/java')
+sourceSets.main.java.srcDir new File(forgeModern, 'src/ticks-v115/java')
 if (v115) {
     sourceSets.main.java.srcDir 'src/compat-v115/java'
 }
@@ -142,11 +143,12 @@ tasks.named('build') {
 }
 
 // ── Test-only autopilot (../test-mods/autopilot-forge-modern) for the singleplayer tests:
-//    ./gradlew autopilotJar → build/libs/dragonbackup-autopilot-forge-1.16.5-0.1.0.jar
+//    ./gradlew autopilotJar → build/libs/dragonbackup-autopilot-forge-1.16.5-0.1.0.jar (-P options as for build)
 def autopilotDir = file('../test-mods/autopilot-forge-modern')
 sourceSets {
     autopilot {
-        java.srcDirs = [new File(autopilotDir, 'src/main/java'), new File(autopilotDir, 'src/command-v118/java')]
+        java.srcDirs = [new File(autopilotDir, 'src/main/java'), new File(autopilotDir, 'src/command-v118/java'),
+                        new File(autopilotDir, 'src/ticks-v115/java')]
         resources.srcDirs = [new File(autopilotDir, 'src/main/resources')]
         // Compiled against the mod's compat classes, not packaged: the mod ships them.
         compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output

@@ -1,0 +1,128 @@
+// Dragon Backup for Forge 1.21.11 and 26.x, built with ForgeGradle 7 (Gradle 9), which these
+// versions need (ForgeGradle 6, in ../forge-1202, cannot set them up). They run on Mojang's
+// names, so the jar is not reobfuscated. The code is forge-modern's with the version-specific
+// calls from ../mojang-compat (as the NeoForge mod picks them) and Forge 56+'s events from
+// ../forge-1202:
+//   ./gradlew build -Pminecraft_version=26.3 -Pforge_version=66.0.9 -Pjava_release=25
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '[7.0.3,8)'
+}
+
+def mcVersion = project.minecraft_version
+// -Pminecraft_range and -Ploader_min: as in ../forge-modern (from the CI matrix).
+def mcRange = project.findProperty('minecraft_range') ?: "[${mcVersion}]"
+def loaderMin = project.findProperty('loader_min') ?: project.forge_version
+def javaRelease = (project.findProperty('java_release') ?: '21') as int
+def parts = mcVersion.tokenize('.').collect { it.isInteger() ? it as int : 0 }
+while (parts.size() < 3) { parts << 0 }
+def release = parts[0] >= 26 ? 2600 + parts[1] : parts[1] * 100 + parts[2]
+if (release < 2111) {
+    throw new GradleException("forge-12111 builds Minecraft 1.21.11 and later, not ${mcVersion} (see ../forge-1202)")
+}
+def compat = release >= 2601
+    ? ['chat-v26', 'permission-v12111', release >= 2602 ? 'singleplayer-v262' : 'singleplayer-v1216', 'worldroot']
+    : ['chat-v121', 'permission-v12111', 'singleplayer-v1216', 'worldroot']
+
+version = project.mod_version
+group = project.maven_group
+base {
+    archivesName = 'dragonbackup-forge'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
+}
+
+minecraft {
+    mappings channel: 'official', version: mcVersion
+}
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+    mavenCentral()
+}
+
+dependencies {
+    implementation minecraft.dependency("net.minecraftforge:forge:${mcVersion}-${project.forge_version}")
+}
+
+def forgeModern = file('../forge-modern')
+sourceSets.main.java.srcDir new File(forgeModern, 'src/main/java')
+sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
+sourceSets.main.java.srcDirs += ['../forge-1202/src/events-v1216/java', '../forge-1202/src/ticks-v1216/java']
+// Loader-independent mod code (backups, restores, commands), shared with the other loaders.
+sourceSets.main.java.srcDir '../mod-common/src/main/java'
+sourceSets.main.resources.srcDir new File(forgeModern, 'src/main/resources')
+
+// The backup engine (../core) runs as a separate Java process from a jar embedded in the
+// mod (dragonbackup/dragonbackup-cli.jar); see EmbeddedEngine. Built with core's own Gradle wrapper.
+def coreDir = file('../core')
+def coreCliJar = file('../core/build/libs/dragonbackup-cli.jar')
+tasks.register('buildCoreCli', Exec) {
+    workingDir coreDir
+    def windows = System.getProperty('os.name').toLowerCase().contains('win')
+    commandLine windows ? ['cmd', '/c', 'gradlew.bat', '-q', 'cliJar'] : ['./gradlew', '-q', 'cliJar']
+    inputs.dir(new File(coreDir, 'src/main'))
+    inputs.file(new File(coreDir, 'build.gradle'))
+    outputs.file(coreCliJar)
+}
+
+processResources {
+    dependsOn 'buildCoreCli'
+    from(coreCliJar) {
+        into 'dragonbackup'
+    }
+    def props = [version: project.mod_version, minecraft_range: mcRange, loader_min: loaderMin,
+                 forge_major: loaderMin.tokenize('.')[0]]
+    inputs.properties props
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+
+jar {
+    from '../LICENSE'
+    // java -jar <mod jar> runs the embedded engine's command-line interface.
+    manifest {
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine'
+    }
+}
+
+tasks.register('packageJar', Copy) {
+    dependsOn 'jar'
+    from(tasks.named('jar').flatMap { it.archiveFile })
+    into layout.buildDirectory.dir('dist')
+    rename { "dragonbackup-${project.mod_version}-mc.${mcVersion}-forge.jar" }
+}
+
+tasks.named('build') {
+    dependsOn 'packageJar'
+}
+
+// ── Test-only autopilot (../test-mods/autopilot-forge-modern) for the singleplayer tests:
+//    ./gradlew autopilotJar (-P options as for build)
+//    → build/libs/dragonbackup-autopilot-forge-<version>-0.1.0.jar
+def autopilotDir = file('../test-mods/autopilot-forge-modern')
+sourceSets {
+    autopilot {
+        java.srcDirs = [new File(autopilotDir, 'src/main/java'), new File(autopilotDir, 'src/command-v120/java'),
+                        new File(autopilotDir, 'src/ticks-v1216/java')]
+        resources.srcDirs = [new File(autopilotDir, 'src/main/resources')]
+        // Compiled against the mod's compat classes, not packaged: the mod ships them.
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+    }
+}
+processAutopilotResources {
+    def props = [minecraft_version: mcVersion, forge_major: project.forge_version.tokenize('.')[0]]
+    inputs.properties props
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+tasks.register('autopilotJar', Jar) {
+    archiveFileName = "dragonbackup-autopilot-forge-${mcVersion}-0.1.0.jar"
+    from sourceSets.autopilot.output
+}

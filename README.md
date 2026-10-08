@@ -76,7 +76,7 @@ Matching `entities/` and `poi/` chunks (1.17+) are restored along with the block
 
 ## Supported world formats
 
-The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+), LZ4 chunk compression (1.20.5+), chunks too large for their region file (kept in `.mcc` files) and the 26.1+ layout (every dimension under `dimensions/`, compact block states). The mods currently exist for Forge 1.5.2, 1.6.4, 1.7.10, 1.12.2, 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1 and 1.18-1.20.1, NeoForge 1.20.3-26.3, and Fabric 1.14.1-26.3 (every release), and a plugin for Bukkit servers (Spigot, Paper) 1.8.8 and later.
+The backup engine handles every Java Edition storage format from Alpha onward: Alpha and Beta 1.0-1.2 chunk files, McRegion (`.mcr`, Beta 1.3 - 1.1), Anvil (`.mca`, 1.2+) with numeric block ids, block palettes (1.13+), padded palettes (1.16+), the 1.18+ section layout, separate entity storage (1.17+), LZ4 chunk compression (1.20.5+), chunks too large for their region file (kept in `.mcc` files) and the 26.1+ layout (every dimension under `dimensions/`, compact block states). The mods currently exist for Forge 1.5.2, 1.6.4, 1.7.10, 1.8.9, 1.10.2, 1.12.2, 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1 and 1.18-26.3, NeoForge 1.20.3-26.3, and Fabric 1.14.1-26.3 (every release), and a plugin for Bukkit servers (Spigot, Paper) 1.8.8 and later.
 
 ## Environment Backups
 
@@ -172,10 +172,13 @@ minecraft-compression/
 ├── core/                   # Java engine and CLI (embedded in the mods)
 ├── fabric-mod/             # Fabric mod (1.14+)
 ├── neoforge-mod/           # NeoForge mod (1.21.1, 26.3)
-├── forge-modern/           # Forge 1.18.2, 1.19.2 and 1.20.1 mod
+├── forge-modern/           # Forge 1.17.1-1.20.1 mod
 ├── forge-1165/             # Forge 1.14.4-1.16.5 builds of forge-modern
+├── forge-1202/             # Forge 1.20.2-1.21.10 builds of forge-modern
+├── forge-12111/            # Forge 1.21.11 and 26.x builds of forge-modern
 ├── mojang-compat/          # version-specific calls in Mojang names (NeoForge, Forge 1.16.5+, Fabric 26.x)
 ├── forge-1122/             # Forge 1.12.2 mod
+├── forge-1102/             # Forge 1.10.2 and 1.8.9 builds of forge-1122
 ├── forge-mod/              # Forge 1.7.10 mod
 ├── forge-legacy/           # Forge 1.6.4 and 1.5.2 mods
 ├── bukkit-plugin/          # Bukkit plugin (Spigot, Paper), 1.8.8+

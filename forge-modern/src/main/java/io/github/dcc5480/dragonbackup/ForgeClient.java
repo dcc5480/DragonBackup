@@ -2,8 +2,6 @@ package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.compat.SingleplayerCompat;
 import net.minecraft.client.Minecraft;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
 
 /**
  * Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}): leaving the
@@ -14,11 +12,7 @@ final class ForgeClient {
     }
 
     static void register() {
-        MinecraftForge.EVENT_BUS.addListener((TickEvent.ClientTickEvent event) -> {
-            if (event.phase == TickEvent.Phase.END) {
-                tick(Minecraft.getInstance());
-            }
-        });
+        ForgeTicks.afterClientTick(() -> tick(Minecraft.getInstance()));
     }
 
     private static void tick(Minecraft client) {

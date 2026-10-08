@@ -3,8 +3,6 @@ package io.github.dcc5480.dragonbackup.autopilot;
 import io.github.dcc5480.dragonbackup.compat.SingleplayerCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.loading.FMLEnvironment;
 
@@ -15,7 +13,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 /**
- * Test-only driver for a Forge 1.20.1 singleplayer client, controlled by the test harness
+ * Test-only driver for a Forge singleplayer client (1.14.4 and later), controlled by the test harness
  * (same protocol as the Fabric autopilot): the harness writes "<id> <op> <argument>" to
  * autopilot/request.txt, with ops open_world, command, leave_world and quit; each runs once
  * on the client thread and is acknowledged in the log as "[Autopilot] ack <id> ok|error",
@@ -34,11 +32,7 @@ public final class Autopilot {
         if (FMLEnvironment.dist != Dist.CLIENT) {
             return;
         }
-        MinecraftForge.EVENT_BUS.addListener((TickEvent.ClientTickEvent event) -> {
-            if (event.phase == TickEvent.Phase.END) {
-                tick(Minecraft.getInstance());
-            }
-        });
+        AutopilotTicks.afterClientTick(() -> tick(Minecraft.getInstance()));
     }
 
     private static void tick(Minecraft client) {

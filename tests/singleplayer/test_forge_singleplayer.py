@@ -1,4 +1,4 @@
-"""Singleplayer end-to-end tests on real Forge 1.7.10 and 1.12.2 clients (test autopilot).
+"""Singleplayer end-to-end tests on real Forge 1.7.10, 1.8.9, 1.10.2 and 1.12.2 clients (test autopilot).
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_forge_singleplayer.py -v -s
 """
@@ -7,12 +7,16 @@ import time
 
 import pytest
 
-from harness.client import TestClient, built_forge_1122_autopilot_jar, built_forge_1710_autopilot_jar, install_world
-from harness.server import TestServer, built_forge_1122_mod_jar, built_forge_1710_mod_jar
+from harness.client import (TestClient, built_forge_1102_autopilot_jar, built_forge_1122_autopilot_jar,
+                            built_forge_1710_autopilot_jar, install_world)
+from harness.server import TestServer, built_forge_1102_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar
 from harness.world import block_at, day_time, level_data
 
 TARGETS = {
     '1.7.10': ('1.7.10-10.13.4.1614', built_forge_1710_mod_jar, built_forge_1710_autopilot_jar),
+    '1.8.9': ('1.8.9-11.15.1.2318-1.8.9', lambda: built_forge_1102_mod_jar('1.8.9'),
+              lambda: built_forge_1102_autopilot_jar('1.8.9')),
+    '1.10.2': ('1.10.2-12.18.3.2511', built_forge_1102_mod_jar, built_forge_1102_autopilot_jar),
     '1.12.2': ('1.12.2-14.23.5.2860', built_forge_1122_mod_jar, built_forge_1122_autopilot_jar),
 }
 GOLD_BLOCK, DIAMOND_BLOCK = '#41', '#57'

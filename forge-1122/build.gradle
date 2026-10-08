@@ -55,6 +55,8 @@ repositories {
 
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'
+// The few calls named differently in 1.10.2 (../forge-1102 builds these sources for it).
+sourceSets.main.java.srcDir 'src/calls-v1122/java'
 
 dependencies {
     // Gson ships with Minecraft 1.12.2; declared for the IDE (mod-common only uses old Gson API).

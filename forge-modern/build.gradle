@@ -39,6 +39,7 @@ sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
 // Server lifecycle events: Forge 37 (1.17.1) still had FML's; Forge 38 renamed them
 // (../forge-1165 has Forge 36's).
 sourceSets.main.java.srcDir(release < 1800 ? 'src/events-v117/java' : 'src/events-v118/java')
+sourceSets.main.java.srcDir 'src/ticks-v115/java'
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'
 

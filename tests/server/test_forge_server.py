@@ -1,4 +1,4 @@
-"""End-to-end tests of the Forge 1.7.10 and 1.12.2 mods on real headless Forge servers.
+"""End-to-end tests of the Forge 1.7.10, 1.8.9, 1.10.2 and 1.12.2 mods on real headless Forge servers.
 
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_forge_server.py -v
 """
@@ -11,11 +11,13 @@ import time
 
 import pytest
 
-from harness.server import REPO, TestServer, built_forge_1122_mod_jar, built_forge_1710_mod_jar
+from harness.server import REPO, TestServer, built_forge_1102_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar
 from harness.world import block_at, day_time, level_data, read_chunk
 
 TARGETS = {
     '1.7.10': {'forge_version': '1.7.10-10.13.4.1614-1.7.10', 'mod': built_forge_1710_mod_jar, 'pig': 'Pig'},
+    '1.8.9': {'forge_version': '1.8.9-11.15.1.2318-1.8.9', 'mod': lambda: built_forge_1102_mod_jar('1.8.9'), 'pig': 'Pig'},
+    '1.10.2': {'forge_version': '1.10.2-12.18.3.2511', 'mod': built_forge_1102_mod_jar, 'pig': 'Pig'},
     '1.12.2': {'forge_version': '1.12.2-14.23.5.2860', 'mod': built_forge_1122_mod_jar, 'pig': 'minecraft:pig'},
 }
 GOLD_BLOCK, DIAMOND_BLOCK = '#41', '#57'

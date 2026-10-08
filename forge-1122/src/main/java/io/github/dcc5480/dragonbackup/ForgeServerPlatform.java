@@ -66,7 +66,7 @@ final class ForgeServerPlatform implements ServerPlatform {
 
     @Override
     public Path worldRoot() {
-        WorldServer overworld = server.getWorld(0);
+        WorldServer overworld = VersionCalls.overworld(server);
         return overworld == null ? null : overworld.getSaveHandler().getWorldDirectory().toPath();
     }
 
@@ -142,7 +142,7 @@ final class ForgeServerPlatform implements ServerPlatform {
         for (WorldServer world : server.worlds) {
             if (world != null) {
                 world.saveAllChunks(true, null);
-                world.flushToDisk();
+                VersionCalls.flushToDisk(world);
             }
         }
         net.minecraft.world.storage.ThreadedFileIOBase.getThreadedIOInstance().waitForFinish();
