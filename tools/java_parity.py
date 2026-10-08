@@ -107,9 +107,20 @@ def rows(store, table):
             for path, cx, cz, v, d, data, h in conn.execute(q):
                 yield (path, cx, cz, v), (d, bytes(data), h)
         else:
-            q = 'SELECT path, version, is_diff, data, content_hash FROM files ORDER BY path, version'
-            for path, v, d, data, h in conn.execute(q):
-                yield (path, v), (d, bytes(data), h)
+            # Full versions as their content: the engines' zlib builds may compress the same
+            # bytes differently, and a version stored as the same content as another is that
+            # content (file_encoding.py).
+            from dragonbackup.file_encoding import DEFLATE, SAME_AS, decode_same_as, inflate
+            q = 'SELECT path, version, is_diff, data, content_hash, encoding FROM files ORDER BY path, version'
+            for path, v, d, data, h, encoding in conn.execute(q):
+                data = bytes(data)
+                if encoding == SAME_AS:
+                    target = conn.execute('SELECT data, encoding FROM files WHERE path = ? AND version = ?',
+                                          decode_same_as(data)).fetchone()
+                    data, encoding = (bytes(target[0]), target[1]) if target else (b'', 0)
+                if encoding == DEFLATE:
+                    data = inflate(data)
+                yield (path, v), (d, data, h)
     finally:
         conn.close()
 
@@ -146,6 +157,7 @@ def compare_stores(py_store, java_store, versions):
     problems = []
     counts = {}
     from dragonbackup.chunk_diff import decode_diff_payload
+    from dragonbackup.file_encoding import decode_append, is_append
     for table in ('chunks', 'files', 'chunk_volatile'):
         counts[table] = 0
         for key, va, vb in merged(rows(py_store, table), rows(java_store, table)):
@@ -158,6 +170,9 @@ def compare_stores(py_store, java_store, versions):
                 problems.append(f'{table} {key}: python stored {"diff" if da else "full"}, java {"diff" if db else "full"}')
             elif ha != hb:
                 problems.append(f'{table} {key}: content hash differs')
+            elif da and (is_append(xa) or is_append(xb)):
+                if not (is_append(xa) and is_append(xb) and decode_append(xa) == decode_append(xb)):
+                    problems.append(f'{table} {key}: append diff differs')
             elif da:
                 if decode_diff_payload(xa) != decode_diff_payload(xb):
                     problems.append(f'{table} {key}: diff payload differs ({len(xa)} vs {len(xb)} bytes)')

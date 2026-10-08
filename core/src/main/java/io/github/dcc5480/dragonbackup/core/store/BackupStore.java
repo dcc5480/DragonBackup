@@ -50,9 +50,11 @@ public final class BackupStore implements AutoCloseable {
      * diffs in the compact layout with dictionary 2 (see DiffCodec), snapshot payloads may
      * be deltas against an earlier full payload; 5 chunk_volatile; 6 large files stored in
      * parts (files.parts, file_parts; see LargeFiles); 7 a backslash in a key is part of a
-     * name, not a separator (manifests say so with "keys_exact"; see normalizeKey).
+     * name, not a separator (manifests say so with "keys_exact"; see normalizeKey); 8 full
+     * file versions compressed or shared with another stored version, and append diffs for
+     * files that only grew (files.encoding, files.size; see FileEncoding).
      */
-    public static final int STORE_FORMAT_VERSION = 7;
+    public static final int STORE_FORMAT_VERSION = 8;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -73,6 +75,9 @@ public final class BackupStore implements AutoCloseable {
     private PreparedStatement selectFile;
     private PreparedStatement selectFileChain;
     private PreparedStatement selectFileHash;
+    private PreparedStatement selectFileSize;
+    private PreparedStatement selectSameContent;
+    private PreparedStatement selectSameAsTarget;
     private PreparedStatement selectRegionIndex;
     private PreparedStatement insertTimestamps;
     private PreparedStatement selectTimestamps;
@@ -166,6 +171,10 @@ public final class BackupStore implements AutoCloseable {
             ensureColumn(st, "files", "content_hash", "BLOB");
             ensureColumn(st, "files", "parts", "INTEGER NOT NULL DEFAULT 0");
             st.execute("CREATE TABLE IF NOT EXISTS file_parts (key BLOB PRIMARY KEY, data BLOB NOT NULL)");
+            ensureColumn(st, "files", "encoding", "INTEGER NOT NULL DEFAULT 0");
+            ensureColumn(st, "files", "size", "INTEGER");
+            st.execute("CREATE INDEX IF NOT EXISTS files_by_content ON files (content_hash) "
+                    + "WHERE is_diff = 0 AND parts = 0 AND encoding < 2 AND size >= " + FileEncoding.MIN_DEDUP_SIZE);
             st.execute("CREATE TABLE IF NOT EXISTS region_timestamps (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
                     + "data BLOB NOT NULL, PRIMARY KEY (region_id, version))");
             st.execute("CREATE TABLE IF NOT EXISTS chunk_volatile (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
@@ -445,9 +454,16 @@ public final class BackupStore implements AutoCloseable {
 
     /** With parts, data is the keys of parts already stored with {@link #putPart}. */
     public void putFile(String path, int version, byte[] data, boolean isDiff, byte[] contentHash, boolean parts) {
+        putFile(path, version, data, isDiff, contentHash, parts, FileEncoding.RAW, null);
+    }
+
+    /** encoding and size (the file's length) as in {@link FileEncoding}. */
+    public void putFile(String path, int version, byte[] data, boolean isDiff, byte[] contentHash, boolean parts,
+                        int encoding, Long size) {
         try {
             if (insertFile == null) {
-                insertFile = conn.prepareStatement("INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts) VALUES (?, ?, ?, ?, ?, ?)");
+                insertFile = conn.prepareStatement("INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts, encoding, size) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
             }
             insertFile.setString(1, path);
             insertFile.setInt(2, version);
@@ -455,6 +471,12 @@ public final class BackupStore implements AutoCloseable {
             insertFile.setBytes(4, data);
             insertFile.setBytes(5, contentHash);
             insertFile.setInt(6, parts ? 1 : 0);
+            insertFile.setInt(7, encoding);
+            if (size == null) {
+                insertFile.setNull(8, java.sql.Types.INTEGER);
+            } else {
+                insertFile.setLong(8, size);
+            }
             insertFile.executeUpdate();
             afterWrite();
         } catch (SQLException e) {
@@ -462,23 +484,123 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /**
+     * A stored file version. A full version's data is the file's bytes (decompressed, or
+     * those of the version it has the same content as); null if it, or the version it
+     * refers to, is not stored. A diff's data is the diff; a large file's, its parts' keys.
+     */
     public Row getFile(String path, int version) {
         try {
             if (selectFile == null) {
-                selectFile = conn.prepareStatement("SELECT data, is_diff, content_hash, parts FROM files WHERE path = ? AND version = ?");
+                selectFile = conn.prepareStatement("SELECT data, is_diff, content_hash, parts, encoding FROM files WHERE path = ? AND version = ?");
             }
             for (String variant : keyVariants(path)) {
                 selectFile.setString(1, variant);
                 selectFile.setInt(2, version);
+                byte[] data;
+                boolean isDiff;
+                byte[] hash;
+                boolean parts;
+                int encoding;
                 try (ResultSet rs = selectFile.executeQuery()) {
+                    if (!rs.next()) {
+                        continue;
+                    }
+                    data = rs.getBytes(1);
+                    isDiff = rs.getInt(2) != 0;
+                    hash = rs.getBytes(3);
+                    parts = rs.getInt(4) != 0;
+                    encoding = rs.getInt(5);
+                }
+                if (encoding == FileEncoding.SAME_AS) {
+                    FileEncoding.SameAs same = FileEncoding.decodeSameAs(data);
+                    if (selectSameAsTarget == null) {
+                        selectSameAsTarget = conn.prepareStatement("SELECT data, encoding FROM files WHERE path = ? AND version = ? AND is_diff = 0 AND parts = 0");
+                    }
+                    selectSameAsTarget.setString(1, same.path);
+                    selectSameAsTarget.setInt(2, same.version);
+                    try (ResultSet rs = selectSameAsTarget.executeQuery()) {
+                        if (!rs.next() || rs.getInt(2) == FileEncoding.SAME_AS) {
+                            return null;
+                        }
+                        data = rs.getBytes(1);
+                        encoding = rs.getInt(2);
+                    }
+                }
+                if (encoding == FileEncoding.DEFLATE) {
+                    data = FileEncoding.inflate(data, 0);
+                }
+                return new Row(data, isDiff, hash, null, parts);
+            }
+            return null;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + path, e);
+        } catch (IOException e) {
+            throw new StoreException("Cannot read file " + path + " v" + version + " (damaged): " + e.getMessage(), e);
+        }
+    }
+
+    /** The length of a file version (null for versions stored before format 8). */
+    public Long getFileSize(String path, int version) {
+        try {
+            if (selectFileSize == null) {
+                selectFileSize = conn.prepareStatement("SELECT size FROM files WHERE path = ? AND version = ?");
+            }
+            for (String variant : keyVariants(path)) {
+                selectFileSize.setString(1, variant);
+                selectFileSize.setInt(2, version);
+                try (ResultSet rs = selectFileSize.executeQuery()) {
                     if (rs.next()) {
-                        return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3), null, rs.getInt(4) != 0);
+                        long size = rs.getLong(1);
+                        return rs.wasNull() ? null : size;
                     }
                 }
             }
             return null;
         } catch (SQLException e) {
-            throw new StoreException("Cannot read file " + path, e);
+            throw new StoreException("Cannot read file size " + path, e);
+        }
+    }
+
+    /**
+     * A stored full version with the same content as data (files of
+     * {@link FileEncoding#MIN_DEDUP_SIZE} or more), as {path, version}, or null. A version of
+     * the same path counts when its hash matches (as an unchanged file does); one of
+     * another path only if its bytes match too.
+     */
+    public FileEncoding.SameAs findSameContent(String path, byte[] contentHash, byte[] data) {
+        if (data.length < FileEncoding.MIN_DEDUP_SIZE || contentHash == null) {
+            return null;
+        }
+        try {
+            if (selectSameContent == null) {
+                selectSameContent = conn.prepareStatement("SELECT path, version FROM files WHERE content_hash = ? AND is_diff = 0 "
+                        + "AND parts = 0 AND encoding < 2 AND size >= " + FileEncoding.MIN_DEDUP_SIZE + " AND size = ? ORDER BY version, path");
+            }
+            selectSameContent.setBytes(1, contentHash);
+            selectSameContent.setLong(2, data.length);
+            List<String> paths = new ArrayList<>();
+            List<Integer> versions = new ArrayList<>();
+            try (ResultSet rs = selectSameContent.executeQuery()) {
+                while (rs.next()) {
+                    paths.add(rs.getString(1));
+                    versions.add(rs.getInt(2));
+                }
+            }
+            for (int i = 0; i < paths.size(); i++) {
+                if (paths.get(i).equals(path)) {
+                    return new FileEncoding.SameAs(paths.get(i), versions.get(i));
+                }
+            }
+            for (int i = 0; i < paths.size(); i++) {
+                Row row = getFile(paths.get(i), versions.get(i));
+                if (row != null && Arrays.equals(row.data, data)) {
+                    return new FileEncoding.SameAs(paths.get(i), versions.get(i));
+                }
+            }
+            return null;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot look up file content " + path, e);
         }
     }
 

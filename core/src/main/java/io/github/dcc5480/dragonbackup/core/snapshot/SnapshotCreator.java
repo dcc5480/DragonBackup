@@ -7,6 +7,7 @@ import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
 import java.io.IOException;
@@ -837,6 +838,12 @@ public final class SnapshotCreator {
         Path large;
         boolean isDiff;
         byte[] hash;
+        /** How data is kept (FileEncoding), the file's length, and its mode. */
+        int encoding = FileEncoding.RAW;
+        Long size;
+        Integer mode;
+        /** The file's bytes, while the writer may still find a stored version with the same content. */
+        byte[] raw;
         String result = "";
         boolean nbt;
         long storedSize;
@@ -859,7 +866,21 @@ public final class SnapshotCreator {
                 fr.result = "";
             }
         } else if (fr.data != null) {
-            store.putFile(fr.key, version, fr.data, fr.isDiff, fr.hash);
+            // Here, in the order snapshots record files, so a file can share the content of
+            // one stored earlier in the same snapshot, as in the Python engine.
+            FileEncoding.SameAs same = fr.raw == null ? null : store.findSameContent(fr.key, fr.hash, fr.raw);
+            if (same != null) {
+                fr.data = FileEncoding.encodeSameAs(same.path, same.version);
+                fr.encoding = FileEncoding.SAME_AS;
+                fr.isDiff = false;
+                fr.entry = Manifests.fileEntry((long) version, fr.mode);
+                if (fr.result.equals("diff")) {
+                    fr.result = "updated";
+                }
+                fr.storedSize = fr.data.length;
+            }
+            fr.raw = null;
+            store.putFile(fr.key, version, fr.data, fr.isDiff, fr.hash, false, fr.encoding, fr.size);
         }
         verifyStats.add(fr.verify);
         if (fr.result.isEmpty()) {
@@ -1055,22 +1076,30 @@ public final class SnapshotCreator {
                         fr.storedSize = diff.serialized.length;
                     }
                 }
-                if (fr.data == null) {
-                    fr.data = data;
-                    fr.entry = Manifests.fileEntry((long) version, mode);
-                    fr.result = "updated";
-                    fr.storedSize = data.length;
+            } else if (prev != null && opt.enableDiffs && !FileEncoding.alreadyCompressed(data)) {
+                int base = opt.diffChainMode.equals("linear") ? prev.version
+                        : Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
+                byte[] diff = appendDiff(reader, fr.key, base, data);
+                if (diff != null) {
+                    fr.data = diff;
+                    fr.isDiff = true;
+                    fr.entry = Manifests.fileEntry(opt.diffChainMode.equals("jump") ? "D:" + version + ":" + base : "D:" + version, mode);
+                    fr.result = "diff";
+                    fr.storedSize = diff.length;
                 }
-            } else if (prev != null) {
-                fr.data = data;
+            }
+            if (!identical && fr.data == null) {
+                FileEncoding.Encoded encoded = FileEncoding.encodeFull(data);
+                fr.data = encoded.data;
+                fr.encoding = encoded.encoding;
                 fr.entry = Manifests.fileEntry((long) version, mode);
-                fr.result = "updated";
-                fr.storedSize = data.length;
-            } else {
-                fr.data = data;
-                fr.entry = Manifests.fileEntry((long) version, mode);
-                fr.result = "added";
-                fr.storedSize = data.length;
+                fr.result = prev != null ? "updated" : "added";
+                fr.storedSize = encoded.data.length;
+            }
+            if (!identical) {
+                fr.size = (long) data.length;
+                fr.mode = mode;
+                fr.raw = data.length >= FileEncoding.MIN_DEDUP_SIZE ? data : null;
             }
         } catch (Exception | StackOverflowError e) {
             fr.data = null;
@@ -1102,6 +1131,42 @@ public final class SnapshotCreator {
     private void warn(String warning) {
         warnings.add(warning);
         Log.warning(warning);
+    }
+
+    /**
+     * An append diff of data against a stored version of the same file, if data is that
+     * version with bytes added at the end (a growing log) and the diff is small enough.
+     */
+    private byte[] appendDiff(BackupStore reader, String key, int base, byte[] data) {
+        // The base's recorded length and hash, without reading it (large files record none).
+        Long baseSize = reader.getFileSize(key, base);
+        int length;
+        if (baseSize == null) {
+            // A version stored before format 8, or in parts: compare its bytes.
+            byte[] baseData = resolveOrNull(reader, key, base);
+            if (baseData == null || data.length <= baseData.length || !startsWith(data, baseData)) {
+                return null;
+            }
+            length = baseData.length;
+        } else {
+            byte[] baseHash;
+            if (data.length <= baseSize || (baseHash = reader.getFileHash(key, base)) == null
+                    || !Arrays.equals(XXHash.xxh3Digest(data, 0, (int) (long) baseSize), baseHash)) {
+                return null;
+            }
+            length = (int) (long) baseSize;
+        }
+        byte[] diff = FileEncoding.encodeAppend(base, data, length);
+        return diff.length < data.length * opt.diffThreshold ? diff : null;
+    }
+
+    private static boolean startsWith(byte[] data, byte[] prefix) {
+        for (int i = 0; i < prefix.length; i++) {
+            if (data[i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static byte[] resolveOrNull(BackupStore reader, String key, int version) {

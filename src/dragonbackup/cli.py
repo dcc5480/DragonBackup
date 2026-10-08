@@ -49,6 +49,7 @@ from .backup_policy import (
     move_restore_preserved_paths,
 )
 from .store_v2 import BackupStoreV2
+from .file_encoding import SAME_AS, decode_same_as
 from .snapshot_v2 import build_snapshot_created_label, build_snapshot_stats_lines, create_snapshot_v2, list_snapshots_v2, load_snapshot_v2, parse_chunk_manifest_ref, parse_file_manifest_ref, scan_snapshot_files
 from .restore_v2 import restore_selected_files_v2, restore_snapshot_v2, verify_snapshot_v2
 from .validate import validate_snapshot_v2
@@ -1152,8 +1153,11 @@ def _resolve_file_diff_base_version(store: BackupStoreV2, path: str, version: in
         return None
 
     from .chunk_diff import deserialize_diff
+    from .file_encoding import decode_append, is_append
 
     try:
+        if is_append(file_data):
+            return decode_append(file_data)[0]
         diff = deserialize_diff(file_data)
     except Exception:
         return None
@@ -1206,6 +1210,11 @@ def _mark_reachable_file_chain(
         reachable_files.add(ref)
 
         if not store.files.is_diff(path, current_version):
+            # A version stored as the same content as another needs that one too.
+            row = store.conn.execute("SELECT encoding, data FROM files WHERE path = ? AND version = ?",
+                                     (path, current_version)).fetchone()
+            if row is not None and row[0] == SAME_AS:
+                reachable_files.add(decode_same_as(row[1]))
             return
         current_version = _resolve_file_diff_base_version(store, path, current_version)
 

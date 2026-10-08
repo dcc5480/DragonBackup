@@ -21,6 +21,7 @@ from .backup_policy import BackupScanPolicy
 from .region import RegionFile
 from .nbt import parse_nbt
 from .store_v2 import BackupStoreV2, content_hash_bytes, legacy_store_key, normalize_store_key
+from .file_encoding import RAW, SAME_AS, already_compressed, decode_append, encode_append, encode_full, encode_same_as, is_append
 from .hashing import hash_bytes, hash_file
 from .large_files import content_hash as large_content_hash, is_large as is_large_file, read_parts as read_large_parts
 
@@ -1430,114 +1431,86 @@ def create_snapshot_v2(
                     binary_files_unchanged += 1
                     binary_files_total += 1
                 file_result = "unchanged"
-            elif prev_ver is not None and enable_diffs:
-                # Changed - try to compute diff for NBT files
-                from .chunk_diff import is_nbt_file, compute_nbt_file_diff
-                
-                # Check if NBT by extension AND content
-                from .chunk_diff import is_nbt_data
+            else:
+                # Changed or new: a reference to a stored version with the same content, an
+                # NBT diff, an append diff (a file that only grew), or a full version.
+                from .chunk_diff import is_nbt_file, is_nbt_data, compute_nbt_file_diff
                 is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
-                
-                if is_nbt and prev_data is not None:
+                content_hash = content_hash_bytes(file_data)
+                stored_data = None
+                stored_is_diff = False
+                encoding = RAW
+                entry_ref = version
+                file_result = "updated" if prev_ver is not None else "added"
+                same = store.files.find_same_content(rel_path, content_hash, file_data)
+                if same is not None:
+                    stored_data, encoding = encode_same_as(*same), SAME_AS
+                elif prev_ver is not None and enable_diffs:
                     diff_base_version = _select_file_diff_base_version(
                         store, rel_path, prev_ver, diff_chain_mode
                     )
-                    base_for_diff = None if store.files.is_parts(rel_path, diff_base_version) \
-                        else store.files.get(rel_path, diff_base_version)
-                    if base_for_diff is None:
-                        base_for_diff = prev_data
-                        diff_base_version = prev_ver
-                    elif store.files.is_diff(rel_path, diff_base_version):
-                        resolved_base = _resolve_file_diff(store, rel_path, diff_base_version)
-                        if resolved_base is None:
+                    if is_nbt and prev_data is not None:
+                        base_for_diff = None if store.files.is_parts(rel_path, diff_base_version) \
+                            else store.files.get(rel_path, diff_base_version)
+                        if base_for_diff is None:
                             base_for_diff = prev_data
                             diff_base_version = prev_ver
-                        else:
-                            base_for_diff = resolved_base
-
-                    diff = compute_nbt_file_diff(
-                        base_for_diff, file_data, f":{diff_base_version}",
-                    )
-                    
-                    if diff and diff.is_efficient(len(file_data), diff_threshold):
-                        # Store as diff (serialized form is already cached in diff object)
-                        diff_data = diff.serialized
-                        store.files.put(rel_path, version, diff_data, is_diff=True,
-                                        content_hash=content_hash_bytes(file_data))
-                        files_diff += 1
-                        files_diff_size += len(diff_data)
-                        nbt_files_diff += 1
-                        nbt_files_diff_size += len(diff_data)
-                        manifest["other_files"][rel_path] = _build_file_manifest_entry(
-                            format_file_diff_ref(version, diff_base_version, diff_chain_mode),
-                            mode=current_mode,
+                        elif store.files.is_diff(rel_path, diff_base_version):
+                            resolved_base = _resolve_file_diff(store, rel_path, diff_base_version)
+                            if resolved_base is None:
+                                base_for_diff = prev_data
+                                diff_base_version = prev_ver
+                            else:
+                                base_for_diff = resolved_base
+                        diff = compute_nbt_file_diff(
+                            base_for_diff, file_data, f":{diff_base_version}",
                         )
+                        if diff and diff.is_efficient(len(file_data), diff_threshold):
+                            stored_data = diff.serialized
+                    elif not is_nbt and not already_compressed(file_data):
+                        stored_data = _append_diff(store, rel_path, diff_base_version, file_data, diff_threshold)
+                    if stored_data is not None:
+                        stored_is_diff = True
+                        entry_ref = format_file_diff_ref(version, diff_base_version, diff_chain_mode)
                         file_result = "diff"
-                    else:
-                        # Diff not efficient, store full
-                        store.files.put(rel_path, version, file_data, is_diff=False,
-                                content_hash=content_hash_bytes(file_data))
-                        files_updated += 1
-                        files_updated_size += len(file_data)
-                        nbt_files_updated += 1
-                        nbt_files_updated_size += len(file_data)
-                        manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
-                        file_result = "updated"
-                    nbt_files_total += 1
-                else:
-                    # Not an NBT file or no prev_data - store full
-                    store.files.put(rel_path, version, file_data, is_diff=False,
-                                content_hash=content_hash_bytes(file_data))
+                if stored_data is None:
+                    encoding, stored_data = encode_full(file_data)
+                store.files.put(rel_path, version, stored_data, is_diff=stored_is_diff,
+                                content_hash=content_hash, encoding=encoding, size=len(file_data))
+                stored_size = len(stored_data)
+                manifest["other_files"][rel_path] = _build_file_manifest_entry(entry_ref, mode=current_mode)
+                if file_result == "added":
+                    files_added += 1
+                    files_added_size += stored_size
+                elif file_result == "updated":
                     files_updated += 1
-                    files_updated_size += len(file_data)
-                    if is_nbt:
+                    files_updated_size += stored_size
+                else:
+                    files_diff += 1
+                    files_diff_size += stored_size
+                if is_nbt:
+                    nbt_files_total += 1
+                    if file_result == "added":
+                        nbt_files_added += 1
+                        nbt_files_added_size += stored_size
+                    elif file_result == "updated":
                         nbt_files_updated += 1
-                        nbt_files_updated_size += len(file_data)
-                        nbt_files_total += 1
+                        nbt_files_updated_size += stored_size
                     else:
+                        nbt_files_diff += 1
+                        nbt_files_diff_size += stored_size
+                else:
+                    binary_files_total += 1
+                    if file_result == "added":
+                        binary_files_added += 1
+                        binary_files_added_size += stored_size
+                    elif file_result == "updated":
                         binary_files_updated += 1
-                        binary_files_updated_size += len(file_data)
-                        binary_files_total += 1
-                    manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
-                    file_result = "updated"
-            elif prev_ver is not None:
-                # Changed but diffs disabled - store full
-                from .chunk_diff import is_nbt_file, is_nbt_data
-                is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
-                store.files.put(rel_path, version, file_data, is_diff=False,
-                                content_hash=content_hash_bytes(file_data))
-                files_updated += 1
-                files_updated_size += len(file_data)
-                if is_nbt:
-                    nbt_files_updated += 1
-                    nbt_files_updated_size += len(file_data)
-                    nbt_files_total += 1
-                else:
-                    binary_files_updated += 1
-                    binary_files_updated_size += len(file_data)
-                    binary_files_total += 1
-                manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
-                file_result = "updated"
-            else:
-                # New file
-                from .chunk_diff import is_nbt_file, is_nbt_data
-                is_nbt = is_nbt_file(rel_path) and is_nbt_data(file_data)
-                store.files.put(rel_path, version, file_data, is_diff=False,
-                                content_hash=content_hash_bytes(file_data))
-                manifest["other_files"][rel_path] = version
-                files_added += 1
-                files_added_size += len(file_data)
-                if is_nbt:
-                    nbt_files_added += 1
-                    nbt_files_added_size += len(file_data)
-                    nbt_files_total += 1
-                else:
-                    binary_files_added += 1
-                    binary_files_added_size += len(file_data)
-                    binary_files_total += 1
-                manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
-                file_result = "added"
-            
+                        binary_files_updated_size += stored_size
+                    else:
+                        binary_files_diff += 1
+                        binary_files_diff_size += stored_size
+
             if snapshot_kind == 'environment' and (rel_path == 'level.dat' or rel_path.endswith('/level.dat')) \
                     and rel_path not in prev_file_versions:
                 folder = 'the environment folder' if rel_path == 'level.dat' else rel_path[:-len('level.dat')]
@@ -1945,6 +1918,25 @@ def _chunk_payload_equal(blob_a: bytes, blob_b: bytes) -> bool:
     return raw_a is not None and raw_a == decompress_chunk_blob(blob_b)
 
 
+def _append_diff(store: BackupStoreV2, path: str, base_version: int, data: bytes,
+                 diff_threshold: float) -> Optional[bytes]:
+    """An append diff of data against a stored version of the same file, if data is that
+    version with bytes added at the end (a growing log) and the diff is small enough."""
+    if store.files.is_parts(path, base_version):
+        return None
+    base_size = store.files.get_size(path, base_version)
+    if base_size is None:
+        # A version stored before format 8: compare its bytes.
+        base = _resolve_file_diff(store, path, base_version)
+        if base is None or len(data) <= len(base) or not data.startswith(base):
+            return None
+        base_size = len(base)
+    elif len(data) <= base_size or content_hash_bytes(data[:base_size]) != store.files.get_content_hash(path, base_version):
+        return None
+    diff = encode_append(base_version, data[base_size:])
+    return diff if len(diff) < len(data) * diff_threshold else None
+
+
 def _resolve_file_diff(
     store: BackupStoreV2,
     path: str,
@@ -1978,6 +1970,12 @@ def _resolve_file_diff(
             return None
         
         if store.files.is_diff(path, current_version):
+            if is_append(diff_data):
+                current_version, appended = decode_append(diff_data)
+                diff_chain.append(appended)
+                if len(diff_chain) > 100000:
+                    return None
+                continue
             diff = deserialize_diff(diff_data)
             diff_chain.append(diff)
             
@@ -2002,6 +2000,9 @@ def _resolve_file_diff(
         # Apply diffs in order (oldest first)
         result_data = base_data
         for diff in reversed(diff_chain):
+            if isinstance(diff, bytes):  # an append diff's bytes
+                result_data = result_data + diff
+                continue
             result_data = apply_nbt_file_diff(result_data, diff)
             if result_data is None:
                 return None

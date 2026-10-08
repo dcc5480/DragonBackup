@@ -6,6 +6,7 @@ import io.github.dcc5480.dragonbackup.core.diff.DiffCodec;
 import io.github.dcc5480.dragonbackup.core.hash.XXHash;
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -153,7 +154,8 @@ public final class Chains {
         if (!row.isDiff) {
             return row.data;
         }
-        List<Diff> diffs = new ArrayList<>();
+        // NBT diffs (Diff) and the bytes of append diffs (byte[]), newest first.
+        List<Object> diffs = new ArrayList<>();
         Set<Integer> visited = new HashSet<>();
         int current = version;
         while (true) {
@@ -167,13 +169,30 @@ public final class Chains {
             if (!r.isDiff) {
                 byte[] data = r.data;
                 for (int i = diffs.size() - 1; i >= 0; i--) {
-                    data = ChunkDiffs.applyFileDiff(data, diffs.get(i));
+                    Object step = diffs.get(i);
+                    if (step instanceof byte[]) {
+                        byte[] appended = (byte[]) step;
+                        byte[] grown = Arrays.copyOf(data, data.length + appended.length);
+                        System.arraycopy(appended, 0, grown, data.length, appended.length);
+                        data = grown;
+                    } else {
+                        data = ChunkDiffs.applyFileDiff(data, (Diff) step);
+                    }
                 }
                 if (row.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
                     throw new IOException("rebuilt from full v" + current + " + " + diffs.size() + " diff(s) does not match the hash recorded for v"
                             + version + " (one of these stored versions is damaged)");
                 }
                 return data;
+            }
+            if (FileEncoding.isAppend(r.data)) {
+                try {
+                    diffs.add(FileEncoding.appended(r.data));
+                    current = FileEncoding.appendBase(r.data);
+                } catch (IOException | RuntimeException e) {
+                    throw new IOException("stored diff v" + current + " cannot be read (damaged): " + e.getMessage(), e);
+                }
+                continue;
             }
             Diff diff;
             try {

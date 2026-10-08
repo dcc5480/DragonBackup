@@ -39,6 +39,11 @@ Never on by default. Two operations, both in the command-line tool first:
    so deleting snapshots between kept ones frees little unless the kept diffs are rebuilt
    against kept bases (rebased), which costs a restore and a backup of each.
 
+A file version may also hold the content that versions of other paths or snapshots refer
+to (store format 8, [shared content](java-engine.md#store-format-8)): before deleting it,
+the versions referring to it are found through the content-hash index, and it is kept or
+its data moved to one of them.
+
 Both write the new manifests first (a delta payload whose base goes is rewritten as a
 full one) and delete rows after, so an interruption leaves only unreferenced rows, which
 the next run removes. A dry run reports what would be freed. SQLite reuses the freed pages;

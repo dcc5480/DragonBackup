@@ -128,8 +128,8 @@ is not what an environment store is for: 3.3 GiB are two large archives left in 
 folder (an old world zip, kept on purpose for the test, and a modpack download), 1.3 GiB
 are the server's log files (`logs/fml-server-*.log`, which grow and rotate and are stored
 whole whenever they change) and 0.33 GiB are mod jars kept twice, in `mods/` and in a dated
-copy of it. [size-ideas.md](size-ideas.md#files-other-than-chunks) describes how the last two
-could cost almost nothing.
+copy of it. [Store format 8](#store-format-8) stores logs as their added bytes, compresses
+text and keeps identical files once.
 
 - **The first backup** no longer decompresses anything (see
   [store format 3](#store-format-3)). It is bound by reading the world and writing
@@ -429,6 +429,67 @@ Environment backups also store region files with chunk-level storage now, as wor
 backups do (before, a world left in a server folder was stored as ordinary files, so each
 changed region file was stored whole again). `restore-files` restores matching region
 files too, rebuilt whole.
+
+## Store format 8
+
+Files other than region files used to be stored whole and uncompressed each time they
+changed. Three changes, in both engines (`file_encoding.py`, `FileEncoding.java`); format 7
+stores are upgraded in place (older versions stay readable):
+
+- **Compressed full versions.** A full version of a file that is not in an already
+  compressed format is kept as a raw deflate stream (level 6) when that keeps at most 90%
+  of its size (`files.encoding` 1). Already compressed formats are recognised by their
+  first bytes and stored as they are, without spending time on them: zip and jar, gzip and
+  zlib (NBT files), PNG, JPEG, GIF, WebP, Ogg, FLAC, MP3, MP4, xz, 7z, bzip2, zstd, LZ4, RAR
+  and web fonts.
+- **Append diffs.** A file that is its diff base (the previous version, or the jump-chain
+  base) with bytes added at the end, such as a log, is stored as a diff of `0x03`, the base
+  version (LEB128) and a raw deflate stream of the added bytes. The check costs one hash of
+  the file's first bytes: the base's length is recorded (`files.size`) and its hash already
+  was, so the base is not read. For versions stored before format 8, which have no
+  recorded length, the base is rebuilt and its bytes compared. Only files not in an
+  already compressed format (and not NBT files, which get NBT diffs) are checked.
+- **Shared content.** A full version of 4 KiB or more with the same content as a stored
+  full version (a copied, moved or renamed file, or one changed back) is stored as a
+  reference to it (`files.encoding` 2: LEB128 version, UTF-8 path). A version of the same
+  path is matched by its 64-bit hash, as unchanged files always have been; a version of
+  another path only if its bytes are equal too, so a hash collision cannot make a restore
+  wrong. The lookup uses an index of the hashes of full versions of 4 KiB or more (a
+  partial index, about 30 bytes per such version). Identical files in one snapshot share
+  too: the Java engine decides this in its single writer thread, in the snapshot's file
+  order, as the Python engine does.
+
+Every reader goes through one function that undoes this (`FileStoreV2.get`,
+`BackupStore.getFile`), so restores, validation, `verify --deep`, NBT diff bases and
+`restore-files` see the file's bytes. A reference whose target is missing counts as a
+missing version, and a damaged deflate stream as damaged data.
+
+### Effect
+
+Format 7 against format 8, Java engine, `tools/bench.py` (the Python engine stores the same
+amounts). The environment series replays 45 snapshots of a modded 1.7.10 server folder
+from the [six-year import](#six-years-of-a-modded-server): mods, configs, and logs that grow
+and rotate.
+
+| Series | Store, format 7 | Format 8 | Added by later snapshots, format 7 | Format 8 |
+|---|---|---|---|---|
+| Server folder (45 snapshots) | 1,737 MB | 383 MB | 1,346 MB | 19 MB |
+| Generated 1.7.10-1.21.11 (8 snapshots each) | 2.98-5.41 MB | +1.2% to +2.2% | | unchanged |
+| vanilla 1.14.1 (3 snapshots) | 54.6 MB | 52.5 MB | | unchanged |
+| vanilla 1.21.11 (2 snapshots) | 56.6 MB | 56.7 MB | | unchanged |
+| LOTR (5.5 GB world, 2 snapshots) | 3,779 MB | 3,779 MB | | unchanged |
+
+Small stores grow by about 65 KB once: the content-hash index's first 64 KiB page. Backup,
+validation and restore times did not change measurably: engine CPU time over each series
+was within the ±7% that identical runs differ by on the test machine (compressing changed
+files costs about what writing fewer bytes saves), and ten alternating restores of the
+vanilla 1.14.1 store took the same CPU time (7.4 s) with either version.
+
+What this means for removing backups later: a stored version can be the target of
+references from other paths and snapshots. Deleting one needs a lookup of the versions that
+refer to it (by its content hash, which the same index answers) and either keeping it or
+moving its data to one of them. That is a few index lookups per deleted version, not a scan
+of the store.
 
 ## Validation after mod backups
 

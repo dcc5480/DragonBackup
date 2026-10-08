@@ -211,7 +211,14 @@ public final class Verifier {
             return;
         }
         BackupStore reader = reader();
-        BackupStore.Row row = reader.getFile(key, ref.version);
+        BackupStore.Row row;
+        try {
+            row = reader.getFile(key, ref.version);
+        } catch (BackupStore.StoreException e) {
+            result.filesFound.incrementAndGet();
+            result.mismatches.add("file " + key + " v" + ref.version + ": " + Restorer.message(e));
+            return;
+        }
         if (row == null) {
             result.missing.add(key + ":v" + ref.version);
             return;

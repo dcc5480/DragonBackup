@@ -1,0 +1,177 @@
+package io.github.dcc5480.dragonbackup.core.store;
+
+import io.github.dcc5480.dragonbackup.core.io.Compression;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+/**
+ * How versions of files other than region files are stored (store format 8); the same as
+ * the Python engine's file_encoding.py.
+ *
+ * <p>A full version's row says how its data is kept (files.encoding): {@link #RAW}, the
+ * file's bytes; {@link #DEFLATE}, a raw deflate stream (level 6) of them, for a file not in
+ * an already compressed format ({@link #alreadyCompressed}) when that keeps at most 90% of
+ * its size; {@link #SAME_AS}, the same content as another stored full version of 4 KiB or
+ * more: LEB128 version, then that version's UTF-8 path (never itself a SAME_AS one).
+ * files.size is the file's length (rows written from format 8 on).
+ *
+ * <p>A file that only grew since its diff base (a log) is stored as a diff of
+ * {@link #APPEND_TAG}, the base version (LEB128) and a raw deflate stream of the appended
+ * bytes; NBT diffs start with other bytes.
+ */
+public final class FileEncoding {
+    public static final int RAW = 0;
+    public static final int DEFLATE = 1;
+    public static final int SAME_AS = 2;
+    public static final int APPEND_TAG = 0x03;
+    public static final int MIN_COMPRESS_SIZE = 64;
+    public static final double COMPRESS_RATIO = 0.9;
+    public static final int MIN_DEDUP_SIZE = 4096;
+
+    private static final byte[][] MAGIC = {
+        {0x1f, (byte) 0x8b},                                    // gzip (NBT files, .gz logs)
+        {'P', 'K', 3, 4}, {'P', 'K', 5, 6}, {'P', 'K', 7, 8},     // zip, jar
+        {(byte) 0x89, 'P', 'N', 'G'}, {(byte) 0xff, (byte) 0xd8, (byte) 0xff}, {'G', 'I', 'F', '8'},
+        {'O', 'g', 'g', 'S'}, {'f', 'L', 'a', 'C'}, {'I', 'D', '3'},
+        {(byte) 0xfd, '7', 'z', 'X', 'Z', 0}, {'7', 'z', (byte) 0xbc, (byte) 0xaf, 0x27, 0x1c}, {'B', 'Z', 'h'},
+        {0x28, (byte) 0xb5, 0x2f, (byte) 0xfd}, {0x04, 0x22, 0x4d, 0x18}, {'R', 'a', 'r', '!'},
+        {'w', 'O', 'F', '2'}, {'w', 'O', 'F', 'F'},
+    };
+
+    private FileEncoding() {
+    }
+
+    /** Whether data is in a format that is compressed already. */
+    public static boolean alreadyCompressed(byte[] data) {
+        for (byte[] magic : MAGIC) {
+            if (startsWith(data, 0, magic)) {
+                return true;
+            }
+        }
+        if (data.length >= 2 && (data[0] & 0xFF) == 0x78) {
+            int second = data[1] & 0xFF;
+            if (second == 0x01 || second == 0x5E || second == 0x9C || second == 0xDA) {
+                return true;  // zlib (NBT files)
+            }
+        }
+        if (data.length >= 12 && startsWith(data, 0, new byte[]{'R', 'I', 'F', 'F'}) && startsWith(data, 8, new byte[]{'W', 'E', 'B', 'P'})) {
+            return true;
+        }
+        return data.length >= 12 && startsWith(data, 4, new byte[]{'f', 't', 'y', 'p'});  // mp4, m4a
+    }
+
+    private static boolean startsWith(byte[] data, int offset, byte[] prefix) {
+        if (data.length < offset + prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (data[offset + i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A full version as stored: its encoding (RAW or DEFLATE) and bytes. */
+    public static final class Encoded {
+        public final int encoding;
+        public final byte[] data;
+
+        Encoded(int encoding, byte[] data) {
+            this.encoding = encoding;
+            this.data = data;
+        }
+    }
+
+    public static Encoded encodeFull(byte[] data) {
+        if (data.length < MIN_COMPRESS_SIZE || alreadyCompressed(data)) {
+            return new Encoded(RAW, data);
+        }
+        byte[] compressed = Compression.deflate(data, 6, true);
+        return compressed.length <= data.length * COMPRESS_RATIO ? new Encoded(DEFLATE, compressed) : new Encoded(RAW, data);
+    }
+
+    public static byte[] inflate(byte[] data, int offset) throws IOException {
+        return Compression.inflateRaw(data, offset, data.length - offset, null);
+    }
+
+    public static byte[] encodeSameAs(String path, int version) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeLeb128(out, version);
+        byte[] name = path.getBytes(StandardCharsets.UTF_8);
+        out.write(name, 0, name.length);
+        return out.toByteArray();
+    }
+
+    /** The version a SAME_AS row has the content of. */
+    public static final class SameAs {
+        public final String path;
+        public final int version;
+
+        public SameAs(String path, int version) {
+            this.path = path;
+            this.version = version;
+        }
+    }
+
+    public static SameAs decodeSameAs(byte[] data) throws IOException {
+        long[] read = readLeb128(data, 0);
+        return new SameAs(new String(data, (int) read[1], data.length - (int) read[1], StandardCharsets.UTF_8), (int) read[0]);
+    }
+
+    public static boolean isAppend(byte[] diff) {
+        return diff != null && diff.length > 0 && (diff[0] & 0xFF) == APPEND_TAG;
+    }
+
+    public static byte[] encodeAppend(int baseVersion, byte[] data, int from) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(APPEND_TAG);
+        writeLeb128(out, baseVersion);
+        byte[] compressed = Compression.deflate(Arrays.copyOfRange(data, from, data.length), 6, true);
+        out.write(compressed, 0, compressed.length);
+        return out.toByteArray();
+    }
+
+    /** An append diff's base version. */
+    public static int appendBase(byte[] diff) throws IOException {
+        return (int) readLeb128(diff, 1)[0];
+    }
+
+    /** An append diff's appended bytes. */
+    public static byte[] appended(byte[] diff) throws IOException {
+        return inflate(diff, (int) readLeb128(diff, 1)[1]);
+    }
+
+    private static void writeLeb128(ByteArrayOutputStream out, long value) {
+        while (true) {
+            int b = (int) (value & 0x7F);
+            value >>>= 7;
+            if (value != 0) {
+                out.write(b | 0x80);
+            } else {
+                out.write(b);
+                return;
+            }
+        }
+    }
+
+    /** {value, position after it}. */
+    private static long[] readLeb128(byte[] data, int pos) throws IOException {
+        long value = 0;
+        int shift = 0;
+        while (true) {
+            if (pos >= data.length || shift > 63) {
+                throw new IOException("Truncated stored file reference");
+            }
+            int b = data[pos++] & 0xFF;
+            value |= (long) (b & 0x7F) << shift;
+            if ((b & 0x80) == 0) {
+                return new long[]{value, pos};
+            }
+            shift += 7;
+        }
+    }
+}

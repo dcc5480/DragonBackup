@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Tuple, Dict, List
 
+from .file_encoding import DEFLATE, MIN_DEDUP_SIZE, RAW, SAME_AS, decode_same_as, encode_full, encode_same_as, inflate
+
 
 def normalize_store_key(path: str) -> str:
     """A store key from a path relative to a world or environment: '/'-separated.
@@ -107,7 +109,9 @@ def store_key_variants(path: str) -> List[str]:
 #   6: large files stored in parts (files.parts, file_parts; see large_files)
 #   7: a backslash in a key is part of a name, not a separator (manifests say so with
 #      "keys_exact"; see normalize_store_key)
-STORE_FORMAT_VERSION = 7
+#   8: full file versions compressed or shared with another stored version, and append
+#      diffs for files that only grew (files.encoding, files.size; see file_encoding)
+STORE_FORMAT_VERSION = 8
 
 
 class StoreFormatError(Exception):
@@ -545,23 +549,40 @@ class FileStoreV2:
         except sqlite3.OperationalError:
             pass  # Column already exists
         self.conn.execute("CREATE TABLE IF NOT EXISTS file_parts (key BLOB PRIMARY KEY, data BLOB NOT NULL)")
+        # Store format 8: how a full version is kept, and the file's length (file_encoding.py).
+        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(files)")}
+        if 'encoding' not in columns:
+            self.conn.execute("ALTER TABLE files ADD COLUMN encoding INTEGER NOT NULL DEFAULT 0")
+        if 'size' not in columns:
+            self.conn.execute("ALTER TABLE files ADD COLUMN size INTEGER")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS files_by_content ON files (content_hash) "
+            f"WHERE is_diff = 0 AND parts = 0 AND encoding < 2 AND size >= {MIN_DEDUP_SIZE}")
         self.conn.commit()
     
     def has(self, path: str, version: int) -> bool:
-        """Check if a specific file version exists."""
+        """Whether a file version is stored (and, for one stored as the same content as
+        another version, that version too)."""
         for variant in store_key_variants(path):
-            cursor = self.conn.execute(
-                "SELECT 1 FROM files WHERE path = ? AND version = ?",
+            row = self.conn.execute(
+                "SELECT encoding, data FROM files WHERE path = ? AND version = ?",
                 (variant, version)
-            )
-            if cursor.fetchone() is not None:
-                return True
+            ).fetchone()
+            if row is not None:
+                if row[0] != SAME_AS:
+                    return True
+                same_path, same_version = decode_same_as(row[1])
+                return self.conn.execute(
+                    "SELECT 1 FROM files WHERE path = ? AND version = ? AND is_diff = 0 AND parts = 0 AND encoding < 2",
+                    (same_path, same_version)).fetchone() is not None
         return False
     
     def put(self, path: str, version: int, data: bytes, is_diff: bool = False,
-            content_hash: Optional[bytes] = None, parts: bool = False) -> None:
+            content_hash: Optional[bytes] = None, parts: bool = False,
+            encoding: int = RAW, size: Optional[int] = None) -> None:
         """Store a file version. content_hash is content_hash_bytes() of the full file; with
-        parts, data is the keys of parts stored with put_part (see large_files.py)."""
+        parts, data is the keys of parts stored with put_part (see large_files.py); encoding
+        and size as in file_encoding.py."""
         target_path = None
         for variant in store_key_variants(path):
             cursor = self.conn.execute(
@@ -575,10 +596,49 @@ class FileStoreV2:
             target_path = path
 
         self.conn.execute(
-            "INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts) VALUES (?, ?, ?, ?, ?, ?)",
-            (target_path, version, 1 if is_diff else 0, data, content_hash, 1 if parts else 0)
+            "INSERT OR REPLACE INTO files (path, version, is_diff, data, content_hash, parts, encoding, size) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (target_path, version, 1 if is_diff else 0, data, content_hash, 1 if parts else 0, encoding, size)
         )
         self.commit_batcher.after_write(self.conn)
+
+    def put_full(self, path: str, version: int, data: bytes, content_hash: bytes) -> int:
+        """Store a full version of a file: as a reference to a stored version with the same
+        content (find_same_content), compressed, or as it is. Returns the bytes stored."""
+        same = self.find_same_content(path, content_hash, data)
+        if same is not None:
+            stored, encoding = encode_same_as(*same), SAME_AS
+        else:
+            encoding, stored = encode_full(data)
+        self.put(path, version, stored, content_hash=content_hash, encoding=encoding, size=len(data))
+        return len(stored)
+
+    def find_same_content(self, path: str, content_hash: bytes, data: bytes) -> Optional[Tuple[str, int]]:
+        """A stored full version (path, version) with the same content as data, for files
+        of MIN_DEDUP_SIZE or more. A version of the same path counts when its hash matches
+        (as an unchanged file does); one of another path only if its bytes match too."""
+        if len(data) < MIN_DEDUP_SIZE or content_hash is None:
+            return None
+        rows = self.conn.execute(
+            "SELECT path, version FROM files WHERE content_hash = ? AND is_diff = 0 AND parts = 0 "
+            f"AND encoding < 2 AND size >= {MIN_DEDUP_SIZE} AND size = ? ORDER BY version, path",
+            (content_hash, len(data))).fetchall()
+        for row_path, row_version in rows:
+            if row_path == path:
+                return row_path, row_version
+        for row_path, row_version in rows:
+            if self.get(row_path, row_version) == data:
+                return row_path, row_version
+        return None
+
+    def get_size(self, path: str, version: int) -> Optional[int]:
+        """The length of a file version (None for versions stored before format 8)."""
+        for variant in store_key_variants(path):
+            row = self.conn.execute(
+                "SELECT size FROM files WHERE path = ? AND version = ?", (variant, version)).fetchone()
+            if row:
+                return row[0]
+        return None
 
     def put_part(self, key: bytes, data: bytes) -> None:
         """Store a part of a large file under its key, unless a part with that key is stored."""
@@ -610,15 +670,28 @@ class FileStoreV2:
         return None
     
     def get(self, path: str, version: int) -> Optional[bytes]:
-        """Retrieve a specific file version."""
+        """A file version's stored data: a full version's bytes (decompressed, or those of
+        the version it has the same content as), a diff, or a large file's part keys. None
+        if it, or the version it refers to, is not stored."""
         for variant in store_key_variants(path):
             cursor = self.conn.execute(
-                "SELECT data FROM files WHERE path = ? AND version = ?",
+                "SELECT data, encoding FROM files WHERE path = ? AND version = ?",
                 (variant, version)
             )
             row = cursor.fetchone()
             if row:
-                return row[0]
+                data, encoding = row
+                if encoding == DEFLATE:
+                    return inflate(data)
+                if encoding == SAME_AS:
+                    same_path, same_version = decode_same_as(data)
+                    target = self.conn.execute(
+                        "SELECT data, encoding FROM files WHERE path = ? AND version = ? AND is_diff = 0 AND parts = 0",
+                        (same_path, same_version)).fetchone()
+                    if target is None or target[1] == SAME_AS:
+                        return None
+                    return inflate(target[0]) if target[1] == DEFLATE else target[0]
+                return data
         return None
     
     def is_diff(self, path: str, version: int) -> bool:
