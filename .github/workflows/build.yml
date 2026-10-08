@@ -1,10 +1,21 @@
 name: Build Mod JARs
 
 on:
+  # A push or pull request that changes only docs does not start the workflow.
   push:
     branches: [ main ]
+    paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore' ]
   pull_request:
     branches: [ main ]
+    paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore' ]
+  # Run by hand (gh workflow run build.yml): every job, including the macOS one.
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the run in progress; its changes are tested by
+# the newer run, which compares against the last successful run (tools/ci_areas.py).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 # ─────────────────────────────────────────────────────────────────
 # Version matrix strategy
@@ -17,9 +28,39 @@ on:
 # ─────────────────────────────────────────────────────────────────
 
 jobs:
+  # ─── What this push needs ────────────────────────────────────────
+  # Each job group below runs only when files it builds or tests changed since the last
+  # successful run (tools/ci_areas.py has the rules; an unknown path runs everything).
+  changes:
+    name: "Changed areas"
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      engine: ${{ steps.areas.outputs.engine }}
+      bukkit: ${{ steps.areas.outputs.bukkit }}
+      fabric: ${{ steps.areas.outputs.fabric }}
+      neoforge: ${{ steps.areas.outputs.neoforge }}
+      forge: ${{ steps.areas.outputs.forge }}
+      macos: ${{ steps.areas.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: areas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/ci_areas.py | tee -a "$GITHUB_OUTPUT"
+
   # ─── Python backup engine ────────────────────────────────────────
+  # macOS (billed at ten times Linux) runs in the macos job, on a run started by hand;
+  # the full suite also runs locally on macOS before a push.
   python-tests:
     name: "Python ${{ matrix.python }} (${{ matrix.os }})"
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -28,7 +69,6 @@ jobs:
           - { os: ubuntu-latest, python: "3.10" }
           - { os: ubuntu-latest, python: "3.14" }
           - { os: windows-latest, python: "3.11" }
-          - { os: macos-latest, python: "3.14" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,6 +91,8 @@ jobs:
   # ─── Java engine (core/) ─────────────────────────────────────────
   core-tests:
     name: "Java engine (Java ${{ matrix.java }}, ${{ matrix.os }})"
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -58,7 +100,6 @@ jobs:
         include:
           - { os: ubuntu-latest, java: "17" }
           - { os: windows-latest, java: "21" }
-          - { os: macos-latest, java: "21" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -77,9 +118,35 @@ jobs:
           if [ -z "$JAVA8" ]; then echo "no preinstalled Java 8; skipping"; exit 0; fi
           "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" stats
 
+  # ─── Both engines on macOS (runs started by hand) ────────────────
+  macos:
+    name: "Python 3.14 and Java engine (macos-latest)"
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Java engine unit tests
+        working-directory: core
+        run: ./gradlew --no-daemon test cliJar
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest -q
+
   # ─── Bukkit plugin (Spigot, Paper) ──────────────────────────────
   build-bukkit:
     name: "Bukkit plugin"
+    needs: changes
+    if: needs.changes.outputs.bukkit == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -99,6 +166,8 @@ jobs:
   # ─── NeoForge mod ────────────────────────────────────────────────
   build-neoforge:
     name: "NeoForge ${{ matrix.mc_version }}"
+    needs: changes
+    if: needs.changes.outputs.neoforge == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -181,6 +250,8 @@ jobs:
   # ─── Forge mod, 1.20.1 (forge-modern) ────────────────────────────
   build-forge-modern:
     name: "Forge ${{ matrix.mc_version }}"
+    needs: changes
+    if: needs.changes.outputs.forge == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -316,6 +387,8 @@ jobs:
   # ─── Fabric mod ──────────────────────────────────────────────────
   build-fabric:
     name: "Fabric ${{ matrix.mc_version }}"
+    needs: changes
+    if: needs.changes.outputs.fabric == 'true'
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.experimental }}
 
@@ -536,6 +609,8 @@ jobs:
   # ─── Forge legacy track ─────────────────────────────────────────
   build-forge-legacy:
     name: "Forge ${{ matrix.mc_version }}"
+    needs: changes
+    if: needs.changes.outputs.forge == 'true'
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.experimental }}
 
