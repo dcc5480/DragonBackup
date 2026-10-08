@@ -43,7 +43,7 @@ world before it counts as done, so a backup that reports success restores exactl
 |---|---|
 | `/dragonbackup start` | Backs up this world and the game folder |
 | `/dragonbackup start environment` | Backs up only the game folder |
-| `/dragonbackup start all` | Backs up every world in `saves/`, one after another (run it twice within 60 seconds to confirm) |
+| `/dragonbackup start all` | Backs up the game folder, then every world in `saves/` (and a server's world), one after another; run it twice within 60 seconds to confirm |
 | `/dragonbackup status` | Shows a backup or restore in progress, the last backup and the schedule |
 
 ### Scheduled backups

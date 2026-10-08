@@ -6,6 +6,7 @@ mod for that version, and drives the server over RCON. Run with:
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 """
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -87,6 +88,29 @@ def wait_for_restore_state(root, statuses, timeout=600):
                 return state
         time.sleep(1)
     raise TimeoutError(f'restore state never reached {statuses}')
+
+
+@pytest.mark.parametrize('mc_version', FABRIC_TARGETS[-1:])  # the same code on every version
+def test_start_all_backs_up_the_environment_and_every_world(tmp_path, mc_version):
+    mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)
+    server = TestServer(tmp_path / 'server', mc_version, mods=[mod, fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    with server:
+        server.command('save-all flush')
+        # Another world in saves/, as a singleplayer game folder has.
+        shutil.copytree(server.root / 'world', server.root / 'saves' / 'Other',
+                        ignore=shutil.ignore_patterns('session.lock'))
+        mark = server.line_count()
+        server.command('dragonbackup start all')  # asks for confirmation
+        server.command('dragonbackup start all')
+        result = server.wait_for_log(r'All-world backup (complete|finished|aborted|failed)', timeout=900, start=mark)
+        assert 'All-world backup complete. Backed up 2 worlds.' in result, result
+    dragon = server.root / 'dragon_backups'
+    # One environment snapshot (linked to no world) and one snapshot per world, all named for start all.
+    for store in (dragon / 'world', dragon / 'Other', *(dragon / '_environments').iterdir()):
+        proc = dragonbackup_cli('--store', str(store), 'info', '0')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert 'Name: All-world backup' in proc.stdout, (store, proc.stdout)
 
 
 @pytest.mark.parametrize('mc_version', FABRIC_TARGETS)

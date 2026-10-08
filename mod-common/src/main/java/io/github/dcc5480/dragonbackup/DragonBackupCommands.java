@@ -271,7 +271,7 @@ public final class DragonBackupCommands {
         }
 
         startAllConfirmUntilMs = 0L;
-        if (!BackupProcess.startAllWorldBackups(server, "Manual backup")) {
+        if (!BackupProcess.startAllWorldBackups(server, "All-world backup")) {
             source.sendMessage("§eCould not start the all-world backup because another operation is already in progress.");
             return 0;
         }
