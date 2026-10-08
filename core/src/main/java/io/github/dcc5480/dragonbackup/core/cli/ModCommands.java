@@ -899,13 +899,7 @@ final class ModCommands {
         if (a.positional().size() < 2) {
             throw new Main.UsageException("restore needs SNAPSHOT and OUTPUT");
         }
-        int version;
-        try {
-            version = Integer.parseInt(a.positional().get(0));
-        } catch (NumberFormatException e) {
-            err.println("Error: Requires integer version number, got: " + a.positional().get(0));
-            return 1;
-        }
+        int version = snapshotNumber(a.positional().get(0), storePath);
         Path output = path(a.positional().get(1));
         Path progressFile = path(a.one("--progress-file"));
         boolean restoreEnvironment = a.flag("--restore-environment");
@@ -992,6 +986,24 @@ final class ModCommands {
             // Errors are shown even with -q, which only silences progress.
             err.println("Error: " + e.getMessage());
             return 1;
+        }
+    }
+
+    /** A snapshot number, or "latest" for the store's newest snapshot. */
+    static int snapshotNumber(String text, Path storePath) throws IOException {
+        if (text.equals("latest")) {
+            try (BackupStore store = BackupStore.open(storePath)) {
+                List<Integer> versions = store.snapshotVersions();
+                if (versions.isEmpty()) {
+                    throw new Main.UsageException("the store has no snapshots");
+                }
+                return versions.get(versions.size() - 1);
+            }
+        }
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            throw new Main.UsageException("invalid snapshot " + text + " (a snapshot number or \"latest\")");
         }
     }
 
@@ -1114,7 +1126,10 @@ final class ModCommands {
 
     @SuppressWarnings("unchecked")
     int restoreFiles(Main.ArgsView a, Path storePath) throws IOException {
-        int version = Integer.parseInt(a.positional().get(0));
+        if (a.positional().size() < 2) {
+            throw new Main.UsageException("restore-files needs SNAPSHOT and OUTPUT");
+        }
+        int version = snapshotNumber(a.positional().get(0), storePath);
         Path output = path(a.positional().get(1));
         List<String> patterns = a.all("--path");
         if (patterns.isEmpty()) {

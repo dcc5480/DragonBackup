@@ -1,0 +1,258 @@
+# Help text of the command-line tool (Help.java). "@@ name" starts a command's page, the
+# first page is the overview; PROG is replaced by how the tool was started. Lines starting
+# with "#" are comments. Keep lines under 90 characters.
+@@
+Dragon Backup command-line tool: look at, check and restore backup stores without
+running Minecraft, back up world folders, and import existing backups.
+
+Usage: PROG [--store STORE] [-q] [--threads N] COMMAND [ARGUMENTS]
+       PROG help [COMMAND]
+
+A store is the folder holding one world's backups (store.db and snapshots/). The mods
+and the plugin keep one per world in dragon_backups/<world>, and each world's
+environment backups (mods, configs, server files) in dragon_backups/_environments/<name>.
+
+Look at a store:
+  list             List the snapshots in a store
+  info             Show everything recorded about one snapshot (JSON)
+  stats            Show what a store holds and how large it is
+  verify           Check that snapshots are complete and undamaged
+
+Restore:
+  restore          Restore a snapshot into a folder
+  restore-files    Restore chosen files or folders from a snapshot
+  restore-chunks   Put back a rectangle of chunks into an existing world
+
+Back up:
+  backup           Back up a world folder (and its game folder)
+  import           Turn existing world copies, archives or download links into snapshots
+  validate         Check that a snapshot reproduces a world folder exactly
+
+Options for every command:
+  --store STORE    The store to use (default: ./dragon_backups)
+  -q, --quiet      Print only results, warnings and errors
+  --threads N      Worker threads (default: the number of CPU cores, at most 8)
+
+Run "PROG help COMMAND" or "PROG COMMAND --help" for a command's options and examples.
+The commands the mods run themselves (mod-backup and others) are described in
+docs/mod-interface.md.
+
+@@ list
+Usage: PROG --store STORE list [--json]
+
+Lists the store's snapshots, oldest first: number, time saved, Minecraft version, number
+of chunks and files, how much the snapshot added to the store, and its name.
+
+Options:
+  --json           Print the list as JSON, with each snapshot's details
+
+Examples:
+  PROG --store dragon_backups/MyWorld list
+  PROG --store dragon_backups/_environments/server list
+
+@@ info
+Usage: PROG --store STORE info SNAPSHOT
+
+Prints everything recorded about one snapshot as JSON: when and from where it was made,
+the Minecraft and mod versions, statistics, the ignore rules used and the linked
+environment snapshot. SNAPSHOT is a snapshot number or "latest".
+
+Example:
+  PROG --store dragon_backups/MyWorld info latest
+
+@@ stats
+Usage: PROG --store STORE stats
+
+Shows the number of snapshots, region files, stored chunk and file versions, the size of
+the store's database and of its logs.
+
+@@ verify
+Usage: PROG --store STORE verify [SNAPSHOT | all] [--deep]
+
+Checks the store on its own, without the world: that everything each snapshot needs is
+present (and with --deep, undamaged). SNAPSHOT is a snapshot number or "latest"; without
+one, or with "all", every snapshot is checked. Exits with status 1 if a check fails, and
+lists what is missing or damaged.
+
+Options:
+  --deep           Also rebuild every stored chunk and file and check it against the
+                   hash recorded when it was backed up (reads the whole store)
+
+Examples:
+  PROG --store dragon_backups/MyWorld verify latest
+  PROG --store dragon_backups/MyWorld verify all --deep
+
+@@ restore
+Usage: PROG --store STORE restore SNAPSHOT OUTPUT [options]
+
+Restores a snapshot into the folder OUTPUT, which is created if needed. Restore into a
+new or empty folder: files already in OUTPUT that the snapshot does not hold are left in
+place. Every chunk and file comes back byte for byte as it was backed up. SNAPSHOT is a
+snapshot number or "latest".
+
+To put a restored world into use, close the game (or stop the server), then replace the
+world folder with OUTPUT. In-game restores (/dragonbackup restore) do this for you and
+back up the current world first.
+
+Options:
+  -r, --region KEY         Restore only this region file, as named in the store
+                           (for example region/r.0.0.mca; repeatable)
+  --restore-environment    Also restore the linked environment snapshot
+  --environment-output DIR Where to restore it (default: a folder next to OUTPUT named
+                           after the environment)
+
+Examples:
+  PROG --store dragon_backups/MyWorld restore 12 restored/MyWorld
+  PROG --store dragon_backups/MyWorld restore latest restored/MyWorld --restore-environment
+
+@@ restore-files
+Usage: PROG --store STORE restore-files SNAPSHOT OUTPUT --path PATTERN [--path PATTERN]...
+
+Restores only the files that match, into OUTPUT (created if needed), keeping their
+folders. Use it to get back a player file, a config or a mod's data without restoring
+everything. Region files that match are rebuilt whole. SNAPSHOT is a snapshot number or
+"latest". Exits with status 1 if nothing matched.
+
+  --path PATTERN   A file (playerdata/<uuid>.dat), a folder (config/ restores
+                   everything in it) or a pattern with * ? and [...]
+                   (stats/*.json); paths are relative to the world or game folder.
+                   Repeatable.
+
+Use the world's store for world files, and the environment store
+(dragon_backups/_environments/<name>) for mods, configs and other game files.
+
+Examples:
+  PROG --store dragon_backups/MyWorld restore-files 12 out --path level.dat
+  PROG --store dragon_backups/_environments/server restore-files latest out --path config/
+
+@@ restore-chunks
+Usage: PROG --store STORE restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [options]
+
+Puts back the chunks between two corners from a snapshot into the existing world folder
+WORLD, in place, and leaves the rest of the world as it is now. Close the world (or stop
+the server) first. Matching entity and point-of-interest data (1.17+) is restored with the
+blocks, and the region files it changes are copied to
+<WORLD>.chunk-restore-backup-<time>/ first. SNAPSHOT is a snapshot number or "latest".
+
+It refuses chunks saved by a newer Minecraft version than the world (the game cannot
+read them), and on Forge 1.7.10 chunks whose block ids mean other blocks in the world,
+with exit status 3. Chunks from an older version are restored, and Minecraft upgrades
+them when it loads them.
+
+Options:
+  --from X,Z, --to X,Z   Opposite corners, in chunk coordinates (or blocks with --blocks)
+  --blocks               The corners are block coordinates, as on the F3 screen
+  --dimension D          overworld (default), the_nether, the_end, a dimension id such
+                         as mymod:mining, or a region folder such as DIM7/region
+  --no-related           Restore only the block data, not the entity and POI chunks
+  --dry-run              Report what would change, change nothing
+  --force                Restore chunks that would otherwise be refused
+
+Examples:
+  PROG --store dragon_backups/MyWorld restore-chunks 12 saves/MyWorld --from -4,-4 --to 3,3
+  PROG --store dragon_backups/MyWorld restore-chunks latest world --blocks \
+      --from -100,250 --to 40,400 --dimension the_nether --dry-run
+
+@@ backup
+Usage: PROG --store STORE backup WORLD (--environment DIR | --no-environment) [options]
+
+Backs up the world folder WORLD as a new snapshot. Only chunks and files that changed
+since the store's previous snapshot are stored, mostly as small diffs. Back up a world
+that nothing is writing to: a closed world, a stopped server, or a copy. (The mods pause
+saving and copy the world before backing it up.)
+
+With --environment, the game folder around the world (mods, configs, scripts, server
+files) is backed up too, as a snapshot in a separate environment store, linked to the
+world snapshot. Its default rules leave out world folders, backups, caches and
+latest.log.
+
+Options:
+  --environment DIR        Also back up this game folder (the one holding mods/, config/)
+  --no-environment         Back up only the world
+  --environment-store DIR  The environment store (default: _environments/<name> next to
+                           the world store)
+  --environment-name N     The environment's name (default: the folder's name)
+  -n, --name N             A name for the snapshot, shown by list
+  --exclude P              Leave out paths matching P (gitignore syntax; repeatable)
+  --include P              Keep paths matching P that another rule leaves out
+  --policy-file F          More rules from file F (WORLD/.dragonbackupignore is always read)
+  --environment-exclude P, --environment-include P, --environment-policy-file F
+                           The same for the environment (DIR/.dragonbackupignore is read)
+  --disable-diffs          Store changed chunks and files whole instead of as diffs
+  --diff-chain jump|linear jump (default) keeps restores fast however many snapshots
+                           there are; linear diffs against the previous snapshot
+  --diff-threshold F       Keep a diff only if it is smaller than F times the whole
+                           chunk or file (default 0.5)
+
+Examples:
+  PROG --store backups/survival backup /srv/survival/world --environment /srv/survival
+  PROG --store backups/MyWorld backup saves/MyWorld --no-environment -n "before the update"
+
+@@ import
+Usage: PROG --store STORE import SOURCE... [options]
+
+Turns copies of a world that already exist into snapshots, ordered by when each world
+was saved: folders of old backups, archives (.zip, .tar, .tar.gz; .7z, .rar, .tar.xz and
+others through the system's tar or 7-Zip) and http(s) links to them. Each snapshot is
+validated against its source before the next one starts, the import stops at the first
+failure, and at the end the whole store is verified. Sources are only read; downloads
+and extracted copies are deleted once their snapshot is valid. Running the same command
+again resumes an interrupted import.
+
+Sources and order:
+  --sources-file F         Read more sources from F, one per line (# starts a comment)
+  --world PATH             When a source holds several worlds, the one to import (the
+                           others go into their own stores)
+  --world-name N           The world name recorded in the snapshots
+  --sort saved|given       saved (default): by the time each world was last saved;
+                           given: in the order given (needed for .7z, .rar and links
+                           whose servers cannot send parts of a file)
+Environments (the game folder around a world):
+  --environments ENV...    Environment sources, paired with the worlds by position (the
+                           first with the first world, and so on); give it after the
+                           worlds. "-" stands for no environment at that position.
+  --environment-sources-file F
+                           The same, one per line ("-" or an empty line for a gap)
+  --environment ENV        An environment imported on its own (repeatable)
+  --environment-store DIR, --environment-name N
+                           As for backup
+Checks and output:
+  --restore-check          Also restore each snapshot in memory and compare every file
+                           with its source, byte for byte
+  --skip-unreadable        Import the other sources when some cannot be read (such as a
+                           zip cut off while it was being copied), and list those
+  --report F               Append one JSON line per snapshot to F (sizes, timings, stats)
+  --temp-base DIR          Where downloads and extracted copies go (default: a folder
+                           next to the store)
+Ignore rules:
+  --exclude P, --include P, --policy-file F, --environment-exclude P,
+  --environment-include P, --environment-policy-file F
+                           As for backup
+
+Examples:
+  PROG --store imported/survival import /backups/*/world
+  PROG --store imported/survival import /backups/*/server/world --environments /backups/*/server
+  PROG --store imported/survival import --sources-file links.txt --restore-check --report import.jsonl
+
+@@ validate
+Usage: PROG --store STORE validate SNAPSHOT WORLD [--full-validate]
+
+Checks that a snapshot reproduces the world folder WORLD exactly (what the mods run after
+every backup, against the copy they backed up). SNAPSHOT is a snapshot number or "latest".
+Exits with status 1 and lists the differences if it does not.
+
+Options:
+  --full-validate  Rebuild every chunk and file of the snapshot, instead of only those it
+                   stored (earlier ones are compared through their recorded hashes)
+
+Example:
+  PROG --store backups/survival validate latest /srv/survival/world
+
+@@ mod-commands
+Usage: PROG COMMAND [ARGUMENTS]
+
+mod-backup, mod-backup-environment, snapshot-counts, restore-preserve-ignored,
+complete-restore-swap, prune, advance-tempcopy-queue and estimate-size are run by the
+mods and the plugin, which pass their arguments and read their output and progress
+files. They are described in docs/mod-interface.md. Use the commands listed by
+"PROG help" instead.

@@ -116,7 +116,9 @@ jobs:
         run: |
           JAVA8=$(ls -d /usr/lib/jvm/temurin-8-jdk-amd64 2>/dev/null || true)
           if [ -z "$JAVA8" ]; then echo "no preinstalled Java 8; skipping"; exit 0; fi
-          "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" stats
+          mkdir -p "$RUNNER_TEMP/world" && echo test > "$RUNNER_TEMP/world/notes.txt"
+          "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" backup "$RUNNER_TEMP/world" --no-environment
+          "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" list
 
   # ─── Both engines on macOS (runs started by hand) ────────────────
   macos:

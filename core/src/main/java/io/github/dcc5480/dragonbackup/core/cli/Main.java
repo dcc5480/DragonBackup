@@ -32,6 +32,8 @@ public final class Main {
     private final PrintStream err;
     private boolean quiet;
     private Path storePath;
+    /** The command being run, for the usage shown with an error. */
+    private String command;
     private int threads = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
 
     private Main(PrintStream out, PrintStream err) {
@@ -50,7 +52,13 @@ public final class Main {
         } catch (UsageException e) {
             err.println("Error: " + e.getMessage());
             err.println();
-            m.usage();
+            String usage = m.command == null ? null : Help.usage(m.command);
+            if (usage == null) {
+                err.print(Help.overview());
+            } else {
+                err.print(usage);
+                err.println("Run \"" + Help.program() + " help " + m.command + "\" for details.");
+            }
             return 2;
         } catch (ChunkRestorer.RefusedException e) {
             err.println("Error: " + e.getMessage());
@@ -70,31 +78,6 @@ public final class Main {
         UsageException(String message) {
             super(message);
         }
-    }
-
-    private void usage() {
-        err.println("Usage: dragonbackup [-q] [--threads N] --store STORE <command> [options]");
-        err.println();
-        err.println("Commands:");
-        err.println("  backup WORLD (--environment DIR | --no-environment) [--name N] [--disable-diffs]");
-        err.println("         [--diff-chain jump|linear] [--diff-threshold F] [--exclude P]... [--include P]...");
-        err.println("         [--policy-file F] [--environment-store DIR] [--environment-name N]");
-        err.println("  restore SNAPSHOT OUTPUT [--region KEY]...");
-        err.println("  restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z [--blocks] [--dimension DIR]");
-        err.println("         [--no-related] [--dry-run] [--force]");
-        err.println("  verify SNAPSHOT|all [--deep]");
-        err.println("  import WORLD... [--sources-file F] [--environments ENV...] [--environment-sources-file F]");
-        err.println("         [--environment ENV]... [--sort saved|given] [--world PATH] [--world-name N] [--restore-check]");
-        err.println("         [--report F] [--temp-base DIR] [--exclude P]... [--include P]... [--policy-file F]");
-        err.println("         [--environment-name N] [--environment-store DIR] [--environment-exclude P]...");
-        err.println("         [--environment-include P]... [--environment-policy-file F] [--skip-unreadable]");
-        err.println("         (folders, archives or URLs; environments pair with worlds by position, - for none)");
-        err.println("  validate SNAPSHOT WORLD [--full-validate]");
-        err.println("  mod-backup, mod-backup-environment, snapshot-counts, restore-files, restore-preserve-ignored,");
-        err.println("  complete-restore-swap, prune, advance-tempcopy-queue (used by the mods; same options as the Python CLI)");
-        err.println("  list");
-        err.println("  info SNAPSHOT");
-        err.println("  stats");
     }
 
     /** Read access to parsed arguments. */
@@ -192,7 +175,7 @@ public final class Main {
 
     private int dispatch(String[] argv) throws IOException {
         List<String> list = new ArrayList<>(Arrays.asList(argv));
-        String command = null;
+        boolean help = list.contains("--help") || list.contains("-h");
         int commandIndex = -1;
         for (int i = 0; i < list.size(); i++) {
             String s = list.get(i);
@@ -206,17 +189,43 @@ public final class Main {
                 break;
             }
         }
+        if (command == null && help) {
+            out.print(Help.overview());
+            return 0;
+        }
         if (command == null) {
             throw new UsageException("no command given");
         }
         List<String> rest = new ArrayList<>(list.subList(0, commandIndex));
         rest.addAll(list.subList(commandIndex + 1, list.size()));
+        if (command.equals("help")) {
+            List<String> topics = parse(rest).positional;
+            String topic = topics.isEmpty() ? null : topics.get(0);
+            command = topic;
+            if (topic != null && Help.page(topic) == null) {
+                throw new UsageException("unknown command " + topic);
+            }
+            out.print(topic == null ? Help.overview() : Help.page(topic));
+            return 0;
+        }
+        if (Help.page(command) == null) {
+            String unknown = command;
+            command = null;
+            throw new UsageException("unknown command " + unknown);
+        }
+        if (help) {
+            out.print(Help.page(command));
+            return 0;
+        }
         Args a = parse(rest);
         quiet = a.flag("-q") || a.flag("--quiet");
         if (a.one("--threads") != null) {
             threads = Math.max(1, Integer.parseInt(a.one("--threads")));
         }
         storePath = Paths.get(a.one("--store") != null ? a.one("--store") : "dragon_backups").toAbsolutePath().normalize();
+        if (READ_COMMANDS.contains(command)) {
+            requireStore(storePath);
+        }
         ModCommands mod = new ModCommands(out, err, quiet, threads);
         switch (command) {
             case "mod-backup":
@@ -258,6 +267,49 @@ public final class Main {
             default:
                 throw new UsageException("unknown command " + command);
         }
+    }
+
+    /** Commands that only read a store: they must not create one where there is none. */
+    private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "stats", "verify", "validate", "restore",
+            "restore-files", "restore-chunks", "snapshot-counts");
+
+    /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
+    static void requireStore(Path path) throws IOException {
+        if (Files.isRegularFile(path.resolve(BackupStore.DB_FILENAME))) {
+            return;
+        }
+        List<Path> stores = new ArrayList<>();
+        if (Files.isDirectory(path)) {
+            List<Path> candidates = new ArrayList<>();
+            try (java.util.stream.Stream<Path> children = Files.list(path)) {
+                children.sorted().forEach(candidates::add);
+            }
+            Path environments = path.resolve("_environments");
+            if (Files.isDirectory(environments)) {
+                try (java.util.stream.Stream<Path> children = Files.list(environments)) {
+                    children.sorted().forEach(candidates::add);
+                }
+            }
+            for (Path candidate : candidates) {
+                if (Files.isRegularFile(candidate.resolve(BackupStore.DB_FILENAME))) {
+                    stores.add(candidate);
+                }
+            }
+        }
+        StringBuilder message = new StringBuilder("no backup store in " + path + " (a store is a folder holding "
+                + BackupStore.DB_FILENAME + ")");
+        if (stores.isEmpty()) {
+            message.append("; choose one with --store (the mods keep one per world in dragon_backups/<world>)");
+        } else {
+            message.append("; these folders in it are stores, choose one with --store:");
+            for (Path store : stores.subList(0, Math.min(stores.size(), 20))) {
+                message.append("\n  ").append(store);
+            }
+            if (stores.size() > 20) {
+                message.append("\n  ... and ").append(stores.size() - 20).append(" more");
+            }
+        }
+        throw new UsageException(message.toString());
     }
 
     private void log(String s) {
