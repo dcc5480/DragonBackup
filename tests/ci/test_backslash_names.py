@@ -128,6 +128,7 @@ def test_windows_refusal_skips_entries_that_write_nothing(monkeypatch):
     assert restore_v2._windows_refusal_for('a:b', 'RD:1:0', False) is None
     assert restore_v2._windows_refusal_for('r/a:b.mca', {'_ts': 0, '0,0': 'R:0'}, True) is None
     assert restore_v2._windows_refusal_for('r/a:b.mca', {'0,0': 'R:0', '0,1': 1}, True) == 'refused'
+    assert restore_v2._windows_refusal_for('r/a:b.mca', {'_empty': True, '0,0': 'R:0'}, True) == 'refused'
 
 @pytest.mark.parametrize('engine', _engines())
 def test_store_from_linux_keeps_working_on_this_system(tmp_path, engine):

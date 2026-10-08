@@ -154,7 +154,8 @@ public final class Restorer {
                 futures.add(pool.submit(() -> {
                     Object info = e.getValue();
                     if (!(info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY))) {
-                        if (restoreFile(reader(), e.getKey(), info, output.resolve(e.getKey()), result, sink)) {
+                        // a deleted file is resolved to no path: its name may not be one this system can hold
+                        if (writesNothing(info, false) || restoreFile(reader(), e.getKey(), info, output.resolve(e.getKey()), result, sink)) {
                             result.filesRestored.incrementAndGet();
                         } else {
                             result.filesFailed.incrementAndGet();
@@ -196,13 +197,16 @@ public final class Restorer {
         });
     }
 
-    /** A file deleted in this snapshot, or a region whose chunks all were: nothing to write. */
+    /** A file deleted in this snapshot, or a region (not kept as an empty file) whose chunks all were: nothing to write. */
     private static boolean writesNothing(Object entry, boolean region) {
         if (!region) {
             return Manifests.parseFileRef(entry).removed;
         }
         if (!(entry instanceof Map)) {
             return true;
+        }
+        if (Boolean.TRUE.equals(((Map<?, ?>) entry).get(Manifests.EMPTY_KEY))) {
+            return false;
         }
         for (Map.Entry<?, ?> c : ((Map<?, ?>) entry).entrySet()) {
             if (!String.valueOf(c.getKey()).startsWith("_") && !Manifests.parseChunkRef(c.getValue()).removed) {
@@ -233,6 +237,9 @@ public final class Restorer {
         Map<String, Object> entry = (Map<String, Object>) entryObj;
         if (entry.containsKey(Manifests.ERROR_KEY)) {
             log.accept("Skipping " + key + " (error in snapshot)");
+            return;
+        }
+        if (writesNothing(entry, true)) {
             return;
         }
         Path regionPath = output.resolve(key);

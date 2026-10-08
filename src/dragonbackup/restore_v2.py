@@ -28,9 +28,10 @@ from .snapshot_v2 import (
 
 def _windows_refusal_for(key: str, entry, region: bool) -> Optional[str]:
     """windows_refusal for an entry this restore would write; a file deleted in this
-    snapshot (or a region whose chunks all were) writes nothing, so its name is no problem."""
+    snapshot (or a region, not kept as an empty file, whose chunks all were) writes nothing,
+    so its name is no problem."""
     if region:
-        removed = isinstance(entry, dict) and all(
+        removed = isinstance(entry, dict) and not entry.get('_empty') and all(
             parse_chunk_manifest_ref(v)[2] for k, v in entry.items() if not k.startswith('_'))
     else:
         removed = parse_file_manifest_ref(entry)[2]
