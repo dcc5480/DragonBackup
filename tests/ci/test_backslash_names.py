@@ -117,6 +117,18 @@ def test_windows_name_rules(name, problem):
     assert windows_name_problem(name) == problem
 
 
+
+def test_windows_refusal_skips_entries_that_write_nothing(monkeypatch):
+    """A file deleted in a later snapshot stays in its manifest as a removal marker; a
+    restore writes nothing for it, so its name must not fail the restore on Windows."""
+    from dragonbackup import restore_v2
+    monkeypatch.setattr(restore_v2, 'windows_refusal', lambda key: 'refused')
+    assert restore_v2._windows_refusal_for('a:b', 0, False) == 'refused'
+    assert restore_v2._windows_refusal_for('a:b', 'R:0', False) is None
+    assert restore_v2._windows_refusal_for('a:b', 'RD:1:0', False) is None
+    assert restore_v2._windows_refusal_for('r/a:b.mca', {'_ts': 0, '0,0': 'R:0'}, True) is None
+    assert restore_v2._windows_refusal_for('r/a:b.mca', {'0,0': 'R:0', '0,1': 1}, True) == 'refused'
+
 @pytest.mark.parametrize('engine', _engines())
 def test_store_from_linux_keeps_working_on_this_system(tmp_path, engine):
     """A store made on Linux or macOS (tests/fixtures/posix-names-store.tar.gz), carried to

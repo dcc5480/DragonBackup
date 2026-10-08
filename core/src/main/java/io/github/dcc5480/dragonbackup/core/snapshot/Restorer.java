@@ -185,7 +185,8 @@ public final class Restorer {
     private static void refuseWindowsNames(Map<String, Object> entries, Result result, boolean regions) {
         entries.entrySet().removeIf(e -> {
             String problem = PortableNames.windowsProblem(e.getKey());
-            if (problem == null || (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY))) {
+            if (problem == null || (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY))
+                    || writesNothing(e.getValue(), regions)) {
                 return false;
             }
             result.errors.add((regions ? "region " : "file ") + e.getKey() + ": not restored, " + problem
@@ -193,6 +194,22 @@ public final class Restorer {
             (regions ? result.chunksFailed : result.filesFailed).incrementAndGet();
             return true;
         });
+    }
+
+    /** A file deleted in this snapshot, or a region whose chunks all were: nothing to write. */
+    private static boolean writesNothing(Object entry, boolean region) {
+        if (!region) {
+            return Manifests.parseFileRef(entry).removed;
+        }
+        if (!(entry instanceof Map)) {
+            return true;
+        }
+        for (Map.Entry<?, ?> c : ((Map<?, ?>) entry).entrySet()) {
+            if (!String.valueOf(c.getKey()).startsWith("_") && !Manifests.parseChunkRef(c.getValue()).removed) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void closeReaders() {

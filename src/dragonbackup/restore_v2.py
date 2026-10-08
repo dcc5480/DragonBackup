@@ -26,6 +26,17 @@ from .snapshot_v2 import (
 )
 
 
+def _windows_refusal_for(key: str, entry, region: bool) -> Optional[str]:
+    """windows_refusal for an entry this restore would write; a file deleted in this
+    snapshot (or a region whose chunks all were) writes nothing, so its name is no problem."""
+    if region:
+        removed = isinstance(entry, dict) and all(
+            parse_chunk_manifest_ref(v)[2] for k, v in entry.items() if not k.startswith('_'))
+    else:
+        removed = parse_file_manifest_ref(entry)[2]
+    return None if removed else windows_refusal(key)
+
+
 class RegionFileWriter:
     """Writes chunks to a new region file."""
     
@@ -177,7 +188,7 @@ def restore_snapshot_v2(
                 on_region_processed()
             continue
         
-        refusal = windows_refusal(region_key)
+        refusal = _windows_refusal_for(region_key, chunk_versions, True)
         if refusal is not None:
             print(f"Error: region {refusal}", file=sys.stderr)
             chunks_failed += 1
@@ -293,7 +304,7 @@ def restore_snapshot_v2(
             if on_other_file_processed is not None:
                 on_other_file_processed()
             continue
-        refusal = windows_refusal(file_key)
+        refusal = _windows_refusal_for(file_key, ver_info, False)
         if refusal is not None:
             print(f"Error: file {refusal}", file=sys.stderr)
             files_failed += 1
@@ -357,7 +368,7 @@ def restore_selected_files_v2(
             failed += 1
             restored += len(matched_regions) - 1
     for file_key in matched_keys:
-        refusal = windows_refusal(file_key)
+        refusal = _windows_refusal_for(file_key, other_files[file_key], False)
         if refusal is not None:
             print(f"Error: file {refusal}", file=sys.stderr)
             failed += 1
