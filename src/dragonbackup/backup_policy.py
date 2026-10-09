@@ -22,7 +22,6 @@ DEFAULT_SHARED_BACKUP_PATTERNS = (
     "[Cc]ache/",
     "[Bb]ackup/",
     "[Bb]ackups/",
-    "latest.log",
 )
 DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS
 # World folders at the top of the environment only: a mod's own "world" folder (for

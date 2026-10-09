@@ -22,7 +22,7 @@ public final class ScanPolicy {
     public static final String DEFAULT_POLICY_FILE = ".dragonbackupignore";
     public static final List<String> DEFAULT_SHARED_PATTERNS = Collections.unmodifiableList(Arrays.asList(
             "dragon_backups/", ".temp-copies/", "_environments/", "__pycache__/", ".pytest_cache/",
-            "[Cc]ache/", "[Bb]ackup/", "[Bb]ackups/", "latest.log"));
+            "[Cc]ache/", "[Bb]ackup/", "[Bb]ackups/"));
     public static final List<String> DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_PATTERNS;
     public static final List<String> DEFAULT_ENVIRONMENT_PATTERNS;
 

@@ -33,8 +33,7 @@ public class DragonBackupConfig {
         ".pytest_cache/",
         "[Cc]ache/",
         "[Bb]ackup/",
-        "[Bb]ackups/",
-        "latest.log"
+        "[Bb]ackups/"
     };
     private static final String[] DEFAULT_ENVIRONMENT_PATTERNS = {
         "dragon_backups/",
@@ -45,7 +44,6 @@ public class DragonBackupConfig {
         "[Cc]ache/",
         "[Bb]ackup/",
         "[Bb]ackups/",
-        "latest.log",
         "/saves/",
         "/world/",
         "/world_nether/",

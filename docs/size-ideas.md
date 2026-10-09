@@ -16,9 +16,26 @@ Chunks saved again with only `LastUpdate`/`InhabitedTime` changed, and oversized
 Files other than region files are compressed, logs that only grew are stored as their
 added bytes, logs renamed on a restart as the bytes added to the file they were, large
 files' parts are compressed, and identical files are stored once: see "Store format 8" in
-[java-engine.md](java-engine.md#store-format-8). Leaving Forge's live logs
-(`fml-server-latest.log`, `fml-client-latest.log`, `debug.log`) out by default, as
-`latest.log` is, would remove what remains of the log cost, but changes what an
+[java-engine.md](java-engine.md#store-format-8).
+
+`latest.log` used to be left out by default. Minecraft already keeps every finished log:
+on each start it compresses the previous `latest.log` into `logs/<date>-<n>.log.gz`,
+which backups keep. Backing up the live log as well stored the same lines twice, once
+uncompressed under a name whose contents are replaced on every start, and every backup
+stored the whole file again. Since format 8 a backup stores only a log's added bytes,
+compressed, so the live log now costs about what its `.gz` costs a session later, and it
+holds what happened since the last start, which is often what someone restoring wants to
+read. It is backed up by default now. Measured cost:
+
+| Sample | Cost of keeping `latest.log` |
+|---|---|
+| A NeoForge 1.21.1 pack (418 mods), one real session replayed three times, a backup every 1 or 5 minutes | 153–197 KB per session (the session's log is 161 KB as gzip); `debug.log`, already kept, costs about 1.6 MB per session |
+| The same pack's first environment backup (1.29 GB) | 131 KB |
+| A Forge 1.7.10 pack's server, 150 sessions (the full log goes to `fml-server-latest.log`) | 0.27 MB in all, the size of its rotated `.gz` files |
+| The same pack's client, 436 sessions | 20.6 MB in all (the size of its rotated `.gz` files) |
+
+Leaving Forge's live logs (`fml-server-latest.log`, `fml-client-latest.log`, `debug.log`)
+out by default would remove most of what remains of the log cost, but changes what an
 environment backup keeps.
 
 ### Not done yet

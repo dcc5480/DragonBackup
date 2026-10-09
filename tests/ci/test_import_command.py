@@ -247,6 +247,8 @@ def _server_with_mods(root: Path, side: str, mod_size: int) -> Path:
     (server / 'mods' / 'somemod.jar').write_bytes(bytes(range(256)) * mod_size)
     (server / 'logs').mkdir()
     (server / 'logs' / 'latest.log').write_text('log\n')
+    (server / 'cache').mkdir()
+    (server / 'cache' / 'index.bin').write_bytes(b'cached')
     return server
 
 
@@ -265,7 +267,7 @@ def test_import_with_environments(tmp_path):
             str(servers[1]), '--environment', str(extra), '--restore-check', '--report', str(tmp_path / 'report.jsonl')]
     proc = _java_cli(*args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert 'environment: 1 path(s) left out by the ignore rules: logs/latest.log' in proc.stderr
+    assert 'environment: 1 path(s) left out by the ignore rules: cache/' in proc.stderr  # latest.log is kept
     env_store = tmp_path / 'stores' / '_environments' / 'server'
     meta = _snapshot_metadata(store)
     env_meta = _snapshot_metadata(env_store)
@@ -281,7 +283,8 @@ def test_import_with_environments(tmp_path):
     assert _java_cli('--store', str(env_store), 'restore', '1', str(out)).returncode == 0
     assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 12
     assert (out / 'server.properties').exists()
-    assert not (out / 'world').exists() and not (out / 'logs').exists()
+    assert (out / 'logs' / 'latest.log').read_text() == 'log\n'
+    assert not (out / 'world').exists() and not (out / 'cache').exists()
 
     # Rerunning finds every snapshot again instead of adding new ones.
     proc = _java_cli(*args)

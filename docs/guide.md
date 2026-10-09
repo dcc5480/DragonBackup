@@ -134,8 +134,8 @@ rest: see [the command-line guide](command-line.md#restoring-single-files).
 - **Environment backups** hold the game folder: `mods/`, `config/`, resource packs,
   shader packs, scripts, `server.properties`, whitelists, and so on.
 
-Both leave out caches, other backup folders (`backup/`, `backups/`), `latest.log` and
-Dragon Backup's own files. Environment backups also leave out the worlds (`saves/`, and a
+Both leave out caches, other backup folders (`backup/`, `backups/`) and Dragon Backup's
+own files. Environment backups also leave out the worlds (`saves/`, and a
 server's world folders), which have their own backups. A world found anywhere else in the
 game folder, such as an old copy, is backed up with the environment, and operators get a
 warning naming it so it can be left out.
