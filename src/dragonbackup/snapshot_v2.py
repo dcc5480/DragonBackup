@@ -9,6 +9,7 @@ Each chunk/file references the snapshot version when it was last changed.
 
 import json
 import os
+import posixpath
 import sys
 import gzip
 import struct
@@ -21,9 +22,11 @@ from .backup_policy import BackupScanPolicy
 from .region import RegionFile
 from .nbt import parse_nbt
 from .store_v2 import BackupStoreV2, content_hash_bytes, legacy_store_key, normalize_store_key
-from .file_encoding import RAW, SAME_AS, already_compressed, decode_append, encode_append, encode_full, encode_same_as, is_append
+from .file_encoding import (MIN_OTHER_APPEND_SIZE, RAW, SAME_AS, already_compressed, append_base, decode_append,
+                            encode_append, encode_append_other, encode_full, encode_same_as, inflate, is_append)
 from .hashing import hash_bytes, hash_file
-from .large_files import content_hash as large_content_hash, is_large as is_large_file, read_parts as read_large_parts
+from .large_files import (PART_SIZE, PartHasher, content_hash as large_content_hash, is_large as is_large_file,
+                          iter_stored, scan as scan_large_file)
 
 
 # Files to exclude from backup (system/temp files that shouldn't be backed up)
@@ -1317,6 +1320,7 @@ def create_snapshot_v2(
             if parsed[0] is not None:
                 prev_file_versions[path] = parsed
     
+    same_folder = None  # the previous snapshot's files by folder, for _other_path_append
     for file_path in sorted(files['other_files'] + unreadable_regions):
         file_start = perf_counter()
         rel_path = normalize_store_key(str(file_path.relative_to(world_path)))
@@ -1344,7 +1348,8 @@ def create_snapshot_v2(
             
             if prev_info is not None:
                 prev_ver, prev_was_diff, was_removed, prev_diff_base, prev_diff_payload, prev_mode = prev_info
-                prev_data = None if large or store.files.is_parts(rel_path, prev_ver) else store.files.get(rel_path, prev_ver)
+                prev_data = None if large or store.files.is_large_version(rel_path, prev_ver) \
+                    else store.files.get(rel_path, prev_ver)
                 if prev_data is not None:
                     # If previous was a diff, we need to resolve it first
                     if prev_was_diff:
@@ -1354,31 +1359,58 @@ def create_snapshot_v2(
             
             if large:
                 # Parts already stored are not stored again, so an unchanged file adds nothing.
-                keys = read_large_parts(file_path, store.files.put_part)
-                parts_hash = large_content_hash(keys)
+                # A file that grew by at most a part since its diff base (a large version too)
+                # is stored as the bytes it gained (large_files.py).
+                size = file_path.stat().st_size
+                base_version = base_size = base_hash = None
+                if prev_ver is not None and enable_diffs:
+                    base_version = _select_file_diff_base_version(store, rel_path, prev_ver)
+                    base_size = store.files.get_size(rel_path, base_version)
+                    base_hash = store.files.get_content_hash(rel_path, base_version)
+                    if base_size is None or base_hash is None or not is_large_file(base_size) \
+                            or not 0 < size - base_size <= PART_SIZE:
+                        base_version = base_size = None
+                read = scan_large_file(store.files, file_path, base_size)
+                parts_hash = large_content_hash(read.keys)
+                diff = None
                 if prev_ver is not None and store.files.get_content_hash(rel_path, prev_ver) == parts_hash:
-                    manifest["other_files"][rel_path] = _build_file_manifest_entry(prev_ver, mode=current_mode)
+                    ref = f"D:{prev_diff_payload or prev_ver}" if prev_was_diff else prev_ver
+                    manifest["other_files"][rel_path] = _build_file_manifest_entry(ref, mode=current_mode)
                     files_unchanged += 1
                     binary_files_unchanged += 1
                     file_result = "unchanged"
                 else:
-                    store.files.put(rel_path, version, keys, content_hash=parts_hash, parts=True)
-                    manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
-                    size = file_path.stat().st_size
-                    if prev_ver is not None:
-                        files_updated += 1
-                        files_updated_size += size
-                        binary_files_updated += 1
-                        binary_files_updated_size += size
-                        file_result = "updated"
+                    if read.prefix_hash is not None and read.prefix_hash == base_hash:
+                        diff = encode_append(base_version, read.appended())
+                        if len(diff) >= size * diff_threshold:
+                            diff = None
+                    if diff is not None:
+                        store.files.put(rel_path, version, diff, is_diff=True, content_hash=parts_hash, size=size)
+                        manifest["other_files"][rel_path] = _build_file_manifest_entry(
+                            format_diff_ref(version, base_version), mode=current_mode)
+                        files_diff += 1
+                        files_diff_size += len(diff)
+                        binary_files_diff += 1
+                        binary_files_diff_size += len(diff)
+                        file_result = "diff"
                     else:
-                        files_added += 1
-                        files_added_size += size
-                        binary_files_added += 1
-                        binary_files_added_size += size
-                        file_result = "added"
-                    print(f"WARNING: {rel_path} ({size / 1e9:.2f} GB) is backed up in parts; if it is a backup or "
-                          "an archive that need not be kept, an ignore rule can leave it out", file=sys.stderr)
+                        read.store_held()
+                        store.files.put(rel_path, version, read.keys, content_hash=parts_hash, parts=True, size=size)
+                        manifest["other_files"][rel_path] = _build_file_manifest_entry(version, mode=current_mode)
+                        if prev_ver is not None:
+                            files_updated += 1
+                            files_updated_size += size
+                            binary_files_updated += 1
+                            binary_files_updated_size += size
+                            file_result = "updated"
+                        else:
+                            files_added += 1
+                            files_added_size += size
+                            binary_files_added += 1
+                            binary_files_added_size += size
+                            file_result = "added"
+                        print(f"WARNING: {rel_path} ({size / 1e9:.2f} GB) is backed up in parts; if it is a backup or "
+                              "an archive that need not be kept, an ignore rule can leave it out", file=sys.stderr)
                 binary_files_total += 1
             elif prev_file_hash is not None and prev_file_hash == file_hash:
                 # Unchanged - reference previous version
@@ -1424,7 +1456,7 @@ def create_snapshot_v2(
                         store, rel_path, prev_ver
                     )
                     if is_nbt and prev_data is not None:
-                        base_for_diff = None if store.files.is_parts(rel_path, diff_base_version) \
+                        base_for_diff = None if store.files.is_large_version(rel_path, diff_base_version) \
                             else store.files.get(rel_path, diff_base_version)
                         if base_for_diff is None:
                             base_for_diff = prev_data
@@ -1444,6 +1476,20 @@ def create_snapshot_v2(
                     elif not is_nbt and not already_compressed(file_data):
                         stored_data = _append_diff(store, rel_path, diff_base_version, file_data, diff_threshold)
                     if stored_data is not None:
+                        stored_is_diff = True
+                        entry_ref = format_diff_ref(version, diff_base_version)
+                        file_result = "diff"
+                if stored_data is None and enable_diffs and not is_nbt and len(file_data) >= MIN_OTHER_APPEND_SIZE \
+                        and not already_compressed(file_data):
+                    if same_folder is None:
+                        same_folder = {}
+                        for other, (other_version, _, other_removed, *_) in prev_file_versions.items():
+                            if not other_removed:
+                                same_folder.setdefault(posixpath.dirname(other), []).append((other, other_version))
+                    other_diff = _other_path_append(store, rel_path, file_data,
+                                                    same_folder.get(posixpath.dirname(rel_path), []), diff_threshold)
+                    if other_diff is not None:
+                        stored_data, diff_base_version = other_diff
                         stored_is_diff = True
                         entry_ref = format_diff_ref(version, diff_base_version)
                         file_result = "diff"
@@ -1896,7 +1942,7 @@ def _append_diff(store: BackupStoreV2, path: str, base_version: int, data: bytes
                  diff_threshold: float) -> Optional[bytes]:
     """An append diff of data against a stored version of the same file, if data is that
     version with bytes added at the end (a growing log) and the diff is small enough."""
-    if store.files.is_parts(path, base_version):
+    if store.files.is_large_version(path, base_version):
         return None
     base_size = store.files.get_size(path, base_version)
     if base_size is None:
@@ -1911,6 +1957,39 @@ def _append_diff(store: BackupStoreV2, path: str, base_version: int, data: bytes
     return diff if len(diff) < len(data) * diff_threshold else None
 
 
+MAX_FILE_CHAIN = 64  # an other-path append diff is not based on a version with a longer chain
+
+
+def _file_diff_base(path: str, diff_data: bytes) -> Optional[Tuple[str, int]]:
+    """(path, version) of a stored file diff's base: an append diff names it, an NBT diff
+    names a version of the same file. Raises ValueError if the diff cannot be read."""
+    if is_append(diff_data):
+        base_path, base_version, _ = append_base(diff_data, path)
+        return base_path, base_version
+    from .chunk_diff import deserialize_diff
+    base_ref = deserialize_diff(diff_data).base_hash
+    if isinstance(base_ref, str) and ':' in base_ref:
+        return path, int(base_ref.rsplit(':', 1)[1])
+    return None
+
+
+def _file_chain_length(store: BackupStoreV2, path: str, version: int) -> int:
+    """The number of stored versions a restore of a file version reads (MAX_FILE_CHAIN + 1
+    if more, or if the chain is broken)."""
+    for length in range(1, MAX_FILE_CHAIN + 1):
+        if not store.files.is_diff(path, version):
+            return length
+        data = store.files.get(path, version)
+        try:
+            base = None if data is None else _file_diff_base(path, data)
+        except Exception:
+            base = None
+        if base is None:
+            break
+        path, version = base
+    return MAX_FILE_CHAIN + 1
+
+
 def _resolve_file_diff(
     store: BackupStoreV2,
     path: str,
@@ -1923,50 +2002,36 @@ def _resolve_file_diff(
     data = store.files.get(path, version)
     if data is None:
         return None
-    if store.files.is_parts(path, version):
-        raise ValueError(f"{path} v{version} is stored in parts (a large file): read it with large_files.iter_stored")
+    if store.files.is_large_version(path, version):
+        raise ValueError(f"{path} v{version} is a large file's: read it with iter_file_version")
     
-    is_diff = store.files.is_diff(path, version)
-    
-    if not is_diff:
+    if not store.files.is_diff(path, version):
         return data
     
-    # Need to restore from diff chain
     from .chunk_diff import deserialize_diff, apply_nbt_file_diff
     
-    # Collect diff chain
+    # Collect the chain: NBT diffs, and the bytes append diffs added (an append diff may be
+    # based on another file's version).
     diff_chain = []
-    current_version = version
-    
-    while True:
-        diff_data = store.files.get(path, current_version)
-        if diff_data is None:
+    current_path, current_version = path, version
+    while store.files.is_diff(current_path, current_version):
+        diff_data = store.files.get(current_path, current_version)
+        if diff_data is None or len(diff_chain) > 100000:
             return None
-        
-        if store.files.is_diff(path, current_version):
-            if is_append(diff_data):
-                current_version, appended = decode_append(diff_data)
-                diff_chain.append(appended)
-                if len(diff_chain) > 100000:
-                    return None
-                continue
-            diff = deserialize_diff(diff_data)
-            diff_chain.append(diff)
-            
-            # Find previous version from diff's base_hash
-            # Format: "path:version"
-            base_ref = diff.base_hash
-            if ':' in base_ref:
-                base_ver = int(base_ref.split(':')[-1])
-                current_version = base_ver
-            else:
-                return None
-        else:
-            # Found base file
-            break
+        if is_append(diff_data):
+            current_path, current_version, pos = append_base(diff_data, current_path)
+            diff_chain.append(inflate(diff_data[pos:]))
+            continue
+        diff = deserialize_diff(diff_data)
+        diff_chain.append(diff)
+        if not (isinstance(diff.base_hash, str) and ':' in diff.base_hash):
+            return None
+        current_version = int(diff.base_hash.rsplit(':', 1)[1])
     
-    # current_version now points to base file
-    base_data = store.files.get(path, current_version)
+    # The full version the chain starts from
+    if store.files.is_parts(current_path, current_version):
+        return None
+    base_data = store.files.get(current_path, current_version)
     if base_data is None:
         return None
     
@@ -1987,6 +2052,78 @@ def _resolve_file_diff(
         
     except Exception:
         return None
+
+
+def _other_path_append(store: BackupStoreV2, path: str, data: bytes, candidates: List[Tuple[str, int]],
+                       diff_threshold: float) -> Optional[Tuple[bytes, int]]:
+    """An append diff of data against another file's version (candidates: the previous
+    snapshot's files in the same folder), if data is that version with bytes added: a log
+    renamed on a restart. The longest such version is chosen; its hash must match the first
+    bytes of data, then its bytes. Returns (diff, base version)."""
+    found = []
+    for other, other_version in candidates:
+        if other == path:
+            continue
+        size = store.files.get_size(other, other_version)
+        if size is not None and MIN_OTHER_APPEND_SIZE <= size <= len(data):
+            found.append((-size, other, other_version))
+    for negative_size, other, other_version in sorted(found):
+        size = -negative_size
+        if content_hash_bytes(data[:size]) != store.files.get_content_hash(other, other_version) \
+                or _file_chain_length(store, other, other_version) >= MAX_FILE_CHAIN:
+            continue
+        base = _resolve_file_diff(store, other, other_version)
+        if base is None or data[:size] != base:
+            continue
+        diff = encode_append_other(other, other_version, data[size:])
+        return (diff, other_version) if len(diff) < len(data) * diff_threshold else None
+    return None
+
+
+def _large_version_pieces(store: BackupStoreV2, path: str, version: int):
+    """A large file's version (BackupStoreV2.FileStore.is_large_version) as pieces: the parts
+    of the version its append diffs are based on, then the bytes each added."""
+    appended = []
+    current = version
+    while store.files.is_diff(path, current):
+        data = store.files.get(path, current)
+        if data is None or not is_append(data) or append_base(data, path)[0] != path or len(appended) > 100000:
+            raise ValueError(f"{path} v{version}: missing from the store or its diff chain is broken")
+        current, piece = decode_append(data)
+        appended.append(piece)
+    keys = store.files.get(path, current)
+    if keys is None or not store.files.is_parts(path, current):
+        raise ValueError(f"{path} v{version}: missing from the store or its diff chain is broken")
+    yield from iter_stored(store.files, path, keys)
+    yield from reversed(appended)
+
+
+def iter_file_version(store: BackupStoreV2, path: str, version: int):
+    """A stored file version's bytes, piece by piece: a large file's are never held whole, and
+    raise ValueError at the end if they do not match the recorded hash. Other files are
+    rebuilt whole (_resolve_file_diff)."""
+    if not store.files.is_large_version(path, version):
+        data = _resolve_file_diff(store, path, version)
+        if data is None:
+            raise ValueError(f"{path} v{version}: missing from the store or its diff chain is broken")
+        yield data
+        return
+    hasher = PartHasher()
+    for piece in _large_version_pieces(store, path, version):
+        hasher.update(piece)
+        yield piece
+    expected = store.files.get_content_hash(path, version)
+    if expected is not None and large_content_hash(hasher.finish()) != expected:
+        raise ValueError(f"{path} v{version}: rebuilt bytes do not match the recorded hash (damaged)")
+
+
+def large_version_keys(store: BackupStoreV2, path: str, version: int) -> bytes:
+    """A large file version's parts' keys, from its rebuilt bytes (its recorded hash is the
+    content_hash of them), for verify --deep."""
+    hasher = PartHasher()
+    for piece in _large_version_pieces(store, path, version):
+        hasher.update(piece)
+    return hasher.finish()
 
 
 def load_snapshot_v2(store: BackupStoreV2, version: int, include_payload: bool = True) -> Dict[str, Any]:

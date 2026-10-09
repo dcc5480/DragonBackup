@@ -231,19 +231,21 @@ public final class Verifier {
             result.hashUnhashed.incrementAndGet();
             return;
         }
-        if (row.parts) {
+        if (LargeFiles.isLargeVersion(reader, key, ref.version, row)) {
             result.hashChecked.incrementAndGet();
             String problem = null;
-            try (java.io.InputStream in = LargeFiles.open(reader, key, row.data)) {  // checks every part's key
+            byte[] keys = null;
+            try (LargeFiles.VersionStream in = LargeFiles.openVersion(reader, key, ref.version, false)) {  // checks every part's key
                 byte[] buf = new byte[1 << 16];
-                while (in.read(buf) > 0) {
+                while (in.read(buf) >= 0) {
                     // read to the end
                 }
-            } catch (IOException e) {
+                keys = in.keys();
+            } catch (IOException | RuntimeException e) {
                 problem = e.getMessage();
             }
-            if (problem == null && !Arrays.equals(LargeFiles.contentHash(row.data), row.contentHash)) {
-                problem = "its parts do not match its recorded hash";
+            if (problem == null && !Arrays.equals(LargeFiles.contentHash(keys), row.contentHash)) {
+                problem = row.parts ? "its parts do not match its recorded hash" : "rebuilt, it does not match its recorded hash";
             }
             if (problem != null) {
                 result.mismatches.add("file " + key + " v" + ref.version + ": " + problem);

@@ -13,6 +13,10 @@ files.size is the file's length (rows written from format 8 on; NULL before).
 
 A file that only grew since its diff base (a log) is stored as a diff (files.is_diff) of
 APPEND_TAG, the base version (LEB128) and a raw deflate stream of the appended bytes.
+A file of MIN_OTHER_APPEND_SIZE or more that is another file's version from the previous
+snapshot, in the same folder, with bytes added (a log renamed on a restart, or renamed
+again) is stored as a diff of APPEND_OTHER_TAG, the base version (LEB128), the length of
+the base's UTF-8 path (LEB128), that path and a raw deflate stream of the appended bytes.
 NBT diffs start with other bytes (see chunk_diff), so a diff says what it is.
 """
 from __future__ import annotations
@@ -22,6 +26,8 @@ from typing import Tuple
 
 RAW, DEFLATE, SAME_AS = 0, 1, 2
 APPEND_TAG = 0x03
+APPEND_OTHER_TAG = 0x04
+MIN_OTHER_APPEND_SIZE = 1 << 20
 MIN_COMPRESS_SIZE = 64
 COMPRESS_RATIO = 0.9
 MIN_DEDUP_SIZE = 4096
@@ -61,6 +67,15 @@ def inflate(data: bytes) -> bytes:
     if not do.eof:
         raise ValueError("Incomplete or truncated compressed stream")
     return out
+
+
+def compress_part(data: bytes) -> Tuple[int, bytes]:
+    """The encoding and stored bytes of a large file's part (RAW or DEFLATE), whose file is
+    not in an already compressed format."""
+    compressed = deflate(data)
+    if len(compressed) <= len(data) * COMPRESS_RATIO:
+        return DEFLATE, compressed
+    return RAW, data
 
 
 def encode_full(data: bytes) -> Tuple[int, bytes]:
@@ -109,14 +124,32 @@ def decode_same_as(data: bytes) -> Tuple[str, int]:
 
 
 def is_append(diff: bytes) -> bool:
-    return bool(diff) and diff[0] == APPEND_TAG
+    """Whether a diff is an append diff (of the same file or another)."""
+    return bool(diff) and diff[0] in (APPEND_TAG, APPEND_OTHER_TAG)
 
 
 def encode_append(base_version: int, appended: bytes) -> bytes:
     return bytes([APPEND_TAG]) + _leb128(base_version) + deflate(appended)
 
 
-def decode_append(diff: bytes) -> Tuple[int, bytes]:
-    """(base version, appended bytes) of an append diff."""
+def encode_append_other(base_path: str, base_version: int, appended: bytes) -> bytes:
+    name = base_path.encode('utf-8')
+    return bytes([APPEND_OTHER_TAG]) + _leb128(base_version) + _leb128(len(name)) + name + deflate(appended)
+
+
+def append_base(diff: bytes, path: str) -> Tuple[str, int, int]:
+    """(path, version) of an append diff's base, a diff of the file at path, and where its
+    deflate stream starts."""
     base, pos = _read_leb128(diff, 1)
+    if diff[0] == APPEND_OTHER_TAG:
+        length, pos = _read_leb128(diff, pos)
+        if pos + length > len(diff):
+            raise ValueError("Truncated stored file reference")
+        path, pos = diff[pos:pos + length].decode('utf-8'), pos + length
+    return path, base, pos
+
+
+def decode_append(diff: bytes) -> Tuple[int, bytes]:
+    """(base version, appended bytes) of an append diff (append_base names its file)."""
+    _, base, pos = append_base(diff, '')
     return base, inflate(diff[pos:])

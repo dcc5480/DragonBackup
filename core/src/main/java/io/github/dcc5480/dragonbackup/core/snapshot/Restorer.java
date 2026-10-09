@@ -361,8 +361,9 @@ public final class Restorer {
         }
         try {
             BackupStore.Row row = ref.isDiff ? null : reader.getFile(key, ref.version);
-            if (row != null && row.parts) {
-                try (java.io.InputStream in = LargeFiles.open(reader, key, row.data)) {
+            if (row != null && row.parts || ref.isDiff && LargeFiles.isLargeVersion(reader, key, ref.version, null)) {
+                // Written as it is rebuilt; a mismatch with the recorded hash throws at the end.
+                try (java.io.InputStream in = LargeFiles.openVersion(reader, key, ref.version, true)) {
                     if (sink != null) {
                         sink.accept(key, in);
                         return true;

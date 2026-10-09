@@ -465,10 +465,11 @@ public final class Validator {
         }
         boolean ok;
         try {
-            if (!row.parts || !full && ref.version != snapshotVersion && row.contentHash != null) {
+            if (!LargeFiles.isLargeVersion(reader, key, ref.version, row)
+                    || !full && ref.version != snapshotVersion && row.contentHash != null) {
                 ok = row.contentHash != null && Arrays.equals(LargeFiles.fileHash(orig), row.contentHash);
             } else {
-                try (InputStream a = Files.newInputStream(orig); InputStream b = LargeFiles.open(reader, key, row.data)) {
+                try (InputStream a = Files.newInputStream(orig); InputStream b = LargeFiles.openVersion(reader, key, ref.version, true)) {
                     ok = LargeFiles.sameBytes(a, b);
                 }
             }

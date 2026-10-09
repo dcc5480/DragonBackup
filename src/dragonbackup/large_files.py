@@ -5,13 +5,22 @@ file_parts table, each under a 16-byte key (its XXH3-64 then its XXH64, big-endi
 part that is already stored is not stored again. The file's row holds the parts' keys in
 order (files.parts = 1), and its content hash is the XXH3-64 of those keys. NBT diffs are
 not made for them. Same layout as the Java engine (LargeFiles.java).
+
+From store format 8, parts are kept compressed (file_parts.encoding) unless the file's
+first bytes show an already compressed format, until a part does not compress by 10%. A
+large file that only grew since its diff base, itself a large file's version, by at most
+PART_SIZE bytes (a log) is stored as an append diff instead (file_encoding.py); its
+content hash is still that of its parts' keys. The base's recorded hash is checked
+against the keys of the file's first base-size bytes, so the base is not read.
 """
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, List, Optional, Tuple
 
 import xxhash
+
+from .file_encoding import already_compressed
 
 THRESHOLD = 64 << 20
 PART_SIZE = 8 << 20
@@ -60,12 +69,117 @@ def iter_stored(files, key: str, keys: bytes) -> Iterator[bytes]:
     each checked against its key."""
     for index in range(len(keys) // KEY_SIZE):
         k = keys[index * KEY_SIZE:(index + 1) * KEY_SIZE]
-        data = files.get_part(k)
+        try:
+            data = files.get_part(k)
+        except Exception as e:
+            raise ValueError(f"{key}: part {index} cannot be read (damaged): {e}") from e
         if data is None:
             raise ValueError(f"{key}: part {index} is missing from the store")
         if part_key(data) != k:
             raise ValueError(f"{key}: part {index} does not match its key (damaged)")
         yield data
+
+
+class PartWriter:
+    """Stores a large file's parts, given in order, unless already stored: compressed unless
+    its first part shows an already compressed format, until a part does not compress."""
+
+    def __init__(self, files):
+        self.files = files
+        self.compress: Optional[bool] = None
+
+    def put(self, key: bytes, data: bytes) -> None:
+        if self.compress is None:
+            self.compress = not already_compressed(data)
+        if self.files.put_part(key, data, self.compress) is False:
+            self.compress = False
+
+
+class Scan:
+    """A large file read for a backup (scan): its parts' keys, and for a possible append diff
+    the content hash of its first base_size bytes and the bytes after them."""
+
+    def __init__(self, keys: bytes, prefix_hash: Optional[bytes], held: List[Tuple[bytes, bytes]],
+                 skip: int, writer: PartWriter):
+        self.keys = keys
+        self.prefix_hash = prefix_hash
+        self._held = held
+        self._skip = skip
+        self._writer = writer
+
+    def appended(self) -> bytes:
+        return b''.join(data for _, data in self._held)[self._skip:]
+
+    def store_held(self) -> None:
+        """Stores the parts held back for a possible append diff, when none is made."""
+        for key, data in self._held:
+            self._writer.put(key, data)
+        self._held = []
+
+
+def scan(files, path: Path, base_size: Optional[int] = None) -> Scan:
+    """Reads a large file part by part and stores its parts (PartWriter). With base_size, an
+    append diff against a version of that length is possible: the parts from the one
+    holding byte base_size on (at most two, as the file is at most PART_SIZE bytes longer)
+    are held back and the content hash of the first base_size bytes is computed. A file in
+    an already compressed format gets no append diff."""
+    writer = PartWriter(files)
+    keys = bytearray()
+    held: List[Tuple[bytes, bytes]] = []
+    hold_from = None if base_size is None else base_size // PART_SIZE
+    prefix_hash = None
+    index = 0
+    with open(path, 'rb') as handle:
+        while True:
+            data = handle.read(PART_SIZE)
+            if not data:
+                break
+            key = part_key(data)
+            keys += key
+            if index == 0 and already_compressed(data):
+                hold_from = None
+            if hold_from is not None and index >= hold_from:
+                if index == hold_from:
+                    cut = base_size - index * PART_SIZE
+                    prefix_hash = content_hash(bytes(keys[:-KEY_SIZE]) + (part_key(data[:cut]) if cut else b''))
+                held.append((key, data))
+            else:
+                writer.put(key, data)
+            index += 1
+            if len(data) < PART_SIZE:
+                break
+    skip = 0 if hold_from is None else base_size - hold_from * PART_SIZE
+    return Scan(bytes(keys), prefix_hash, held, skip, writer)
+
+
+class PartHasher:
+    """The parts' keys of a large file's bytes given piece by piece (content_hash of them is
+    its recorded hash), without holding a part."""
+
+    def __init__(self):
+        self.keys = bytearray()
+        self._new_part()
+
+    def _new_part(self):
+        self._xxh3, self._xxh64, self._length = xxhash.xxh3_64(), xxhash.xxh64(), 0
+
+    def update(self, data: bytes) -> None:
+        view = memoryview(data)
+        while len(view):
+            take = min(len(view), PART_SIZE - self._length)
+            self._xxh3.update(view[:take])
+            self._xxh64.update(view[:take])
+            self._length += take
+            view = view[take:]
+            if self._length == PART_SIZE:
+                self.keys += self._xxh3.digest() + self._xxh64.digest()
+                self._new_part()
+
+    def finish(self) -> bytes:
+        if self._length:
+            self.keys += self._xxh3.digest() + self._xxh64.digest()
+            self._new_part()
+        return bytes(self.keys)
 
 
 def same_as_file(parts: Iterator[bytes], path: Path) -> bool:

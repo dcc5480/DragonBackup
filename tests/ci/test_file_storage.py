@@ -240,3 +240,160 @@ def test_versions_stored_before_format_8(tmp_path, engine):
     is_diff, _, _, data = _rows(store)[('server.log', 1)]
     assert is_diff == 1 and data[0] == APPEND_TAG
     _check_every_snapshot(engine, store, [first, root], tmp_path)
+
+
+def _big_log(start, size):
+    """size bytes of log lines numbered from start (the last one cut off), every line
+    different, and the next line's number."""
+    line = b'[12:00:00] [Server thread/INFO] [FML]: Saving chunks for level %d (dimension %d)\n'
+    count = size // 60
+    return b''.join(line % (i, i % 7) for i in range(start, start + count))[:size], start + count
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_large_log_grows_by_append_diffs(tmp_path, engine):
+    """A log over 64 MiB is stored in compressed parts, then as append diffs while it grows by
+    at most a part since its diff base, and in parts again when it grows more or changes in
+    the middle. The Java engine runs with a 96 MB heap, so it never holds the log whole;
+    both engines restore every snapshot, and verify --deep finds a damaged append diff."""
+    import hashlib
+    from dragonbackup.large_files import PART_SIZE, THRESHOLD
+    from test_end_to_end import _java_cli_small_heap
+    if engine == 'java':
+        run = _java_cli_small_heap
+    else:
+        run = dragonbackup
+    root, store = tmp_path / 'env', tmp_path / 'store'
+    (root / 'logs').mkdir(parents=True)
+    log, n = _big_log(0, THRESHOLD + 3 * PART_SIZE // 8)
+    expected = []
+
+    def snapshot():
+        (root / 'logs' / 'server.log').write_bytes(log)
+        expected.append(hashlib.sha256(log).digest())
+        _ok(run('--store', str(store), 'backup', str(root), '--no-environment'))
+
+    def parts():
+        conn = sqlite3.connect(store / 'store.db')
+        try:
+            return conn.execute('SELECT COUNT(*), SUM(encoding) FROM file_parts').fetchone()
+        finally:
+            conn.close()
+
+    snapshot()                                    # v0: 9 parts, compressed
+    assert parts() == (9, 9)
+    for grow in (PART_SIZE // 8, PART_SIZE // 4):  # v1, v2: append diffs (v2's base is v0)
+        more, n = _big_log(n, grow)
+        log += more
+        snapshot()
+    assert parts() == (9, 9), 'append diffs store no parts'
+    more, n = _big_log(n, PART_SIZE + PART_SIZE // 2)
+    log += more
+    snapshot()                                    # v3: grew by more than a part since v2
+    changed = bytearray(log)
+    changed[PART_SIZE * 3 + 10:PART_SIZE * 3 + 14] = b'XXXX'
+    log = bytes(changed)
+    snapshot()                                    # v4: changed in the middle: one new part
+    rows = _rows(store)
+    kinds = [(rows[('logs/server.log', v)][0], rows[('logs/server.log', v)][3][:1] == bytes([APPEND_TAG]))
+             for v in range(5)]
+    assert kinds == [(0, False), (1, True), (1, True), (0, False), (0, False)], kinds
+    assert rows[('logs/server.log', 2)][3][1] == 0, "v2's base is v0"
+    count, _ = parts()
+    assert count == 9 + 3 + 1, count               # v3: its last old part changed, two more; v4: one
+
+    for reader in ('python', 'java'):
+        if reader == 'java' and not _java_available():
+            continue
+        cli = dragonbackup if reader == 'python' else _java_cli_small_heap
+        _ok(cli('--store', str(store), 'verify', 'all', '--deep'))
+        for version, digest in enumerate(expected):
+            out = tmp_path / f'out-{reader}'
+            _ok(cli('--store', str(store), 'restore', str(version), str(out)))
+            assert hashlib.sha256((out / 'logs' / 'server.log').read_bytes()).digest() == digest, (reader, version)
+            shutil.rmtree(out)
+    _ok(run('--store', str(store), 'validate', '4', str(root)))
+
+    conn = sqlite3.connect(store / 'store.db')
+    data = bytearray(conn.execute("SELECT data FROM files WHERE path = 'logs/server.log' AND version = 2").fetchone()[0])
+    data[-3] ^= 0x55
+    conn.execute("UPDATE files SET data = ? WHERE path = 'logs/server.log' AND version = 2", (bytes(data),))
+    conn.commit()
+    conn.close()
+    assert run('--store', str(store), 'verify', 'all', '--deep').returncode != 0
+    assert run('--store', str(store), 'restore', '2', str(tmp_path / 'damaged')).returncode != 0
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_rotated_logs_are_stored_as_appends_to_another_file(tmp_path, engine):
+    """Restarts rename the logs: the live log1 becomes log2 (with the lines written since the
+    last backup), log2 becomes log3. The new log2 is stored as an append diff of log1's last
+    version, and log3 as a reference (to a full version) or an empty append diff (to an
+    append diff); every snapshot restores exactly with both engines."""
+    from dragonbackup.file_encoding import APPEND_OTHER_TAG, append_base, decode_append
+    root, store = tmp_path / 'env', tmp_path / 'store'
+    (root / 'logs').mkdir(parents=True)
+    worlds = []
+    n = [0]
+
+    def lines(count):
+        n[0] += count
+        return _log_lines(n[0] - count, count)
+
+    logs = {'log1': lines(20000), 'log2': lines(20000), 'log3': lines(20000)}  # about 1.3 MB each
+
+    def snapshot():
+        for name in ('log1', 'log2', 'log3'):
+            (root / 'logs' / f'{name}.log').write_bytes(logs[name])
+        copy = tmp_path / f'state-{len(worlds)}'
+        shutil.copytree(root, copy)
+        worlds.append(copy)
+        _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+
+    def restart():
+        logs['log3'] = logs['log2']
+        logs['log2'] = logs['log1'] + lines(300)   # written after the last backup
+        logs['log1'] = lines(20000)
+
+    snapshot()                                     # v0: full versions
+    logs['log1'] += lines(500)
+    snapshot()                                     # v1: log1 is an append diff of v0
+    restart()
+    snapshot()                                     # v2
+    restart()
+    snapshot()                                     # v3
+    rows = _rows(store)
+    assert rows[('logs/log1.log', 1)][3][0] == APPEND_TAG
+    diff = rows[('logs/log2.log', 2)][3]
+    assert diff[0] == APPEND_OTHER_TAG and append_base(diff, 'logs/log2.log')[:2] == ('logs/log1.log', 1)
+    assert len(diff) < 20000, len(diff)
+    assert decode_same_as(rows[('logs/log3.log', 2)][3]) == ('logs/log2.log', 0), 'a copy of a full version'
+    diff = rows[('logs/log2.log', 3)][3]
+    assert append_base(diff, 'logs/log2.log')[:2] == ('logs/log1.log', 2)
+    diff = rows[('logs/log3.log', 3)][3]
+    assert append_base(diff, 'logs/log3.log')[:2] == ('logs/log2.log', 2), 'a copy of an append diff'
+    assert decode_append(diff)[1] == b''
+    _check_every_snapshot(engine, store, worlds, tmp_path)
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_another_file_must_match_bytes_to_be_appended_to(tmp_path, engine):
+    """A version of another file whose hash matches the first bytes of a file but whose bytes
+    do not (as a hash collision would) is not used as an append diff's base."""
+    root, store = tmp_path / 'env', tmp_path / 'store'
+    (root / 'logs').mkdir(parents=True)
+    log = _log_lines(0, 20000)
+    (root / 'logs' / 'log1.log').write_bytes(log)
+    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    other = bytearray(log)
+    other[5] ^= 1
+    encoding, stored = encode_full(bytes(other))
+    conn = sqlite3.connect(store / 'store.db')
+    conn.execute("UPDATE files SET data = ?, encoding = ? WHERE path = 'logs/log1.log'", (stored, encoding))
+    conn.commit()
+    conn.close()
+    (root / 'logs' / 'log1.log').unlink()
+    (root / 'logs' / 'log2.log').write_bytes(log + _log_lines(20000, 300))
+    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    is_diff, encoding, _, _ = _rows(store)[('logs/log2.log', 1)]
+    assert (is_diff, encoding) == (0, DEFLATE)

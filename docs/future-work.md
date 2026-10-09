@@ -42,7 +42,10 @@ Never on by default. Two operations, both in the command-line tool first:
 A file version may also hold the content that versions of other paths or snapshots refer
 to (store format 8, [shared content](java-engine.md#store-format-8)): before deleting it,
 the versions referring to it are found through the content-hash index, and it is kept or
-its data moved to one of them.
+its data moved to one of them. A version can also be the base of an append diff of another
+file in its folder (a renamed log, tag `0x04`): those are found among that folder's diffs,
+and are rebuilt as full versions (or rebased) before the base goes. If that lookup needs to
+be fast, a column naming the base's path, indexed for such rows, would do it.
 
 Both write the new manifests first (a delta payload whose base goes is rewritten as a
 full one) and delete rows after, so an interruption leaves only unreferenced rows, which

@@ -20,13 +20,19 @@ import java.util.Arrays;
  *
  * <p>A file that only grew since its diff base (a log) is stored as a diff of
  * {@link #APPEND_TAG}, the base version (LEB128) and a raw deflate stream of the appended
- * bytes; NBT diffs start with other bytes.
+ * bytes. A file of {@link #MIN_OTHER_APPEND_SIZE} or more that is another file's version
+ * from the previous snapshot, in the same folder, with bytes added (a log renamed on a
+ * restart) is stored as a diff of {@link #APPEND_OTHER_TAG}, the base version (LEB128), the
+ * length of the base's UTF-8 path (LEB128), that path and a raw deflate stream of the
+ * appended bytes. NBT diffs start with other bytes.
  */
 public final class FileEncoding {
     public static final int RAW = 0;
     public static final int DEFLATE = 1;
     public static final int SAME_AS = 2;
     public static final int APPEND_TAG = 0x03;
+    public static final int APPEND_OTHER_TAG = 0x04;
+    public static final int MIN_OTHER_APPEND_SIZE = 1 << 20;
     public static final int MIN_COMPRESS_SIZE = 64;
     public static final double COMPRESS_RATIO = 0.9;
     public static final int MIN_DEDUP_SIZE = 4096;
@@ -86,6 +92,12 @@ public final class FileEncoding {
         }
     }
 
+    /** A large file's part (of a file not in an already compressed format) as stored. */
+    public static Encoded compressPart(byte[] part) {
+        byte[] compressed = Compression.deflate(part, 6, true);
+        return compressed.length <= part.length * COMPRESS_RATIO ? new Encoded(DEFLATE, compressed) : new Encoded(RAW, part);
+    }
+
     public static Encoded encodeFull(byte[] data) {
         if (data.length < MIN_COMPRESS_SIZE || alreadyCompressed(data)) {
             return new Encoded(RAW, data);
@@ -122,8 +134,9 @@ public final class FileEncoding {
         return new SameAs(new String(data, (int) read[1], data.length - (int) read[1], StandardCharsets.UTF_8), (int) read[0]);
     }
 
+    /** Whether a diff is an append diff (of the same file or another). */
     public static boolean isAppend(byte[] diff) {
-        return diff != null && diff.length > 0 && (diff[0] & 0xFF) == APPEND_TAG;
+        return diff != null && diff.length > 0 && ((diff[0] & 0xFF) == APPEND_TAG || (diff[0] & 0xFF) == APPEND_OTHER_TAG);
     }
 
     public static byte[] encodeAppend(int baseVersion, byte[] data, int from) {
@@ -135,14 +148,44 @@ public final class FileEncoding {
         return out.toByteArray();
     }
 
+    public static byte[] encodeAppendOther(String basePath, int baseVersion, byte[] data, int from) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(APPEND_OTHER_TAG);
+        writeLeb128(out, baseVersion);
+        byte[] name = basePath.getBytes(StandardCharsets.UTF_8);
+        writeLeb128(out, name.length);
+        out.write(name, 0, name.length);
+        byte[] compressed = Compression.deflate(Arrays.copyOfRange(data, from, data.length), 6, true);
+        out.write(compressed, 0, compressed.length);
+        return out.toByteArray();
+    }
+
     /** An append diff's base version. */
     public static int appendBase(byte[] diff) throws IOException {
         return (int) readLeb128(diff, 1)[0];
     }
 
+    /** The file an append diff of the file at path is based on a version of. */
+    public static String appendBasePath(byte[] diff, String path) throws IOException {
+        if ((diff[0] & 0xFF) != APPEND_OTHER_TAG) {
+            return path;
+        }
+        long[] length = readLeb128(diff, (int) readLeb128(diff, 1)[1]);
+        int pos = (int) length[1];
+        if (pos + length[0] > diff.length) {
+            throw new IOException("Truncated stored file reference");
+        }
+        return new String(diff, pos, (int) length[0], StandardCharsets.UTF_8);
+    }
+
     /** An append diff's appended bytes. */
     public static byte[] appended(byte[] diff) throws IOException {
-        return inflate(diff, (int) readLeb128(diff, 1)[1]);
+        int pos = (int) readLeb128(diff, 1)[1];
+        if ((diff[0] & 0xFF) == APPEND_OTHER_TAG) {
+            long[] length = readLeb128(diff, pos);
+            pos = (int) (length[1] + length[0]);
+        }
+        return inflate(diff, pos);
     }
 
     private static void writeLeb128(ByteArrayOutputStream out, long value) {

@@ -32,8 +32,8 @@ import java.util.regex.Pattern;
  * other's stores.
  *
  * <p>Tables: regions(region_id, path); chunks(region_id, cx, cz, version, is_diff, data,
- * content_hash, blob_hash); files(path, version, is_diff, data, content_hash, parts);
- * file_parts(key, data) (store format 6; see LargeFiles);
+ * content_hash, blob_hash); files(path, version, is_diff, data, content_hash, parts,
+ * encoding, size); file_parts(key, data, encoding) (store format 6; see LargeFiles);
  * region_timestamps(region_id, version, data); chunk_volatile(region_id, version, data)
  * (store format 5; see VolatileFields); store_meta(key, value).
  *
@@ -51,8 +51,9 @@ public final class BackupStore implements AutoCloseable {
      * be deltas against an earlier full payload; 5 chunk_volatile; 6 large files stored in
      * parts (files.parts, file_parts; see LargeFiles); 7 a backslash in a key is part of a
      * name, not a separator (manifests say so with "keys_exact"; see normalizeKey); 8 full
-     * file versions compressed or shared with another stored version, and append diffs for
-     * files that only grew (files.encoding, files.size; see FileEncoding).
+     * file versions and large files' parts compressed, or shared with another stored
+     * version, and append diffs for files that only grew (files.encoding, files.size,
+     * file_parts.encoding; see FileEncoding and LargeFiles).
      */
     public static final int STORE_FORMAT_VERSION = 8;
     private static final int COMMIT_BATCH = 1000;
@@ -70,6 +71,8 @@ public final class BackupStore implements AutoCloseable {
     private PreparedStatement insertChunk;
     private PreparedStatement insertFile;
     private PreparedStatement insertPart;
+    private PreparedStatement selectPartExists;
+    private PreparedStatement selectFileIsDiff;
     private PreparedStatement selectPart;
     private PreparedStatement selectChunk;
     private PreparedStatement selectFile;
@@ -173,6 +176,7 @@ public final class BackupStore implements AutoCloseable {
             st.execute("CREATE TABLE IF NOT EXISTS file_parts (key BLOB PRIMARY KEY, data BLOB NOT NULL)");
             ensureColumn(st, "files", "encoding", "INTEGER NOT NULL DEFAULT 0");
             ensureColumn(st, "files", "size", "INTEGER");
+            ensureColumn(st, "file_parts", "encoding", "INTEGER NOT NULL DEFAULT 0");
             st.execute("CREATE INDEX IF NOT EXISTS files_by_content ON files (content_hash) "
                     + "WHERE is_diff = 0 AND parts = 0 AND encoding < 2 AND size >= " + FileEncoding.MIN_DEDUP_SIZE);
             st.execute("CREATE TABLE IF NOT EXISTS region_timestamps (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
@@ -540,6 +544,27 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** Whether a file version is stored as a diff (null if it is not stored). */
+    public Boolean isFileDiff(String path, int version) {
+        try {
+            if (selectFileIsDiff == null) {
+                selectFileIsDiff = conn.prepareStatement("SELECT is_diff FROM files WHERE path = ? AND version = ?");
+            }
+            for (String variant : keyVariants(path)) {
+                selectFileIsDiff.setString(1, variant);
+                selectFileIsDiff.setInt(2, version);
+                try (ResultSet rs = selectFileIsDiff.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getInt(1) != 0;
+                    }
+                }
+            }
+            return null;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + path, e);
+        }
+    }
+
     /** The length of a file version (null for versions stored before format 8). */
     public Long getFileSize(String path, int version) {
         try {
@@ -604,16 +629,31 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** Stores a part of a large file under its key, unless a part with that key is stored. */
-    public void putPart(byte[] key, byte[] data, int length) {
+    /**
+     * Stores a part of a large file under its key, unless a part with that key is stored
+     * (then returns null). With compress, it is kept compressed if that saves 10%; returns
+     * whether it was.
+     */
+    public Boolean putPart(byte[] key, byte[] data, int length, boolean compress) {
         try {
-            if (insertPart == null) {
-                insertPart = conn.prepareStatement("INSERT OR IGNORE INTO file_parts (key, data) VALUES (?, ?)");
+            if (selectPartExists == null) {
+                selectPartExists = conn.prepareStatement("SELECT 1 FROM file_parts WHERE key = ?");
+                insertPart = conn.prepareStatement("INSERT INTO file_parts (key, data, encoding) VALUES (?, ?, ?)");
             }
+            selectPartExists.setBytes(1, key);
+            try (ResultSet rs = selectPartExists.executeQuery()) {
+                if (rs.next()) {
+                    return null;
+                }
+            }
+            byte[] part = length == data.length ? data : Arrays.copyOf(data, length);
+            FileEncoding.Encoded stored = compress ? FileEncoding.compressPart(part) : null;
             insertPart.setBytes(1, key);
-            insertPart.setBytes(2, length == data.length ? data : Arrays.copyOf(data, length));
+            insertPart.setBytes(2, stored != null ? stored.data : part);
+            insertPart.setInt(3, stored != null ? stored.encoding : FileEncoding.RAW);
             insertPart.executeUpdate();
             afterWrite();
+            return stored != null && stored.encoding == FileEncoding.DEFLATE;
         } catch (SQLException e) {
             throw new StoreException("Cannot store a file part", e);
         }
@@ -623,14 +663,20 @@ public final class BackupStore implements AutoCloseable {
     public byte[] getPart(byte[] key) {
         try {
             if (selectPart == null) {
-                selectPart = conn.prepareStatement("SELECT data FROM file_parts WHERE key = ?");
+                selectPart = conn.prepareStatement("SELECT data, encoding FROM file_parts WHERE key = ?");
             }
             selectPart.setBytes(1, key);
             try (ResultSet rs = selectPart.executeQuery()) {
-                return rs.next() ? rs.getBytes(1) : null;
+                if (!rs.next()) {
+                    return null;
+                }
+                byte[] data = rs.getBytes(1);
+                return rs.getInt(2) == FileEncoding.DEFLATE ? FileEncoding.inflate(data, 0) : data;
             }
         } catch (SQLException e) {
             throw new StoreException("Cannot read a file part", e);
+        } catch (IOException e) {
+            throw new StoreException("Cannot read a file part (damaged): " + e.getMessage(), e);
         }
     }
 

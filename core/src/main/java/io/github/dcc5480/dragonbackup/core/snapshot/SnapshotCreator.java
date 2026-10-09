@@ -79,6 +79,8 @@ public final class SnapshotCreator {
     private int version;
     private Map<String, Object> prevRegions = new LinkedHashMap<>();
     private Map<String, Object> prevFiles = new LinkedHashMap<>();
+    /** The previous snapshot's files by folder, {path, version}, for otherPathAppend. */
+    private final Map<String, List<Object[]>> sameFolder = new HashMap<>();
     private final ChunkDiffs.VerifyStats verifyStats = new ChunkDiffs.VerifyStats();
     private final Stats stats = new Stats();
 
@@ -140,6 +142,13 @@ public final class SnapshotCreator {
                 Map<String, Object> prev = Manifests.load(store, version - 1);
                 prevRegions = (Map<String, Object>) prev.get("regions");
                 prevFiles = (Map<String, Object>) prev.get("other_files");
+                for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
+                    Manifests.Ref ref = Manifests.parseFileRef(e.getValue());
+                    if (ref.version != null && !ref.removed) {
+                        sameFolder.computeIfAbsent(folder(e.getKey()), k -> new ArrayList<>())
+                                .add(new Object[]{e.getKey(), ref.version});
+                    }
+                }
             } catch (IOException e) {
                 opt.log.accept("Previous snapshot unreadable, storing a full snapshot: " + e.getMessage());
             }
@@ -848,9 +857,10 @@ public final class SnapshotCreator {
     private void writeFile(FileResult fr) {
         if (fr.large != null) {
             try {
-                byte[] keys = LargeFiles.read(fr.large, (key, data, length) -> store.putPart(key, data, length));
+                LargeFiles.PartWriter parts = new LargeFiles.PartWriter(store);
+                byte[] keys = LargeFiles.read(fr.large, parts);
                 fr.hash = LargeFiles.contentHash(keys);  // of the bytes stored, should the file have changed since
-                store.putFile(fr.key, version, keys, false, fr.hash, true);
+                store.putFile(fr.key, version, keys, false, fr.hash, true, FileEncoding.RAW, parts.size);
                 warn(String.format("%s (%.2f GB) is backed up in parts; if it is a backup or an archive that need not be kept,"
                         + " an ignore rule can leave it out", fr.key, fr.storedSize / 1e9));
             } catch (IOException | RuntimeException e) {
@@ -1080,6 +1090,10 @@ public final class SnapshotCreator {
                     fr.storedSize = diff.length;
                 }
             }
+            if (!identical && fr.data == null && opt.enableDiffs && !nbtFile
+                    && data.length >= FileEncoding.MIN_OTHER_APPEND_SIZE && !FileEncoding.alreadyCompressed(data)) {
+                otherPathAppend(reader, fr, data, mode);
+            }
             if (!identical && fr.data == null) {
                 FileEncoding.Encoded encoded = FileEncoding.encodeFull(data);
                 fr.data = encoded.data;
@@ -1104,19 +1118,52 @@ public final class SnapshotCreator {
         return fr;
     }
 
-    /** A large file: hashed part by part here; stored part by part by writeFile if it changed. */
+    /**
+     * A large file: hashed part by part here. If it changed, it is stored part by part by
+     * writeFile, or as an append diff if it grew by at most a part since its diff base, a
+     * large file's version too (see LargeFiles).
+     */
     private void processLargeFile(FileResult fr, Path path, long size, Integer mode) throws IOException {
-        fr.hash = LargeFiles.contentHash(LargeFiles.read(path, null));
         Object prevInfo = prevFiles.get(fr.key);
         Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
-        if (prev != null && prev.version != null && Arrays.equals(reader().getFileHash(fr.key, prev.version), fr.hash)) {
+        if (prev != null && prev.version == null) {
+            prev = null;
+        }
+        BackupStore reader = reader();
+        Integer base = null;
+        Long baseSize = null;
+        byte[] baseHash = null;
+        if (prev != null && opt.enableDiffs) {
+            base = Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
+            baseSize = reader.getFileSize(fr.key, base);
+            baseHash = reader.getFileHash(fr.key, base);
+            if (baseSize == null || baseHash == null || !LargeFiles.isLarge(baseSize)
+                    || size <= baseSize || size - baseSize > LargeFiles.PART_SIZE) {
+                baseSize = null;
+            }
+        }
+        LargeFiles.Scan scan = LargeFiles.scan(path, baseSize);
+        fr.hash = LargeFiles.contentHash(scan.keys);
+        if (prev != null && Arrays.equals(reader.getFileHash(fr.key, prev.version), fr.hash)) {
             fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), mode);
             fr.result = "unchanged";
             return;
         }
+        if (scan.prefixHash != null && Arrays.equals(scan.prefixHash, baseHash)) {
+            byte[] diff = FileEncoding.encodeAppend(base, scan.appended, 0);
+            if (diff.length < size * opt.diffThreshold) {
+                fr.data = diff;
+                fr.isDiff = true;
+                fr.size = size;
+                fr.entry = Manifests.fileEntry("D:" + version + ":" + base, mode);
+                fr.result = "diff";
+                fr.storedSize = diff.length;
+                return;
+            }
+        }
         fr.large = path;
         fr.entry = Manifests.fileEntry((long) version, mode);
-        fr.result = prev != null && prev.version != null ? "updated" : "added";
+        fr.result = prev != null ? "updated" : "added";
         fr.storedSize = size;
     }
 
@@ -1150,6 +1197,64 @@ public final class SnapshotCreator {
         }
         byte[] diff = FileEncoding.encodeAppend(base, data, length);
         return diff.length < data.length * opt.diffThreshold ? diff : null;
+    }
+
+    /**
+     * An append diff of data against another file's version (the previous snapshot's files
+     * in the same folder), if data is that version with bytes added: a log renamed on a
+     * restart. The longest such version is chosen; its hash must match the first bytes of
+     * data, then its bytes. As the Python engine's _other_path_append.
+     */
+    private void otherPathAppend(BackupStore reader, FileResult fr, byte[] data, Integer mode) {
+        List<Object[]> candidates = sameFolder.get(folder(fr.key));
+        if (candidates == null) {
+            return;
+        }
+        List<Object[]> found = new ArrayList<>();  // {size, path, version}
+        for (Object[] c : candidates) {
+            if (c[0].equals(fr.key)) {
+                continue;
+            }
+            Long size = reader.getFileSize((String) c[0], (Integer) c[1]);
+            if (size != null && size >= FileEncoding.MIN_OTHER_APPEND_SIZE && size <= data.length) {
+                found.add(new Object[]{size, c[0], c[1]});
+            }
+        }
+        found.sort((a, b) -> {
+            int c = Long.compare((Long) b[0], (Long) a[0]);
+            if (c == 0) {
+                c = ((String) a[1]).compareTo((String) b[1]);
+            }
+            return c != 0 ? c : Integer.compare((Integer) a[2], (Integer) b[2]);
+        });
+        for (Object[] c : found) {
+            int size = (int) (long) (Long) c[0];
+            String other = (String) c[1];
+            int otherVersion = (Integer) c[2];
+            byte[] hash = reader.getFileHash(other, otherVersion);
+            if (hash == null || !Arrays.equals(XXHash.xxh3Digest(data, 0, size), hash)
+                    || Chains.fileChainLength(reader, other, otherVersion) >= Chains.MAX_FILE_CHAIN) {
+                continue;
+            }
+            byte[] base = resolveOrNull(reader, other, otherVersion);
+            if (base == null || base.length != size || !startsWith(data, base)) {
+                continue;
+            }
+            byte[] diff = FileEncoding.encodeAppendOther(other, otherVersion, data, size);
+            if (diff.length < data.length * opt.diffThreshold) {
+                fr.data = diff;
+                fr.isDiff = true;
+                fr.entry = Manifests.fileEntry("D:" + version + ":" + otherVersion, mode);
+                fr.result = "diff";
+                fr.storedSize = diff.length;
+            }
+            return;
+        }
+    }
+
+    private static String folder(String key) {
+        int slash = key.lastIndexOf('/');
+        return slash < 0 ? "" : key.substring(0, slash);
     }
 
     private static boolean startsWith(byte[] data, byte[] prefix) {

@@ -45,7 +45,7 @@ def store_samples(store: Path, layout: int = 4) -> list:
     try:
         rows = [bytes(d) for (d,) in conn.execute('SELECT data FROM chunks WHERE is_diff = 1')]
         rows += [bytes(d) for (d,) in conn.execute('SELECT data FROM files WHERE is_diff = 1')
-                 if bytes(d)[:1] != b'\x03']  # not append diffs (file_encoding.py)
+                 if bytes(d)[:1] not in (b'\x03', b'\x04')]  # not append diffs (file_encoding.py)
     finally:
         conn.close()
     out = []

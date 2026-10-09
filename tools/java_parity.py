@@ -157,7 +157,7 @@ def compare_stores(py_store, java_store, versions):
     problems = []
     counts = {}
     from dragonbackup.chunk_diff import decode_diff_payload
-    from dragonbackup.file_encoding import decode_append, is_append
+    from dragonbackup.file_encoding import append_base, decode_append, is_append
     for table in ('chunks', 'files', 'chunk_volatile'):
         counts[table] = 0
         for key, va, vb in merged(rows(py_store, table), rows(java_store, table)):
@@ -171,7 +171,8 @@ def compare_stores(py_store, java_store, versions):
             elif ha != hb:
                 problems.append(f'{table} {key}: content hash differs')
             elif da and (is_append(xa) or is_append(xb)):
-                if not (is_append(xa) and is_append(xb) and decode_append(xa) == decode_append(xb)):
+                if not (is_append(xa) and is_append(xb) and append_base(xa, '')[:2] == append_base(xb, '')[:2]
+                        and decode_append(xa) == decode_append(xb)):
                     problems.append(f'{table} {key}: append diff differs')
             elif da:
                 if decode_diff_payload(xa) != decode_diff_payload(xb):

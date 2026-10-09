@@ -154,19 +154,24 @@ public final class Chains {
         if (!row.isDiff) {
             return row.data;
         }
-        // NBT diffs (Diff) and the bytes of append diffs (byte[]), newest first.
+        // NBT diffs (Diff) and the bytes of append diffs (byte[]), newest first. An append
+        // diff may be based on another file's version.
         List<Object> diffs = new ArrayList<>();
-        Set<Integer> visited = new HashSet<>();
+        Set<String> visited = new HashSet<>();
+        String currentPath = path;
         int current = version;
         while (true) {
-            if (!visited.add(current)) {
+            if (!visited.add(currentPath + "\0" + current)) {
                 return null;
             }
-            BackupStore.Row r = current == version ? row : store.getFile(path, current);
+            BackupStore.Row r = current == version && currentPath.equals(path) ? row : store.getFile(currentPath, current);
             if (r == null) {
                 return null;
             }
             if (!r.isDiff) {
+                if (r.parts) {
+                    throw new IOException(path + " v" + version + " is a large file's: read it with LargeFiles.openVersion");
+                }
                 byte[] data = r.data;
                 for (int i = diffs.size() - 1; i >= 0; i--) {
                     Object step = diffs.get(i);
@@ -188,7 +193,9 @@ public final class Chains {
             if (FileEncoding.isAppend(r.data)) {
                 try {
                     diffs.add(FileEncoding.appended(r.data));
+                    String basePath = FileEncoding.appendBasePath(r.data, currentPath);
                     current = FileEncoding.appendBase(r.data);
+                    currentPath = basePath;
                 } catch (IOException | RuntimeException e) {
                     throw new IOException("stored diff v" + current + " cannot be read (damaged): " + e.getMessage(), e);
                 }
@@ -207,6 +214,49 @@ public final class Chains {
             }
             current = prev;
         }
+    }
+
+    /** An other-path append diff is not based on a version whose chain is longer. */
+    public static final int MAX_FILE_CHAIN = 64;
+
+    /**
+     * The number of stored versions a restore of a file version reads ({@link
+     * #MAX_FILE_CHAIN} + 1 if more, or if the chain is broken).
+     */
+    public static int fileChainLength(BackupStore store, String path, int version) {
+        for (int length = 1; length <= MAX_FILE_CHAIN; length++) {
+            BackupStore.Row r;
+            try {
+                Boolean isDiff = store.isFileDiff(path, version);
+                if (isDiff == null) {
+                    break;
+                }
+                if (!isDiff) {
+                    return length;
+                }
+                r = store.getFile(path, version);
+            } catch (RuntimeException e) {
+                break;
+            }
+            if (r == null) {
+                break;
+            }
+            try {
+                if (FileEncoding.isAppend(r.data)) {
+                    path = FileEncoding.appendBasePath(r.data, path);
+                    version = FileEncoding.appendBase(r.data);
+                } else {
+                    Integer prev = DiffCodec.deserialize(r.data).baseVersion();
+                    if (prev == null) {
+                        break;
+                    }
+                    version = prev;
+                }
+            } catch (IOException | RuntimeException e) {
+                break;
+            }
+        }
+        return MAX_FILE_CHAIN + 1;
     }
 
     /**

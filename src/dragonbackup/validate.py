@@ -18,13 +18,14 @@ from .snapshot_v2 import (
     load_snapshot_v2,
     _get_chunk_blob_v2,
     _resolve_file_diff,
+    iter_file_version,
     _get_region_manifest_metadata,
     _count_region_manifest_chunks,
     parse_chunk_manifest_ref,
     parse_file_manifest_ref,
 )
 from .region import RegionFile, external_chunk_path
-from .large_files import iter_stored, same_as_file
+from .large_files import same_as_file
 from .nbt import parse_nbt
 from .hashing import decompress_chunk_blob, hash_file
 
@@ -468,11 +469,11 @@ def validate_snapshot_v2(
                 result["files_total"] -= 1
                 continue
 
-            if not is_diff and store.files.is_parts(file_key, file_version):
-                # A large file: compared part by part, never read whole.
+            if store.files.is_large_version(file_key, file_version):
+                # A large file: compared piece by piece, never read whole.
                 try:
-                    keys = store.files.get(file_key, file_version)
-                    is_valid, issue = same_as_file(iter_stored(store.files, file_key, keys), orig_file), "content differs"
+                    is_valid, issue = same_as_file(iter_file_version(store, file_key, file_version), orig_file), \
+                        "content differs"
                 except Exception as e:
                     is_valid, issue = False, str(e)
                 result["binary_files_total"] += 1

@@ -433,8 +433,9 @@ files too, rebuilt whole.
 ## Store format 8
 
 Files other than region files used to be stored whole and uncompressed each time they
-changed. Three changes, in both engines (`file_encoding.py`, `FileEncoding.java`); format 7
-stores are upgraded in place (older versions stay readable):
+changed. Five changes, in both engines (`file_encoding.py`, `FileEncoding.java`,
+`large_files.py`, `LargeFiles.java`); format 7 stores are upgraded in place (older
+versions stay readable):
 
 - **Compressed full versions.** A full version of a file that is not in an already
   compressed format is kept as a raw deflate stream (level 6) when that keeps at most 90%
@@ -458,6 +459,29 @@ stores are upgraded in place (older versions stay readable):
   partial index, about 30 bytes per such version). Identical files in one snapshot share
   too: the Java engine decides this in its single writer thread, in the snapshot's file
   order, as the Python engine does.
+- **Renamed logs.** A file of 1 MiB or more that is another file's version from the
+  previous snapshot, in the same folder, with bytes added is stored as a diff of `0x04`,
+  the base version, the length of the base's path (both LEB128), that path and a raw
+  deflate stream of the added bytes. That is what a restart does to Forge's
+  `fml-server-latest.log`: it is renamed with the lines written since the last backup, and
+  the older numbered logs move along (a copy of an append diff becomes an empty one; a
+  copy of a full version is shared content, which is looked up first). The candidates are
+  the previous snapshot's files in the folder of 1 MiB or more and no longer than the
+  file. The longest is tried first, and each costs one hash of the file's first bytes; a
+  match must then have equal bytes, as for shared content. A base whose chain is 64
+  versions or longer is not used, so restores stay short.
+- **Large files** (64 MiB or more, stored in 8 MiB parts and never held whole): parts are
+  kept compressed (`file_parts.encoding`) unless the file's first bytes show an already
+  compressed format, until a part does not compress by 10%. A part's key stays the hash of
+  its raw bytes, so parts are shared as before, and the bytes the engines' different zlib
+  builds produce do not matter. A large file that grew by at most 8 MiB since its diff
+  base, itself a large file's version, is stored as an append diff. The check compares
+  the base's recorded hash (that of its parts' keys) with the keys of the file's first
+  base-size bytes: only the part holding the base's end is hashed again. A file that grew
+  more is stored in parts, which shares every unchanged part and starts a new chain. A
+  file that crosses 64 MiB is stored in parts once. Restores, validation and `verify
+  --deep` read such versions piece by piece: the parts, then each appended piece, checked
+  against the recorded hash at the end.
 
 Every reader goes through one function that undoes this (`FileStoreV2.get`,
 `BackupStore.getFile`), so restores, validation, `verify --deep`, NBT diff bases and
@@ -479,7 +503,25 @@ and rotate.
 | vanilla 1.21.11 (2 snapshots) | 56.6 MB | 56.7 MB | | unchanged |
 | LOTR (5.5 GB world, 2 snapshots) | 3,779 MB | 3,779 MB | | unchanged |
 
-Small stores grow by about 65 KB once: the content-hash index's first 64 KiB page.
+Small stores grow by about 65 KB once: the content-hash index's first 64 KiB page. Of the
+server folder's 19 MB, renamed logs as append diffs of the file they were saved 3.7 MB
+(those numbers include it: 18.9 MB before it).
+
+Large files, on a log over 64 MiB built from the same server's log: it starts at 82 MB and
+grows by the bytes the real log gained between backups (41 steps, 47 MB, repeated four
+times for 164). "Streaming" is simulated: one compressed copy, then append diffs in jump
+chains with no size limit.
+
+| | First snapshot | Added by 41 later | Added by 164 later |
+|---|---|---|---|
+| Raw parts (before) | 83.0 MB | 181 MB | 895 MB |
+| Compressed parts and append diffs (Java; Python the same within 2%) | 7.3 MB | 6.5 MB | 27.1 MB |
+| Streaming, simulated | 5.9 MB, without the store's own overhead | 12.8 MB | 51.4 MB |
+
+Splitting before compressing costs 0.04% (8 MiB parts restart deflate's 32 KiB window). A
+log that grows by more than 8 MiB since its diff base starts a new chain in parts, which
+costs only the changed part and the new ones, as the other parts are shared; streaming
+would instead keep growing its append diffs. Backup and restore CPU time did not change.
 
 Backup, validation and restore times did not change measurably. The two versions ran twice
 in turn, once each first. Which version ran first mattered more than the format: in each

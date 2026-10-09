@@ -32,7 +32,7 @@ def samples(store):
     conn = sqlite3.connect(store / 'store.db')
     rows = [bytes(d) for (d,) in conn.execute('SELECT data FROM chunks WHERE is_diff = 1')]
     rows += [bytes(d) for (d,) in conn.execute('SELECT data FROM files WHERE is_diff = 1')
-                 if bytes(d)[:1] != b'\x03']  # not append diffs (file_encoding.py)
+                 if bytes(d)[:1] not in (b'\x03', b'\x04')]  # not append diffs (file_encoding.py)
     conn.close()
     return [decode_diff_payload(d) for d in rows]
 

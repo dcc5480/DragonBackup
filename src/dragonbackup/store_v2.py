@@ -20,7 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Tuple, Dict, List
 
-from .file_encoding import DEFLATE, MIN_DEDUP_SIZE, RAW, SAME_AS, decode_same_as, encode_full, encode_same_as, inflate
+from .file_encoding import (DEFLATE, MIN_DEDUP_SIZE, RAW, SAME_AS, compress_part, decode_same_as, encode_full,
+                            encode_same_as, inflate)
 
 
 def normalize_store_key(path: str) -> str:
@@ -109,8 +110,9 @@ def store_key_variants(path: str) -> List[str]:
 #   6: large files stored in parts (files.parts, file_parts; see large_files)
 #   7: a backslash in a key is part of a name, not a separator (manifests say so with
 #      "keys_exact"; see normalize_store_key)
-#   8: full file versions compressed or shared with another stored version, and append
-#      diffs for files that only grew (files.encoding, files.size; see file_encoding)
+#   8: full file versions and large files' parts compressed, or shared with another stored
+#      version, and append diffs for files that only grew (files.encoding, files.size,
+#      file_parts.encoding; see file_encoding and large_files)
 STORE_FORMAT_VERSION = 8
 
 
@@ -555,6 +557,8 @@ class FileStoreV2:
             self.conn.execute("ALTER TABLE files ADD COLUMN encoding INTEGER NOT NULL DEFAULT 0")
         if 'size' not in columns:
             self.conn.execute("ALTER TABLE files ADD COLUMN size INTEGER")
+        if 'encoding' not in {row[1] for row in self.conn.execute("PRAGMA table_info(file_parts)")}:
+            self.conn.execute("ALTER TABLE file_parts ADD COLUMN encoding INTEGER NOT NULL DEFAULT 0")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS files_by_content ON files (content_hash) "
             f"WHERE is_diff = 0 AND parts = 0 AND encoding < 2 AND size >= {MIN_DEDUP_SIZE}")
@@ -640,14 +644,35 @@ class FileStoreV2:
                 return row[0]
         return None
 
-    def put_part(self, key: bytes, data: bytes) -> None:
-        """Store a part of a large file under its key, unless a part with that key is stored."""
-        self.conn.execute("INSERT OR IGNORE INTO file_parts (key, data) VALUES (?, ?)", (key, data))
+    def put_part(self, key: bytes, data: bytes, compress: bool = False) -> Optional[bool]:
+        """Store a part of a large file under its key, unless a part with that key is stored
+        (then None). With compress, it is kept compressed if that saves 10%; returns whether
+        it was."""
+        if self.conn.execute("SELECT 1 FROM file_parts WHERE key = ?", (key,)).fetchone() is not None:
+            return None
+        encoding, stored = compress_part(data) if compress else (RAW, data)
+        self.conn.execute("INSERT INTO file_parts (key, data, encoding) VALUES (?, ?, ?)", (key, stored, encoding))
         self.commit_batcher.after_write(self.conn)
+        return encoding == DEFLATE
 
     def get_part(self, key: bytes) -> Optional[bytes]:
-        row = self.conn.execute("SELECT data FROM file_parts WHERE key = ?", (key,)).fetchone()
-        return row[0] if row else None
+        """A part's bytes (a damaged compressed part raises ValueError)."""
+        row = self.conn.execute("SELECT data, encoding FROM file_parts WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None
+        return inflate(row[0]) if row[1] == DEFLATE else row[0]
+
+    def is_large_version(self, path: str, version: int) -> bool:
+        """Whether a file version is a large file's (large_files.THRESHOLD bytes or more):
+        stored in parts, or an append diff of such a version. Read those with
+        snapshot_v2.iter_file_version."""
+        from .large_files import THRESHOLD
+        for variant in store_key_variants(path):
+            row = self.conn.execute(
+                "SELECT parts, size FROM files WHERE path = ? AND version = ?", (variant, version)).fetchone()
+            if row:
+                return bool(row[0]) or (row[1] is not None and row[1] >= THRESHOLD)
+        return False
 
     def is_parts(self, path: str, version: int) -> bool:
         """Whether a file version is stored in parts (its data is the parts' keys)."""

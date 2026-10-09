@@ -21,6 +21,8 @@ from .snapshot_v2 import (
     load_snapshot_v2,
     _get_chunk_blob_v2,
     _resolve_file_diff,
+    iter_file_version,
+    large_version_keys,
     parse_file_manifest_ref,
     parse_chunk_manifest_ref,
 )
@@ -99,6 +101,14 @@ def _restore_file_entry(
         return False
 
     try:
+        if store.files.is_large_version(file_key, file_version):
+            # Written as it is rebuilt; a mismatch with the recorded hash raises at the end.
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest_path, 'wb') as handle:
+                for piece in iter_file_version(store, file_key, file_version):
+                    handle.write(piece)
+            _apply_restored_file_mode(dest_path, file_mode)
+            return True
         if is_diff:
             file_data = _resolve_file_diff(store, file_key, file_version)
             if file_data is None:
@@ -505,7 +515,9 @@ def verify_snapshot_v2(
             result["files_found"] += 1
             deep_check(
                 'file', file_key, file_version,
-                (lambda: _resolve_file_diff(store, file_key, file_version)) if file_is_diff
+                (lambda: large_version_keys(store, file_key, file_version))
+                if file_is_diff and store.files.is_large_version(file_key, file_version)
+                else (lambda: _resolve_file_diff(store, file_key, file_version)) if file_is_diff
                 else (lambda: stored_or_part_keys(store.files, file_key, file_version)),
                 store.files.get_content_hash(file_key, file_version) if deep else None,
             )

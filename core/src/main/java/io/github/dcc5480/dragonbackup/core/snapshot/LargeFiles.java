@@ -2,13 +2,18 @@ package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.hash.XXHash;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Files of {@link #THRESHOLD} bytes or more (store format 6) are never held in memory
@@ -16,7 +21,14 @@ import java.util.Arrays;
  * shorter) in the store's file_parts table, each under a 16-byte key (its XXH3-64 then its
  * XXH64, big-endian), so a part that is already stored is not stored again. The file's row
  * holds the parts' keys in order, and its content hash is the XXH3-64 of those keys. NBT
- * diffs are not made for them. Same layout as the Python engine (store_v2.py).
+ * diffs are not made for them. Same layout as the Python engine (large_files.py).
+ *
+ * <p>From store format 8, parts are kept compressed unless the file's first bytes show an
+ * already compressed format, until a part does not compress by 10% ({@link PartWriter}). A
+ * large file that only grew since its diff base, itself a large file's version, by at most
+ * {@link #PART_SIZE} bytes (a log) is stored as an append diff instead (FileEncoding); its
+ * content hash is still that of its parts' keys. The base's recorded hash is checked against
+ * the keys of the file's first base-size bytes ({@link #scan}), so the base is not read.
  */
 public final class LargeFiles {
     public static final long THRESHOLD = 64L << 20;
@@ -67,6 +79,232 @@ public final class LargeFiles {
         return keys.toByteArray();
     }
 
+    /**
+     * Stores a large file's parts, given in order, unless already stored: compressed unless
+     * its first part shows an already compressed format, until a part does not compress.
+     */
+    public static final class PartWriter implements PartConsumer {
+        private final BackupStore store;
+        private Boolean compress;
+        /** Bytes given so far. */
+        public long size;
+
+        public PartWriter(BackupStore store) {
+            this.store = store;
+        }
+
+        @Override
+        public void accept(byte[] key, byte[] data, int length) {
+            if (compress == null) {
+                compress = !FileEncoding.alreadyCompressed(data);
+            }
+            if (Boolean.FALSE.equals(store.putPart(key, data, length, compress))) {
+                compress = false;
+            }
+            size += length;
+        }
+    }
+
+    /** A large file read for a backup: its parts' keys, and for a possible append diff the
+     * content hash of its first base-size bytes and the bytes after them. */
+    public static final class Scan {
+        public byte[] keys;
+        /** Null unless an append diff is possible. */
+        public byte[] prefixHash;
+        public byte[] appended;
+    }
+
+    /**
+     * Reads a large file part by part. With baseSize, an append diff against a version of
+     * that length is possible (the file is at most {@link #PART_SIZE} bytes longer): the
+     * content hash of its first baseSize bytes and the bytes after them are kept. A file in
+     * an already compressed format gets no append diff.
+     */
+    public static Scan scan(Path file, Long baseSize) throws IOException {
+        Scan scan = new Scan();
+        ByteArrayOutputStream keys = new ByteArrayOutputStream();
+        ByteArrayOutputStream appended = null;
+        long holdFrom = baseSize == null ? -1 : baseSize / PART_SIZE;
+        byte[] buf = new byte[PART_SIZE];
+        try (InputStream in = Files.newInputStream(file)) {
+            int n;
+            long index = 0;
+            while ((n = fill(in, buf)) > 0) {
+                byte[] key = partKey(buf, n);
+                if (index == 0 && FileEncoding.alreadyCompressed(buf)) {
+                    holdFrom = -1;
+                }
+                if (holdFrom >= 0 && index == holdFrom) {
+                    int cut = (int) (baseSize - index * PART_SIZE);
+                    ByteArrayOutputStream prefix = new ByteArrayOutputStream();
+                    prefix.write(keys.toByteArray());
+                    if (cut > 0) {
+                        prefix.write(partKey(buf, cut));
+                    }
+                    scan.prefixHash = contentHash(prefix.toByteArray());
+                    appended = new ByteArrayOutputStream();
+                    appended.write(buf, cut, n - cut);
+                } else if (holdFrom >= 0 && index > holdFrom) {
+                    appended.write(buf, 0, n);
+                }
+                keys.write(key, 0, key.length);
+                index++;
+                if (n < buf.length) {
+                    break;
+                }
+            }
+        }
+        scan.keys = keys.toByteArray();
+        scan.appended = appended == null ? null : appended.toByteArray();
+        return scan;
+    }
+
+    /** The parts' keys of bytes given piece by piece ({@link #contentHash} of them is a large
+     * file's recorded hash), holding at most one part. */
+    public static final class PartHasher {
+        private final ByteArrayOutputStream keys = new ByteArrayOutputStream();
+        private byte[] part;
+        private int length;
+
+        public void update(byte[] b, int off, int len) {
+            if (part == null) {
+                part = new byte[PART_SIZE];
+            }
+            while (len > 0) {
+                int take = Math.min(len, PART_SIZE - length);
+                System.arraycopy(b, off, part, length, take);
+                length += take;
+                off += take;
+                len -= take;
+                if (length == PART_SIZE) {
+                    flush();
+                }
+            }
+        }
+
+        private void flush() {
+            byte[] key = partKey(part, length);
+            keys.write(key, 0, key.length);
+            length = 0;
+        }
+
+        public byte[] finish() {
+            if (length > 0) {
+                flush();
+            }
+            return keys.toByteArray();
+        }
+    }
+
+    /** Whether a stored file version is a large file's: stored in parts, or an append diff of
+     * such a version (read it with {@link #openVersion}). */
+    public static boolean isLargeVersion(BackupStore reader, String key, int version, BackupStore.Row row) {
+        if (row != null && row.parts) {
+            return true;
+        }
+        Long size = reader.getFileSize(key, version);
+        return size != null && isLarge(size);
+    }
+
+    /**
+     * A large file's version (see {@link #isLargeVersion}), read piece by piece: the parts of
+     * the version its append diffs are based on, then the bytes each added. At its end it
+     * throws an IOException if the bytes do not match the recorded hash (unless expected is
+     * null); {@link VersionStream#keys} then gives the parts' keys of what was read.
+     */
+    public static VersionStream openVersion(BackupStore reader, String key, int version, boolean check) throws IOException {
+        List<byte[]> diffs = new ArrayList<>();  // newest first, as stored
+        Set<Integer> visited = new HashSet<>();
+        int current = version;
+        BackupStore.Row row;
+        while (true) {
+            if (!visited.add(current) || (row = reader.getFile(key, current)) == null) {
+                throw new IOException(key + " v" + version + ": missing from the store or its diff chain is broken");
+            }
+            if (!row.isDiff) {
+                break;
+            }
+            if (!FileEncoding.isAppend(row.data) || !FileEncoding.appendBasePath(row.data, key).equals(key)) {
+                throw new IOException(key + " v" + version + ": its diff chain is broken");
+            }
+            diffs.add(row.data);
+            current = FileEncoding.appendBase(row.data);
+        }
+        if (!row.parts) {
+            throw new IOException(key + " v" + version + ": its diff chain is broken");
+        }
+        return new VersionStream(open(reader, key, row.data), diffs, check ? reader.getFileHash(key, version) : null,
+                key + " v" + version);
+    }
+
+    /** See {@link #openVersion}. */
+    public static final class VersionStream extends InputStream {
+        private InputStream current;
+        private final List<byte[]> diffs;
+        private int next;
+        private final byte[] expected;
+        private final String name;
+        private final PartHasher hasher = new PartHasher();
+        private byte[] keys;
+
+        VersionStream(InputStream parts, List<byte[]> diffs, byte[] expected, String name) {
+            this.current = parts;
+            this.diffs = diffs;
+            this.next = diffs.size() - 1;
+            this.expected = expected;
+            this.name = name;
+        }
+
+        /** The parts' keys of the bytes read, once the stream is read to its end. */
+        public byte[] keys() {
+            return keys;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) {
+                return 0;
+            }
+            while (current != null) {
+                int n = current.read(b, off, len);
+                if (n > 0) {
+                    hasher.update(b, off, n);
+                    return n;
+                }
+                current.close();
+                if (next < 0) {
+                    current = null;
+                    keys = hasher.finish();
+                    if (expected != null && !Arrays.equals(contentHash(keys), expected)) {
+                        throw new IOException(name + ": rebuilt bytes do not match the recorded hash (damaged)");
+                    }
+                } else {
+                    byte[] diff = diffs.get(next--);
+                    try {
+                        current = new java.io.ByteArrayInputStream(FileEncoding.appended(diff));
+                    } catch (IOException | RuntimeException e) {
+                        throw new IOException(name + ": a stored diff cannot be read (damaged): " + e.getMessage(), e);
+                    }
+                }
+            }
+            return -1;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (current != null) {
+                current.close();
+                current = null;
+            }
+        }
+    }
+
     /** The content hash recorded for a file on disk: by its parts if large, else of its bytes. */
     public static byte[] fileHash(Path file) throws IOException {
         return isLarge(Files.size(file)) ? contentHash(read(file, null)) : XXHash.xxh3Digest(Files.readAllBytes(file));
@@ -85,7 +323,12 @@ public final class LargeFiles {
                         return false;
                     }
                     byte[] k = Arrays.copyOfRange(keys, next * KEY_SIZE, (next + 1) * KEY_SIZE);
-                    byte[] data = reader.getPart(k);
+                    byte[] data;
+                    try {
+                        data = reader.getPart(k);
+                    } catch (RuntimeException e) {
+                        throw new IOException(key + ": part " + next + " cannot be read (damaged): " + e.getMessage(), e);
+                    }
                     if (data == null) {
                         throw new IOException(key + ": part " + next + " is missing from the store");
                     }

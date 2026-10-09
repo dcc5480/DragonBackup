@@ -1147,27 +1147,16 @@ def _resolve_chunk_diff_base_version(store: BackupStoreV2, region_key: str, cx: 
     return store.chunks.get_previous_version(region_key, cx, cz, version)
 
 
-def _resolve_file_diff_base_version(store: BackupStoreV2, path: str, version: int) -> int | None:
+def _resolve_file_diff_base(store: BackupStoreV2, path: str, version: int) -> tuple[str, int] | None:
+    """(path, version) of a stored file diff's base (None for a full version)."""
     file_data = store.files.get(path, version)
     if file_data is None or not store.files.is_diff(path, version):
         return None
-
-    from .chunk_diff import deserialize_diff
-    from .file_encoding import decode_append, is_append
-
+    from .snapshot_v2 import _file_diff_base
     try:
-        if is_append(file_data):
-            return decode_append(file_data)[0]
-        diff = deserialize_diff(file_data)
+        return _file_diff_base(path, file_data)
     except Exception:
         return None
-
-    if isinstance(diff.base_hash, str) and ':' in diff.base_hash:
-        try:
-            return int(diff.base_hash.rsplit(':', 1)[1])
-        except ValueError:
-            return None
-    return None
 
 
 def _mark_reachable_chunk_chain(
@@ -1199,24 +1188,23 @@ def _mark_reachable_file_chain(
     version: int,
     reachable_files: set[tuple[str, int]],
 ) -> None:
-    current_version = version
-    visited_versions: set[int] = set()
+    current: tuple[str, int] | None = (path, version)
+    visited: set[tuple[str, int]] = set()
 
-    while current_version is not None and current_version not in visited_versions:
-        visited_versions.add(current_version)
-        ref = (path, current_version)
-        if ref in reachable_files:
+    while current is not None and current not in visited:
+        visited.add(current)
+        if current in reachable_files:
             return
-        reachable_files.add(ref)
+        reachable_files.add(current)
 
-        if not store.files.is_diff(path, current_version):
+        if not store.files.is_diff(*current):
             # A version stored as the same content as another needs that one too.
             row = store.conn.execute("SELECT encoding, data FROM files WHERE path = ? AND version = ?",
-                                     (path, current_version)).fetchone()
+                                     current).fetchone()
             if row is not None and row[0] == SAME_AS:
                 reachable_files.add(decode_same_as(row[1]))
             return
-        current_version = _resolve_file_diff_base_version(store, path, current_version)
+        current = _resolve_file_diff_base(store, *current)
 
 
 def _collect_reachable_store_refs(store: BackupStoreV2) -> tuple[set[tuple[str, int, int, int]], set[tuple[str, int]]]:
