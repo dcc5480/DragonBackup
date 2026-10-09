@@ -75,7 +75,8 @@ singleplayer the game folder.
 | `backupThreads` | `0` | Threads the backup uses. `0`: half the CPU cores, at most 8, so the game keeps the rest. `1` puts the least load on the machine. |
 | `reopenWorldAfterRestore` | `true` | Singleplayer: open the world again after a restore. |
 | `notifyOpsOnly` | `true` | Send backup messages only to players with Dragon Backup level 0 or more ([who can use it](guide.md#who-can-use-it)); `false`: to everyone. |
-| `minecraftOpLevels` | `[2, 3, 3, 4, 4]` | The lowest Minecraft op level for each Dragon Backup level, 0 to 4. A value above 4 means only `/dragonbackup op` gives that level. |
+| `minecraftOpLevels` | `[2, 3, 3, 4, 4]` | The lowest Minecraft op level for each Dragon Backup level, 0 to 4. A value above 4 means only `/dragonbackup op` gives that level. Not used in singleplayer (see `lanGuestLevel`). |
+| `lanGuestLevel` | `2` | The Dragon Backup level of players who join a singleplayer world opened to LAN with cheats allowed (`-1`: none). Without cheats they have none. |
 | `chunkRangeBackupLimit`, `chunkRangeRestoreLimit` | `32`, `32` | The most chunks a side of a chunk range backup by a level 1 player, or a chunk range restore by a level 3 player, may cover (`-1`: no limit). |
 | `recordInitiator` | `true` | Record the name and UUID of the player who asks for each backup or restore, for `/dragonbackup info`. `false`: only whether a player, the console or the schedule did. |
 | `verbose` | `true` | Write the engine's output to the game log. |
@@ -114,7 +115,7 @@ On Apple Silicon Macs, see [Python architecture mismatches](python-venv-architec
 2. Search `logs/latest.log` for `dragonbackup`.
 3. Only players with Dragon Backup level 0 or more see the command: on a server, op level
    2 by default; on a world opened to LAN, its host, and the players who joined only if it
-   was opened with cheats allowed or the host gave them a level
+   was opened with cheats allowed (they get level 2) or the host gave them a level
    ([who can use it](guide.md#who-can-use-it)).
 
 ### Forge: `java.lang.UnsupportedClassVersionError`

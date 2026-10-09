@@ -233,7 +233,7 @@ public final class ChunkRestorer {
                 || minZ < held.minZ || maxZ > held.maxZ)) {
             Integer base = ChunkRange.baseSnapshot(manifest);
             notes.add("snapshot " + version + " is a chunk range backup of " + held.describe() + "; chunks outside it are as in "
-                    + (base != null ? "snapshot " + base : "no snapshot (it has none of them)"));
+                    + (base != null ? "snapshot " + base : "no earlier snapshot (it lists none of them)"));
         }
 
         Map<String, Object> otherFiles = (Map<String, Object>) manifest.get("other_files");

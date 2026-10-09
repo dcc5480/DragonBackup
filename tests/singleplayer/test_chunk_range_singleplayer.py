@@ -1,6 +1,7 @@
 """Chunk range backups, notes, /dragonbackup info and chunk restores in singleplayer, on a
 real Fabric client: a chunk restore backs up only its chunks, closes the world, puts them
-back while it is closed and opens it again, keeping every other change made until then.
+back while it is closed and opens it again, keeping every other change made until then;
+a chunk backup also restores whole, as the snapshot before it with its chunks.
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_chunk_range_singleplayer.py -v -s
 """
@@ -76,6 +77,15 @@ def test_chunk_backup_info_note_and_chunk_restore(tmp_path, mc_version):
         lines = chat_reply(client, 'dragonbackup info latest', r'Chunk range backup')
         text = '\n'.join(lines)
         assert 'Pre-restore chunks 0' in text and 'undo the diamond' in text, text
+
+        # A chunk backup restores whole too: snapshot 0's world with its chunk (gold) from it.
+        client.command('dragonbackup restore 1')
+        mark = client.command('dragonbackup restore confirm')
+        client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
+        client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
+        client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
+        assert block_at(world, *RESTORED) == 'minecraft:gold_block'
+        assert block_at(world, *KEPT) == 'minecraft:gold_block', 'outside its chunk, snapshot 1 is snapshot 0'
         client.leave_world()
     finally:
         client.quit()

@@ -53,7 +53,11 @@ class DragonBackupPermissionsTest {
         host.host = true;
         assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, host));
         assertEquals(-1, DragonBackupPermissions.level(server, FakeSender.player("Guest", 0)));
-        assertEquals(4, DragonBackupPermissions.level(server, FakeSender.player("Cheater", 4)), "LAN with cheats allowed");
+        assertEquals(2, DragonBackupPermissions.level(server, FakeSender.player("Cheater", 4)),
+            "a LAN guest with cheats allowed gets lanGuestLevel, not op level 4's mapping");
+        DragonBackupConfig.load().lanGuestLevel = -1;
+        assertEquals(-1, DragonBackupPermissions.level(server, FakeSender.player("Cheater", 4)));
+        DragonBackupConfig.load().lanGuestLevel = 2;
         server.hardcore = true;
         assertEquals(-1, DragonBackupPermissions.level(server, host));
     }

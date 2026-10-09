@@ -65,8 +65,7 @@ For the same input, both engines write:
   an error.
 - **Payload JSON.** Manifest payload JSON is written compactly, which saves a little space.
 - **Chunk range backups** (below) are made by the Java engine only. The Python engine
-  reads their manifests like any other and refuses to restore one whole, as the Java
-  engine does.
+  reads and restores them like any other snapshot.
 
 Mixing engines on one store works, but there is no reason to do it.
 
@@ -581,11 +580,12 @@ other than region files are those of the previous snapshot. The manifest says
 
 with chunk coordinates. Because the manifest lists the whole world in the usual format,
 every reader, `verify` and the next backup's diffs work unchanged; the next full backup is
-based on it, so it diffs the range's chunks against their latest versions. Validation
-checks only the range (against the source, which may hold only the range). A whole
-restore of a chunk range backup is refused, since it would turn the rest of the world back
-to the base snapshot; `restore-chunks` puts its chunks back, and warns when asked for chunks
-outside its range.
+based on it, so it diffs the range's chunks against their latest versions. `mod-backup`
+validates only the range, against its source (which may hold only the range); `validate`
+checks the whole world the snapshot lists. Restoring one whole gives the base snapshot's
+world with the range's chunks from this one, so someone can back up what they care about
+often and still restore everything at once. `restore-chunks` puts back its chunks, and
+warns when asked for chunks outside its range.
 
 ## Restore paths
 

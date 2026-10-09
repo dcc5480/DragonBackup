@@ -2183,11 +2183,6 @@ public class BackupProcess {
                     runChunkRestoreInPlace(liveWorldRoot);
                     return;
                 }
-                if (chunks == null && snapshotVersion != null && isChunkRangeSnapshot(snapshotVersion.intValue())) {
-                    helper.notifyOps("Restore aborted: world snapshot #" + snapshotVersion + " is a chunk range backup, which holds only"
-                        + " its chunks. Put them back with /dragonbackup restore chunks " + snapshotVersion + ".");
-                    return;
-                }
 
                 if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeEnvironmentRestore) {
                     List<WorldBackupTarget> additionalTargets = collectAdditionalWorldBackupTargets(server, liveWorldRoot);
@@ -2420,19 +2415,6 @@ public class BackupProcess {
             state.addProperty("force", chunks.force);
             state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             writeRestoreState(server, state);
-        }
-
-        private boolean isChunkRangeSnapshot(int version) {
-            try {
-                for (SnapshotListEntry entry : listSnapshots(server, false)) {
-                    if (entry.version == version) {
-                        return entry.object("chunk_range") != null;
-                    }
-                }
-            } catch (Exception e) {
-                Log.warn("Could not check snapshot {}: {}", version, e.getMessage());  // the engine refuses it anyway
-            }
-            return false;
         }
 
         private String buildCurrentWorldPreRestoreBackupName() {

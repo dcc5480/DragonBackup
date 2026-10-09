@@ -106,8 +106,9 @@ coordinates (as on the F3 screen) instead of chunk coordinates, `--dimension` pi
 `the_nether`, `the_end` or a modded dimension, and `--dry-run` only reports. The region
 files it changes are copied to `world.chunk-restore-backup-<time>/` first.
 
-A snapshot made by a chunk range backup (below) holds only its chunks: `restore` refuses
-it, and `restore-chunks` puts its chunks back (it warns when asked for chunks outside them).
+A snapshot made by a chunk range backup (below) restores whole as the snapshot before it
+with the range's chunks from it; `restore-chunks` puts back only its chunks (it warns when
+asked for chunks outside them).
 
 ## Backing up without the mod
 

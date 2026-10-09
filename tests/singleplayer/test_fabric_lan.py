@@ -1,7 +1,8 @@
 """Who may use /dragonbackup on a singleplayer world opened to LAN: its host, without
 cheats, but not a player who joined over LAN, unless the host opened it with commands
 allowed (on LAN that is the only way to make players operators: /op is a dedicated server
-command) or gave them a Dragon Backup level with /dragonbackup op. Two real Fabric clients
+command), which gives guests Dragon Backup level 2, or gave them a level with
+/dragonbackup op. Two real Fabric clients
 on this computer: the guest connects over TCP, the host in memory.
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_fabric_lan.py -v -s
@@ -65,8 +66,8 @@ def test_lan_guests_need_commands_allowed(tmp_path, mc_version):
                 time.sleep(3)
                 lines = status(guest)
                 if commands:
-                    assert any('backup' in l.lower() for l in lines) and not any('Unknown' in l for l in lines), \
-                        f'with commands allowed, players who join are operators: {lines}'
+                    # Operators (op level 4) on LAN, but Dragon Backup gives LAN guests level 2.
+                    assert any('permission level: 2' in l for l in lines), lines
                 else:
                     assert any('Unknown' in l or 'permission' in l.lower() for l in lines), lines
                     assert not any('[DragonBackup]' in l for l in lines), lines

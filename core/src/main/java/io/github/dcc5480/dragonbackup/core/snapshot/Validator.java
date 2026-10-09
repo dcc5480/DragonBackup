@@ -111,6 +111,13 @@ public final class Validator {
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
     public Runnable onRegionProcessed;
     public Runnable onFileProcessed;
+    /**
+     * Check only a chunk range backup's range, against a source that may hold only those
+     * chunks (mod-backup checks the copy it backed up). Otherwise a chunk range backup is
+     * checked like any snapshot: the whole world it lists, the range and the rest from the
+     * snapshot before it.
+     */
+    public boolean onlyChunkRange;
 
     public Validator(BackupStore store, int threads, boolean full) {
         this.store = store;
@@ -140,8 +147,8 @@ public final class Validator {
         try {
             List<Future<?>> futures = new ArrayList<>();
             Map<String, Object> files = (Map<String, Object>) manifest.get("other_files");
-            // A chunk range backup is checked against its source (the range's chunks) only in the range.
-            ChunkRange range = ChunkRange.fromManifest(manifest);
+            // mod-backup checks a chunk range backup against its source (the range's chunks) only in the range.
+            ChunkRange range = onlyChunkRange ? ChunkRange.fromManifest(manifest) : null;
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
                 if (!(e.getValue() instanceof Map) || (range != null && !range.touches(e.getKey()))) {
                     continue;

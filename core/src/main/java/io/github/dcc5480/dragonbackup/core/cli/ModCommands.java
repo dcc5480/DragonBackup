@@ -630,7 +630,9 @@ final class ModCommands {
                     if (progress != null) {
                         progress.setPhase("validation");
                     }
-                    worldResult = validator(store, fullValidate, progress).validate(version, backupSource, 100);
+                    Validator worldValidator = validator(store, fullValidate, progress);
+                    worldValidator.onlyChunkRange = chunkRange;
+                    worldResult = worldValidator.validate(version, backupSource, 100);
                     logValidation("World", worldResult);
                     if (!worldResult.valid.get()) {
                         errors.add("world validation failed");

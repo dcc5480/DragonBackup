@@ -803,7 +803,8 @@ public final class DragonBackupCommands {
 
     /**
      * restore chunks SNAPSHOT [force] [note] without coordinates: the range a chunk range
-     * backup holds (for example the pre-restore backup of an earlier chunk restore, to undo it).
+     * backup holds (for example the pre-restore backup of an earlier chunk restore, to undo
+     * it). Refused for a snapshot of the whole world, which has no range of its own.
      */
     private static int prepareOwnRangeRestore(ServerPlatform server, CommandSender source, String[] args, int level) {
         int snapshot = integer(args[2], 0, Integer.MAX_VALUE);
@@ -979,7 +980,7 @@ public final class DragonBackupCommands {
         lines.add("/dragonbackup restore confirm");
         lines.add("/dragonbackup restore help <page>");
         lines.add("A world restore always runs a pre-restore backup of the current world and environment first.");
-        lines.add("A chunk range backup (/dragonbackup start chunks) holds only its chunks, so it is restored with restore chunks, not whole.");
+        lines.add("A chunk range backup (/dragonbackup start chunks) restores whole as the snapshot before it with its chunks as they were when it was made; restore chunks <snapshot> puts back only its chunks.");
         lines.add("Run /dragonbackup restore confirm within 10m after requesting a restore.");
         lines.add("Environment restores can only finish after the current game process exits.");
         lines.add("If you restore only the environment, the current world stays selected and worlds under saves/ are preserved through the swap.");

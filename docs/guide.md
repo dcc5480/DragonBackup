@@ -26,10 +26,11 @@ Commands need a Dragon Backup permission level:
   `/dragonbackup op` gave them another (below). On Bukkit servers (Spigot, Paper), which
   have no op levels, operators count as op level 4, and the permissions
   `dragonbackup.oplevel.1` to `dragonbackup.oplevel.4` give a player that op level.
-- **Singleplayer:** you can use everything, without enabling cheats. Players who join a
-  world you open to LAN have op level 0, or op level 4 if you open it with cheats allowed
-  (Minecraft has no `/op` on LAN), so by default they can use Dragon Backup only then;
-  `/dragonbackup op` gives a single player a level.
+- **Singleplayer:** you can use everything, without enabling cheats, and give a player any
+  level, including 4. Players who join a world you open to LAN get level 2 (backups) if you
+  open it with cheats allowed, and none without (setting `lanGuestLevel`; the op levels
+  above do not apply, since cheats make every guest op level 4 and Minecraft has no `/op`
+  on LAN). `/dragonbackup op` gives a single player another level.
 - **Hardcore worlds:** backups are off, since a backup would let you undo a death. Turn
   them on with `allowBackupsInHardcore` in the [settings](install.md#configuration).
 
@@ -99,9 +100,9 @@ backs up only the chunks between two corners (block coordinates, as on the F3 sc
 the overworld unless a dimension is named (`the_nether`, `the_end` or a modded
 dimension's id). Saving pauses only while those chunks are copied, a few milliseconds for a
 small area, and the backup stores just them. The rest of the world in this snapshot is the
-world as the snapshot before it had it, so a chunk backup is restored with
-`/dragonbackup restore chunks` (below), never whole. It needs the Java engine (the
-default).
+world as the snapshot before it had it: restoring it whole gives that world with these
+chunks as they were when you backed them up, and `/dragonbackup restore chunks <snapshot>`
+(below) puts back only these chunks. It needs the Java engine (the default).
 
 ### Scheduled backups
 
@@ -193,8 +194,9 @@ while it is closed. Everything outside the area keeps what was done up to then.
 /dragonbackup restore chunks 43          put back the chunks a chunk backup holds
 ```
 
-Without corners, the chunks of a chunk backup are put back: the pre-restore backup of a
-chunk restore undoes it this way. (With `"backupEngine": "python"`, a chunk restore
+Without corners, the chunks of a chunk backup are put back (a backup of the whole world
+has no chunks of its own, so it needs corners): the pre-restore backup of a chunk restore
+undoes it this way. (With `"backupEngine": "python"`, a chunk restore
 backs up and rebuilds the whole world instead, as before.)
 
 It refuses chunks saved by a newer Minecraft version than the world, which the game could

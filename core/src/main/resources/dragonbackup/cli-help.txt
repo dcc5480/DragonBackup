@@ -188,7 +188,7 @@ Options:
   --note TEXT              A note about the snapshot (see the note command)
   --from X,Z --to X,Z      Back up only the chunks between these corners (a chunk range
                            backup: the rest of the world is listed as the previous
-                           snapshot has it); no environment
+                           snapshot has it, and restores as such); no environment
   --blocks                 --from and --to are block coordinates
   --dimension D            The dimension of --from and --to (as for restore-chunks)
   --exclude P              Leave out paths matching P (gitignore syntax; repeatable)

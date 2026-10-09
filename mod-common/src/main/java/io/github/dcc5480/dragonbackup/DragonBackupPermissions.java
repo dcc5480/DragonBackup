@@ -30,6 +30,10 @@ import java.util.List;
  * 2, 3, 3, 4, 4), unless dragonbackup-ops.json lists them: an entry there sets their level,
  * higher or lower, and -1 takes every command away. The server console and a singleplayer
  * world's host have every level, and only they can give or take level 4.
+ *
+ * <p>On a singleplayer world opened to LAN, minecraftOpLevels does not apply: opening it with
+ * cheats allowed makes every guest op level 4, so guests get {@code lanGuestLevel} (default
+ * 2, backups) with cheats and nothing without, unless the host gives them a level.
  */
 public final class DragonBackupPermissions {
     public static final int NONE = -1;
@@ -82,6 +86,10 @@ public final class DragonBackupPermissions {
         }
         if (entry != null) {
             return Math.max(NONE, Math.min(RESTORE, entry.level));
+        }
+        if (server != null && server.isSingleplayer() && sender.isPlayer()) {
+            return sender.permissionLevel() >= 2
+                ? Math.max(NONE, Math.min(RESTORE, DragonBackupConfig.load().lanGuestLevel)) : NONE;
         }
         return fromOpLevel(sender.permissionLevel());
     }

@@ -174,13 +174,6 @@ def restore_snapshot_v2(
     output_path = Path(output_path)
     
     manifest = load_snapshot_v2(store, version)
-    chunk_range = manifest.get('chunk_range')
-    if isinstance(chunk_range, dict):
-        # Only the range is from this snapshot's time (Java engine chunk range backups).
-        raise ValueError(
-            f"Snapshot {version} is a chunk range backup of chunks {chunk_range.get('from')} to {chunk_range.get('to')} of "
-            f"{chunk_range.get('region_dir')}; put those chunks back with restore-chunks (the rest of the world in it is "
-            f"snapshot {chunk_range.get('base_snapshot')})")
     for key in list(manifest.get('regions', {})) + list(manifest.get('other_files', {})):
         store_key_to_path(key)  # refuses a path outside the output folder before anything is written
     

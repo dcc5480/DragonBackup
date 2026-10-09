@@ -76,16 +76,6 @@ public final class Restorer {
     }
 
     public Result restore(int version, Path output, List<String> onlyRegions) throws IOException {
-        Map<String, Object> main = Manifests.loadMain(store, version);
-        ChunkRange range = ChunkRange.fromManifest(main);
-        if (range != null) {
-            // Only the range is from this snapshot's time; restoring the rest would turn the
-            // world back to the snapshot before it.
-            Integer base = ChunkRange.baseSnapshot(main);
-            throw new IOException("Snapshot " + version + " is a chunk range backup of " + range.describe()
-                    + "; put those chunks back with restore-chunks (the rest of the world in it is "
-                    + (base != null ? "snapshot " + base : "missing") + ")");
-        }
         Files.createDirectories(output);
         return run(version, output, onlyRegions, null, null, null);
     }

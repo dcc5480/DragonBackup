@@ -33,6 +33,14 @@ read. It is backed up by default now. Measured cost:
 | The same pack's first environment backup (1.29 GB) | 131 KB |
 | A Forge 1.7.10 pack's server, 150 sessions (the full log goes to `fml-server-latest.log`) | 0.27 MB in all, the size of its rotated `.gz` files |
 | The same pack's client, 436 sessions | 20.6 MB in all (the size of its rotated `.gz` files) |
+| A vanilla 1.14.1 client, 24 real sessions | 1.6 KB per session (median); 12 KB on average, most of it from two sessions full of errors (57 and 149 KB) |
+| The same sessions with a small vanilla 1.14.1 world (4 snapshots), a backup at the end of each session | 1.5 KB more per backup, next to 335 KB for the world and 44 KB for the rest of the game folder |
+| The longest session, a backup every 5 minutes, world unchanged | 0.7 KB more per backup (5.8 KB instead of 5.1 KB) |
+| A lightly modded 1.21.11 client, 3 sessions | 42 KB per session |
+
+Small worlds are where the log weighs most, and it stays a few percent of a backup, except
+in a session that logs an error over and over, which adds about that session's log as gzip
+once.
 
 Leaving Forge's live logs (`fml-server-latest.log`, `fml-client-latest.log`, `debug.log`)
 out by default would remove most of what remains of the log cost, but changes what an
