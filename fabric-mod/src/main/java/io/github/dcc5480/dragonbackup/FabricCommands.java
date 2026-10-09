@@ -57,12 +57,6 @@ public final class FabricCommands {
             }
 
             @Override
-            public boolean isOperator() {
-                // Operators only (vanilla default op level 4); fails closed.
-                return PermissionCompat.hasPermissionLevel(source, 4);
-            }
-
-            @Override
             public boolean isPlayer() {
                 return source.getEntity() instanceof ServerPlayerEntity;
             }
@@ -74,8 +68,30 @@ public final class FabricCommands {
             }
 
             @Override
-            public boolean isGameMaster() {
-                return PermissionCompat.hasPermissionLevel(source, 2);
+            public boolean isConsole() {
+                return source.getEntity() == null && PermissionCompat.hasPermissionLevel(source, 4);
+            }
+
+            @Override
+            public int permissionLevel() {
+                for (int level = 4; level > 0; level--) {
+                    if (PermissionCompat.hasPermissionLevel(source, level)) {
+                        return level;
+                    }
+                }
+                return 0;
+            }
+
+            @Override
+            public String uuid() {
+                return source.getEntity() instanceof ServerPlayerEntity ? source.getEntity().getUuidAsString() : null;
+            }
+
+            @Override
+            public void refreshCommands() {
+                if (source.getEntity() instanceof ServerPlayerEntity) {
+                    ChatCompat.server(source).getCommandManager().sendCommandTree((ServerPlayerEntity) source.getEntity());
+                }
             }
 
             @Override

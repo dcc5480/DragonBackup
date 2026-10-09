@@ -1,9 +1,8 @@
 package io.github.dcc5480.dragonbackup;
 
-import io.github.dcc5480.dragonbackup.compat.ChatCompat;
-import io.github.dcc5480.dragonbackup.compat.PermissionCompat;
 import io.github.dcc5480.dragonbackup.compat.SaveCompat;
 import io.github.dcc5480.dragonbackup.compat.VersionCompat;
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.loader.api.FabricLoader;
@@ -114,32 +113,12 @@ final class FabricServerPlatform implements ServerPlatform {
     }
 
     @Override
-    public void broadcast(String message, boolean opsOnly) {
-        Log.info("[chat] {}", message.replaceAll("\u00a7.", ""));
+    public List<CommandSender> onlinePlayers() {
+        List<CommandSender> players = new ArrayList<CommandSender>();
         for (ServerPlayerEntity player : new ArrayList<ServerPlayerEntity>(server.getPlayerManager().getPlayerList())) {
-            if (!opsOnly || isOperator(player)) {
-                ChatCompat.sendToPlayer(player, message);
-            }
+            players.add(FabricCommands.sender(player.getCommandSource()));
         }
-    }
-
-    @Override
-    public boolean hasRecipients(boolean opsOnly) {
-        for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-            if (!opsOnly || isOperator(player)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isOperator(ServerPlayerEntity player) {
-        try {
-            return PermissionCompat.hasPermissionLevel(player.getCommandSource(), 4);
-        } catch (Exception e) {
-            Log.warn("Could not check operator status: {}", e.toString());
-            return false;
-        }
+        return players;
     }
 
     @Override

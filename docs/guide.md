@@ -11,13 +11,48 @@ covers working with backups outside the game.
 
 ## Who can use it
 
-- **Singleplayer:** you can, without enabling cheats. On a world you open to LAN, players
-  who join can't, unless you make them operators (`/op`, which needs cheats on) or open
-  it with cheats allowed for everyone.
-- **Servers:** operators. On Bukkit servers (Spigot, Paper), anyone with the
-  `dragonbackup.use` permission, which operators have by default.
+Commands need a Dragon Backup permission level:
+
+| Level | Commands | Minecraft op level needed (default) |
+|---|---|---|
+| 0 | `help`, `status`, `list`, `info`, and backup messages in chat | 2 |
+| 1 | Backups of a range of chunks, of at most 32 chunks a side | 3 |
+| 2 | Backups of the world or the game folder, the schedule | 3 |
+| 3 | Restores of a range of chunks, of at most 32 chunks a side | 4 |
+| 4 | Restores of the world or the game folder, pruning | 4 |
+
+- **Servers:** the console can use everything. Players get the levels their op level
+  reaches (`minecraftOpLevels` in the [settings](install.md#configuration)), unless
+  `/dragonbackup op` gave them another (below). On Bukkit servers (Spigot, Paper), which
+  have no op levels, operators count as op level 4, and the permissions
+  `dragonbackup.oplevel.1` to `dragonbackup.oplevel.4` give a player that op level.
+- **Singleplayer:** you can use everything, without enabling cheats. Players who join a
+  world you open to LAN have op level 0, or op level 4 if you open it with cheats allowed
+  (Minecraft has no `/op` on LAN), so by default they can use Dragon Backup only then;
+  `/dragonbackup op` gives a single player a level.
 - **Hardcore worlds:** backups are off, since a backup would let you undo a death. Turn
   them on with `allowBackupsInHardcore` in the [settings](install.md#configuration).
+
+### Giving and taking levels
+
+```text
+/dragonbackup op Alex          level 2: Alex can make backups
+/dragonbackup op Alex 3        level 3: chunk restores too
+/dragonbackup deop Alex        level -1: no Dragon Backup commands, whatever Alex's op level
+/dragonbackup deop Alex 0      level 0: status, list and info only
+/dragonbackup op Alex default  back to the level Alex's op level gives
+/dragonbackup op list          the levels set this way, and the op levels each level needs
+```
+
+A player with level L can give others levels up to L - 1, and lower the level of players
+at L - 1 or below. Level 4 is given or taken only from the server console, by the host of
+a singleplayer world, or by editing the file. The levels are kept in
+`config/dragonbackup/dragonbackup-ops.json` (on Bukkit, `plugins/DragonBackup/`), like
+`ops.json`; a player listed there has exactly that level, higher or lower than their op
+level gives. The player must be online to be added. Edits to the file apply at once; if it
+cannot be read, only the console and a singleplayer host can use Dragon Backup until it is
+fixed. In singleplayer the file belongs to the game folder, so it applies to every world
+you host from it.
 
 ## Backing up
 

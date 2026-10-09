@@ -12,8 +12,13 @@ repositories {
     mavenCentral()
 }
 
+// The mods' shared code (../mod-common) needs no Minecraft classes, so its rules (such as
+// permissions) are tested here too, with the Gson that Minecraft ships.
+sourceSets.test.java.srcDir '../mod-common/src/main/java'
+
 dependencies {
     api 'org.xerial:sqlite-jdbc:3.50.3.0'
+    testImplementation 'com.google.code.gson:gson:2.8.9'
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

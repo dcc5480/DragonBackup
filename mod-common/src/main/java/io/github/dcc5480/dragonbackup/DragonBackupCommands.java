@@ -25,22 +25,45 @@ public final class DragonBackupCommands {
     private static volatile boolean setupRunning = false;
     private static volatile PendingRestoreRequest pendingRestoreRequest = null;
 
-    private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "list", "restore", "schedule", "prune", "setup", "help");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "list", "restore", "schedule", "prune", "setup",
+        "op", "deop", "help");
     private static final List<String> ENVIRONMENT_WORDS = Arrays.asList("environment", "env", "envs", "environments");
 
     private DragonBackupCommands() {
     }
 
     /**
-     * Who may use /dragonbackup: in singleplayer the world's host, cheats or not, and anyone
-     * they made an operator, but not other players who joined over LAN (unless backups are
-     * disabled for this hardcore world); on servers, operators only.
+     * Who may use /dragonbackup at all: anyone with Dragon Backup permission level 0 or more
+     * (see {@link DragonBackupPermissions}). Each subcommand then needs its own level.
      */
     public static boolean canUse(ServerPlatform server, CommandSender source) {
-        if (server != null && server.isSingleplayer()) {
-            return DragonBackupWorldSettings.areBackupsAllowed(server) && (source.isWorldHost() || source.isGameMaster());
+        return DragonBackupPermissions.level(server, source) >= DragonBackupPermissions.INFO;
+    }
+
+    /** The Dragon Backup permission level a command needs (restore confirm checks the request's own level). */
+    static int requiredLevel(String[] args) {
+        String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "help";
+        String second = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "";
+        switch (sub) {
+            case "start":
+                return DragonBackupPermissions.BACKUP;
+            case "restore":
+                if (second.equals("help") || second.equals("confirm")) {
+                    return DragonBackupPermissions.INFO;
+                }
+                return second.equals("chunks") ? DragonBackupPermissions.CHUNK_RESTORE : DragonBackupPermissions.RESTORE;
+            case "schedule":
+                return args.length == 1 ? DragonBackupPermissions.INFO : DragonBackupPermissions.BACKUP;
+            case "prune":
+            case "setup":
+                return DragonBackupPermissions.RESTORE;
+            case "op":
+            case "deop":
+                // Setting a level needs a higher one; the command checks the details.
+                return DragonBackupPermissions.CHUNK_BACKUP;
+            default:
+                return DragonBackupPermissions.INFO;
         }
-        return source.isOperator();
     }
 
     /**
@@ -58,8 +81,14 @@ public final class DragonBackupCommands {
             source.sendMessage("§cDragonBackup: the server is not available.");
             return 0;
         }
-        if (!canUse(server, source)) {
+        int level = DragonBackupPermissions.level(server, source);
+        if (level < DragonBackupPermissions.INFO) {
             source.sendMessage("§cYou do not have permission to use /dragonbackup.");
+            return 0;
+        }
+        int required = requiredLevel(args);
+        if (level < required) {
+            source.sendMessage(DragonBackupPermissions.missing(required, level));
             return 0;
         }
         String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "help";
@@ -77,7 +106,7 @@ public final class DragonBackupCommands {
                     }
                     return usage(source, "/dragonbackup start [environment|all]");
                 case "status":
-                    return showStatus(server, source);
+                    return showStatus(server, source, level);
                 case "list": {
                     boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
                     int pageIndex = environment ? 2 : 1;
@@ -92,10 +121,10 @@ public final class DragonBackupCommands {
                         return sendRestoreHelp(server, source, args.length == 3 ? integer(args[2], 1, Integer.MAX_VALUE) : 1);
                     }
                     if (args.length == 2 && args[1].equalsIgnoreCase("confirm")) {
-                        return confirmRestore(server, source);
+                        return confirmRestore(server, source, level);
                     }
                     if (args.length >= 2 && args[1].equalsIgnoreCase("chunks")) {
-                        return prepareChunkRestore(server, source, args);
+                        return prepareChunkRestore(server, source, args, level);
                     }
                     if (args.length == 3 && isEnvironmentWord(args[1])) {
                         return prepareEnvironmentRestore(server, source, integer(args[2], 0, Integer.MAX_VALUE));
@@ -129,8 +158,15 @@ public final class DragonBackupCommands {
                     return usage(source, "/dragonbackup prune orphaned <tempcopies|all>");
                 case "setup":
                     return setupEnvironment(server, source);
+                case "op":
+                    if (args.length == 2 && args[1].equalsIgnoreCase("list")) {
+                        return listPermissions(source);
+                    }
+                    return changeLevel(server, source, level, args, true);
+                case "deop":
+                    return changeLevel(server, source, level, args, false);
                 default:
-                    return sendHelp(source);
+                    return sendHelp(source, level);
             }
         } catch (NumberFormatException e) {
             source.sendMessage("§c" + e.getMessage());
@@ -155,6 +191,8 @@ public final class DragonBackupCommands {
                 options = Arrays.asList("overworld", "the_nether", "the_end", "force");
             } else if (args.length == 2 && sub.equals("schedule")) {
                 options = Collections.singletonList("off");
+            } else if (args.length == 2 && sub.equals("op")) {
+                options = Collections.singletonList("list");
             } else if (args.length == 2 && sub.equals("prune")) {
                 options = Collections.singletonList("orphaned");
             } else if (args.length == 3 && sub.equals("prune")) {
@@ -197,16 +235,33 @@ public final class DragonBackupCommands {
         return 0;
     }
 
-    private static int sendHelp(CommandSender source) {
+    /** The commands the sender's level allows. */
+    private static int sendHelp(CommandSender source, int level) {
         source.sendMessage("§6[DragonBackup] Commands:");
-        source.sendMessage("§e/dragonbackup start [environment|all]");
         source.sendMessage("§e/dragonbackup status");
         source.sendMessage("§e/dragonbackup list [environment] [page]");
-        source.sendMessage("§e/dragonbackup restore help [page]");
-        source.sendMessage("§e/dragonbackup restore <world snapshot> [environment snapshot] | environment <snapshot> | confirm");
-        source.sendMessage("§e" + CHUNKS_USAGE);
-        source.sendMessage("§e/dragonbackup schedule [off | <hours> [minutes]]");
-        source.sendMessage("§e/dragonbackup prune orphaned <tempcopies|all>");
+        if (level >= DragonBackupPermissions.BACKUP) {
+            source.sendMessage("§e/dragonbackup start [environment|all]");
+        }
+        if (level >= DragonBackupPermissions.CHUNK_RESTORE) {
+            source.sendMessage("§e/dragonbackup restore help [page]");
+            source.sendMessage("§e" + CHUNKS_USAGE);
+        }
+        if (level >= DragonBackupPermissions.RESTORE) {
+            source.sendMessage("§e/dragonbackup restore <world snapshot> [environment snapshot] | environment <snapshot>");
+        }
+        if (level >= DragonBackupPermissions.CHUNK_RESTORE) {
+            source.sendMessage("§e/dragonbackup restore confirm");
+        }
+        source.sendMessage(level >= DragonBackupPermissions.BACKUP ? "§e/dragonbackup schedule [off | <hours> [minutes]]"
+            : "§e/dragonbackup schedule");
+        if (level >= DragonBackupPermissions.RESTORE) {
+            source.sendMessage("§e/dragonbackup prune orphaned <tempcopies|all>");
+        }
+        if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
+            source.sendMessage("§e" + OP_USAGE);
+            source.sendMessage("§e" + DEOP_USAGE);
+        }
         return 1;
     }
 
@@ -323,10 +378,12 @@ public final class DragonBackupCommands {
         return 1;
     }
 
-    private static int showStatus(ServerPlatform server, CommandSender source) {
-                if (server != null && !DragonBackupWorldSettings.areBackupsAllowed(server)) {
+    private static int showStatus(ServerPlatform server, CommandSender source, int level) {
+        if (server != null && !DragonBackupWorldSettings.areBackupsAllowed(server)) {
             source.sendMessage("§eBackups are disabled for this hardcore world by config.");
         }
+        source.sendMessage(level >= DragonBackupPermissions.OWNER ? "§aYou can use every Dragon Backup command."
+            : "§aYour Dragon Backup permission level: " + level + " (" + DragonBackupPermissions.describe(level) + ").");
         if (BackupProcess.isBackupRunning()) {
             source.sendMessage("§aBackup in progress...");
             long runningFor = BackupProcess.getRunningOperationDurationMillis();
@@ -446,7 +503,7 @@ public final class DragonBackupCommands {
      * against the live world; if it refuses (chunks saved by a newer Minecraft version,
      * conflicting block ids), adding force restores anyway.
      */
-    private static int prepareChunkRestore(ServerPlatform server, CommandSender source, String[] args) {
+    private static int prepareChunkRestore(ServerPlatform server, CommandSender source, String[] args, int level) {
         if (args.length < 7 || args.length > 9) {
             return usage(source, CHUNKS_USAGE);
         }
@@ -484,6 +541,9 @@ public final class DragonBackupCommands {
         }
 
         BackupProcess.ChunkRestoreRequest request = new BackupProcess.ChunkRestoreRequest(snapshot, x1, z1, x2, z2, dimension, force);
+        if (!withinChunkLimit(source, level, request.sideX(), request.sideZ(), true)) {
+            return 0;
+        }
         source.sendMessage("§6[DragonBackup] Checking " + request.describe() + " in snapshot #" + snapshot + "...");
         Thread check = new Thread(() -> {
             BackupProcess.ChunkRestoreCheck result = BackupProcess.checkChunkRestore(server, request);
@@ -524,12 +584,20 @@ public final class DragonBackupCommands {
         source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin.");
     }
 
-    private static int confirmRestore(ServerPlatform server, CommandSender source) {
+    private static int confirmRestore(ServerPlatform server, CommandSender source, int level) {
 
         PendingRestoreRequest request = pendingRestoreRequest;
         if (request == null || System.currentTimeMillis() > request.expiresAtMs) {
             pendingRestoreRequest = null;
             source.sendMessage("§eNo pending restore confirmation is active. Run /dragonbackup restore <snapshot> first.");
+            return 0;
+        }
+        int required = request.chunks != null ? DragonBackupPermissions.CHUNK_RESTORE : DragonBackupPermissions.RESTORE;
+        if (level < required) {
+            source.sendMessage(DragonBackupPermissions.missing(required, level));
+            return 0;
+        }
+        if (request.chunks != null && !withinChunkLimit(source, level, request.chunks.sideX(), request.chunks.sideZ(), true)) {
             return 0;
         }
 
@@ -785,6 +853,125 @@ public final class DragonBackupCommands {
             }
         }, "DragonBackup-SetupTask").start();
 
+        return 1;
+    }
+
+    /** Checks a chunk range against the limit for the sender's level (level 1 backups, level 3 restores). */
+    static boolean withinChunkLimit(CommandSender source, int level, int sideX, int sideZ, boolean restore) {
+        int limit = DragonBackupPermissions.chunkRangeLimit(level, restore);
+        if (limit < 0 || (sideX <= limit && sideZ <= limit)) {
+            return true;
+        }
+        source.sendMessage("§cAt your permission level a chunk range " + (restore ? "restore" : "backup") + " may be at most " + limit
+            + " chunks on a side; this one is " + sideX + " by " + sideZ + ".");
+        return false;
+    }
+
+    static final String OP_USAGE = "/dragonbackup op <player> [level 0-4 (default 2) | default] | op list";
+    static final String DEOP_USAGE = "/dragonbackup deop <player> [lower level -1 to 3 (default -1) | default]";
+
+    /**
+     * Sets a player's Dragon Backup permission level in dragonbackup-ops.json. A player with
+     * level L may raise others to at most L - 1, and lower those at L - 1 or below; level 4
+     * is given and taken only from the console, by a singleplayer host, or by editing the file.
+     * The level "default" removes the player's entry, so their op level decides again.
+     */
+    private static int changeLevel(ServerPlatform server, CommandSender source, int actorLevel, String[] args, boolean promote) {
+        if (args.length < 2 || args.length > 3) {
+            return usage(source, promote ? OP_USAGE : DEOP_USAGE);
+        }
+        boolean reset = args.length == 3 && args[2].equalsIgnoreCase("default");
+        int newLevel = reset ? DragonBackupPermissions.NONE : args.length == 3
+            ? integer(args[2], promote ? DragonBackupPermissions.INFO : DragonBackupPermissions.NONE,
+                promote ? DragonBackupPermissions.RESTORE : DragonBackupPermissions.CHUNK_RESTORE)
+            : (promote ? DragonBackupPermissions.BACKUP : DragonBackupPermissions.NONE);
+        String uuid;
+        String name;
+        int current;
+        CommandSender online = null;
+        for (CommandSender player : server.onlinePlayers()) {
+            if (player.name().equalsIgnoreCase(args[1])) {
+                online = player;
+            }
+        }
+        if (online != null) {
+            if (online.isWorldHost()) {
+                source.sendMessage("§e" + online.name() + " is this world's host and can always use every command.");
+                return 0;
+            }
+            uuid = online.uuid();
+            name = online.name();
+            current = DragonBackupPermissions.level(server, online);
+            if (reset) {
+                newLevel = DragonBackupPermissions.fromOpLevel(online.permissionLevel());
+            }
+        } else {
+            DragonBackupPermissions.Entry entry = DragonBackupPermissions.findByName(args[1]);
+            if (entry == null) {
+                source.sendMessage("§c" + args[1] + " is not online; a player is added while online.");
+                return 0;
+            }
+            uuid = entry.uuid;
+            name = entry.name;
+            current = Math.max(DragonBackupPermissions.NONE, Math.min(DragonBackupPermissions.RESTORE, entry.level));
+            if (reset && actorLevel < DragonBackupPermissions.OWNER) {
+                source.sendMessage("§c" + name + " is not online, so the level their op level gives is unknown.");
+                return 0;
+            }
+        }
+        int highest = actorLevel - 1;
+        if (newLevel > highest || current > highest) {
+            source.sendMessage("§cYou can set levels up to " + highest + ", for players at level " + highest + " or below ("
+                + name + " has level " + current + "). Level 4 is given or taken from the server console, by a singleplayer host,"
+                + " or in " + DragonBackupPermissions.OPS_FILE_NAME + ".");
+            return 0;
+        }
+        if (!reset && (promote ? newLevel <= current : newLevel >= current)) {
+            source.sendMessage("§e" + name + " has level " + current + "; " + (promote ? "op raises it, deop lowers it." : "deop lowers it, op raises it."));
+            return 0;
+        }
+        try {
+            DragonBackupPermissions.set(uuid, name, reset ? null : Integer.valueOf(newLevel));
+        } catch (java.io.IOException e) {
+            Log.error("Could not write " + DragonBackupPermissions.OPS_FILE_NAME, e);
+            source.sendMessage("§cCould not save the change: " + e.getMessage());
+            return 0;
+        }
+        Log.info("{} set the Dragon Backup permission level of {} to {}", source.name(), name, reset ? "the default" : newLevel);
+        String result;
+        if (!reset) {
+            result = " now has Dragon Backup permission level " + newLevel + " (" + DragonBackupPermissions.describe(newLevel) + ").";
+        } else if (online != null) {
+            result = " is back to the level their op level gives: " + newLevel + " (" + DragonBackupPermissions.describe(newLevel) + ").";
+        } else {
+            result = " was removed from " + DragonBackupPermissions.OPS_FILE_NAME + "; their op level decides their level.";
+        }
+        source.sendMessage("§a[DragonBackup] " + name + result);
+        if (online != null) {
+            online.refreshCommands();
+        }
+        if (online != null && !online.name().equals(source.name())) {
+            online.sendMessage("§e[DragonBackup] " + source.name() + " set your Dragon Backup permission level to " + newLevel + " ("
+                + DragonBackupPermissions.describe(newLevel) + ").");
+        }
+        return 1;
+    }
+
+    private static int listPermissions(CommandSender source) {
+        int[] levels = DragonBackupPermissions.opLevels();
+        StringBuilder mapping = new StringBuilder();
+        for (int i = 0; i < levels.length; i++) {
+            mapping.append(i == 0 ? "" : ", ").append(i).append(": op ").append(levels[i] > 4 ? "-" : String.valueOf(levels[i]));
+        }
+        source.sendMessage("§6[DragonBackup] Minecraft op level needed for each level: " + mapping);
+        List<DragonBackupPermissions.Entry> entries = DragonBackupPermissions.list();
+        if (entries.isEmpty()) {
+            source.sendMessage("§eNo players are listed in " + DragonBackupPermissions.OPS_FILE_NAME + ".");
+        }
+        for (DragonBackupPermissions.Entry e : entries) {
+            source.sendMessage("§a" + (e.name != null ? e.name : e.uuid) + ": level " + e.level + " ("
+                + DragonBackupPermissions.describe(e.level) + ")");
+        }
         return 1;
     }
 

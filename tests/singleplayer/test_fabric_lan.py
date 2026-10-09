@@ -1,8 +1,8 @@
 """Who may use /dragonbackup on a singleplayer world opened to LAN: its host, without
 cheats, but not a player who joined over LAN, unless the host opened it with commands
 allowed (on LAN that is the only way to make players operators: /op is a dedicated server
-command). Two real Fabric clients on this computer: the guest connects over TCP, the host
-in memory.
+command) or gave them a Dragon Backup level with /dragonbackup op. Two real Fabric clients
+on this computer: the guest connects over TCP, the host in memory.
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_fabric_lan.py -v -s
 """
@@ -70,6 +70,23 @@ def test_lan_guests_need_commands_allowed(tmp_path, mc_version):
                 else:
                     assert any('Unknown' in l or 'permission' in l.lower() for l in lines), lines
                     assert not any('[DragonBackup]' in l for l in lines), lines
+                    # The host gives the guest level 2 (backups): status works, restores do not.
+                    mark = host.command('dragonbackup op Guest')
+                    time.sleep(3)
+                    assert any('now has Dragon Backup permission level 2' in l for l in chat_lines(host, mark))
+                    lines = status(guest)
+                    assert any('permission level: 2' in l for l in lines), lines
+                    mark = guest.command('dragonbackup restore 0')
+                    time.sleep(3)
+                    assert any('needs Dragon Backup permission level 4' in l for l in chat_lines(guest, mark))
+                    host.command('dragonbackup deop Guest')
+                    time.sleep(3)
+                    lines = status(guest)
+                    assert any('Unknown' in l or 'permission' in l.lower() for l in lines), lines
+                    # Level -1 stays until removed, even with cheats allowed: back to the op level.
+                    mark = host.command('dragonbackup op Guest default')
+                    time.sleep(3)
+                    assert any('back to the level their op level gives' in l for l in chat_lines(host, mark))
             finally:
                 guest.quit()
     finally:

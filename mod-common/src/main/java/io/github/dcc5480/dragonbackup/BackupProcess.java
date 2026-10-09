@@ -236,7 +236,16 @@ public class BackupProcess {
         }
 
         public int chunkCount() {
-            return (Math.abs((toX >> 4) - (fromX >> 4)) + 1) * (Math.abs((toZ >> 4) - (fromZ >> 4)) + 1);
+            return sideX() * sideZ();
+        }
+
+        /** Chunks along x and z. */
+        public int sideX() {
+            return Math.abs((toX >> 4) - (fromX >> 4)) + 1;
+        }
+
+        public int sideZ() {
+            return Math.abs((toZ >> 4) - (fromZ >> 4)) + 1;
         }
 
         public String describe() {
@@ -1566,7 +1575,7 @@ public class BackupProcess {
                 return;
             }
 
-            if (!server.hasRecipients(DragonBackupWorldSettings.shouldNotifyOpsOnly(server))) {
+            if (!DragonBackupPermissions.hasRecipients(server, DragonBackupWorldSettings.shouldNotifyOpsOnly(server))) {
                 return;
             }
 
@@ -4350,7 +4359,7 @@ public class BackupProcess {
         }
 
         private void broadcastMessage(String message, boolean opsOnly) {
-            server.broadcast(message, opsOnly);
+            DragonBackupPermissions.broadcast(server, message, opsOnly);
         }
 
         /** The world folder the server reports; never guessed from folder names. */

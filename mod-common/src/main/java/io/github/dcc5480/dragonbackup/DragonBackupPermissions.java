@@ -1,0 +1,254 @@
+package io.github.dcc5480.dragonbackup;
+
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Who may use which /dragonbackup commands. Dragon Backup has its own permission levels:
+ * <ol start="0">
+ *   <li>help, status, list, info, and backup notifications in chat;</li>
+ *   <li>chunk range backups (of at most {@code chunkRangeBackupLimit} chunks a side);</li>
+ *   <li>world and environment backups, the schedule and notes;</li>
+ *   <li>chunk range restores (of at most {@code chunkRangeRestoreLimit} chunks a side);</li>
+ *   <li>world and environment restores, pruning and setup.</li>
+ * </ol>
+ * A player's level comes from their Minecraft permission (op) level through the config's
+ * {@code minecraftOpLevels}, the lowest op level each Dragon Backup level needs (default
+ * 2, 3, 3, 4, 4), unless dragonbackup-ops.json lists them: an entry there sets their level,
+ * higher or lower, and -1 takes every command away. The server console and a singleplayer
+ * world's host have every level, and only they can give or take level 4.
+ */
+public final class DragonBackupPermissions {
+    public static final int NONE = -1;
+    public static final int INFO = 0;
+    public static final int CHUNK_BACKUP = 1;
+    public static final int BACKUP = 2;
+    public static final int CHUNK_RESTORE = 3;
+    public static final int RESTORE = 4;
+    /** The console and a singleplayer host: every level, and they can give or take level 4. */
+    public static final int OWNER = 5;
+    static final int[] DEFAULT_OP_LEVELS = {2, 3, 3, 4, 4};
+    static final String OPS_FILE_NAME = "dragonbackup-ops.json";
+    private static final String[] LEVEL_NAMES = {"info and notifications", "chunk backups", "backups", "chunk restores",
+        "restores and pruning"};
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    private static Entry[] cachedEntries = new Entry[0];
+    private static Path cachedPath;
+    private static long cachedModified = Long.MIN_VALUE;
+    /** dragonbackup-ops.json could not be read: only the console and a host may use commands until it is fixed. */
+    private static boolean opsFileBroken;
+
+    private DragonBackupPermissions() {
+    }
+
+    /** One line of dragonbackup-ops.json. A name without a UUID matches any player of that name. */
+    static final class Entry {
+        String uuid;
+        String name;
+        int level;
+
+        Entry(String uuid, String name, int level) {
+            this.uuid = uuid;
+            this.name = name;
+            this.level = level;
+        }
+    }
+
+    /** The sender's Dragon Backup level: {@link #NONE} to {@link #OWNER}. */
+    public static int level(ServerPlatform server, CommandSender sender) {
+        if (server != null && server.isSingleplayer() && !DragonBackupWorldSettings.areBackupsAllowed(server)) {
+            return NONE;  // a hardcore world, unless the config allows backups there
+        }
+        if (sender.isConsole() || sender.isWorldHost()) {
+            return OWNER;
+        }
+        Entry entry = find(sender.uuid(), sender.name());
+        if (opsFileBroken) {
+            return NONE;
+        }
+        if (entry != null) {
+            return Math.max(NONE, Math.min(RESTORE, entry.level));
+        }
+        return fromOpLevel(sender.permissionLevel());
+    }
+
+    /** The highest Dragon Backup level the Minecraft op level reaches through the config, or NONE. */
+    static int fromOpLevel(int opLevel) {
+        int[] required = opLevels();
+        int level = NONE;
+        for (int i = 0; i < required.length && opLevel >= required[i]; i++) {
+            level = i;
+        }
+        return level;
+    }
+
+    /**
+     * The config's minecraftOpLevels, each raised to at least the one before it (a level
+     * includes those below it). A value above 4 means only dragonbackup-ops.json grants it.
+     */
+    static int[] opLevels() {
+        int[] configured = DragonBackupConfig.load().minecraftOpLevels;
+        int[] levels = configured != null && configured.length == DEFAULT_OP_LEVELS.length
+            ? configured.clone() : DEFAULT_OP_LEVELS.clone();
+        for (int i = 0; i < levels.length; i++) {
+            levels[i] = Math.max(i > 0 ? levels[i - 1] : 0, levels[i]);
+        }
+        return levels;
+    }
+
+    public static String describe(int level) {
+        if (level >= OWNER) {
+            return "every command";
+        }
+        if (level <= NONE) {
+            return "no commands";
+        }
+        return LEVEL_NAMES[level];
+    }
+
+    /** Chat line for a command the sender's level does not reach. */
+    static String missing(int required, int actual) {
+        return "§cThis needs Dragon Backup permission level " + required + " (" + describe(required) + "); you have "
+            + (actual >= OWNER ? "every level" : "level " + actual) + ".";
+    }
+
+    /** The largest side, in chunks, a range command may cover at this level (-1: any). */
+    static int chunkRangeLimit(int level, boolean restore) {
+        DragonBackupConfig cfg = DragonBackupConfig.load();
+        if (restore) {
+            return level >= RESTORE ? -1 : cfg.chunkRangeRestoreLimit;
+        }
+        return level >= BACKUP ? -1 : cfg.chunkRangeBackupLimit;
+    }
+
+    /** Sends a notification to the online players who should see it (all, or only those with level 0 or more). */
+    static void broadcast(ServerPlatform server, String message, boolean opsOnly) {
+        Log.info("[chat] {}", message.replaceAll("§.", ""));
+        for (CommandSender player : server.onlinePlayers()) {
+            if (!opsOnly || level(server, player) >= INFO) {
+                player.sendMessage(message);
+            }
+        }
+    }
+
+    static boolean hasRecipients(ServerPlatform server, boolean opsOnly) {
+        for (CommandSender player : server.onlinePlayers()) {
+            if (!opsOnly || level(server, player) >= INFO) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------
+    // dragonbackup-ops.json
+    // ------------------------------------------------------------------------------
+
+    static Path opsFile() {
+        return DragonBackupConfig.getModDirectory().resolve(OPS_FILE_NAME);
+    }
+
+    /** The entry for this player: by UUID, or by name for an entry without one. */
+    static synchronized Entry find(String uuid, String name) {
+        for (Entry e : entries()) {
+            boolean match = e.uuid != null && !e.uuid.isEmpty()
+                ? uuid != null && e.uuid.equalsIgnoreCase(uuid)
+                : e.name != null && name != null && e.name.equalsIgnoreCase(name);
+            if (match) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    static synchronized Entry findByName(String name) {
+        for (Entry e : entries()) {
+            if (e.name != null && e.name.equalsIgnoreCase(name)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    static synchronized List<Entry> list() {
+        return new ArrayList<Entry>(Arrays.asList(entries()));
+    }
+
+    /** Sets a player's level in dragonbackup-ops.json (replacing their entry), or with null removes it. */
+    static synchronized void set(String uuid, String name, Integer level) throws IOException {
+        List<Entry> updated = new ArrayList<Entry>();
+        for (Entry e : entries()) {
+            boolean same = uuid != null && e.uuid != null ? e.uuid.equalsIgnoreCase(uuid)
+                : e.name != null && e.name.equalsIgnoreCase(name);
+            if (!same) {
+                updated.add(e);
+            }
+        }
+        if (level != null) {
+            updated.add(new Entry(uuid, name, level.intValue()));
+        }
+        Path path = opsFile();
+        Files.createDirectories(path.getParent());
+        Path tmp = path.resolveSibling(OPS_FILE_NAME + ".tmp");
+        try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+            GSON.toJson(updated.toArray(new Entry[0]), writer);
+        }
+        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+        cachedModified = Long.MIN_VALUE;
+    }
+
+    /** The file's entries, read again whenever it changes (so hand edits apply at once). */
+    private static Entry[] entries() {
+        Path path = opsFile();
+        long modified;
+        try {
+            modified = Files.exists(path) ? Files.getLastModifiedTime(path).toMillis() : -1L;
+        } catch (IOException e) {
+            modified = -1L;
+        }
+        if (path.equals(cachedPath) && modified == cachedModified) {
+            return cachedEntries;
+        }
+        Entry[] loaded = new Entry[0];
+        boolean broken = false;
+        if (modified != -1L) {
+            try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+                Entry[] parsed = GSON.fromJson(reader, Entry[].class);
+                if (parsed != null) {
+                    List<Entry> valid = new ArrayList<Entry>();
+                    for (Entry e : parsed) {
+                        if (e != null && ((e.uuid != null && !e.uuid.isEmpty()) || (e.name != null && !e.name.isEmpty()))) {
+                            valid.add(e);
+                        }
+                    }
+                    loaded = valid.toArray(new Entry[0]);
+                }
+            } catch (Exception e) {
+                // An entry may take commands away from an operator, so ignoring the file
+                // could give them back: only the console and a host keep access.
+                Log.error("Could not read {}: {}; until it is fixed only the console and a singleplayer host can use /dragonbackup",
+                    path, e.getMessage());
+                broken = true;
+            }
+        }
+        opsFileBroken = broken;
+        cachedEntries = loaded;
+        cachedPath = path;
+        cachedModified = modified;
+        return loaded;
+    }
+}

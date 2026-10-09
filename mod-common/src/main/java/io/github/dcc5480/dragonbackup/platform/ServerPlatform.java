@@ -47,11 +47,8 @@ public interface ServerPlatform {
     /** Runs a task on the server thread. Throws IllegalStateException once the server has stopped. */
     void execute(Runnable task);
 
-    /** Server thread: sends a chat line (legacy § formatting) to players, or only operators. */
-    void broadcast(String message, boolean opsOnly);
-
-    /** Server thread: whether anyone would receive {@link #broadcast}. */
-    boolean hasRecipients(boolean opsOnly);
+    /** Server thread: the players online, as command senders (for notifications and /dragonbackup op). */
+    List<CommandSender> onlinePlayers();
 
     /**
      * Server thread: writes players, level data and every chunk to disk (like

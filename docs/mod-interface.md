@@ -31,8 +31,8 @@ runs are logged (`Spawning backup process: ...`) when `verbose` is on.
    copy-on-write clone, which is instant and takes no space.
 3. **Resume saving** (`save-on`). The game carries on while the copy is backed up.
 4. **Run `mod-backup`** on the copy (below) and wait for it.
-5. **Report** the result from the notification file: in chat (operators only on
-   dedicated servers, `notifyOpsOnly`) and in the game log.
+5. **Report** the result from the notification file: in chat (players with Dragon Backup
+   level 0 or more, `notifyOpsOnly`) and in the game log.
 
 `/dragonbackup start environment` skips steps 1-3 and runs `mod-backup-environment` on
 the game folder. A Bukkit server with several world folders copies them all into one

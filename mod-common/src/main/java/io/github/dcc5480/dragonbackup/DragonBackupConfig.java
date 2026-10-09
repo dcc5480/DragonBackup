@@ -98,7 +98,16 @@ public class DragonBackupConfig {
     public boolean validate = true;
     public float diffThreshold = 0.5f;
     public boolean verbose = true;
+    // Notifications in chat only for players with Dragon Backup permission level 0 (false: everyone).
     public boolean notifyOpsOnly = true;
+    // Permissions: the lowest Minecraft op level for each Dragon Backup permission level, 0 to 4
+    // (0 info and notifications, 1 chunk range backups, 2 backups, 3 chunk range restores,
+    // 4 restores and pruning). dragonbackup-ops.json overrides it per player; see docs/guide.md.
+    public int[] minecraftOpLevels = {2, 3, 3, 4, 4};
+    // Largest side, in chunks, of a chunk range backup by a level 1 player (-1: no limit).
+    public int chunkRangeBackupLimit = 32;
+    // Largest side, in chunks, of a chunk range restore by a level 3 player (-1: no limit).
+    public int chunkRangeRestoreLimit = 32;
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;

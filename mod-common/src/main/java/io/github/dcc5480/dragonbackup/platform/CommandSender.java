@@ -1,12 +1,13 @@
 package io.github.dcc5480.dragonbackup.platform;
 
-/** Whoever ran /dragonbackup: a player, the server console or a command block. */
+/**
+ * Whoever ran /dragonbackup: a player, the server console or a command block. Platforms
+ * report Minecraft's view of the sender; {@code DragonBackupPermissions} turns that into a
+ * Dragon Backup permission level.
+ */
 public interface CommandSender {
     /** Sends a chat line (legacy § formatting). */
     void sendMessage(String message);
-
-    /** Operator-level permission (level 4 on modded servers, dragonbackup.admin on Bukkit). */
-    boolean isOperator();
 
     /** A player (as opposed to the console). */
     boolean isPlayer();
@@ -17,8 +18,24 @@ public interface CommandSender {
      */
     boolean isWorldHost();
 
-    /** Permission level 2 or more: on a singleplayer or LAN world, /op gives level 2. */
-    boolean isGameMaster();
+    /** The server console or RCON (not a player, command block or function). */
+    boolean isConsole();
+
+    /**
+     * Minecraft's permission (op) level, 0 to 4: 4 for the console, a singleplayer host
+     * and, on a world opened to LAN with cheats allowed, every player; a Bukkit
+     * operator counts as 4.
+     */
+    int permissionLevel();
 
     String name();
+
+    /** The player's UUID, or null for the console and on Minecraft before 1.7, which had none. */
+    String uuid();
+
+    /**
+     * Sends a player the commands they may use again (Minecraft 1.13+ clients keep a list),
+     * after their Dragon Backup level changed. Nothing to do for others.
+     */
+    void refreshCommands();
 }

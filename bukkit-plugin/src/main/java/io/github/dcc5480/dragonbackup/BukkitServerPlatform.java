@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup;
 
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import io.github.dcc5480.dragonbackup.platform.ServerTaskQueue;
 import org.bukkit.Bukkit;
@@ -137,27 +138,29 @@ final class BukkitServerPlatform implements ServerPlatform {
     }
 
     @Override
-    public void broadcast(String message, boolean opsOnly) {
-        Log.info("[chat] {}", message.replaceAll("\\u00a7.", ""));
+    public List<CommandSender> onlinePlayers() {
+        List<CommandSender> players = new ArrayList<CommandSender>();
         for (Player player : Bukkit.getOnlinePlayers()) {
-            if (!opsOnly || isOperator(player)) {
-                player.sendMessage(message);
-            }
+            players.add(DragonBackupPlugin.wrap(player));
         }
+        return players;
     }
 
-    @Override
-    public boolean hasRecipients(boolean opsOnly) {
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (!opsOnly || isOperator(player)) {
-                return true;
+    /**
+     * Bukkit has no op levels: operators (and the legacy dragonbackup.use permission) count
+     * as level 4, and dragonbackup.oplevel.1 to .4 give a player that op level for Dragon
+     * Backup, for permission plugins.
+     */
+    static int permissionLevel(org.bukkit.command.CommandSender sender) {
+        if (sender.isOp() || sender.hasPermission("dragonbackup.use")) {
+            return 4;
+        }
+        for (int level = 4; level > 0; level--) {
+            if (sender.hasPermission("dragonbackup.oplevel." + level)) {
+                return level;
             }
         }
-        return false;
-    }
-
-    static boolean isOperator(org.bukkit.command.CommandSender sender) {
-        return sender.isOp() || sender.hasPermission("dragonbackup.use");
+        return 0;
     }
 
     /**

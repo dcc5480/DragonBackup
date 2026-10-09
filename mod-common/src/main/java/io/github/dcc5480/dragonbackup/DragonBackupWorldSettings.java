@@ -51,8 +51,9 @@ final class DragonBackupWorldSettings {
         return !server.isHardcore() || DragonBackupConfig.load().allowBackupsInHardcore;
     }
 
+    /** Notifications go only to players with Dragon Backup permission level 0 or more (a singleplayer host always has it). */
     static boolean shouldNotifyOpsOnly(ServerPlatform server) {
-        return DragonBackupConfig.load().notifyOpsOnly && !isSingleplayerServer(server);
+        return DragonBackupConfig.load().notifyOpsOnly;
     }
 
     private static synchronized DragonBackupWorldSettings loadStore() {

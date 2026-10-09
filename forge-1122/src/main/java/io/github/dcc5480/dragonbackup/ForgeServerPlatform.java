@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup;
 
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import io.github.dcc5480.dragonbackup.platform.ServerTaskQueue;
 import net.minecraftforge.fml.common.FMLCommonHandler;
@@ -10,6 +11,7 @@ import net.minecraft.world.WorldServer;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -102,33 +104,17 @@ final class ForgeServerPlatform implements ServerPlatform {
     }
 
     @Override
-    public void broadcast(String message, boolean opsOnly) {
-        Log.info("[chat] {}", message.replaceAll("\\u00a7.", ""));
+    public List<CommandSender> onlinePlayers() {
+        List<CommandSender> players = new ArrayList<CommandSender>();
         if (server.getPlayerList() == null) {
-            return;
+            return players;
         }
-        for (EntityPlayerMP player : new ArrayList<EntityPlayerMP>(server.getPlayerList().getPlayers())) {
-            if (!opsOnly || isOperator(player)) {
-                player.sendMessage(DragonBackupMod.formatChatMessage(message));
+        for (Object entry : new ArrayList<Object>(server.getPlayerList().getPlayers())) {
+            if (entry instanceof EntityPlayerMP) {
+                players.add(BackupCommand.sender((EntityPlayerMP) entry));
             }
         }
-    }
-
-    @Override
-    public boolean hasRecipients(boolean opsOnly) {
-        if (server.getPlayerList() == null) {
-            return false;
-        }
-        for (EntityPlayerMP player : server.getPlayerList().getPlayers()) {
-            if (!opsOnly || isOperator(player)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    static boolean isOperator(EntityPlayerMP player) {
-        return player.canUseCommand(4, "dragonbackup");
+        return players;
     }
 
     @Override

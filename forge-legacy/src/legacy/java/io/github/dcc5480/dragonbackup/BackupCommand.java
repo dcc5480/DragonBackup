@@ -55,16 +55,11 @@ public class BackupCommand extends CommandBase {
         return other instanceof ICommand ? compareTo((ICommand) other) : 0;
     }
 
-    private CommandSender sender(final ICommandSender sender) {
+    static CommandSender sender(final ICommandSender sender) {
         return new CommandSender() {
             @Override
             public void sendMessage(String message) {
                 Chat.send(sender, message);
-            }
-
-            @Override
-            public boolean isOperator() {
-                return sender.canCommandSenderUseCommand(4, "dragonbackup");
             }
 
             @Override
@@ -80,8 +75,28 @@ public class BackupCommand extends CommandBase {
             }
 
             @Override
-            public boolean isGameMaster() {
-                return sender.canCommandSenderUseCommand(2, "dragonbackup");
+            public boolean isConsole() {
+                return !(sender instanceof net.minecraft.entity.Entity) && sender.canCommandSenderUseCommand(4, "dragonbackup");
+            }
+
+            @Override
+            public int permissionLevel() {
+                for (int level = 4; level > 0; level--) {
+                    if (sender.canCommandSenderUseCommand(level, "dragonbackup")) {
+                        return level;
+                    }
+                }
+                return 0;
+            }
+
+            @Override
+            public String uuid() {
+                return null;  // Minecraft before 1.7 has no player UUIDs
+            }
+
+            @Override
+            public void refreshCommands() {
+                // Clients before Minecraft 1.13 do not keep a list of commands.
             }
 
             @Override

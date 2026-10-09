@@ -10,8 +10,19 @@ commands:
     description: Back up, list and restore the worlds and the server.
     usage: /dragonbackup <start|status|list|restore|schedule|prune|help>
     aliases: [dbackup]
-    permission: dragonbackup.use
 permissions:
   dragonbackup.use:
-    description: Use /dragonbackup (backups, restores, schedule).
+    description: Counts as op level 4 for /dragonbackup (operators have it).
     default: op
+  dragonbackup.oplevel.1:
+    description: Counts as op level 1 for /dragonbackup (see minecraftOpLevels in the config).
+    default: false
+  dragonbackup.oplevel.2:
+    description: Counts as op level 2 for /dragonbackup.
+    default: false
+  dragonbackup.oplevel.3:
+    description: Counts as op level 3 for /dragonbackup.
+    default: false
+  dragonbackup.oplevel.4:
+    description: Counts as op level 4 for /dragonbackup.
+    default: false

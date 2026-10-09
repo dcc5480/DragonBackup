@@ -1,0 +1,344 @@
+package io.github.dcc5480.dragonbackup;
+
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Dragon Backup permission levels, dragonbackup-ops.json and /dragonbackup op and deop (mod-common, no Minecraft). */
+class DragonBackupPermissionsTest {
+    @TempDir
+    Path dir;
+    private FakeServer server;
+
+    @BeforeEach
+    void setUp() {
+        DragonBackupConfig.setModDirectory(dir.resolve("dragonbackup"));
+        server = new FakeServer(dir);
+    }
+
+    @Test
+    void opLevelsMapToDragonBackupLevels() {
+        assertEquals(-1, DragonBackupPermissions.fromOpLevel(0));
+        assertEquals(-1, DragonBackupPermissions.fromOpLevel(1));
+        assertEquals(0, DragonBackupPermissions.fromOpLevel(2));
+        assertEquals(2, DragonBackupPermissions.fromOpLevel(3));
+        assertEquals(4, DragonBackupPermissions.fromOpLevel(4));
+        // A level includes those below it; above 4, only dragonbackup-ops.json gives it.
+        DragonBackupConfig.load().minecraftOpLevels = new int[] {3, 0, 2, 4, 5};
+        assertEquals(-1, DragonBackupPermissions.fromOpLevel(2));
+        assertEquals(2, DragonBackupPermissions.fromOpLevel(3));
+        assertEquals(3, DragonBackupPermissions.fromOpLevel(4));
+        DragonBackupConfig.load().minecraftOpLevels = new int[] {1};  // malformed: defaults
+        assertEquals(0, DragonBackupPermissions.fromOpLevel(2));
+    }
+
+    @Test
+    void consoleAndHostHaveEveryLevelAndHardcoreHasNone() {
+        assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, FakeSender.console()));
+        server.singleplayer = true;
+        FakeSender host = FakeSender.player("Host", 0);
+        host.host = true;
+        assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, host));
+        assertEquals(-1, DragonBackupPermissions.level(server, FakeSender.player("Guest", 0)));
+        assertEquals(4, DragonBackupPermissions.level(server, FakeSender.player("Cheater", 4)), "LAN with cheats allowed");
+        server.hardcore = true;
+        assertEquals(-1, DragonBackupPermissions.level(server, host));
+    }
+
+    @Test
+    void opsFileOverridesOpLevelBothWays() throws Exception {
+        FakeSender op = FakeSender.player("Op", 4);
+        FakeSender visitor = FakeSender.player("Visitor", 0);
+        Files.createDirectories(dir.resolve("dragonbackup"));
+        Files.write(DragonBackupPermissions.opsFile(), ("[{\"uuid\": \"" + op.uuid + "\", \"name\": \"Op\", \"level\": -1},"
+            + " {\"name\": \"visitor\", \"level\": 1}]").getBytes(StandardCharsets.UTF_8));
+        assertEquals(-1, DragonBackupPermissions.level(server, op));
+        assertEquals(1, DragonBackupPermissions.level(server, visitor), "an entry without a UUID matches by name");
+        FakeSender sameName = FakeSender.player("Op", 4);  // another account that took the name
+        assertEquals(4, DragonBackupPermissions.level(server, sameName));
+        // An unreadable file must not hand back what it took away.
+        Files.write(DragonBackupPermissions.opsFile(), "[{".getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(DragonBackupPermissions.opsFile(), java.nio.file.attribute.FileTime.fromMillis(1000L));
+        assertEquals(-1, DragonBackupPermissions.level(server, sameName));
+        assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, FakeSender.console()));
+    }
+
+    @Test
+    void commandsNeedTheirLevel() {
+        FakeSender helper = FakeSender.player("Helper", 3);  // level 2
+        assertEquals(0, DragonBackupCommands.execute(server, helper, new String[] {"restore", "5"}));
+        assertTrue(helper.last().contains("level 4"), helper.messages.toString());
+        assertEquals(0, DragonBackupCommands.execute(server, helper, new String[] {"prune", "orphaned", "all"}));
+        assertEquals(0, DragonBackupCommands.execute(server, helper, new String[] {"restore", "chunks", "5", "0", "0", "15", "15"}));
+        assertTrue(helper.last().contains("level 3"), helper.messages.toString());
+        FakeSender none = FakeSender.player("None", 0);
+        assertFalse(DragonBackupCommands.canUse(server, none));
+        assertEquals(0, DragonBackupCommands.execute(server, none, new String[] {"status"}));
+        assertEquals(3, DragonBackupCommands.requiredLevel(new String[] {"restore", "chunks", "1"}));
+        assertEquals(0, DragonBackupCommands.requiredLevel(new String[] {"schedule"}));
+        assertEquals(2, DragonBackupCommands.requiredLevel(new String[] {"schedule", "off"}));
+    }
+
+    @Test
+    void chunkRangeLimitsApplyBelowTheFullLevel() {
+        FakeSender sender = FakeSender.player("Builder", 0);
+        assertTrue(DragonBackupCommands.withinChunkLimit(sender, 3, 32, 1, true));
+        assertFalse(DragonBackupCommands.withinChunkLimit(sender, 3, 33, 1, true));
+        assertTrue(DragonBackupCommands.withinChunkLimit(sender, 4, 1000, 1000, true));
+        assertFalse(DragonBackupCommands.withinChunkLimit(sender, 1, 1, 40, false));
+        assertTrue(DragonBackupCommands.withinChunkLimit(sender, 2, 1, 40, false));
+        DragonBackupConfig.load().chunkRangeRestoreLimit = -1;
+        assertTrue(DragonBackupCommands.withinChunkLimit(sender, 3, 1000, 1000, true));
+    }
+
+    @Test
+    void opAndDeopFollowTheOneBelowRule() {
+        FakeSender alex = server.join(FakeSender.player("Alex", 0));
+        FakeSender sam = server.join(FakeSender.player("Sam", 0));
+        FakeSender admin = server.join(FakeSender.player("Admin", 4));  // level 4 by op level
+        FakeSender console = FakeSender.console();
+
+        assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"op", "alex", "3"}));
+        assertEquals(3, DragonBackupPermissions.level(server, alex));
+        assertTrue(alex.last().contains("level to 3"), alex.messages.toString());
+        assertEquals(1, alex.refreshes, "the client gets its command list again");
+
+        // Level 3 may give up to 2, not 3, and may not touch level 3 or 4 players.
+        assertEquals(1, DragonBackupCommands.execute(server, alex, new String[] {"op", "Sam"}));
+        assertEquals(2, DragonBackupPermissions.level(server, sam));
+        assertEquals(0, DragonBackupCommands.execute(server, alex, new String[] {"op", "Sam", "3"}));
+        assertEquals(0, DragonBackupCommands.execute(server, alex, new String[] {"deop", "Admin"}));
+        assertEquals(4, DragonBackupPermissions.level(server, admin));
+        assertEquals(1, DragonBackupCommands.execute(server, alex, new String[] {"deop", "Sam", "0"}));
+        assertEquals(0, DragonBackupPermissions.level(server, sam));
+        assertEquals(0, DragonBackupCommands.execute(server, alex, new String[] {"deop", "Sam", "1"}), "deop only lowers");
+
+        // Level 4 (from op level) may not give or take level 4: the console may.
+        assertEquals(0, DragonBackupCommands.execute(server, admin, new String[] {"op", "Sam", "4"}));
+        assertEquals(1, DragonBackupCommands.execute(server, admin, new String[] {"deop", "Alex"}));
+        assertEquals(-1, DragonBackupPermissions.level(server, alex));
+        assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"deop", "Admin"}));
+        assertEquals(-1, DragonBackupPermissions.level(server, admin), "an op can be shut out");
+        assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"op", "Admin", "default"}));
+        assertEquals(4, DragonBackupPermissions.level(server, admin), "default: the op level decides again");
+        assertEquals(0, DragonBackupCommands.execute(server, alex, new String[] {"op", "Admin", "default"}));
+
+        // Offline players: only those already listed can be changed.
+        server.online.remove(sam);
+        assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"op", "Sam", "2"}));
+        assertEquals(0, DragonBackupCommands.execute(server, console, new String[] {"op", "Nobody"}));
+        assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"op", "list"}));
+    }
+
+    @Test
+    void singleplayerHostCanGiveLevelFourButNotBeChanged() {
+        server.singleplayer = true;
+        FakeSender host = server.join(FakeSender.player("Host", 4));
+        host.host = true;
+        FakeSender guest = server.join(FakeSender.player("Guest", 0));
+        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"op", "Guest", "4"}));
+        assertEquals(4, DragonBackupPermissions.level(server, guest));
+        assertEquals(0, DragonBackupCommands.execute(server, guest, new String[] {"deop", "Host"}));
+        assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, host));
+    }
+
+    @Test
+    void notificationsGoToLevelZeroAndUp() {
+        FakeSender op = server.join(FakeSender.player("Op", 2));
+        FakeSender player = server.join(FakeSender.player("Player", 0));
+        DragonBackupPermissions.broadcast(server, "hello", true);
+        assertEquals(Collections.singletonList("hello"), op.messages);
+        assertTrue(player.messages.isEmpty());
+        DragonBackupPermissions.broadcast(server, "everyone", false);
+        assertEquals("everyone", player.last());
+        assertTrue(DragonBackupPermissions.hasRecipients(server, true));
+        server.online.remove(op);
+        assertFalse(DragonBackupPermissions.hasRecipients(server, true));
+    }
+
+    static final class FakeSender implements CommandSender {
+        final String name;
+        final String uuid;
+        final int opLevel;
+        final boolean console;
+        boolean host;
+        int refreshes;
+        final List<String> messages = new ArrayList<String>();
+
+        private FakeSender(String name, String uuid, int opLevel, boolean console) {
+            this.name = name;
+            this.uuid = uuid;
+            this.opLevel = opLevel;
+            this.console = console;
+        }
+
+        static FakeSender player(String name, int opLevel) {
+            return new FakeSender(name, java.util.UUID.randomUUID().toString(), opLevel, false);
+        }
+
+        static FakeSender console() {
+            return new FakeSender("Server", null, 4, true);
+        }
+
+        String last() {
+            return messages.isEmpty() ? "" : messages.get(messages.size() - 1);
+        }
+
+        @Override
+        public void sendMessage(String message) {
+            messages.add(message);
+        }
+
+        @Override
+        public boolean isPlayer() {
+            return !console;
+        }
+
+        @Override
+        public boolean isWorldHost() {
+            return host;
+        }
+
+        @Override
+        public boolean isConsole() {
+            return console;
+        }
+
+        @Override
+        public int permissionLevel() {
+            return opLevel;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public String uuid() {
+            return uuid;
+        }
+
+        @Override
+        public void refreshCommands() {
+            refreshes++;
+        }
+    }
+
+    static final class FakeServer implements ServerPlatform {
+        final Path root;
+        final List<FakeSender> online = new ArrayList<FakeSender>();
+        boolean singleplayer;
+        boolean hardcore;
+
+        FakeServer(Path root) {
+            this.root = root;
+        }
+
+        FakeSender join(FakeSender player) {
+            online.add(player);
+            return player;
+        }
+
+        @Override
+        public String loaderName() {
+            return "test";
+        }
+
+        @Override
+        public String minecraftVersion() {
+            return "1.21.11";
+        }
+
+        @Override
+        public String modVersion() {
+            return "0";
+        }
+
+        @Override
+        public Path gameRoot() {
+            return root;
+        }
+
+        @Override
+        public Path worldRoot() {
+            return root.resolve("world");
+        }
+
+        @Override
+        public List<Path> additionalWorldRoots() {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public List<Path> worldFoldersToExcludeFromEnvironment() {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public boolean isSingleplayer() {
+            return singleplayer;
+        }
+
+        @Override
+        public boolean isClient() {
+            return singleplayer;
+        }
+
+        @Override
+        public boolean isHardcore() {
+            return hardcore;
+        }
+
+        @Override
+        public void execute(Runnable task) {
+            task.run();
+        }
+
+        @Override
+        public List<CommandSender> onlinePlayers() {
+            return new ArrayList<CommandSender>(online);
+        }
+
+        @Override
+        public void flushAndPauseSaving() {
+        }
+
+        @Override
+        public void resumeSaving() {
+        }
+
+        @Override
+        public long worldTime() {
+            return 0;
+        }
+
+        @Override
+        public boolean requestServerStop() {
+            return false;
+        }
+
+        @Override
+        public boolean requestClientExit() {
+            return false;
+        }
+
+        @Override
+        public boolean requestLeaveToTitle(String worldFolder, boolean reopen) {
+            return false;
+        }
+    }
+}

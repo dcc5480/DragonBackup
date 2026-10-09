@@ -3,6 +3,7 @@ package io.github.dcc5480.dragonbackup;
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import org.bukkit.command.Command;
 import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.command.RemoteConsoleCommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -72,19 +73,15 @@ public class DragonBackupPlugin extends JavaPlugin {
 
     @Override
     public List<String> onTabComplete(org.bukkit.command.CommandSender sender, Command command, String alias, String[] args) {
-        return DragonBackupCommands.complete(args);
+        return DragonBackupCommands.canUse(platform, wrap(sender)) ? DragonBackupCommands.complete(args)
+            : java.util.Collections.<String>emptyList();
     }
 
-    private static CommandSender wrap(final org.bukkit.command.CommandSender sender) {
+    static CommandSender wrap(final org.bukkit.command.CommandSender sender) {
         return new CommandSender() {
             @Override
             public void sendMessage(String message) {
                 sender.sendMessage(message);
-            }
-
-            @Override
-            public boolean isOperator() {
-                return sender instanceof ConsoleCommandSender || BukkitServerPlatform.isOperator(sender);
             }
 
             @Override
@@ -98,8 +95,30 @@ public class DragonBackupPlugin extends JavaPlugin {
             }
 
             @Override
-            public boolean isGameMaster() {
-                return isOperator();
+            public boolean isConsole() {
+                return sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender;
+            }
+
+            @Override
+            public int permissionLevel() {
+                return BukkitServerPlatform.permissionLevel(sender);
+            }
+
+            @Override
+            public String uuid() {
+                return sender instanceof Player ? ((Player) sender).getUniqueId().toString() : null;
+            }
+
+            @Override
+            public void refreshCommands() {
+                if (sender instanceof Player) {
+                    try {
+                        // Player.updateCommands: Bukkit 1.14+, newer than the API this compiles against.
+                        sender.getClass().getMethod("updateCommands").invoke(sender);
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {
+                        // older servers: the player sees the change after rejoining
+                    }
+                }
             }
 
             @Override

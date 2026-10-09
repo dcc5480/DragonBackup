@@ -1,8 +1,7 @@
 package io.github.dcc5480.dragonbackup;
 
-import io.github.dcc5480.dragonbackup.compat.ChatCompat;
-import io.github.dcc5480.dragonbackup.compat.PermissionCompat;
 import io.github.dcc5480.dragonbackup.compat.VersionCompat;
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
@@ -127,32 +126,12 @@ final class NeoForgeServerPlatform implements ServerPlatform {
     }
 
     @Override
-    public void broadcast(String message, boolean opsOnly) {
-        Log.info("[chat] {}", message.replaceAll("\u00a7.", ""));
+    public List<CommandSender> onlinePlayers() {
+        List<CommandSender> players = new ArrayList<CommandSender>();
         for (ServerPlayer player : new ArrayList<ServerPlayer>(server.getPlayerList().getPlayers())) {
-            if (!opsOnly || isOperator(player)) {
-                ChatCompat.sendToPlayer(player, message);
-            }
+            players.add(NeoForgeCommands.sender(player.createCommandSourceStack()));
         }
-    }
-
-    @Override
-    public boolean hasRecipients(boolean opsOnly) {
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (!opsOnly || isOperator(player)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isOperator(ServerPlayer player) {
-        try {
-            return PermissionCompat.hasPermissionLevel(player.createCommandSourceStack(), 4);
-        } catch (Exception e) {
-            Log.warn("Could not check operator status: {}", e.toString());
-            return false;
-        }
+        return players;
     }
 
     @Override

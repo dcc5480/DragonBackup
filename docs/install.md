@@ -45,7 +45,8 @@ server's `lib/` folder (the Internet Archive keeps one; Forge checks its SHA-1,
 1. Put `dragonbackup-bukkit-0.1.0.jar` in the server's `plugins/` folder.
 2. Start the server.
 
-`/dragonbackup` needs the `dragonbackup.use` permission (operators have it). The plugin
+Operators can use `/dragonbackup`; see [who can use it](guide.md#who-can-use-it) for the
+permissions that give other players a level. The plugin
 backs up every world the server has loaded (the main world, its nether and end, and
 worlds added by plugins such as Multiverse) as one snapshot, and restores them together.
 Its settings and ignore files are in `plugins/DragonBackup/`.
@@ -73,7 +74,9 @@ singleplayer the game folder.
 | `validate` | `true` | Check each backup against the world before it counts as done (see [validation](validation.md)). |
 | `backupThreads` | `0` | Threads the backup uses. `0`: half the CPU cores, at most 8, so the game keeps the rest. `1` puts the least load on the machine. |
 | `reopenWorldAfterRestore` | `true` | Singleplayer: open the world again after a restore. |
-| `notifyOpsOnly` | `true` | Dedicated servers: send backup messages to operators only. |
+| `notifyOpsOnly` | `true` | Send backup messages only to players with Dragon Backup level 0 or more ([who can use it](guide.md#who-can-use-it)); `false`: to everyone. |
+| `minecraftOpLevels` | `[2, 3, 3, 4, 4]` | The lowest Minecraft op level for each Dragon Backup level, 0 to 4. A value above 4 means only `/dragonbackup op` gives that level. |
+| `chunkRangeBackupLimit`, `chunkRangeRestoreLimit` | `32`, `32` | The most chunks a side of a chunk range backup by a level 1 player, or a chunk range restore by a level 3 player, may cover (`-1`: no limit). |
 | `verbose` | `true` | Write the engine's output to the game log. |
 | `autoPruneTempCopies` | `true` | Delete the copies kept from failed backups automatically, after later backups. |
 | `backupAllWorldsBeforeEnvironmentRestore` | `true` | Back up every world in `saves/` before an environment restore. |
@@ -108,8 +111,10 @@ On Apple Silicon Macs, see [Python architecture mismatches](python-venv-architec
 1. The jar must be the one for your Minecraft version ([version coverage](versions.md)),
    and on Fabric, Fabric API for that version must be installed.
 2. Search `logs/latest.log` for `dragonbackup`.
-3. On a server, only operators see the command; on a world opened to LAN, only its host
-   and the players they made operators.
+3. Only players with Dragon Backup level 0 or more see the command: on a server, op level
+   2 by default; on a world opened to LAN, its host, and the players who joined only if it
+   was opened with cheats allowed or the host gave them a level
+   ([who can use it](guide.md#who-can-use-it)).
 
 ### Forge: `java.lang.UnsupportedClassVersionError`
 

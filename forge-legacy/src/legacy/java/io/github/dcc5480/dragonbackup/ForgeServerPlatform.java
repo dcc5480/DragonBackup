@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup;
 
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import io.github.dcc5480.dragonbackup.platform.ServerTaskQueue;
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -112,36 +113,17 @@ final class ForgeServerPlatform implements ServerPlatform {
     }
 
     @Override
-    public void broadcast(String message, boolean opsOnly) {
-        Log.info("[chat] {}", message.replaceAll("\\u00a7.", ""));
+    public List<CommandSender> onlinePlayers() {
+        List<CommandSender> players = new ArrayList<CommandSender>();
         if (server.getConfigurationManager() == null) {
-            return;
+            return players;
         }
         for (Object entry : new ArrayList<Object>(server.getConfigurationManager().playerEntityList)) {
             if (entry instanceof EntityPlayerMP) {
-                EntityPlayerMP player = (EntityPlayerMP) entry;
-                if (!opsOnly || isOperator(player)) {
-                    Chat.send(player, message);
-                }
+                players.add(BackupCommand.sender((EntityPlayerMP) entry));
             }
         }
-    }
-
-    @Override
-    public boolean hasRecipients(boolean opsOnly) {
-        if (server.getConfigurationManager() == null) {
-            return false;
-        }
-        for (Object entry : server.getConfigurationManager().playerEntityList) {
-            if (entry instanceof EntityPlayerMP && (!opsOnly || isOperator((EntityPlayerMP) entry))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    static boolean isOperator(EntityPlayerMP player) {
-        return player.canCommandSenderUseCommand(4, "dragonbackup");
+        return players;
     }
 
     @Override
