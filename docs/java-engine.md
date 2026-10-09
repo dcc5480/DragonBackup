@@ -443,9 +443,13 @@ versions stay readable):
   first bytes and stored as they are, without spending time on them: zip and jar, gzip and
   zlib (NBT files), PNG, JPEG, GIF, WebP, Ogg, FLAC, MP3, MP4, xz, 7z, bzip2, zstd, LZ4, RAR
   and web fonts.
-- **Append diffs.** A file that is its diff base (the previous version, or the jump-chain
-  base) with bytes added at the end, such as a log, is stored as a diff of `0x03`, the base
-  version (LEB128) and a raw deflate stream of the added bytes. The check costs one hash of
+- **Append diffs.** A file that is its previous version with bytes added at the end, such
+  as a log, is stored as a diff of `0x03`, the base version (LEB128) and a raw deflate
+  stream of the added bytes. They are based on the previous version, not on a jump-chain
+  base as NBT diffs are: a restore reads the same bytes either way, and only joins them, so
+  a long chain costs one small row read per step, while jump bases store the same lines
+  again in several diffs. A version whose chain is 1,024 versions long gets no append diff
+  (the next one is stored whole and starts a new chain). The check costs one hash of
   the file's first bytes: the base's length is recorded (`files.size`) and its hash already
   was, so the base is not read. For versions stored before format 8, which have no
   recorded length, the base is rebuilt and its bytes compared. Only files not in an
@@ -468,14 +472,14 @@ versions stay readable):
   copy of a full version is shared content, which is looked up first). The candidates are
   the previous snapshot's files in the folder of 1 MiB or more and no longer than the
   file. The longest is tried first, and each costs one hash of the file's first bytes; a
-  match must then have equal bytes, as for shared content. A base whose chain is 64
-  versions or longer is not used, so restores stay short.
+  match must then have equal bytes, as for shared content. A base whose chain is 1,024
+  versions or longer is not used.
 - **Large files** (64 MiB or more, stored in 8 MiB parts and never held whole): parts are
   kept compressed (`file_parts.encoding`) unless the file's first bytes show an already
   compressed format, until a part does not compress by 10%. A part's key stays the hash of
   its raw bytes, so parts are shared as before, and the bytes the engines' different zlib
-  builds produce do not matter. A large file that grew by at most 8 MiB since its diff
-  base, itself a large file's version, is stored as an append diff. The check compares
+  builds produce do not matter. A large file that grew by at most 8 MiB since its previous
+  version, itself a large file's, is stored as an append diff. The check compares
   the base's recorded hash (that of its parts' keys) with the keys of the file's first
   base-size bytes: only the part holding the base's end is hashed again. A file that grew
   more is stored in parts, which shares every unchanged part and starts a new chain. A
@@ -503,9 +507,21 @@ and rotate.
 | vanilla 1.21.11 (2 snapshots) | 56.6 MB | 56.7 MB | | unchanged |
 | LOTR (5.5 GB world, 2 snapshots) | 3,779 MB | 3,779 MB | | unchanged |
 
-Small stores grow by about 65 KB once: the content-hash index's first 64 KiB page. Of the
-server folder's 19 MB, renamed logs as append diffs of the file they were saved 3.7 MB
-(those numbers include it: 18.9 MB before it).
+Small stores grow by about 65 KB once: the content-hash index's first 64 KiB page. The
+server folder's later snapshots add less with each change since:
+
+| | Added by the 44 later snapshots |
+|---|---|
+| Format 8 as first written (append diffs on jump-chain bases) | 18.9 MB |
+| Renamed logs stored as appends to the file they were | 15.2 MB |
+| Append diffs based on the previous version | 8.0 MB |
+
+Append diffs based on the previous version, against jump-chain bases, on one log appended
+to 1,000 times without a restart (18 MB in the end): the store was 6.5 MB instead of
+15.6 MB (Java; Python 7.3 MB instead of 16.4 MB). Restoring and deep-verifying the last
+version, at the end of a 999-step chain, took 5–31 ms more CPU time (Java's restore 0.53 s
+against 0.51 s, including the JVM's start), and each of the last backups, which measure
+the chain, 6–36 ms more.
 
 Large files, on a log over 64 MiB built from the same server's log: it starts at 82 MB and
 grows by the bytes the real log gained between backups (41 steps, 47 MB, repeated four
@@ -515,13 +531,14 @@ chains with no size limit.
 | | First snapshot | Added by 41 later | Added by 164 later |
 |---|---|---|---|
 | Raw parts (before) | 83.0 MB | 181 MB | 895 MB |
-| Compressed parts and append diffs (Java; Python the same within 2%) | 7.3 MB | 6.5 MB | 27.1 MB |
+| Compressed parts, append diffs on jump-chain bases | 7.3 MB | 6.5 MB | 27.1 MB |
+| Compressed parts, append diffs on the previous version | 7.3 MB | | 12.3 MB |
 | Streaming, simulated | 5.9 MB, without the store's own overhead | 12.8 MB | 51.4 MB |
 
 Splitting before compressing costs 0.04% (8 MiB parts restart deflate's 32 KiB window). A
-log that grows by more than 8 MiB since its diff base starts a new chain in parts, which
-costs only the changed part and the new ones, as the other parts are shared; streaming
-would instead keep growing its append diffs. Backup and restore CPU time did not change.
+log that grows by more than 8 MiB in one step starts a new chain in parts, which costs
+only the changed part and the new ones, as the other parts are shared. Backup and restore
+CPU time did not change. The Python engine stores the same amounts.
 
 Backup, validation and restore times did not change measurably. The two versions ran twice
 in turn, once each first. Which version ran first mattered more than the format: in each

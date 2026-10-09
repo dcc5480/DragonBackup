@@ -172,17 +172,29 @@ public final class Chains {
                 if (r.parts) {
                     throw new IOException(path + " v" + version + " is a large file's: read it with LargeFiles.openVersion");
                 }
+                // Appended bytes are joined once per run of append diffs, not copied again
+                // for every step.
                 byte[] data = r.data;
+                java.io.ByteArrayOutputStream grown = null;
                 for (int i = diffs.size() - 1; i >= 0; i--) {
                     Object step = diffs.get(i);
                     if (step instanceof byte[]) {
+                        if (grown == null) {
+                            grown = new java.io.ByteArrayOutputStream(data.length);
+                            grown.write(data, 0, data.length);
+                        }
                         byte[] appended = (byte[]) step;
-                        byte[] grown = Arrays.copyOf(data, data.length + appended.length);
-                        System.arraycopy(appended, 0, grown, data.length, appended.length);
-                        data = grown;
+                        grown.write(appended, 0, appended.length);
                     } else {
+                        if (grown != null) {
+                            data = grown.toByteArray();
+                            grown = null;
+                        }
                         data = ChunkDiffs.applyFileDiff(data, (Diff) step);
                     }
+                }
+                if (grown != null) {
+                    data = grown.toByteArray();
                 }
                 if (row.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
                     throw new IOException("rebuilt from full v" + current + " + " + diffs.size() + " diff(s) does not match the hash recorded for v"
@@ -216,8 +228,8 @@ public final class Chains {
         }
     }
 
-    /** An other-path append diff is not based on a version whose chain is longer. */
-    public static final int MAX_FILE_CHAIN = 64;
+    /** An append diff is not based on a version with a chain this long or longer. */
+    public static final int MAX_FILE_CHAIN = 1024;
 
     /**
      * The number of stored versions a restore of a file version reads ({@link

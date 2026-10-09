@@ -11,7 +11,7 @@ A full version's row says how its data is kept (files.encoding):
      UTF-8 path. Such a version is never itself a SAME_AS one.
 files.size is the file's length (rows written from format 8 on; NULL before).
 
-A file that only grew since its diff base (a log) is stored as a diff (files.is_diff) of
+A file that only grew since its previous version (a log) is stored as a diff (files.is_diff) of
 APPEND_TAG, the base version (LEB128) and a raw deflate stream of the appended bytes.
 A file of MIN_OTHER_APPEND_SIZE or more that is another file's version from the previous
 snapshot, in the same folder, with bytes added (a log renamed on a restart, or renamed

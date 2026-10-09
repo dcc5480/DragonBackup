@@ -140,7 +140,7 @@ def test_logs_configs_and_copies(tmp_path, engine):
     assert first_encoding == DEFLATE and first_size == len(_log_lines(0, 300))
     assert rows[('mods/mod-1.0.jar', 0)][1] == RAW
     assert rows[('config/mod.cfg', 0)][1] == DEFLATE
-    for v in (1, 2, 3):  # appended lines only (in jump chains, those since an older base)
+    for v in (1, 2, 3):  # the lines appended since the version before
         is_diff, encoding, size, data = rows[('logs/server.log', v)]
         assert is_diff == 1 and data[0] == APPEND_TAG and len(data) < size * 0.1, (v, len(data), size)
     is_diff, encoding, _, _ = rows[('logs/server.log', 4)]
@@ -280,27 +280,28 @@ def test_large_log_grows_by_append_diffs(tmp_path, engine):
         finally:
             conn.close()
 
-    snapshot()                                    # v0: 9 parts, compressed
+    snapshot()                                    # v0: 67 MiB, 9 parts, compressed
     assert parts() == (9, 9)
-    for grow in (PART_SIZE // 8, PART_SIZE // 4):  # v1, v2: append diffs (v2's base is v0)
+    # v1, v2, v3: append diffs, each of the version before; v3 makes a ninth full part
+    for grow in (PART_SIZE // 8, PART_SIZE // 4, PART_SIZE * 3 // 4):
         more, n = _big_log(n, grow)
         log += more
         snapshot()
     assert parts() == (9, 9), 'append diffs store no parts'
     more, n = _big_log(n, PART_SIZE + PART_SIZE // 2)
     log += more
-    snapshot()                                    # v3: grew by more than a part since v2
+    snapshot()                                    # v4: 88 MiB, grew by more than a part since v3
     changed = bytearray(log)
     changed[PART_SIZE * 3 + 10:PART_SIZE * 3 + 14] = b'XXXX'
     log = bytes(changed)
-    snapshot()                                    # v4: changed in the middle: one new part
+    snapshot()                                    # v5: changed in the middle: one new part
     rows = _rows(store)
     kinds = [(rows[('logs/server.log', v)][0], rows[('logs/server.log', v)][3][:1] == bytes([APPEND_TAG]))
-             for v in range(5)]
-    assert kinds == [(0, False), (1, True), (1, True), (0, False), (0, False)], kinds
-    assert rows[('logs/server.log', 2)][3][1] == 0, "v2's base is v0"
+             for v in range(6)]
+    assert kinds == [(0, False), (1, True), (1, True), (1, True), (0, False), (0, False)], kinds
+    assert [rows[('logs/server.log', v)][3][1] for v in (1, 2, 3)] == [0, 1, 2], 'each based on the version before'
     count, _ = parts()
-    assert count == 9 + 3 + 1, count               # v3: its last old part changed, two more; v4: one
+    assert count == 9 + 3 + 1, count               # v4: parts 8, 9 and 10 (11 full parts); v5: one
 
     for reader in ('python', 'java'):
         if reader == 'java' and not _java_available():
@@ -312,7 +313,7 @@ def test_large_log_grows_by_append_diffs(tmp_path, engine):
             _ok(cli('--store', str(store), 'restore', str(version), str(out)))
             assert hashlib.sha256((out / 'logs' / 'server.log').read_bytes()).digest() == digest, (reader, version)
             shutil.rmtree(out)
-    _ok(run('--store', str(store), 'validate', '4', str(root)))
+    _ok(run('--store', str(store), 'validate', '5', str(root)))
 
     conn = sqlite3.connect(store / 'store.db')
     data = bytearray(conn.execute("SELECT data FROM files WHERE path = 'logs/server.log' AND version = 2").fetchone()[0])

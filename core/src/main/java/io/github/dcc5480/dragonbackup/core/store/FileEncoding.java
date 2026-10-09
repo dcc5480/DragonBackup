@@ -18,7 +18,7 @@ import java.util.Arrays;
  * more: LEB128 version, then that version's UTF-8 path (never itself a SAME_AS one).
  * files.size is the file's length (rows written from format 8 on).
  *
- * <p>A file that only grew since its diff base (a log) is stored as a diff of
+ * <p>A file that only grew since its previous version (a log) is stored as a diff of
  * {@link #APPEND_TAG}, the base version (LEB128) and a raw deflate stream of the appended
  * bytes. A file of {@link #MIN_OTHER_APPEND_SIZE} or more that is another file's version
  * from the previous snapshot, in the same folder, with bytes added (a log renamed on a

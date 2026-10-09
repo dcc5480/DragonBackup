@@ -655,6 +655,9 @@ class FileStoreV2:
         self.commit_batcher.after_write(self.conn)
         return encoding == DEFLATE
 
+    def has_part(self, key: bytes) -> bool:
+        return self.conn.execute("SELECT 1 FROM file_parts WHERE key = ?", (key,)).fetchone() is not None
+
     def get_part(self, key: bytes) -> Optional[bytes]:
         """A part's bytes (a damaged compressed part raises ValueError)."""
         row = self.conn.execute("SELECT data, encoding FROM file_parts WHERE key = ?", (key,)).fetchone()

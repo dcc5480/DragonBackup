@@ -1079,8 +1079,11 @@ public final class SnapshotCreator {
                         fr.storedSize = diff.serialized.length;
                     }
                 }
-            } else if (prev != null && opt.enableDiffs && !FileEncoding.alreadyCompressed(data)) {
-                int base = Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
+            } else if (prev != null && opt.enableDiffs && !FileEncoding.alreadyCompressed(data)
+                    && Chains.fileChainLength(reader, fr.key, prev.version) < Chains.MAX_FILE_CHAIN) {
+                // Append diffs are based on the previous version: a restore of one only joins
+                // the bytes each added, so a long chain costs little.
+                int base = prev.version;
                 byte[] diff = appendDiff(reader, fr.key, base, data);
                 if (diff != null) {
                     fr.data = diff;
@@ -1120,8 +1123,8 @@ public final class SnapshotCreator {
 
     /**
      * A large file: hashed part by part here. If it changed, it is stored part by part by
-     * writeFile, or as an append diff if it grew by at most a part since its diff base, a
-     * large file's version too (see LargeFiles).
+     * writeFile, or as an append diff if it grew by at most a part since its previous
+     * version, a large file's too (see LargeFiles).
      */
     private void processLargeFile(FileResult fr, Path path, long size, Integer mode) throws IOException {
         Object prevInfo = prevFiles.get(fr.key);
@@ -1133,8 +1136,8 @@ public final class SnapshotCreator {
         Integer base = null;
         Long baseSize = null;
         byte[] baseHash = null;
-        if (prev != null && opt.enableDiffs) {
-            base = Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
+        if (prev != null && opt.enableDiffs && Chains.fileChainLength(reader, fr.key, prev.version) < Chains.MAX_FILE_CHAIN) {
+            base = prev.version;
             baseSize = reader.getFileSize(fr.key, base);
             baseHash = reader.getFileHash(fr.key, base);
             if (baseSize == null || baseHash == null || !LargeFiles.isLarge(baseSize)

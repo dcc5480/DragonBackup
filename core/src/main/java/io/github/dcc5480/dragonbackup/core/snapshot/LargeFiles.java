@@ -25,7 +25,7 @@ import java.util.Set;
  *
  * <p>From store format 8, parts are kept compressed unless the file's first bytes show an
  * already compressed format, until a part does not compress by 10% ({@link PartWriter}). A
- * large file that only grew since its diff base, itself a large file's version, by at most
+ * large file that only grew since its previous version, itself a large file's, by at most
  * {@link #PART_SIZE} bytes (a log) is stored as an append diff instead (FileEncoding); its
  * content hash is still that of its parts' keys. The base's recorded hash is checked against
  * the keys of the file's first base-size bytes ({@link #scan}), so the base is not read.

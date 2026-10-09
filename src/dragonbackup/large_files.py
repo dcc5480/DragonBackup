@@ -8,7 +8,7 @@ not made for them. Same layout as the Java engine (LargeFiles.java).
 
 From store format 8, parts are kept compressed (file_parts.encoding) unless the file's
 first bytes show an already compressed format, until a part does not compress by 10%. A
-large file that only grew since its diff base, itself a large file's version, by at most
+large file that only grew since its previous version, itself a large file's, by at most
 PART_SIZE bytes (a log) is stored as an append diff instead (file_encoding.py); its
 content hash is still that of its parts' keys. The base's recorded hash is checked
 against the keys of the file's first base-size bytes, so the base is not read.
@@ -94,15 +94,22 @@ class PartWriter:
         if self.files.put_part(key, data, self.compress) is False:
             self.compress = False
 
+    def first(self, data: bytes) -> None:
+        """Decides from the file's first part, when that is not the first one put."""
+        if self.compress is None:
+            self.compress = not already_compressed(data)
+
 
 class Scan:
     """A large file read for a backup (scan): its parts' keys, and for a possible append diff
     the content hash of its first base_size bytes and the bytes after them."""
 
-    def __init__(self, keys: bytes, prefix_hash: Optional[bytes], held: List[Tuple[bytes, bytes]],
-                 skip: int, writer: PartWriter):
+    def __init__(self, path: Path, keys: bytes, prefix_hash: Optional[bytes], missing: List[Tuple[int, bytes]],
+                 held: List[Tuple[bytes, bytes]], skip: int, writer: PartWriter):
         self.keys = keys
         self.prefix_hash = prefix_hash
+        self._path = path
+        self._missing = missing
         self._held = held
         self._skip = skip
         self._writer = writer
@@ -111,20 +118,29 @@ class Scan:
         return b''.join(data for _, data in self._held)[self._skip:]
 
     def store_held(self) -> None:
-        """Stores the parts held back for a possible append diff, when none is made."""
+        """Stores the parts held back for a possible append diff, when none is made: those
+        before it not stored yet (read again), then the held ones, in order."""
+        if self._missing:
+            with open(self._path, 'rb') as handle:
+                for index, key in self._missing:
+                    handle.seek(index * PART_SIZE)
+                    self._writer.put(key, handle.read(PART_SIZE))
         for key, data in self._held:
             self._writer.put(key, data)
-        self._held = []
+        self._missing, self._held = [], []
 
 
 def scan(files, path: Path, base_size: Optional[int] = None) -> Scan:
     """Reads a large file part by part and stores its parts (PartWriter). With base_size, an
-    append diff against a version of that length is possible: the parts from the one
-    holding byte base_size on (at most two, as the file is at most PART_SIZE bytes longer)
-    are held back and the content hash of the first base_size bytes is computed. A file in
-    an already compressed format gets no append diff."""
+    append diff against a version of that length is possible, and nothing is stored yet:
+    the parts from the one holding byte base_size on (at most two, as the file is at most
+    PART_SIZE bytes longer) are held back, those before it not stored yet are noted (they
+    are in the base, which may itself be an append diff, but not among the stored parts),
+    and the content hash of the first base_size bytes is computed. A file in an already
+    compressed format gets no append diff."""
     writer = PartWriter(files)
     keys = bytearray()
+    missing: List[Tuple[int, bytes]] = []
     held: List[Tuple[bytes, bytes]] = []
     hold_from = None if base_size is None else base_size // PART_SIZE
     prefix_hash = None
@@ -136,20 +152,25 @@ def scan(files, path: Path, base_size: Optional[int] = None) -> Scan:
                 break
             key = part_key(data)
             keys += key
-            if index == 0 and already_compressed(data):
-                hold_from = None
+            if index == 0:
+                writer.first(data)
+                if already_compressed(data):
+                    hold_from = None
             if hold_from is not None and index >= hold_from:
                 if index == hold_from:
                     cut = base_size - index * PART_SIZE
                     prefix_hash = content_hash(bytes(keys[:-KEY_SIZE]) + (part_key(data[:cut]) if cut else b''))
                 held.append((key, data))
+            elif hold_from is not None:
+                if not files.has_part(key):
+                    missing.append((index, key))
             else:
                 writer.put(key, data)
             index += 1
             if len(data) < PART_SIZE:
                 break
     skip = 0 if hold_from is None else base_size - hold_from * PART_SIZE
-    return Scan(bytes(keys), prefix_hash, held, skip, writer)
+    return Scan(path, bytes(keys), prefix_hash, missing, held, skip, writer)
 
 
 class PartHasher:

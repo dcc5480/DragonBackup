@@ -1359,12 +1359,12 @@ def create_snapshot_v2(
             
             if large:
                 # Parts already stored are not stored again, so an unchanged file adds nothing.
-                # A file that grew by at most a part since its diff base (a large version too)
+                # A file that grew by at most a part since its previous version (a large one too)
                 # is stored as the bytes it gained (large_files.py).
                 size = file_path.stat().st_size
                 base_version = base_size = base_hash = None
-                if prev_ver is not None and enable_diffs:
-                    base_version = _select_file_diff_base_version(store, rel_path, prev_ver)
+                if prev_ver is not None and enable_diffs and _file_chain_length(store, rel_path, prev_ver) < MAX_FILE_CHAIN:
+                    base_version = prev_ver
                     base_size = store.files.get_size(rel_path, base_version)
                     base_hash = store.files.get_content_hash(rel_path, base_version)
                     if base_size is None or base_hash is None or not is_large_file(base_size) \
@@ -1473,7 +1473,11 @@ def create_snapshot_v2(
                         )
                         if diff and diff.is_efficient(len(file_data), diff_threshold):
                             stored_data = diff.serialized
-                    elif not is_nbt and not already_compressed(file_data):
+                    elif not is_nbt and not already_compressed(file_data) \
+                            and _file_chain_length(store, rel_path, prev_ver) < MAX_FILE_CHAIN:
+                        # Append diffs are based on the previous version: a restore of one only
+                        # joins the bytes each added, so a long chain costs little.
+                        diff_base_version = prev_ver
                         stored_data = _append_diff(store, rel_path, diff_base_version, file_data, diff_threshold)
                     if stored_data is not None:
                         stored_is_diff = True
@@ -1957,7 +1961,8 @@ def _append_diff(store: BackupStoreV2, path: str, base_version: int, data: bytes
     return diff if len(diff) < len(data) * diff_threshold else None
 
 
-MAX_FILE_CHAIN = 64  # an other-path append diff is not based on a version with a longer chain
+# An append diff is not based on a version with a chain this long or longer.
+MAX_FILE_CHAIN = 1024
 
 
 def _file_diff_base(path: str, diff_data: bytes) -> Optional[Tuple[str, int]]:
@@ -2036,15 +2041,18 @@ def _resolve_file_diff(
         return None
     
     try:
-        # Apply diffs in order (oldest first)
-        result_data = base_data
+        # Apply diffs in order (oldest first); appended bytes are joined once, not copied
+        # again for every step.
+        result = bytearray(base_data)
         for diff in reversed(diff_chain):
             if isinstance(diff, bytes):  # an append diff's bytes
-                result_data = result_data + diff
+                result += diff
                 continue
-            result_data = apply_nbt_file_diff(result_data, diff)
-            if result_data is None:
+            applied = apply_nbt_file_diff(bytes(result), diff)
+            if applied is None:
                 return None
+            result = bytearray(applied)
+        result_data = bytes(result)
         expected = store.files.get_content_hash(path, version)
         if expected is not None and content_hash_bytes(result_data) != expected:
             return None
