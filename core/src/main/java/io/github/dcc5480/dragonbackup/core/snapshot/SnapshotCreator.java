@@ -72,6 +72,11 @@ public final class SnapshotCreator {
         public Runnable onFileProcessed;
         /** Precomputed scan (else the source is scanned with the policy). */
         public SourceScan scan;
+        /**
+         * A chunk range backup: only the range's chunks are read from the source (which
+         * may hold just those); everything else is listed as in the previous snapshot.
+         */
+        public ChunkRange range;
     }
 
     private final BackupStore store;
@@ -168,8 +173,13 @@ public final class SnapshotCreator {
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
         manifest.put("engine", "java");
 
-        Map<String, Object> regions = new LinkedHashMap<>();
-        Map<String, Object> otherFiles = new LinkedHashMap<>();
+        ChunkRange range = opt.range;
+        if (range != null) {
+            manifest.put("chunk_range", range.toManifest(version > 0 ? version - 1 : null));
+        }
+        // A chunk range backup starts from the previous snapshot's listing.
+        Map<String, Object> regions = range != null ? new LinkedHashMap<>(prevRegions) : new LinkedHashMap<>();
+        Map<String, Object> otherFiles = range != null ? new LinkedHashMap<>(prevFiles) : new LinkedHashMap<>();
         ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, opt.threads), r -> {
             Thread t = new Thread(r, "dragonbackup-worker");
             t.setDaemon(true);
@@ -178,8 +188,26 @@ public final class SnapshotCreator {
         try {
             final Path src = source;
             List<Path> files = new ArrayList<>();
-            runOrdered(pool, scan.regionFiles, path -> processRegion(src, path), result -> {
+            List<Path> regionFiles = scan.regionFiles;
+            Set<String> rangeKeys = new java.util.TreeSet<>();
+            if (range != null) {
+                regionFiles = new ArrayList<>();
+                for (Path path : scan.regionFiles) {
+                    if (range.touches(SourceScan.relative(src, path))) {
+                        regionFiles.add(path);
+                    }
+                }
+                for (String key : prevRegions.keySet()) {
+                    if (range.touches(key)) {
+                        rangeKeys.add(key);
+                    }
+                }
+            }
+            runOrdered(pool, regionFiles, path -> processRegion(src, path), result -> {
                 RegionResult rr = (RegionResult) result;
+                if (rr.unreadable != null && range != null) {
+                    throw new IllegalStateException(rr.key + " could not be read as a region file: " + rr.unreadableReason);
+                }
                 if (rr.unreadable != null) {
                     // Damaged (e.g. a chunk cut off by a crash): keep its exact bytes. Minecraft
                     // skips chunks it cannot read, so the world loads the same after a restore.
@@ -189,6 +217,14 @@ public final class SnapshotCreator {
                     Log.warning(warning);
                     files.add(rr.unreadable);
                 } else {
+                    if (range != null) {
+                        try {
+                            mergeRange(rr, range);
+                        } catch (IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                        rangeKeys.remove(rr.key);
+                    }
                     writeRegion(rr);
                     regions.put(rr.key, rr.entry);
                 }
@@ -196,9 +232,20 @@ public final class SnapshotCreator {
                     opt.onRegionProcessed.run();
                 }
             });
-            addRemovedChunks(regions);
+            if (range != null) {
+                // Region files of the range the source no longer has: their chunks in the range are gone.
+                for (String key : rangeKeys) {
+                    RegionResult rr = new RegionResult();
+                    rr.key = key;
+                    mergeRange(rr, range);
+                    writeRegion(rr);
+                    regions.put(key, rr.entry);
+                }
+            } else {
+                addRemovedChunks(regions);
+            }
             Set<String> consumed = new HashSet<>(consumedMcc);
-            for (Path f : scan.otherFiles) {
+            for (Path f : range != null ? Collections.<Path>emptyList() : scan.otherFiles) {
                 if (!consumed.contains(SourceScan.relative(src, f))) {  // stored with their chunks
                     files.add(f);
                 }
@@ -218,7 +265,9 @@ public final class SnapshotCreator {
                     opt.onFileProcessed.run();
                 }
             });
-            addRemovedFiles(otherFiles);
+            if (range == null) {
+                addRemovedFiles(otherFiles);
+            }
         } finally {
             pool.shutdownNow();
             synchronized (readers) {
@@ -414,6 +463,8 @@ public final class SnapshotCreator {
         Map<String, Object> entry = new LinkedHashMap<>();
         List<ChunkRow> rows = new ArrayList<>();
         byte[] timestamps;
+        /** The source file's timestamp table (chunk range backups merge it with the previous one). */
+        byte[] sourceTable;
         /** This snapshot's chunk_volatile row for the region, if any chunk was re-saved. */
         byte[] volatileRow;
         Map<Integer, Map<String, Long>> newVolatile = new TreeMap<>();
@@ -498,6 +549,7 @@ public final class SnapshotCreator {
                     && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
                     && Long.valueOf(size).equals(prevEntry.get(Manifests.FILE_SIZE_KEY))) {
                 rr.entry = new LinkedHashMap<>(prevEntry);
+                rr.sourceTable = bytes.length >= 2 * RegionFile.SECTOR ? Arrays.copyOfRange(bytes, RegionFile.SECTOR, 2 * RegionFile.SECTOR) : null;
                 int n = countChunkRefs(prevEntry);
                 double t = (System.nanoTime() - regionStart) / 1e9;
                 rr.total = n;
@@ -510,6 +562,7 @@ public final class SnapshotCreator {
             BackupStore reader = reader();
             Long timestampsRef = null;
             byte[] table = region.timestampTable();
+            rr.sourceTable = table;
             if (table != null) {
                 Object prevTs = prevEntry != null ? prevEntry.get(Manifests.TIMESTAMPS_KEY) : null;
                 if (prevTs instanceof Long && Arrays.equals(reader.getTimestamps(rr.key, (int) (long) (Long) prevTs), table)) {
@@ -797,6 +850,94 @@ public final class SnapshotCreator {
         } catch (Exception | StackOverflowError e) {
             return null;
         }
+    }
+
+    /**
+     * Chunk range backup: turns a region's entry (from the source, which may hold only the
+     * range's chunks) into the previous snapshot's entry with the range's chunks replaced.
+     * In-range chunks the source lacks are marked removed; timestamps, re-saved values and
+     * oversized-chunk markers are merged the same way. The file hash and size are dropped,
+     * since no file has exactly these chunks.
+     */
+    @SuppressWarnings("unchecked")
+    private void mergeRange(RegionResult rr, ChunkRange range) throws IOException {
+        Object prevObj = prevRegions.get(rr.key);
+        Map<String, Object> prev = prevObj instanceof Map ? (Map<String, Object>) prevObj : Collections.emptyMap();
+        Map<String, Object> merged = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : prev.entrySet()) {
+            if (!e.getKey().startsWith("_") && !range.contains(rr.key, e.getKey())) {
+                merged.put(e.getKey(), e.getValue());
+            }
+        }
+        for (Map.Entry<String, Object> e : prev.entrySet()) {
+            if (!e.getKey().startsWith("_") && range.contains(rr.key, e.getKey()) && !rr.entry.containsKey(e.getKey())) {
+                Object marker = Manifests.removedRef(e.getValue());
+                if (marker != null) {
+                    merged.put(e.getKey(), marker);
+                }
+            }
+        }
+        for (Map.Entry<String, Object> e : rr.entry.entrySet()) {
+            if (!e.getKey().startsWith("_") && range.contains(rr.key, e.getKey())) {
+                merged.put(e.getKey(), e.getValue());
+            }
+        }
+        Map<String, Object> volatileRefs = new HashMap<>();
+        Object prevVol = prev.get(Manifests.VOLATILE_KEY);
+        if (prevVol instanceof Map) {
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) prevVol).entrySet()) {
+                if (!range.contains(rr.key, e.getKey())) {
+                    volatileRefs.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        volatileRefs.putAll(rr.volatileMap);
+        Set<String> external = new java.util.TreeSet<>(rr.external);
+        if (prev.get(Manifests.EXTERNAL_KEY) instanceof List) {
+            for (Object c : (List<Object>) prev.get(Manifests.EXTERNAL_KEY)) {
+                if (!range.contains(rr.key, String.valueOf(c))) {
+                    external.add(String.valueOf(c));
+                }
+            }
+        }
+        byte[] prevTable = prev.get(Manifests.TIMESTAMPS_KEY) instanceof Long
+                ? reader().getTimestamps(rr.key, (int) (long) (Long) prev.get(Manifests.TIMESTAMPS_KEY)) : null;
+        byte[] table = prevTable != null ? prevTable.clone() : new byte[RegionFile.SECTOR];
+        for (int x = 0; x < 32; x++) {
+            for (int z = 0; z < 32; z++) {
+                if (range.contains(rr.key, x, z)) {
+                    int i = (x + z * 32) * 4;
+                    for (int b = 0; b < 4; b++) {
+                        table[i + b] = rr.sourceTable != null && rr.sourceTable.length >= i + 4 ? rr.sourceTable[i + b] : 0;
+                    }
+                }
+            }
+        }
+        if (prevTable != null && Arrays.equals(prevTable, table)) {
+            merged.put(Manifests.TIMESTAMPS_KEY, prev.get(Manifests.TIMESTAMPS_KEY));
+            rr.timestamps = null;
+        } else {
+            merged.put(Manifests.TIMESTAMPS_KEY, (long) version);
+            rr.timestamps = table;
+        }
+        if (!volatileRefs.isEmpty()) {
+            merged.put(Manifests.VOLATILE_KEY, byChunkIndex(volatileRefs));
+        }
+        if (!external.isEmpty()) {
+            Map<String, Object> ext = new HashMap<>();
+            for (String c : external) {
+                ext.put(c, Boolean.TRUE);
+            }
+            merged.put(Manifests.EXTERNAL_KEY, new ArrayList<>(byChunkIndex(ext).keySet()));
+        }
+        boolean anyChunk = false;
+        for (String k : merged.keySet()) {
+            anyChunk |= !k.startsWith("_");
+        }
+        if (!anyChunk) {
+            merged.put(Manifests.EMPTY_KEY, Boolean.TRUE);
+        }
+        rr.entry = merged;
     }
 
     @SuppressWarnings("unchecked")

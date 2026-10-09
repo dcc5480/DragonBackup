@@ -43,11 +43,18 @@ def legacy_store_key(path: str) -> str:
 
 
 def store_key_to_path(path: str) -> Path:
-    """Convert a normalized or legacy store key into a local filesystem path."""
-    normalized = normalize_store_key(path).strip('/')
+    """Convert a normalized or legacy store key into a local filesystem path.
+
+    Refuses a key that would lead outside the folder it is joined to (a ".." part or a
+    drive): a store from someone else must not write anywhere but a restore's target."""
+    key = normalize_store_key(path)
+    normalized = key.strip('/')
     if not normalized:
         return Path()
-    return Path(*normalized.split('/'))
+    parts = normalized.split('/')
+    if key.startswith('/') or '..' in parts or re.fullmatch(r'[A-Za-z]:', parts[0]):
+        raise ValueError(f"The snapshot names a path outside the world folder, refusing it: {path}")
+    return Path(*parts)
 
 
 _WINDOWS_RESERVED = re.compile(r'(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?')

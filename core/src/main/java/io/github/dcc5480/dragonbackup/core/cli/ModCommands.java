@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup.core.cli;
 
+import io.github.dcc5480.dragonbackup.core.snapshot.ChunkRestorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.Preserve;
 import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
@@ -105,6 +106,33 @@ final class ModCommands {
             m.put("dragonbackup_mod_runtime", "dragonbackup-" + version + "-mc." + mc + "-" + loader);
         }
         m.put("dragonbackup_engine", "java");
+        m.putAll(requestMetadata(a));
+        return m;
+    }
+
+    /**
+     * Who asked for the backup and their note, from --initiated-by (player, console,
+     * schedule, ...), --initiated-by-name, --initiated-by-uuid and --note: metadata
+     * "initiated_by" and "note", which list --json and the mods' info command show.
+     */
+    static Map<String, Object> requestMetadata(Main.ArgsView a) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        String kind = a.one("--initiated-by");
+        if (kind != null) {
+            Map<String, Object> by = new LinkedHashMap<>();
+            by.put("kind", kind);
+            if (a.one("--initiated-by-name") != null) {
+                by.put("name", a.one("--initiated-by-name"));
+            }
+            if (a.one("--initiated-by-uuid") != null) {
+                by.put("uuid", a.one("--initiated-by-uuid"));
+            }
+            m.put("initiated_by", by);
+        }
+        String note = a.one("--note");
+        if (note != null && !note.trim().isEmpty()) {
+            m.put("note", note.trim());
+        }
         return m;
     }
 
@@ -308,7 +336,18 @@ final class ModCommands {
         Path stagedBundle = null;
         Path backupSource;
         List<String> existingBundleNames = new ArrayList<>();
-        if (restorePath != null && isMultiRootBundle(restorePath, worldPath.getFileName().toString())) {
+        // A chunk range backup (--from, --to, --dimension): --restore-path holds copies of the
+        // range's region files at their store paths, and nothing else is backed up.
+        boolean chunkRange = a.one("--from") != null;
+        if (chunkRange && (restorePath == null || environmentPath != null)) {
+            String message = "A chunk range backup needs --restore-path (the copied chunks) and no environment.";
+            Log.error(message);
+            verbose(verbose, "[mod-backup] ERROR: " + message);
+            return 1;
+        }
+        if (chunkRange) {
+            backupSource = restorePath;
+        } else if (restorePath != null && isMultiRootBundle(restorePath, worldPath.getFileName().toString())) {
             backupSource = restorePath;
             existingBundleNames = bundleChildNames(restorePath);
         } else if (worldRoots.size() > 1) {
@@ -379,6 +418,7 @@ final class ModCommands {
         Path environmentCleanupRoot = null;
         ScanPolicy environmentPolicy = null;
         Map<String, Object> environmentManifest = null;
+        Long environmentSourceSize = null;
         try (BackupStore store = BackupStore.open(storePath)) {
             if (environmentPath != null) {
                 environmentStorePath = environmentStoreArg != null ? environmentStoreArg
@@ -422,8 +462,9 @@ final class ModCommands {
                 }
                 SourceScan environmentScan = SourceScan.scan(environmentBackupSource, true, environmentPolicy);
                 environmentStore = BackupStore.open(environmentStorePath);
+                environmentSourceSize = sourceSize(environmentBackupSource, environmentPolicy);
                 emitWarnings(spaceWarnings(environmentBackupSource, environmentStorePath, environmentStore.snapshotVersions().isEmpty(),
-                        sourceSize(environmentBackupSource, environmentPolicy)), verbose);
+                        environmentSourceSize), verbose);
                 if (progress != null) {
                     progress.setPhase("backup");
                     progress.addTotals("backup", worldScan.otherFiles.size() + environmentScan.otherFiles.size(),
@@ -444,6 +485,7 @@ final class ModCommands {
                         meta.put("primary_world_root_name", worldPath.getFileName().toString());
                     }
                     meta.putAll(runtime);
+                    meta.put("source_size", environmentSourceSize);
                     SnapshotCreator.Options env = options(diffThreshold);
                     env.snapshotKind = "environment";
                     env.name = name;
@@ -487,8 +529,8 @@ final class ModCommands {
                 progress.addTotals("backup", worldScan.otherFiles.size(), worldScan.regionFiles.size());
             }
 
-            emitWarnings(spaceWarnings(backupSource, storePath, store.snapshotVersions().isEmpty(),
-                    worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy)), verbose);
+            long worldSourceSize = worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy);
+            emitWarnings(spaceWarnings(backupSource, storePath, store.snapshotVersions().isEmpty(), worldSourceSize), verbose);
 
             int version;
             Map<String, Object> manifest;
@@ -507,6 +549,7 @@ final class ModCommands {
                     meta.put("primary_world_root_name", worldPath.getFileName().toString());
                 }
                 meta.putAll(runtime);
+                meta.put("source_size", worldSourceSize);
                 SnapshotCreator.Options opt = options(diffThreshold);
                 opt.name = name;
                 opt.worldName = worldName;
@@ -514,6 +557,7 @@ final class ModCommands {
                 opt.policy = worldPolicy;
                 opt.scan = worldScan;
                 opt.minecraftInfoPath = worldPath;
+                opt.range = Main.chunkRangeArgs(a, store, backupSource);
                 if (progress != null) {
                     opt.onRegionProcessed = () -> progress.advance("backup_region_completed");
                     opt.onFileProcessed = () -> progress.advance("backup_non_region_completed");
@@ -630,10 +674,10 @@ final class ModCommands {
                 progress.flush(true);
             }
 
-            long srcSize = worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy);
+            long srcSize = worldSourceSize;
             long added = snapshotTotalNewSize(manifest);
             long storeTotal = storeTotalSize(store);
-            Long envSourceSize = environmentBackupSource != null ? sourceSize(environmentBackupSource, environmentPolicy) : null;
+            Long envSourceSize = environmentSourceSize;
             Long envAdded = environmentManifest != null ? snapshotTotalNewSize(environmentManifest) : null;
             Long envStoreTotal = environmentStore != null ? storeTotalSize(environmentStore) : null;
 
@@ -806,7 +850,8 @@ final class ModCommands {
                 source = staged;
                 cleanupRoot = staged.getParent();
             }
-            emitWarnings(spaceWarnings(source, storePath, store.snapshotVersions().isEmpty(), sourceSize(source, policy)), verbose);
+            long environmentSize = sourceSize(source, policy);
+            emitWarnings(spaceWarnings(source, storePath, store.snapshotVersions().isEmpty(), environmentSize), verbose);
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("environment_root", environmentPath.toString());
             meta.put("environment_store", storePath.toString());
@@ -814,6 +859,7 @@ final class ModCommands {
             meta.put("policy_files", strings(policy.policyFiles));
             meta.put("policy_patterns", new ArrayList<Object>(policy.patterns));
             meta.putAll(runtimeMetadata(a));
+            meta.put("source_size", environmentSize);
             SnapshotCreator.Options opt = options(threshold);
             opt.snapshotKind = "environment";
             opt.name = a.one("--name");
@@ -849,7 +895,7 @@ final class ModCommands {
             n.put("latest_environment_snapshot_version", (long) version);
             n.put("environment_name", environmentName);
             n.put("environment_source_path", source.toString());
-            n.put("environment_source_size", sourceSize(source, policy));
+            n.put("environment_source_size", environmentSize);
             n.put("environment_snapshot_added_size", snapshotTotalNewSize(manifest));
             n.put("environment_store_path", storePath.toString());
             n.put("environment_store_total_size", storeTotalSize(store));
@@ -1050,6 +1096,10 @@ final class ModCommands {
     }
 
     @SuppressWarnings("unchecked")
+    /** Metadata that list --json shows for each snapshot (the mods' info command reads it). */
+    static final String[] LISTED_METADATA = {"note", "initiated_by", "source_size", "linked_environment_snapshot_version",
+            "linked_world_snapshot_version"};
+
     static List<Object> listSnapshots(BackupStore store) {
         List<Object> out = new ArrayList<>();
         for (int version : store.snapshotVersions()) {
@@ -1089,6 +1139,11 @@ final class ModCommands {
                 info.put("environment_files", null);
                 info.put("environment_total_new_size", null);
                 Object meta = m.get("metadata");
+                Map<?, ?> md = meta instanceof Map ? (Map<?, ?>) meta : Collections.emptyMap();
+                for (String key : LISTED_METADATA) {
+                    info.put(key, md.get(key));
+                }
+                info.put("chunk_range", m.get("chunk_range"));
                 if ("world".equals(m.getOrDefault("snapshot_kind", "world")) && meta instanceof Map) {
                     Object envStore = ((Map<?, ?>) meta).get("linked_environment_store");
                     Object envVersion = ((Map<?, ?>) meta).get("linked_environment_snapshot_version");
@@ -1472,6 +1527,39 @@ final class ModCommands {
         return out;
     }
 
+    /**
+     * A chunk restore prepared by the mods ("prepared_chunks"): once the world is closed, the
+     * snapshot's chunks are put into the live world's region files, so everything outside the
+     * range keeps what was saved up to the shutdown. The original region files are copied to
+     * rollback_world_path first.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> applyChunkRestore(Map<String, Object> state) throws IOException {
+        Path target = requireStatePath(state, "chunk_restore_target");
+        Path store = requireStatePath(state, "store_path");
+        Path rollback = requireStatePath(state, "rollback_world_path");
+        int version = ((Number) state.get("snapshot_version")).intValue();
+        List<Object> from = (List<Object>) state.get("chunks_from");
+        List<Object> to = (List<Object>) state.get("chunks_to");
+        try (BackupStore s = BackupStore.open(store)) {
+            Map<String, Object> regions = (Map<String, Object>) Manifests.load(s, version).get("regions");
+            String regionDir = ChunkRestorer.resolveRegionDir(regions, target, String.valueOf(state.get("dimension")));
+            ChunkRestorer.Report report = ChunkRestorer.restore(s, version, target, ((Number) from.get(0)).intValue(),
+                    ((Number) from.get(1)).intValue(), ((Number) to.get(0)).intValue(), ((Number) to.get(1)).intValue(), regionDir,
+                    true, Boolean.TRUE.equals(state.get("force")), false, rollback);
+            helperDiagnostic("Chunk restore: " + report.chunksRestored + " restored, " + report.chunksRemoved + " removed, regions "
+                    + report.regionsWritten);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("chunks_restored", (long) report.chunksRestored);
+            out.put("chunks_removed", (long) report.chunksRemoved);
+            out.put("regions_written", new ArrayList<Object>(report.regionsWritten));
+            out.put("warnings", new ArrayList<Object>(report.warnings));
+            return out;
+        } catch (IllegalArgumentException e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> applyEnvironmentSwap(Map<String, Object> state) throws IOException {
         Path liveEnv = requireStatePath(state, "live_environment_path");
@@ -1569,6 +1657,11 @@ final class ModCommands {
                 waitForWorldUnlock(liveWorld, 120);
                 helperDiagnostic("Session lock released: " + describe(liveWorld));
                 preserveStats = applyWorldSwap(state);
+            } else if ("prepared_chunks".equals(status)) {
+                Path liveWorld = requireStatePath(state, "live_world_path");
+                helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
+                waitForWorldUnlock(liveWorld, 120);
+                preserveStats = applyChunkRestore(state);
             } else if ("prepared_external_swap".equals(status) || "prepared_environment_swap".equals(status)) {
                 preserveStats = applyEnvironmentSwap(state);
             } else {
@@ -1585,13 +1678,14 @@ final class ModCommands {
                 j.put("preserve_stats", preserveStats);
                 out.println(Json.write(j, true));
             } else if (!quiet) {
-                out.println("prepared".equals(status) ? "Completed deferred world restore swap." : "Completed deferred environment restore swap.");
+                out.println("prepared".equals(status) ? "Completed deferred world restore swap."
+                        : "prepared_chunks".equals(status) ? "Completed deferred chunk restore." : "Completed deferred environment restore swap.");
             }
             return 0;
         } catch (IOException | RuntimeException e) {
             try {
                 Map<String, Object> state = FileOps.readJsonObject(stateFile);
-                if ("prepared".equals(state.get("status"))) {
+                if ("prepared".equals(state.get("status")) || "prepared_chunks".equals(state.get("status"))) {
                     state.put("status", "swap_failed");
                     state.put("swap_failed_at", Orphans.now());
                     state.put("swap_failure_reason", String.valueOf(e.getMessage()));

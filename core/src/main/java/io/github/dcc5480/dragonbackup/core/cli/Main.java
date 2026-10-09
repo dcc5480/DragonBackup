@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup.core.cli;
 
+import io.github.dcc5480.dragonbackup.core.snapshot.ChunkRange;
 import io.github.dcc5480.dragonbackup.core.snapshot.ChunkRestorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
@@ -124,7 +125,7 @@ public final class Main {
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
-            "--environment-sources-file");
+            "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid");
     /** Options taking every following value up to the next option ("-" and "" are values). */
     private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 
@@ -262,6 +263,8 @@ public final class Main {
                 return a.flag("--json") ? listJson() : list();
             case "info":
                 return info(a);
+            case "note":
+                return note(a);
             case "stats":
                 return stats();
             default:
@@ -270,7 +273,7 @@ public final class Main {
     }
 
     /** Commands that only read a store: they must not create one where there is none. */
-    private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "stats", "verify", "validate", "restore",
+    private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
             "restore-files", "restore-chunks", "snapshot-counts");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
@@ -349,12 +352,48 @@ public final class Main {
         return sb.length() == 0 ? "environment" : sb.toString();
     }
 
+    /**
+     * --from X,Z --to X,Z [--blocks] [--dimension D]: the chunks of a chunk range backup, or
+     * null. The dimension is found as restore-chunks finds it, in the store's latest snapshot
+     * or else in the world folder.
+     */
+    @SuppressWarnings("unchecked")
+    static ChunkRange chunkRangeArgs(ArgsView a, BackupStore store, Path world) throws IOException {
+        if (a.one("--from") == null && a.one("--to") == null) {
+            return null;
+        }
+        if (a.one("--from") == null || a.one("--to") == null) {
+            throw new UsageException("--from and --to go together");
+        }
+        int[] c1 = corner(a.one("--from"));
+        int[] c2 = corner(a.one("--to"));
+        if (a.flag("--blocks")) {
+            c1 = new int[]{c1[0] >> 4, c1[1] >> 4};
+            c2 = new int[]{c2[0] >> 4, c2[1] >> 4};
+        }
+        List<Integer> versions = store.snapshotVersions();
+        Map<String, Object> regions = versions.isEmpty() ? new LinkedHashMap<>()
+                : (Map<String, Object>) Manifests.load(store, versions.get(versions.size() - 1)).get("regions");
+        String dimension = a.one("--dimension") != null ? a.one("--dimension") : "overworld";
+        try {
+            return new ChunkRange(ChunkRestorer.resolveRegionDir(regions, world, dimension), c1[0], c1[1], c2[0], c2[1]);
+        } catch (IllegalArgumentException e) {
+            throw new UsageException(e.getMessage());
+        }
+    }
+
     private int backup(Args a) throws IOException {
         if (a.positional.isEmpty()) {
             throw new UsageException("backup needs a world directory");
         }
         Path world = Paths.get(a.positional.get(0)).toRealPath();
         boolean noEnvironment = a.flag("--no-environment");
+        if (a.one("--from") != null && a.one("--environment") != null) {
+            throw new UsageException("a chunk range backup (--from, --to) backs up no environment");
+        }
+        if (a.one("--from") != null) {
+            noEnvironment = true;
+        }
         Path environment = a.one("--environment") == null ? null : Paths.get(a.one("--environment"));
         if (!noEnvironment && environment == null) {
             throw new UsageException("--environment is required unless --no-environment is set");
@@ -415,6 +454,7 @@ public final class Main {
                 meta.put("policy_patterns", new ArrayList<>(envPolicy.patterns));
                 meta.put("linked_world_store", storeReal.toString());
                 meta.put("linked_world_root", world.toString());
+                meta.putAll(ModCommands.requestMetadata(a));
                 env.metadata = meta;
                 SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
                 environmentVersion = envCreator.create(environment);
@@ -430,6 +470,7 @@ public final class Main {
             opt.name = name;
             opt.policy = worldPolicy;
             opt.minecraftInfoPath = world;
+            opt.range = chunkRangeArgs(a, store, world);
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("linked_environment_snapshot_version", environmentVersion == null ? null : (long) (int) environmentVersion);
             meta.put("linked_environment_store", environmentStorePath == null ? null : environmentStorePath.toString());
@@ -438,6 +479,7 @@ public final class Main {
             meta.put("policy_files", pathStrings(worldPolicy.policyFiles));
             meta.put("policy_patterns", new ArrayList<>(worldPolicy.patterns));
             meta.put("world_root", world.toString());
+            meta.putAll(ModCommands.requestMetadata(a));
             opt.metadata = meta;
             opt.log = this::log;
             SnapshotCreator creator = new SnapshotCreator(store, opt);
@@ -510,7 +552,7 @@ public final class Main {
     // restore / restore-chunks
     // ------------------------------------------------------------------------------
 
-    private static int[] corner(String s) {
+    static int[] corner(String s) {
         String[] parts = s.split(",");
         if (parts.length != 2) {
             throw new UsageException("corner must be X,Z: " + s);
@@ -668,6 +710,31 @@ public final class Main {
         try (BackupStore store = BackupStore.open(storePath)) {
             int version = snapshotArg(a, 0, store);
             out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(Manifests.loadMain(store, version), true));
+            return 0;
+        }
+    }
+
+    /** Sets (or, without text, removes) a snapshot's note: metadata "note". */
+    @SuppressWarnings("unchecked")
+    private int note(Args a) throws IOException {
+        try (BackupStore store = BackupStore.open(storePath)) {
+            int version = snapshotArg(a, 0, store);
+            String text = (a.one("--note") != null ? a.one("--note")
+                    : String.join(" ", a.positional().subList(1, a.positional().size()))).trim();
+            Path path = store.manifestPath(version);
+            Map<String, Object> manifest = Manifests.loadMain(store, version);
+            Map<String, Object> metadata = manifest.get("metadata") instanceof Map
+                    ? (Map<String, Object>) manifest.get("metadata") : new LinkedHashMap<>();
+            if (text.isEmpty()) {
+                metadata.remove("note");
+            } else {
+                metadata.put("note", text);
+            }
+            manifest.put("metadata", metadata);
+            Manifests.writeJson(path, manifest);
+            if (!quiet) {
+                out.println(text.isEmpty() ? "Removed the note of snapshot " + version + "." : "Set the note of snapshot " + version + ".");
+            }
             return 0;
         }
     }

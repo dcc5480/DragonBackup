@@ -118,7 +118,33 @@ def _build_mod_runtime_metadata(args) -> dict:
             f"dragonbackup-{mod_version}-mc.{mod_minecraft_version}-{mod_loader}"
         )
 
+    metadata.update(_request_metadata(args))
     return metadata
+
+
+def _request_metadata(args) -> dict:
+    """Who asked for the backup and their note (--initiated-by, --initiated-by-name,
+    --initiated-by-uuid, --note): metadata "initiated_by" and "note", as the Java engine."""
+    metadata = {}
+    kind = getattr(args, 'initiated_by', None)
+    if kind:
+        initiated_by = {'kind': kind}
+        if getattr(args, 'initiated_by_name', None):
+            initiated_by['name'] = args.initiated_by_name
+        if getattr(args, 'initiated_by_uuid', None):
+            initiated_by['uuid'] = args.initiated_by_uuid
+        metadata['initiated_by'] = initiated_by
+    note = (getattr(args, 'note', None) or '').strip()
+    if note:
+        metadata['note'] = note
+    return metadata
+
+
+def _add_request_arguments(parser) -> None:
+    parser.add_argument('--note', default=None, help='A note about the snapshot (see the note command)')
+    parser.add_argument('--initiated-by', default=None, help=argparse.SUPPRESS)
+    parser.add_argument('--initiated-by-name', default=None, help=argparse.SUPPRESS)
+    parser.add_argument('--initiated-by-uuid', default=None, help=argparse.SUPPRESS)
 
 
 def _format_bytes(size_bytes: int) -> str:
@@ -1741,6 +1767,7 @@ def cmd_backup(args):
             if len(world_roots) > 1:
                 environment_metadata['linked_world_roots'] = [str(root) for root in world_roots]
                 environment_metadata.update(_world_root_metadata_updates(world_roots))
+            environment_metadata.update(_request_metadata(args))
 
             try:
                 environment_version = create_snapshot_v2(
@@ -1786,6 +1813,7 @@ def cmd_backup(args):
             'world_root': str(args.world),
         }
         metadata.update(_world_root_metadata_updates(world_roots))
+        metadata.update(_request_metadata(args))
 
         version = create_snapshot_v2(
             backup_world_source,
@@ -2085,12 +2113,13 @@ def cmd_mod_backup(args):
         )
 
         environment_store = BackupStoreV2(environment_store_path, store_uncompressed=False)
+        environment_source_size = _estimate_snapshot_source_size(environment_backup_source, environment_policy)
         environment_warnings = _build_backup_space_warnings(
             environment_backup_source,
             environment_store_path,
             include_temp_copy=False,
             first_backup=len(environment_store.list_snapshot_versions()) == 0,
-            estimated_source_size=_estimate_snapshot_source_size(environment_backup_source, environment_policy),
+            estimated_source_size=environment_source_size,
         )
         _emit_backup_space_warnings(environment_warnings, quiet=not args.verbose)
 
@@ -2116,6 +2145,7 @@ def cmd_mod_backup(args):
                 environment_metadata['world_root_names'] = list(effective_world_root_names)
                 environment_metadata['primary_world_root_name'] = args.world_path.name
             environment_metadata.update(runtime_metadata)
+            environment_metadata['source_size'] = environment_source_size
 
             environment_version = create_snapshot_v2(
                 environment_backup_source,
@@ -2188,12 +2218,13 @@ def cmd_mod_backup(args):
             region_total=len(world_scan_result['region_files']),
         )
 
+    world_source_size = _estimate_directory_size(backup_source) if world_policy is None else _estimate_snapshot_source_size(backup_source, world_policy)
     warning_messages = _build_backup_space_warnings(
         backup_source,
         args.store_path,
         include_temp_copy=False,
         first_backup=len(store.list_snapshot_versions()) == 0,
-        estimated_source_size=_estimate_directory_size(backup_source) if world_policy is None else _estimate_snapshot_source_size(backup_source, world_policy),
+        estimated_source_size=world_source_size,
     )
     _emit_backup_space_warnings(warning_messages, quiet=not args.verbose)
     
@@ -2212,6 +2243,7 @@ def cmd_mod_backup(args):
             world_metadata['world_root_names'] = list(effective_world_root_names)
             world_metadata['primary_world_root_name'] = args.world_path.name
         world_metadata.update(runtime_metadata)
+        world_metadata['source_size'] = world_source_size
 
         version = create_snapshot_v2(
             backup_source,
@@ -2529,12 +2561,13 @@ def cmd_mod_backup_environment(args):
                 verbose=args.verbose,
             )
 
+        environment_source_size = _estimate_snapshot_source_size(environment_backup_source, environment_policy)
         warning_messages = _build_backup_space_warnings(
             environment_backup_source,
             environment_store_path,
             include_temp_copy=False,
             first_backup=len(environment_store.list_snapshot_versions()) == 0,
-            estimated_source_size=_estimate_snapshot_source_size(environment_backup_source, environment_policy),
+            estimated_source_size=environment_source_size,
         )
         _emit_backup_space_warnings(warning_messages, quiet=not args.verbose)
 
@@ -2546,6 +2579,7 @@ def cmd_mod_backup_environment(args):
             'policy_patterns': list(environment_policy.patterns),
         }
         metadata.update(runtime_metadata)
+        metadata['source_size'] = environment_source_size
 
         version = create_snapshot_v2(
             environment_backup_source,
@@ -3634,6 +3668,28 @@ def cmd_estimate_size(args):
     return 0
 
 
+def cmd_note(args):
+    """Set (or, without text, remove) a snapshot's note: metadata "note"."""
+    store = BackupStoreV2(args.store)
+    try:
+        version = int(args.snapshot)
+        manifest_path = _snapshot_manifest_path(store, version)
+        with open(manifest_path, 'r', encoding='utf-8') as handle:
+            manifest = json.load(handle)
+        metadata = manifest.get('metadata') if isinstance(manifest.get('metadata'), dict) else {}
+        text = (args.note if args.note is not None else ' '.join(args.text)).strip()
+        if text:
+            metadata['note'] = text
+        else:
+            metadata.pop('note', None)
+        manifest['metadata'] = metadata
+        _write_json_atomic(manifest_path, manifest)
+    finally:
+        store.close()
+    print(f"Set the note of snapshot {version}." if text else f"Removed the note of snapshot {version}.")
+    return 0
+
+
 def cmd_info(args):
     """Show detailed snapshot information."""
     store = BackupStoreV2(args.store)
@@ -3862,6 +3918,7 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
     p_backup.add_argument('--extra-world', type=Path, action='append', default=[],
                           help='Additional world root to include under its directory name (repeatable)')
     p_backup.add_argument('--name', '-n', help='Human-readable name for the snapshot')
+    _add_request_arguments(p_backup)
     p_backup.add_argument('--disable-diffs', action='store_true',
                           help='Disable chunk diff storage (store full chunks instead of diffs)')
     p_backup.add_argument('--diff-threshold', type=float, default=0.5,
@@ -3917,6 +3974,7 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
                                help='Human-readable world name')
     p_mod_backup.add_argument('--name', type=str, default=None,
                                help='Human-readable name for the created snapshot')
+    _add_request_arguments(p_mod_backup)
     p_mod_backup.add_argument('--notify-failure-path', type=Path, default=None,
                                help='Path to write failure notification JSON on validation failure')
     p_mod_backup.add_argument('--diff-threshold', type=float, default=0.5,
@@ -3965,6 +4023,7 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
                                           help='Environment display/store name')
     p_mod_backup_environment.add_argument('--name', type=str, default=None,
                                           help='Human-readable name for the created snapshot')
+    _add_request_arguments(p_mod_backup_environment)
     p_mod_backup_environment.add_argument('--notify-failure-path', type=Path, default=None,
                                           help='Path to write failure notification JSON on validation failure')
     p_mod_backup_environment.add_argument('--diff-threshold', type=float, default=0.5,
@@ -4113,6 +4172,12 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
     p_info = subparsers.add_parser('info', help='Show detailed snapshot information')
     p_info.add_argument('snapshot', help='Snapshot ID')
     p_info.set_defaults(func=cmd_info)
+
+    p_note = subparsers.add_parser('note', help="Set or clear a snapshot's note")
+    p_note.add_argument('snapshot', help='Snapshot number')
+    p_note.add_argument('text', nargs='*', help='The note (none: remove it)')
+    p_note.add_argument('--note', default=None, help='The note as one value (instead of TEXT)')
+    p_note.set_defaults(func=cmd_note)
     
     # dump-chunk command
     p_dump = subparsers.add_parser('dump-chunk', help='Dump chunk NBT structure as JSON')

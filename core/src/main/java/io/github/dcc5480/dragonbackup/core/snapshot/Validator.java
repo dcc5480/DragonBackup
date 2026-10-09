@@ -140,17 +140,21 @@ public final class Validator {
         try {
             List<Future<?>> futures = new ArrayList<>();
             Map<String, Object> files = (Map<String, Object>) manifest.get("other_files");
+            // A chunk range backup is checked against its source (the range's chunks) only in the range.
+            ChunkRange range = ChunkRange.fromManifest(manifest);
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
-                if (!(e.getValue() instanceof Map)) {
+                if (!(e.getValue() instanceof Map) || (range != null && !range.touches(e.getKey()))) {
                     continue;
                 }
                 Object asFile = files.get(e.getKey());
                 if (asFile != null && !Manifests.parseFileRef(asFile).removed) {
                     continue;  // backed up as an ordinary file (too short or damaged); the entry only marks removed chunks
                 }
+                Map<String, Object> entry = range != null ? inRange(e.getKey(), (Map<String, Object>) e.getValue(), range)
+                        : (Map<String, Object>) e.getValue();
                 futures.add(pool.submit(() -> {
                     try {
-                        validateRegion(version, e.getKey(), (Map<String, Object>) e.getValue(), source, result);
+                        validateRegion(version, e.getKey(), entry, source, result, range);
                     } finally {
                         if (onRegionProcessed != null) {
                             onRegionProcessed.run();
@@ -159,7 +163,8 @@ public final class Validator {
                     return null;
                 }));
             }
-            for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("other_files")).entrySet()) {
+            for (Map.Entry<String, Object> e : range != null ? Collections.<String, Object>emptyMap().entrySet()
+                    : ((Map<String, Object>) manifest.get("other_files")).entrySet()) {
                 futures.add(pool.submit(() -> {
                     try {
                         validateFile(version, e.getKey(), e.getValue(), source, result);
@@ -203,7 +208,19 @@ public final class Validator {
         return sb.toString();
     }
 
-    private void validateRegion(int snapshotVersion, String key, Map<String, Object> entry, Path source, Result result) throws IOException {
+    /** The entry with only the range's chunks (and the region's own "_" keys). */
+    private static Map<String, Object> inRange(String key, Map<String, Object> entry, ChunkRange range) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> c : entry.entrySet()) {
+            if (c.getKey().startsWith("_") || range.contains(key, c.getKey())) {
+                out.put(c.getKey(), c.getValue());
+            }
+        }
+        return out;
+    }
+
+    private void validateRegion(int snapshotVersion, String key, Map<String, Object> entry, Path source, Result result,
+                                ChunkRange range) throws IOException {
         if (entry.containsKey(Manifests.ERROR_KEY)) {  // older snapshots left damaged region files out
             result.error(result.regionErrors, key + " - not backed up: " + entry.get(Manifests.ERROR_KEY));
             return;
@@ -219,7 +236,7 @@ public final class Validator {
                     live++;
                 }
             }
-            if (live > 0 || Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY))) {
+            if (live > 0 || (range == null && Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY)))) {
                 result.chunksInvalid.addAndGet(live);
                 result.error(result.chunkErrors, key + " - region file missing from source");
             }
@@ -254,11 +271,23 @@ public final class Validator {
         if (tsRef instanceof Long) {
             byte[] stored = reader.getTimestamps(key, (int) (long) (Long) tsRef);
             byte[] sourceTable = bytes.length >= 8192 ? Arrays.copyOfRange(bytes, 4096, 8192) : Arrays.copyOfRange(bytes, Math.min(4096, bytes.length), bytes.length);
-            if (!Arrays.equals(stored, sourceTable)) {
+            if (range != null && stored != null && stored.length == 4096 && sourceTable.length == 4096) {
+                for (int x = 0; x < 32; x++) {
+                    for (int z = 0; z < 32; z++) {
+                        int i = (x + z * 32) * 4;
+                        if (range.contains(key, x, z) && !Arrays.equals(Arrays.copyOfRange(stored, i, i + 4), Arrays.copyOfRange(sourceTable, i, i + 4))) {
+                            result.error(result.regionErrors, key + " - timestamp of " + x + "," + z + " differs");
+                        }
+                    }
+                }
+            } else if (!Arrays.equals(stored, sourceTable)) {
                 result.error(result.regionErrors, key + " - timestamp table differs");
             }
         }
         for (RegionFile.Chunk chunk : region.chunks()) {
+            if (range != null && !range.contains(key, chunk.x, chunk.z)) {
+                continue;
+            }
             Object ref = entry.get(chunk.x + "," + chunk.z);
             if (ref == null || Manifests.parseChunkRef(ref).removed) {
                 result.chunksTotal.incrementAndGet();

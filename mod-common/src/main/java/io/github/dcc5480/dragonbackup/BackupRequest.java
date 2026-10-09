@@ -1,0 +1,54 @@
+package io.github.dcc5480.dragonbackup;
+
+import io.github.dcc5480.dragonbackup.platform.CommandSender;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Who asked for a backup or restore, and the note they gave. The engine records both in
+ * the snapshot's metadata ("initiated_by", "note"), where /dragonbackup info shows them;
+ * a restore's go with its pre-restore backup. With recordInitiator off in the config, only
+ * the kind (player, console, schedule) is kept, not the player's name or UUID.
+ */
+final class BackupRequest {
+    final String kind;
+    final String name;
+    final String uuid;
+    final String note;
+
+    private BackupRequest(String kind, String name, String uuid, String note) {
+        this.kind = kind;
+        this.name = name;
+        this.uuid = uuid;
+        this.note = note;
+    }
+
+    static BackupRequest from(CommandSender sender, String note) {
+        String kind = sender.isConsole() ? "console" : sender.isPlayer() ? "player" : "command";
+        return new BackupRequest(kind, sender.name(), sender.uuid(), note);
+    }
+
+    static BackupRequest scheduled() {
+        return new BackupRequest("schedule", null, null, null);
+    }
+
+    /** Engine options: --initiated-by and, unless recordInitiator is off, the name and UUID; --note. */
+    List<String> engineArguments() {
+        List<String> args = new ArrayList<String>();
+        // "--option=value": a value starting with "-" stays a value.
+        args.add("--initiated-by=" + kind);
+        if (DragonBackupConfig.load().recordInitiator) {
+            if (name != null) {
+                args.add("--initiated-by-name=" + name);
+            }
+            if (uuid != null) {
+                args.add("--initiated-by-uuid=" + uuid);
+            }
+        }
+        if (note != null && !note.isEmpty()) {
+            args.add("--note=" + note);
+        }
+        return args;
+    }
+}

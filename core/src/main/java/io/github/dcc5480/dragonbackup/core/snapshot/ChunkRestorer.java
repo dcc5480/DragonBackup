@@ -224,8 +224,17 @@ public final class ChunkRestorer {
                                  Path backupRoot) throws IOException {
         Map<String, Object> manifest = Manifests.load(store, version);
         Map<String, Object> regions = (Map<String, Object>) manifest.get("regions");
+        Manifests.checkSafeKey(regionDir);
         int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
         int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+        List<String> notes = new ArrayList<>();
+        ChunkRange held = ChunkRange.fromManifest(manifest);
+        if (held != null && (!held.regionDir.equals(regionDir.replaceAll("/+$", "")) || minX < held.minX || maxX > held.maxX
+                || minZ < held.minZ || maxZ > held.maxZ)) {
+            Integer base = ChunkRange.baseSnapshot(manifest);
+            notes.add("snapshot " + version + " is a chunk range backup of " + held.describe() + "; chunks outside it are as in "
+                    + (base != null ? "snapshot " + base : "no snapshot (it has none of them)"));
+        }
 
         Map<String, Object> otherFiles = (Map<String, Object>) manifest.get("other_files");
         String levelKey = levelDatKey(regionDir.replaceAll("/+$", ""), otherFiles);
@@ -330,6 +339,7 @@ public final class ChunkRestorer {
                     + String.join("; ", problems.subList(0, Math.min(10, problems.size()))));
         }
         Report report = new Report();
+        report.warnings.addAll(notes);
         report.warnings.addAll(problems);
         if (dryRun) {
             for (Map<Integer, byte[]> p : plan.values()) {

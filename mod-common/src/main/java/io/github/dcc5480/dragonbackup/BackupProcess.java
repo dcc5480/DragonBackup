@@ -94,6 +94,10 @@ public class BackupProcess {
     }
 
     public static synchronized void startBackup(ServerPlatform server, String snapshotName) {
+        startBackup(server, snapshotName, null);
+    }
+
+    public static synchronized void startBackup(ServerPlatform server, String snapshotName, BackupRequest request) {
         if (currentRestoreTask != null && currentRestoreTask.isRunning()) {
             return;
         }
@@ -109,6 +113,7 @@ public class BackupProcess {
         }
 
         currentBackupTask = new AbstractBackupTask(server, snapshotName, false);
+        currentBackupTask.request = request;
         currentBackupTask.start();
     }
 
@@ -130,6 +135,7 @@ public class BackupProcess {
         }
 
         currentBackupTask = new AbstractBackupTask(server, "Scheduled backup", true);
+        currentBackupTask.request = BackupRequest.scheduled();
         currentBackupTask.start();
         return ScheduledBackupStartResult.STARTED;
     }
@@ -160,33 +166,64 @@ public class BackupProcess {
         }
     }
 
-    public static synchronized boolean startEnvironmentBackup(ServerPlatform server, String snapshotName) {
+    /**
+     * A chunk range backup: saving pauses while only the range's chunks are copied, and the
+     * engine stores them as a snapshot that lists the rest of the world as the one before it.
+     * Needs the Java engine.
+     */
+    public static synchronized boolean startChunkBackup(ServerPlatform server, ChunkRestoreRequest range, BackupRequest request) {
+        if (isOperationRunning()) {
+            return false;
+        }
+        currentBackupTask = new AbstractBackupTask(server, "Chunk backup", false);
+        currentBackupTask.request = request;
+        currentBackupTask.chunkRange = range;
+        currentBackupTask.start();
+        return true;
+    }
+
+    /** "blocks x1,z1 to x2,z2 of <folder>, the rest of the world as in snapshot #n", from a manifest's chunk_range. */
+    static String describeChunkRange(JsonObject range) {
+        try {
+            JsonArray from = range.getAsJsonArray("from");
+            JsonArray to = range.getAsJsonArray("to");
+            JsonElement base = range.get("base_snapshot");
+            return "blocks " + from.get(0).getAsInt() * 16 + "," + from.get(1).getAsInt() * 16 + " to "
+                + (to.get(0).getAsInt() * 16 + 15) + "," + (to.get(1).getAsInt() * 16 + 15) + " of " + range.get("region_dir").getAsString()
+                + (base != null && !base.isJsonNull() ? "; the rest of the world is snapshot #" + base.getAsInt() : "");
+        } catch (RuntimeException e) {
+            return range.toString();
+        }
+    }
+
+    public static synchronized boolean startEnvironmentBackup(ServerPlatform server, String snapshotName, BackupRequest request) {
         if (isOperationRunning()) {
             return false;
         }
 
-        currentEnvironmentBackupTask = new EnvironmentBackupTask(server, snapshotName);
+        currentEnvironmentBackupTask = new EnvironmentBackupTask(server, snapshotName, request);
         currentEnvironmentBackupTask.start();
         return true;
     }
 
-    public static synchronized boolean startAllWorldBackups(ServerPlatform server, String snapshotName) {
+    public static synchronized boolean startAllWorldBackups(ServerPlatform server, String snapshotName, BackupRequest request) {
         if (isOperationRunning()) {
             return false;
         }
 
-        currentAllWorldBackupTask = new AllWorldBackupTask(server, snapshotName);
+        currentAllWorldBackupTask = new AllWorldBackupTask(server, snapshotName, request);
         currentAllWorldBackupTask.start()
         ;
         return true;
     }
 
-    public static synchronized boolean startRestore(ServerPlatform server, int snapshotVersion, Integer environmentSnapshotVersion) {
-        return startRestoreInternal(server, Integer.valueOf(snapshotVersion), environmentSnapshotVersion);
+    public static synchronized boolean startRestore(ServerPlatform server, int snapshotVersion, Integer environmentSnapshotVersion,
+                                                    BackupRequest request) {
+        return startRestoreInternal(server, Integer.valueOf(snapshotVersion), environmentSnapshotVersion, request);
     }
 
-    public static synchronized boolean startEnvironmentRestore(ServerPlatform server, int environmentSnapshotVersion) {
-        return startRestoreInternal(server, null, Integer.valueOf(environmentSnapshotVersion));
+    public static synchronized boolean startEnvironmentRestore(ServerPlatform server, int environmentSnapshotVersion, BackupRequest request) {
+        return startRestoreInternal(server, null, Integer.valueOf(environmentSnapshotVersion), request);
     }
 
     private static String buildPreRestoreBackupName(Integer snapshotVersion, Integer environmentSnapshotVersion, boolean currentWorld) {
@@ -199,12 +236,14 @@ public class BackupProcess {
         return "Pre-restore env " + environmentSnapshotVersion;
     }
 
-    private static synchronized boolean startRestoreInternal(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
+    private static synchronized boolean startRestoreInternal(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion,
+                                                             BackupRequest request) {
         if (isOperationRunning()) {
             return false;
         }
 
         currentRestoreTask = new RestoreTask(server, snapshotVersion, environmentSnapshotVersion);
+        currentRestoreTask.helper.request = request;
         currentRestoreTask.start();
         return true;
     }
@@ -237,6 +276,22 @@ public class BackupProcess {
 
         public int chunkCount() {
             return sideX() * sideZ();
+        }
+
+        int minChunkX() {
+            return Math.min(fromX, toX) >> 4;
+        }
+
+        int minChunkZ() {
+            return Math.min(fromZ, toZ) >> 4;
+        }
+
+        int maxChunkX() {
+            return Math.max(fromX, toX) >> 4;
+        }
+
+        int maxChunkZ() {
+            return Math.max(fromZ, toZ) >> 4;
         }
 
         /** Chunks along x and z. */
@@ -303,12 +358,13 @@ public class BackupProcess {
         }
     }
 
-    public static synchronized boolean startChunkRestore(ServerPlatform server, ChunkRestoreRequest request) {
+    public static synchronized boolean startChunkRestore(ServerPlatform server, ChunkRestoreRequest request, BackupRequest initiator) {
         if (isOperationRunning()) {
             return false;
         }
         currentRestoreTask = new RestoreTask(server, Integer.valueOf(request.snapshotVersion), null);
         currentRestoreTask.chunks = request;
+        currentRestoreTask.helper.request = initiator;
         currentRestoreTask.start();
         return true;
     }
@@ -379,7 +435,7 @@ public class BackupProcess {
     public static void onDisabledBeforeWorldsSaved(final ServerPlatform server) {
         try {
             JsonObject state = readRestoreState(server);
-            if (state == null || !"prepared".equals(jsonString(state, "status"))) {
+            if (state == null || !("prepared".equals(jsonString(state, "status")) || "prepared_chunks".equals(jsonString(state, "status")))) {
                 return;
             }
             final Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
@@ -915,6 +971,19 @@ public class BackupProcess {
         task.engineCommand(cfg);
     }
 
+    /** The world's store, or its environment store. */
+    private static Path snapshotStore(AbstractBackupTask probe, boolean environment) throws IOException {
+        Path worldRoot = probe.resolveWorldRoot();
+        if (!probe.isWorldRoot(worldRoot)) {
+            throw new IOException("Failed to resolve live world root");
+        }
+        Path storeDir = new File(DragonBackupConfig.getBackupStore(), probe.resolveWorldName(worldRoot)).toPath();
+        if (environment) {
+            storeDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(probe.resolveGameRoot()));
+        }
+        return storeDir;
+    }
+
     public static List<SnapshotListEntry> listSnapshots(ServerPlatform server, boolean environment) throws IOException, InterruptedException {
         if (server == null) {
             throw new IOException("Failed to resolve server instance");
@@ -927,12 +996,7 @@ public class BackupProcess {
             throw new IOException("Failed to resolve live world root");
         }
 
-        String worldName = probe.resolveWorldName(worldRoot);
-        Path storeDir = new File(DragonBackupConfig.getBackupStore(), worldName).toPath();
-        if (environment) {
-            Path gameRoot = probe.resolveGameRoot();
-            storeDir = defaultEnvironmentStorePath(storeDir, probe.resolveEnvironmentName(gameRoot));
-        }
+        Path storeDir = snapshotStore(probe, environment);
 
         List<String> enginePrefix = probe.engineCommand(cfg);
         if (enginePrefix == null || enginePrefix.isEmpty()) {
@@ -1076,7 +1140,7 @@ public class BackupProcess {
                 String name = object.has("name") && !object.get("name").isJsonNull()
                     ? object.get("name").getAsString()
                     : null;
-                entries.add(new SnapshotListEntry(version, createdAt, name));
+                entries.add(new SnapshotListEntry(version, createdAt, name, object));
             }
         } catch (Exception e) {
             Log.warn("Failed to parse snapshot list JSON", e);
@@ -1096,12 +1160,50 @@ public class BackupProcess {
         public final int version;
         public final String createdAt;
         public final String name;
+        /** The engine's list --json entry (note, initiated_by, sizes, linked snapshots, chunk_range). */
+        public final JsonObject details;
 
-        private SnapshotListEntry(int version, String createdAt, String name) {
+        private SnapshotListEntry(int version, String createdAt, String name, JsonObject details) {
             this.version = version;
             this.createdAt = createdAt;
             this.name = name;
+            this.details = details;
         }
+
+        String text(String key) {
+            JsonElement value = details.get(key);
+            return value == null || value.isJsonNull() || !value.isJsonPrimitive() ? null : value.getAsString();
+        }
+
+        Long number(String key) {
+            JsonElement value = details.get(key);
+            return value == null || value.isJsonNull() || !value.isJsonPrimitive() ? null : Long.valueOf(value.getAsLong());
+        }
+
+        JsonObject object(String key) {
+            JsonElement value = details.get(key);
+            return value != null && value.isJsonObject() ? value.getAsJsonObject() : null;
+        }
+    }
+
+    /** Sets (or with null removes) a snapshot's note: the engine's note command. */
+    public static void setNote(ServerPlatform server, boolean environment, int version, String note) throws IOException, InterruptedException {
+        DragonBackupConfig cfg = DragonBackupConfig.load();
+        AbstractBackupTask probe = new AbstractBackupTask(server);
+        Path storeDir = snapshotStore(probe, environment);
+        List<String> enginePrefix = probe.engineCommand(cfg);
+        if (enginePrefix == null || enginePrefix.isEmpty()) {
+            throw new IOException("The backup engine is unavailable");
+        }
+        List<String> command = new ArrayList<String>(enginePrefix);
+        command.add("--store");
+        command.add(storeDir.toAbsolutePath().toString());
+        command.add("note");
+        command.add(String.valueOf(version));
+        if (note != null) {
+            command.add("--note=" + note);  // one value, even if it starts with "-"
+        }
+        runStructuredMaintenanceCommand(command, probe.resolvePythonPath(cfg), 5L, "set note");
     }
 
     private static final class TempCopyQueueSummary {
@@ -1246,6 +1348,17 @@ public class BackupProcess {
         if ("prepared_external_swap".equals(status) || "prepared_environment_swap".equals(status)) {
             return false;
         }
+        if ("prepared_chunks".equals(status)) {
+            try {
+                return applyPreparedChunkRestore(server);
+            } catch (IOException e) {
+                JsonObject after = readRestoreState(server);
+                if (after != null && "prepared_chunks".equals(jsonString(after, "status"))) {
+                    markDeferredRestoreSwapFailed(server, after, e.getMessage());  // never applied later by surprise
+                }
+                throw e;
+            }
+        }
         if (!"prepared".equals(status)) {
             return false;
         }
@@ -1304,6 +1417,33 @@ public class BackupProcess {
             markDeferredRestoreSwapFailed(server, state, e.getMessage());
             throw e;
         }
+    }
+
+    /**
+     * Puts a prepared chunk restore into the closed world: the engine's complete-restore-swap
+     * reads the state file, writes the range's chunks and marks it swapped (or swap_failed,
+     * reported at the next start).
+     */
+    private static boolean applyPreparedChunkRestore(ServerPlatform server) throws IOException {
+        DragonBackupConfig cfg = DragonBackupConfig.load();
+        AbstractBackupTask helper = new AbstractBackupTask(server);
+        String output;
+        try {
+            List<String> command = new ArrayList<String>(helper.engineCommand(cfg));
+            command.add("complete-restore-swap");
+            command.add("--state-file");
+            command.add(getRestoreStatePath(server).toAbsolutePath().normalize().toString());
+            output = runStructuredMaintenanceCommand(command, helper.resolvePythonPath(cfg), 30L, "put the chunks back");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while putting the chunks back", e);
+        }
+        Log.info("Chunk restore: {}", output.trim());
+        JsonObject after = readRestoreState(server);
+        if (after == null || !"swapped".equals(jsonString(after, "status"))) {
+            throw new IOException("The chunk restore did not complete: " + output.trim());
+        }
+        return true;
     }
 
     private static boolean startDetachedWorldRestoreHelper(ServerPlatform server, Path restoreSessionRoot, boolean waitForProcessExit) {
@@ -1866,7 +2006,7 @@ public class BackupProcess {
             || (freeBytes - requiredBytes) < SPACE_WARNING_HEADROOM;
     }
 
-    private static String formatBytes(long sizeBytes) {
+    static String formatBytes(long sizeBytes) {
         if (sizeBytes < 1024L) {
             return sizeBytes + " B";
         }
@@ -2039,6 +2179,16 @@ public class BackupProcess {
                 Path liveEnvironmentRoot = helper.resolveGameRoot();
                 seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
 
+                if (chunks != null && !usesPythonEngine(cfg)) {
+                    runChunkRestoreInPlace(liveWorldRoot);
+                    return;
+                }
+                if (chunks == null && snapshotVersion != null && isChunkRangeSnapshot(snapshotVersion.intValue())) {
+                    helper.notifyOps("Restore aborted: world snapshot #" + snapshotVersion + " is a chunk range backup, which holds only"
+                        + " its chunks. Put them back with /dragonbackup restore chunks " + snapshotVersion + ".");
+                    return;
+                }
+
                 if (environmentSnapshotVersion != null && cfg.backupAllWorldsBeforeEnvironmentRestore) {
                     List<WorldBackupTarget> additionalTargets = collectAdditionalWorldBackupTargets(server, liveWorldRoot);
                     for (WorldBackupTarget target : additionalTargets) {
@@ -2206,6 +2356,85 @@ public class BackupProcess {
             return startTime;
         }
 
+        /**
+         * A chunk restore with the Java engine: backs up only the range (saving pauses just
+         * while its chunks are copied), then puts the snapshot's chunks into the live world's
+         * region files once the world has closed (the engine's complete-restore-swap,
+         * "prepared_chunks"). Only the range's region files are rewritten, and everything
+         * outside the range keeps what was saved up to the shutdown.
+         */
+        private void runChunkRestoreInPlace(Path liveWorldRoot) throws Exception {
+            helper.chunkRange = chunks;
+            helper.pauseSavingAndWait("restore");
+            boolean copied = helper.createTempWorldCopy();
+            helper.enableWorldSaving();
+            if (!copied) {
+                helper.notifyOps("Restore aborted: could not copy the chunks for the pre-restore backup.");
+                return;
+            }
+            Process preRestoreBackup = helper.spawnBackupProcess(buildCurrentWorldPreRestoreBackupName(), true, false,
+                progressFilePath.toAbsolutePath().toString());
+            if (preRestoreBackup == null) {
+                helper.notifyOps("Restore aborted: failed to start pre-restore backup.");
+                return;
+            }
+            helper.activeBackupProcess = preRestoreBackup;
+            int backupExitCode = waitForRestoreProcess(preRestoreBackup, progressFilePath);
+            helper.activeBackupProcess = null;
+            if (backupExitCode != 0) {
+                notifyPreRestoreBackupFailure(backupExitCode);
+                return;
+            }
+            Integer preRestoreVersion = preRestoreSnapshotVersion();
+            restoreSessionRoot = helper.resolveRestoreSessionBase().resolve("dragonbackup_restore_" + startTime);
+            Files.createDirectories(restoreSessionRoot);
+            recordPreparedChunkRestoreState(liveWorldRoot);
+            boolean reopen = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient()
+                && DragonBackupConfig.load().reopenWorldAfterRestore;
+            announceRestorePhase("Pre-restore backup #" + preRestoreVersion + " of the chunks is done. The world closes now, and "
+                + chunks.describe() + " are put back from snapshot #" + snapshotVersion + " while it is closed"
+                + (reopen ? "; then it opens again." : "."));
+            requestServerShutdown();
+        }
+
+        private void recordPreparedChunkRestoreState(Path liveWorldRoot) throws IOException {
+            JsonObject state = new JsonObject();
+            Path worldStoreDir = new File(DragonBackupConfig.getBackupStore(), helper.resolveWorldName(liveWorldRoot)).toPath()
+                .toAbsolutePath().normalize();
+            state.addProperty("status", "prepared_chunks");
+            state.addProperty("snapshot_version", snapshotVersion);
+            state.addProperty("prepared_at", Instant.now().toString());
+            state.addProperty("live_world_path", liveWorldRoot.toAbsolutePath().toString());
+            state.addProperty("chunk_restore_target", helper.chunkRestoreTarget(liveWorldRoot).toAbsolutePath().toString());
+            state.addProperty("store_path", worldStoreDir.toString());
+            state.addProperty("rollback_world_path", restoreSessionRoot.resolve("rollback-chunks").toAbsolutePath().toString());
+            JsonArray from = new JsonArray();
+            from.add(new com.google.gson.JsonPrimitive(chunks.minChunkX()));
+            from.add(new com.google.gson.JsonPrimitive(chunks.minChunkZ()));
+            JsonArray to = new JsonArray();
+            to.add(new com.google.gson.JsonPrimitive(chunks.maxChunkX()));
+            to.add(new com.google.gson.JsonPrimitive(chunks.maxChunkZ()));
+            state.add("chunks_from", from);
+            state.add("chunks_to", to);
+            state.addProperty("dimension", chunks.dimension);
+            state.addProperty("force", chunks.force);
+            state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
+            writeRestoreState(server, state);
+        }
+
+        private boolean isChunkRangeSnapshot(int version) {
+            try {
+                for (SnapshotListEntry entry : listSnapshots(server, false)) {
+                    if (entry.version == version) {
+                        return entry.object("chunk_range") != null;
+                    }
+                }
+            } catch (Exception e) {
+                Log.warn("Could not check snapshot {}: {}", version, e.getMessage());  // the engine refuses it anyway
+            }
+            return false;
+        }
+
         private String buildCurrentWorldPreRestoreBackupName() {
             if (chunks != null) {
                 return "Pre-restore chunks " + snapshotVersion;
@@ -2243,6 +2472,7 @@ public class BackupProcess {
 
         private StandaloneBackupResult runTrackedStandaloneWorldBackup(WorldBackupTarget target) {
             AbstractBackupTask trackedHelper = new AbstractBackupTask(server);
+            trackedHelper.request = helper.request;
             Path previousLiveWorldRoot = trackedHelper.liveWorldRoot;
             String previousBackupWorldName = trackedHelper.backupWorldName;
             String previousTempCopyPath = trackedHelper.tempCopyPath;
@@ -3076,13 +3306,15 @@ public class BackupProcess {
     private static final class AllWorldBackupTask extends Thread {
         private final ServerPlatform server;
         private final String snapshotName;
+        private final BackupRequest request;
         private final long startTimeMillis;
         private volatile boolean running = false;
 
-        private AllWorldBackupTask(ServerPlatform server, String snapshotName) {
+        private AllWorldBackupTask(ServerPlatform server, String snapshotName, BackupRequest request) {
             super("DragonBackup-AllWorldBackupTask");
             this.server = server;
             this.snapshotName = snapshotName;
+            this.request = request;
             this.startTimeMillis = System.currentTimeMillis();
             this.setDaemon(false);
         }
@@ -3091,6 +3323,7 @@ public class BackupProcess {
         public void run() {
             running = true;
             AbstractBackupTask helper = new AbstractBackupTask(server);
+            helper.request = request;
             int successCount = 0;
             List<String> failures = new ArrayList<String>();
 
@@ -3218,13 +3451,15 @@ public class BackupProcess {
     private static final class EnvironmentBackupTask extends Thread {
         private final ServerPlatform server;
         private final String snapshotName;
+        private final BackupRequest request;
         private final long startTimeMillis;
         private volatile boolean running = false;
 
-        private EnvironmentBackupTask(ServerPlatform server, String snapshotName) {
+        private EnvironmentBackupTask(ServerPlatform server, String snapshotName, BackupRequest request) {
             super("DragonBackup-EnvironmentBackupTask");
             this.server = server;
             this.snapshotName = snapshotName;
+            this.request = request;
             this.startTimeMillis = System.currentTimeMillis();
             this.setDaemon(false);
         }
@@ -3233,6 +3468,7 @@ public class BackupProcess {
         public void run() {
             running = true;
             AbstractBackupTask helper = new AbstractBackupTask(server);
+            helper.request = request;
             try {
                 helper.startTime = System.currentTimeMillis();
                 helper.notifyOps("§aStarting environment backup...");
@@ -3361,6 +3597,12 @@ public class BackupProcess {
         private Path liveWorldRoot = null;
         private List<Path> extraWorldRoots = Collections.emptyList();
         private long startTime;
+        /** Who asked for this backup and their note (null: not recorded). */
+        BackupRequest request;
+        /** A chunk range backup: only these chunks are copied and backed up. */
+        ChunkRestoreRequest chunkRange;
+        /** The range's region folder in the live world, found when the chunks are copied. */
+        private ChunkCopier.Location chunkLocation;
 
         public AbstractBackupTask(ServerPlatform server) {
             this(server, null);
@@ -3610,6 +3852,22 @@ public class BackupProcess {
                 );
                 tempCopySessionPath = tempSessionDir.getAbsolutePath();
 
+                if (chunkRange != null) {
+                    // Only the range's chunks, at their store paths.
+                    List<Path> roots = new ArrayList<Path>();
+                    roots.add(worldRoot);
+                    roots.addAll(additionalWorldRoots(worldRoot));
+                    chunkLocation = ChunkCopier.locate(roots, chunkRange.dimension);
+                    File chunkDir = new File(tempSessionDir, "chunks");
+                    tempCopyPath = chunkDir.getAbsolutePath();
+                    chunkDir.mkdirs();
+                    long copyStart = System.nanoTime();
+                    int copied = ChunkCopier.copy(chunkLocation, chunkRange.minChunkX(), chunkRange.minChunkZ(), chunkRange.maxChunkX(),
+                        chunkRange.maxChunkZ(), chunkDir.toPath());
+                    Log.info("Copied {} chunk(s) of {} in {} ms", copied, chunkLocation.storeKey, (System.nanoTime() - copyStart) / 1_000_000);
+                    return true;
+                }
+
                 // Servers that split one world across folders (Bukkit: world, world_nether,
                 // ...) copy every folder into a bundle named after each; the engine backs
                 // the bundle up as one snapshot and a restore puts each folder back.
@@ -3706,6 +3964,9 @@ public class BackupProcess {
                     command.add("--name");
                     command.add(snapshotName);
                 }
+                if (request != null) {
+                    command.addAll(request.engineArguments());
+                }
                 command.add(forceValidate || cfg.validate ? "--validate" : "--no-validate");
                 command.add("--diff-threshold");
                 command.add(String.valueOf(DragonBackupConfig.load().diffThreshold));
@@ -3796,6 +4057,9 @@ public class BackupProcess {
                     command.add("--name");
                     command.add(snapshotName);
                 }
+                if (request != null) {
+                    command.addAll(request.engineArguments());
+                }
                 command.add("--policy-file");
                 command.add(DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
                 command.add("--project-root");
@@ -3806,6 +4070,13 @@ public class BackupProcess {
                 command.add(server.modVersion());
                 command.add("--mod-minecraft-version");
                 command.add(server.minecraftVersion());
+                if (chunkRange != null && chunkLocation != null) {
+                    command.add("--from=" + chunkRange.minChunkX() + "," + chunkRange.minChunkZ());
+                    command.add("--to=" + chunkRange.maxChunkX() + "," + chunkRange.maxChunkZ());
+                    command.add("--dimension");
+                    command.add(chunkLocation.storeKey);
+                    includeEnvironment = false;
+                }
                 if (includeEnvironment) {
                     command.add("--environment-path");
                     command.add(gameRoot.toAbsolutePath().toString());
@@ -4117,8 +4388,10 @@ public class BackupProcess {
 
             switch (exitCode) {
                 case 0:
-                    // Success
-                    recordSuccessfulBackup();
+                    // Success (a chunk range backup does not count as a backup of the world)
+                    if (chunkRange == null) {
+                        recordSuccessfulBackup();
+                    }
                     notifySuccess(duration);
                     break;
                 case 2:
@@ -4256,6 +4529,12 @@ public class BackupProcess {
             long environmentStoreTotalBytes = jsonLong(notify, "environment_store_total_size");
 
             StringBuilder message = new StringBuilder();
+            if (chunkRange != null) {
+                message.append(String.format("Chunk backup #%s of %s complete (%d seconds).", version, chunkRange.describe(), durationSeconds));
+                message.append("\nCopied: ").append(sourceSize).append(". Added: ").append(addedSize)
+                    .append(". Store total: ").append(totalStoreSize).append('.');
+                return message.toString();
+            }
             message.append(String.format("Backup #%s complete (%d seconds).", version, durationSeconds));
             message.append("\nWorld source: ").append(sourceSize)
                 .append(". Added: ").append(addedSize)

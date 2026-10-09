@@ -38,12 +38,15 @@ Error: no backup store in /srv/mc/dragon_backups (a store is a folder holding st
 dragonbackup --store dragon_backups/world list           # every snapshot
 dragonbackup --store dragon_backups/world info latest    # one snapshot's details (JSON)
 dragonbackup --store dragon_backups/world stats          # sizes
+dragonbackup --store dragon_backups/world note 42 before the raid   # set a snapshot's note
 ```
 
 `list` shows each snapshot's number, when it was made (for an imported one, when its world
 was saved), the Minecraft version, the number of chunks and files, how much it added to
 the store and its name. Snapshots
-are named by number; `latest` names the newest.
+are named by number; `latest` names the newest. `list --json` adds each snapshot's note,
+who made it (from the mods), the size of what it backed up and, for a chunk range backup,
+its chunks.
 
 ## Checking backups
 
@@ -103,6 +106,9 @@ coordinates (as on the F3 screen) instead of chunk coordinates, `--dimension` pi
 `the_nether`, `the_end` or a modded dimension, and `--dry-run` only reports. The region
 files it changes are copied to `world.chunk-restore-backup-<time>/` first.
 
+A snapshot made by a chunk range backup (below) holds only its chunks: `restore` refuses
+it, and `restore-chunks` puts its chunks back (it warns when asked for chunks outside them).
+
 ## Backing up without the mod
 
 ```bash
@@ -113,6 +119,15 @@ backs up a world folder (and its game folder) the way the mods do, for example a
 server's, from a script. Back up a world nothing is writing to: stop the server, or run
 `save-off` and `save-all flush` first and `save-on` after. `--no-environment` backs up
 only the world. The same ignore rules apply ([what is backed up](guide.md#what-is-backed-up)).
+`--note` keeps a note with the snapshot.
+
+```bash
+dragonbackup --store backups/survival backup /srv/survival/world --blocks --from -200,-200 --to 150,120
+```
+
+backs up only the chunks between two corners (a chunk range backup, as
+`/dragonbackup start chunks` makes): the snapshot lists the rest of the world as the
+snapshot before it had it. `--dimension` works as for `restore-chunks`.
 
 ## Importing old backups
 

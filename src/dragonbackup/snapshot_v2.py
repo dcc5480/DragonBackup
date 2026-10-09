@@ -2145,6 +2145,11 @@ def load_snapshot_v2(store: BackupStoreV2, version: int, include_payload: bool =
     return manifest
 
 
+# Metadata that list --json shows for each snapshot (the mods' info command reads it).
+LISTED_METADATA = ("note", "initiated_by", "source_size", "linked_environment_snapshot_version",
+                   "linked_world_snapshot_version")
+
+
 def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[str, Any]]:
     """List all snapshots in the store."""
     snapshots = []
@@ -2193,6 +2198,9 @@ def list_snapshots_v2(store: BackupStoreV2, verbose: bool = False) -> List[Dict[
             }
 
             metadata = manifest.get("metadata") if isinstance(manifest.get("metadata"), dict) else {}
+            for key in LISTED_METADATA:
+                info[key] = metadata.get(key)
+            info["chunk_range"] = manifest.get("chunk_range")
             environment_store_path = metadata.get("linked_environment_store")
             environment_version = metadata.get("linked_environment_snapshot_version")
             if (

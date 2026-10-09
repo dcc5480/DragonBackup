@@ -55,3 +55,6 @@ dragon_backups/
 # Eclipse / VS Code Java build output
 */bin/
 */*/bin/
+
+# The maintainer's notes
+docs/concerns.md

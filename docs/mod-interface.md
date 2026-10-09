@@ -65,11 +65,14 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--notify-failure-path` | Where to write the notification file (below), on success too. |
 | `--progress-file` | Where to write progress (below). |
 | `--project-root`, `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |
+| `--initiated-by K`, `--initiated-by-name N`, `--initiated-by-uuid U`, `--note T` | Who asked for the backup (`player`, `console`, `command` or `schedule`; the name and UUID unless `recordInitiator` is off) and their note: metadata `initiated_by` and `note`. The mods pass them as `--option=value`, so a value may start with `-`. |
+| `--from X,Z --to X,Z --dimension DIR` | A chunk range backup (chunk coordinates; `DIR` is the region folder as the store names it). `--restore-path` then holds copies of only the range's chunks, at their store paths; there is no environment. |
 | `--verbose`, `-v` | Print each step. |
 
 `mod-backup-environment` takes `--environment-path`, `--store-path` (the environment
 store), `--environment-name`, `--environment-policy-file`, `--exclude-path`, `--name`,
-the validation and diff options, `--notify-failure-path` and `--verbose`.
+the request options, the validation and diff options, `--notify-failure-path` and
+`--verbose`. Both record `source_size` (bytes backed up) in the snapshot's metadata.
 
 ### Exit codes
 
@@ -146,12 +149,26 @@ A restore never replaces files the running game has open:
    for the game process to exit and then swaps the folders.
 
 Partial restores run `restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z --blocks --dimension D`
-first with `--dry-run` (the summary the player confirms), then for real once the world is
-closed.
+first with `--dry-run` (the summary the player confirms). With the Java engine the
+pre-restore backup is then a chunk range backup of the same chunks (saving pauses only
+while they are copied), and the state file says `prepared_chunks`, with `snapshot_version`,
+`chunks_from`, `chunks_to` (chunk coordinates), `dimension`, `force`, `store_path`,
+`chunk_restore_target` (the world folder, or for a Bukkit server the folder holding its
+world folders) and `rollback_world_path`. Once the world is closed,
+`complete-restore-swap --state-file F` puts the chunks into the live region files, copying
+the originals to `rollback_world_path` first, and marks the state `swapped` (or
+`swap_failed`, reported at the next start; a failed one is never applied later). With the
+Python engine, the whole world is backed up and rebuilt with the chunks restored, then
+swapped as for a world restore.
 
 ## Housekeeping
 
-- `list --json` lists snapshots for `/dragonbackup list`.
+- `list --json` lists snapshots for `/dragonbackup list` and `/dragonbackup info`: besides
+  sizes and counts, each entry has `note`, `initiated_by`, `source_size`,
+  `linked_environment_snapshot_version` (world snapshots), `linked_world_snapshot_version`
+  (environment snapshots) and `chunk_range` (chunk range backups).
+- `note SNAPSHOT --note=TEXT` sets a snapshot's note (`/dragonbackup note`); without
+  `--note` it removes it.
 - Temporary copies and their state are tracked in an orphan manifest in the store.
   `prune orphaned tempcopies|all --temp-base DIR` (`/dragonbackup prune orphaned ...`)
   deletes those left by failed backups, and `advance-tempcopy-queue --temp-base DIR --json`

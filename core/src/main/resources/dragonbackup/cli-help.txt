@@ -15,6 +15,7 @@ environment backups (mods, configs, server files) in dragon_backups/_environment
 Look at a store:
   list             List the snapshots in a store
   info             Show everything recorded about one snapshot (JSON)
+  note             Set or clear a snapshot's note
   stats            Show what a store holds and how large it is
   verify           Check that snapshots are complete and undamaged
 
@@ -59,6 +60,18 @@ environment snapshot. SNAPSHOT is a snapshot number or "latest".
 
 Example:
   PROG --store dragon_backups/MyWorld info latest
+
+@@ note
+Usage: PROG --store STORE note SNAPSHOT [TEXT... | --note TEXT]
+
+Sets the note of a snapshot (what it was for, what to look out for), replacing any note
+it had; without TEXT, removes it. list --json and the mods' info command show it. A note
+can also be given when a backup is made (backup --note, or at the end of the mods'
+/dragonbackup start).
+
+Examples:
+  PROG --store dragon_backups/MyWorld note latest Before the wither fight
+  PROG --store dragon_backups/MyWorld note 12
 
 @@ stats
 Usage: PROG --store STORE stats
@@ -172,6 +185,12 @@ Options:
                            the world store)
   --environment-name N     The environment's name (default: the folder's name)
   -n, --name N             A name for the snapshot, shown by list
+  --note TEXT              A note about the snapshot (see the note command)
+  --from X,Z --to X,Z      Back up only the chunks between these corners (a chunk range
+                           backup: the rest of the world is listed as the previous
+                           snapshot has it); no environment
+  --blocks                 --from and --to are block coordinates
+  --dimension D            The dimension of --from and --to (as for restore-chunks)
   --exclude P              Leave out paths matching P (gitignore syntax; repeatable)
   --include P              Keep paths matching P that another rule leaves out
   --policy-file F          More rules from file F (WORLD/.dragonbackupignore is always read)

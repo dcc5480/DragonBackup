@@ -64,6 +64,9 @@ For the same input, both engines write:
   external `.mcc` chunks, are stored as-is. The Python engine records the whole region as
   an error.
 - **Payload JSON.** Manifest payload JSON is written compactly, which saves a little space.
+- **Chunk range backups** (below) are made by the Java engine only. The Python engine
+  reads their manifests like any other and refuses to restore one whole, as the Java
+  engine does.
 
 Mixing engines on one store works, but there is no reason to do it.
 
@@ -559,6 +562,46 @@ refer to it (by its content hash, which the same index answers) and either keepi
 moving its data to one of them. That is a few index lookups per deleted version, not a scan
 of the store.
 
+## Chunk range backups
+
+A chunk range backup (`backup --from X,Z --to X,Z [--blocks] [--dimension D]`, or
+`mod-backup` with the same options, which the mods use for `/dragonbackup start chunks` and
+for the pre-restore backup of a chunk restore) stores only a rectangle of chunks of one
+region folder, and of the `entities/` and `poi/` folders beside a `region` folder. Its
+source may hold just those chunks (the mods copy only them while saving is paused), so
+everything else is taken from the previous snapshot: the manifest is the previous one with
+the range's chunks replaced, those missing from the source marked removed, and the
+timestamp table, re-saved values and oversized-chunk markers merged the same way. Merged
+region entries have no whole-file hash, since no file holds exactly those chunks. Files
+other than region files are those of the previous snapshot. The manifest says
+
+```json
+"chunk_range": {"region_dir": "region", "from": [30, 0], "to": [35, 1], "base_snapshot": 0}
+```
+
+with chunk coordinates. Because the manifest lists the whole world in the usual format,
+every reader, `verify` and the next backup's diffs work unchanged; the next full backup is
+based on it, so it diffs the range's chunks against their latest versions. Validation
+checks only the range (against the source, which may hold only the range). A whole
+restore of a chunk range backup is refused, since it would turn the rest of the world back
+to the base snapshot; `restore-chunks` puts its chunks back, and warns when asked for chunks
+outside its range.
+
+## Restore paths
+
+Every restore checks the paths a snapshot names before writing anything, and refuses one
+that is absolute, names a drive or has a `..` part: a store copied from someone else must
+not write outside the restore's target. `restore-chunks` checks its region folder the same
+way. Both engines do this.
+
+## Snapshot metadata kept for people
+
+Besides what the engine needs, a snapshot's metadata records `source_size` (the bytes the
+backup read), `initiated_by` (`{"kind": "player", "name": ..., "uuid": ...}`, or the kinds
+`console`, `command` and `schedule`, from the mods) and `note` (set by `--note` or later by
+the `note` command, which rewrites only the manifest's main file). `list --json` shows them
+with `chunk_range`.
+
 ## Validation after mod backups
 
 `mod-backup` validates each snapshot against its source (the temporary world copy).
@@ -582,7 +625,11 @@ verify-on-write and `verify --deep`.
 - `cd core && ./gradlew test` runs the unit tests:
   - XXH32/XXH64/XXH3 against vectors generated with Python's xxhash;
   - ignore patterns against pathspec;
-  - NBT round trips, msgpack encodings and real LZ4 chunks.
+  - NBT round trips, msgpack encodings and real LZ4 chunks;
+  - the mods' shared code (`../mod-common`, compiled into the test sources), which needs
+    no Minecraft classes: permission levels, `dragonbackup-ops.json`, `/dragonbackup op`
+    and `deop`, chunk range limits and notification recipients (`DragonBackupPermissionsTest`),
+    and the chunk range copy (`ChunkCopierTest`).
 - `python3 tools/java_parity.py [versions...]` backs up every generated series with both
   engines, compares the stores row by row, and cross-restores. Presets for the large
   sample series: `--preset lotr-1710` and `--preset the-1710-pack`.

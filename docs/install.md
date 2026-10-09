@@ -77,6 +77,7 @@ singleplayer the game folder.
 | `notifyOpsOnly` | `true` | Send backup messages only to players with Dragon Backup level 0 or more ([who can use it](guide.md#who-can-use-it)); `false`: to everyone. |
 | `minecraftOpLevels` | `[2, 3, 3, 4, 4]` | The lowest Minecraft op level for each Dragon Backup level, 0 to 4. A value above 4 means only `/dragonbackup op` gives that level. |
 | `chunkRangeBackupLimit`, `chunkRangeRestoreLimit` | `32`, `32` | The most chunks a side of a chunk range backup by a level 1 player, or a chunk range restore by a level 3 player, may cover (`-1`: no limit). |
+| `recordInitiator` | `true` | Record the name and UUID of the player who asks for each backup or restore, for `/dragonbackup info`. `false`: only whether a player, the console or the schedule did. |
 | `verbose` | `true` | Write the engine's output to the game log. |
 | `autoPruneTempCopies` | `true` | Delete the copies kept from failed backups automatically, after later backups. |
 | `backupAllWorldsBeforeEnvironmentRestore` | `true` | Back up every world in `saves/` before an environment restore. |

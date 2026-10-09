@@ -108,6 +108,10 @@ public class DragonBackupConfig {
     public int chunkRangeBackupLimit = 32;
     // Largest side, in chunks, of a chunk range restore by a level 3 player (-1: no limit).
     public int chunkRangeRestoreLimit = 32;
+    // Record the name and UUID of the player who asked for each backup or restore in the
+    // backup (shown by /dragonbackup info). Off: only whether a player, the console or the
+    // schedule did.
+    public boolean recordInitiator = true;
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;

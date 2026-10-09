@@ -485,6 +485,22 @@ public final class Manifests {
     }
 
     /** Writes a manifest's main JSON file (compact: listing reads every one of them). */
+    /**
+     * Refuses a store key that would lead outside the folder it is restored into (an
+     * absolute path, a drive, or a ".." part): a store from someone else must not write
+     * anywhere but the restore's target.
+     */
+    public static void checkSafeKey(String key) throws IOException {
+        String k = key.replace('\\', '/');
+        boolean unsafe = k.isEmpty() || k.startsWith("/") || (k.length() > 1 && k.charAt(1) == ':');
+        for (String part : k.split("/")) {
+            unsafe |= part.equals("..");
+        }
+        if (unsafe) {
+            throw new IOException("The snapshot names a path outside the world folder, refusing to restore it: " + key);
+        }
+    }
+
     public static long writeJson(Path path, Object value) throws IOException {
         Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
         Files.write(tmp, Json.write(value, false).getBytes(StandardCharsets.UTF_8));

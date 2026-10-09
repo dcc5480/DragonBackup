@@ -81,7 +81,27 @@ world before it counts as done, so a backup that reports success restores exactl
 | `/dragonbackup start` | Backs up this world and the game folder |
 | `/dragonbackup start environment` | Backs up only the game folder |
 | `/dragonbackup start all` | Backs up the game folder, then every world in `saves/` (and a server's world), one after another; run it twice within 60 seconds to confirm |
-| `/dragonbackup status` | Shows a backup or restore in progress, the last backup and the schedule |
+| `/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension]` | Backs up only the chunks between two corners (below) |
+| `/dragonbackup status` | Shows a backup or restore in progress, the last backup, the schedule and your permission level |
+
+Words after a backup command are a note kept with the backup (`/dragonbackup start before
+the wither fight`); put the note in quotes if it starts with a word the command would read,
+such as `"all done"`.
+
+### Backing up part of a world
+
+```text
+/dragonbackup start chunks -200 -200 150 120
+/dragonbackup start chunks -50 -50 50 50 the_nether portal rebuild
+```
+
+backs up only the chunks between two corners (block coordinates, as on the F3 screen), in
+the overworld unless a dimension is named (`the_nether`, `the_end` or a modded
+dimension's id). Saving pauses only while those chunks are copied, a few milliseconds for a
+small area, and the backup stores just them. The rest of the world in this snapshot is the
+world as the snapshot before it had it, so a chunk backup is restored with
+`/dragonbackup restore chunks` (below), never whole. It needs the Java engine (the
+default).
 
 ### Scheduled backups
 
@@ -110,6 +130,20 @@ each, and a world restore can name the environment snapshot to restore with it. 
 [command-line tool](command-line.md)'s `list` shows more: the Minecraft version and how
 much each snapshot added.
 
+```text
+/dragonbackup info 42                    everything about world snapshot 42 ("latest" works too)
+/dragonbackup info environment 17
+/dragonbackup note 42 before the raid    set the note of world snapshot 42
+/dragonbackup note 42                    remove it
+```
+
+`info` shows a snapshot's name, when it was made and by whom (a player's name and UUID,
+the console or the schedule), its note, the snapshot made with it in the other store, the
+chunks of a chunk backup, the Minecraft version, the size of what it backed up and how much
+it added to the store. Set `recordInitiator` to `false` in the
+[settings](install.md#configuration) to keep only whether a player, the console or the
+schedule made each backup.
+
 ## Restoring
 
 Read `/dragonbackup restore help` once; it shows the same rules in game.
@@ -120,6 +154,8 @@ Read `/dragonbackup restore help` once; it shows the same rules in game.
 /dragonbackup restore environment 17     only the game folder
 /dragonbackup restore confirm            run the restore you asked for (within 10 minutes)
 ```
+
+Words after the snapshot numbers are a note for the pre-restore backup.
 
 Every restore first backs up the world as it is now (a "pre-restore" backup), so a restore
 can always be undone by restoring that one. Then:
@@ -148,8 +184,18 @@ puts back the area between two corners (block coordinates, as on the F3 screen) 
 snapshot 42, and keeps the rest of the world as it is now: undo a griefed base without
 losing everyone else's work. The dimension is `overworld` (the default), `the_nether`,
 `the_end` or a modded dimension's id. Dragon Backup first shows how many chunks would
-change; `/dragonbackup restore confirm` runs it like a world restore (with a pre-restore
-backup).
+change; `/dragonbackup restore confirm` runs it. The pre-restore backup holds only those
+chunks (saving pauses just while they are copied), then the world closes (singleplayer:
+to the title screen and back; a server stops) and the chunks are put into its region files
+while it is closed. Everything outside the area keeps what was done up to then.
+
+```text
+/dragonbackup restore chunks 43          put back the chunks a chunk backup holds
+```
+
+Without corners, the chunks of a chunk backup are put back: the pre-restore backup of a
+chunk restore undoes it this way. (With `"backupEngine": "python"`, a chunk restore
+backs up and rebuilds the whole world instead, as before.)
 
 It refuses chunks saved by a newer Minecraft version than the world, which the game could
 not load, and on 1.7.10 Forge chunks whose block ids mean other blocks in the world now.
