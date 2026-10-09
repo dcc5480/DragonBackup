@@ -98,7 +98,6 @@ public class DragonBackupConfig {
     public String backupStore = "./dragon_backups";
     public String tempCopyBase = null;
     public boolean validate = true;
-    public String diffChain = "jump";
     public float diffThreshold = 0.5f;
     public boolean verbose = true;
     public boolean notifyOpsOnly = true;
@@ -310,10 +309,6 @@ public class DragonBackupConfig {
 
     public static String getTempCopyBase() {
         return load().getTempCopyBaseDir().getAbsolutePath();
-    }
-
-    public static String getDiffChain() {
-        return load().diffChain;
     }
 
     public static boolean shouldValidate() {

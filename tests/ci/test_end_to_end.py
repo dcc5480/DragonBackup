@@ -163,6 +163,24 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
         problems, summary = compare(expected, out)
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
 
+    # Stores from before jump chains were the only kind name a diff's version alone ("D:7");
+    # its base is read from the diff itself, so both engines restore them the same.
+    import gzip
+    import re
+    for payload in (store / 'snapshots').rglob('*.gz'):
+        text = gzip.decompress(payload.read_bytes()).decode()
+        payload.write_bytes(gzip.compress(re.sub(r'"D:(\d+):\d+"', r'"D:\1"', text).encode()))
+    for run in (dragonbackup, _java_cli) if _java_available() else (dragonbackup,):
+        out = tmp_path / f'legacy-{run.__name__}'
+        assert run('--store', str(store), 'restore', str(count - 1), str(out)).returncode == 0
+        problems, summary = compare(expected, out)
+        assert not problems, f'{run.__name__}, legacy refs: {summary}: {problems[:5]}'
+
+
+def _java_available():
+    from java_parity import CLI_JAR
+    return CLI_JAR.exists()
+
 
 def _java_cli(*args):
     from java_parity import java_command, java_env

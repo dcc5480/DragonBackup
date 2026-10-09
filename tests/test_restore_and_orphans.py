@@ -60,7 +60,6 @@ class RestoreAndOrphanTests(unittest.TestCase):
                 world_name = 'source-world'
                 name = None
                 notify_failure_path = None
-                diff_chain = 'jump'
                 diff_threshold = 0.5
                 environment_path = environment_root
                 environment_store_path = environment_store_root

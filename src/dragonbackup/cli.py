@@ -1761,7 +1761,6 @@ def cmd_backup(args):
                     name=args.name,
                     world_name=args.environment_name or args.environment.name,
                     enable_diffs=not args.disable_diffs,
-                    diff_chain_mode=args.diff_chain,
                     diff_threshold=args.diff_threshold,
                     verbose=False,
                     snapshot_kind='environment',
@@ -1806,7 +1805,6 @@ def cmd_backup(args):
             name=args.name,
             metadata=metadata,
             enable_diffs=not args.disable_diffs,
-            diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
             verbose=not args.quiet,
             scan_policy=world_policy,
@@ -2137,7 +2135,6 @@ def cmd_mod_backup(args):
                 name=args.name,
                 world_name=args.environment_name or args.environment_path.name,
                 enable_diffs=True,
-                diff_chain_mode=args.diff_chain,
                 diff_threshold=args.diff_threshold,
                 verbose=False,
                 snapshot_kind='environment',
@@ -2235,7 +2232,6 @@ def cmd_mod_backup(args):
             world_name=args.world_name,
             metadata=world_metadata,
             enable_diffs=True,
-            diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
             verbose=args.verbose,
             scan_policy=world_policy,
@@ -2569,7 +2565,6 @@ def cmd_mod_backup_environment(args):
             name=args.name,
             world_name=args.environment_name or args.environment_path.name,
             enable_diffs=True,
-            diff_chain_mode=args.diff_chain,
             diff_threshold=args.diff_threshold,
             verbose=False,
             snapshot_kind='environment',
@@ -3883,8 +3878,6 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
                           help='Disable chunk diff storage (store full chunks instead of diffs)')
     p_backup.add_argument('--diff-threshold', type=float, default=0.5,
                           help='Only store diff if diff_size < full_size * threshold (default: 0.5)')
-    p_backup.add_argument('--diff-chain', choices=['jump', 'linear'], default='jump',
-                          help='Diff chain mode: jump (default) or linear (legacy 1-step)')
     p_backup.add_argument('--store-uncompressed', action='store_true',
                           help='(V2 only) Store chunks without internal compression for better whole-database compression')
     p_backup.add_argument('--exclude', action='append', default=[],
@@ -3938,8 +3931,6 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
                                help='Human-readable name for the created snapshot')
     p_mod_backup.add_argument('--notify-failure-path', type=Path, default=None,
                                help='Path to write failure notification JSON on validation failure')
-    p_mod_backup.add_argument('--diff-chain', choices=['jump', 'linear'], default='jump',
-                               help='Diff chain mode (default: jump)')
     p_mod_backup.add_argument('--diff-threshold', type=float, default=0.5,
                                help='Diff efficiency threshold (default: 0.5)')
     p_mod_backup.add_argument('--environment-path', type=Path, default=None,
@@ -3988,8 +3979,6 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
                                           help='Human-readable name for the created snapshot')
     p_mod_backup_environment.add_argument('--notify-failure-path', type=Path, default=None,
                                           help='Path to write failure notification JSON on validation failure')
-    p_mod_backup_environment.add_argument('--diff-chain', choices=['jump', 'linear'], default='jump',
-                                          help='Diff chain mode (default: jump)')
     p_mod_backup_environment.add_argument('--diff-threshold', type=float, default=0.5,
                                           help='Diff efficiency threshold (default: 0.5)')
     p_mod_backup_environment.add_argument('--exclude-path', type=Path, action='append', default=[],

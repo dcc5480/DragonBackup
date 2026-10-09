@@ -204,18 +204,9 @@ def parse_chunk_manifest_ref(ver_info: Any) -> Tuple[Optional[int], bool, bool, 
     return None, False, False, None, None
 
 
-def format_chunk_diff_ref(version: int, base_version: Optional[int], diff_chain_mode: str) -> str:
-    """Format a chunk diff manifest reference for the selected diff-chain mode."""
-    if diff_chain_mode == 'jump' and base_version is not None:
-        return f"D:{version}:{base_version}"
-    return f"D:{version}"
-
-
-def format_file_diff_ref(version: int, base_version: Optional[int], diff_chain_mode: str) -> str:
-    """Format a file diff manifest reference for the selected diff-chain mode."""
-    if diff_chain_mode == 'jump' and base_version is not None:
-        return f"D:{version}:{base_version}"
-    return f"D:{version}"
+def format_diff_ref(version: int, base_version: int) -> str:
+    """A chunk or file diff's manifest reference."""
+    return f"D:{version}:{base_version}"
 
 
 def parse_file_manifest_ref(ver_info: Any) -> Tuple[Optional[int], bool, bool, Optional[int], Optional[str], Optional[int]]:
@@ -381,17 +372,11 @@ def _select_chunk_diff_base_version(
     cx: int,
     cz: int,
     prev_version: int,
-    diff_chain_mode: str
 ) -> int:
     """
-    Select the base version for a new diff.
-
-    - linear: parent is the immediately previous stored version
-    - jump: parent follows v - lowbit(v) in the per-chunk diff-index chain since last full
+    Select the base version for a new diff: diff number n since the last full version is
+    based on diff number n - lowbit(n), so restores apply O(log n) diffs.
     """
-    if diff_chain_mode == 'linear':
-        return prev_version
-
     chain = store.chunks.get_version_chain(region_path, cx, cz, max_version=prev_version)
     if not chain:
         return prev_version
@@ -421,12 +406,8 @@ def _select_file_diff_base_version(
     store: BackupStoreV2,
     path: str,
     prev_version: int,
-    diff_chain_mode: str,
 ) -> int:
-    """Select the base version for a new file diff."""
-    if diff_chain_mode == 'linear':
-        return prev_version
-
+    """Select the base version for a new file diff (as for chunks)."""
     chain = store.files.get_version_chain(path, max_version=prev_version)
     if not chain:
         return prev_version
@@ -838,7 +819,6 @@ def create_snapshot_v2(
     name: Optional[str] = None,
     world_name: Optional[str] = None,
     enable_diffs: bool = True,
-    diff_chain_mode: str = 'jump',
     diff_threshold: float = 0.5,
     verbose: bool = False,
     snapshot_kind: str = 'world',
@@ -858,7 +838,6 @@ def create_snapshot_v2(
         name: Optional human-readable name for snapshot
         world_name: Optional human-readable world name for manifest metadata
         enable_diffs: Enable chunk diff storage for changed chunks
-        diff_chain_mode: Diff-chain mode ('jump' or legacy 'linear')
         diff_threshold: Only store diff if diff_size < full_size * threshold
         verbose: Print progress information
         snapshot_kind: Source type: 'world' or 'environment'
@@ -872,8 +851,6 @@ def create_snapshot_v2(
     if not world_path.exists():
         raise ValueError(f"World path does not exist: {world_path}")
 
-    if diff_chain_mode not in ('jump', 'linear'):
-        raise ValueError(f"Invalid diff_chain_mode: {diff_chain_mode}")
     if snapshot_kind not in ('world', 'environment'):
         raise ValueError(f"Invalid snapshot_kind: {snapshot_kind}")
 
@@ -916,7 +893,7 @@ def create_snapshot_v2(
         if prev_version is not None:
             print(f"Previous version: {prev_version}", file=sys.stderr)
         if enable_diffs:
-            print(f"Diffs: enabled (threshold={diff_threshold}, chain={diff_chain_mode})", file=sys.stderr)
+            print(f"Diffs: enabled (threshold={diff_threshold})", file=sys.stderr)
         print(f"Region files: {len(files['region_files'])}", file=sys.stderr)
         print(f"Other files: {len(files['other_files'])}", file=sys.stderr)
     
@@ -930,7 +907,6 @@ def create_snapshot_v2(
         "world_name": manifest_world_name,
         "created_at": now.isoformat(),
         "enable_diffs": enable_diffs,
-        "diff_chain_mode": diff_chain_mode,
         "keys_exact": True,
         "metadata": metadata or {},
         "regions": {},
@@ -1142,7 +1118,7 @@ def create_snapshot_v2(
                     
                     if base_blob:
                         diff_base_version = _select_chunk_diff_base_version(
-                            store, region_key, x, z, prev_ver, diff_chain_mode
+                            store, region_key, x, z, prev_ver
                         )
                         base_for_diff = _get_chunk_blob_v2(store, region_key, x, z, diff_base_version)
                         if base_for_diff is None:
@@ -1165,9 +1141,7 @@ def create_snapshot_v2(
                             chunks_diff += 1
                             chunks_diff_size += len(diff_data)
                             region_diff += 1
-                            chunk_versions[coord] = format_chunk_diff_ref(
-                                version, diff_base_version, diff_chain_mode
-                            )
+                            chunk_versions[coord] = format_diff_ref(version, diff_base_version)
                             chunk_result = "diff"
                         else:
                             # Diff not efficient, store full
@@ -1447,7 +1421,7 @@ def create_snapshot_v2(
                     stored_data, encoding = encode_same_as(*same), SAME_AS
                 elif prev_ver is not None and enable_diffs:
                     diff_base_version = _select_file_diff_base_version(
-                        store, rel_path, prev_ver, diff_chain_mode
+                        store, rel_path, prev_ver
                     )
                     if is_nbt and prev_data is not None:
                         base_for_diff = None if store.files.is_parts(rel_path, diff_base_version) \
@@ -1471,7 +1445,7 @@ def create_snapshot_v2(
                         stored_data = _append_diff(store, rel_path, diff_base_version, file_data, diff_threshold)
                     if stored_data is not None:
                         stored_is_diff = True
-                        entry_ref = format_file_diff_ref(version, diff_base_version, diff_chain_mode)
+                        entry_ref = format_diff_ref(version, diff_base_version)
                         file_result = "diff"
                 if stored_data is None:
                     encoding, stored_data = encode_full(file_data)

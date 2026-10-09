@@ -210,7 +210,7 @@ public final class Chains {
     }
 
     /**
-     * Base version for a new diff in "jump" mode: the parent of diff number n (counted
+     * Base version for a new diff: the parent of diff number n (counted
      * from the last full version) is diff number n - lowbit(n), so restores apply
      * O(log n) diffs.
      */

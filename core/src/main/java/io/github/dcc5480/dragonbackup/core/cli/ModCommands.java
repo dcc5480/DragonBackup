@@ -286,7 +286,6 @@ final class ModCommands {
         String worldName = a.one("--world-name");
         String name = a.one("--name");
         String environmentName = a.one("--environment-name");
-        String diffChain = a.one("--diff-chain") != null ? a.one("--diff-chain") : "jump";
         double diffThreshold = a.one("--diff-threshold") != null ? Double.parseDouble(a.one("--diff-threshold")) : 0.5;
         Files.createDirectories(storePath);
         storePath = real(storePath);
@@ -445,7 +444,7 @@ final class ModCommands {
                         meta.put("primary_world_root_name", worldPath.getFileName().toString());
                     }
                     meta.putAll(runtime);
-                    SnapshotCreator.Options env = options(diffChain, diffThreshold);
+                    SnapshotCreator.Options env = options(diffThreshold);
                     env.snapshotKind = "environment";
                     env.name = name;
                     env.worldName = environmentName != null ? environmentName : environmentPath.getFileName().toString();
@@ -508,7 +507,7 @@ final class ModCommands {
                     meta.put("primary_world_root_name", worldPath.getFileName().toString());
                 }
                 meta.putAll(runtime);
-                SnapshotCreator.Options opt = options(diffChain, diffThreshold);
+                SnapshotCreator.Options opt = options(diffThreshold);
                 opt.name = name;
                 opt.worldName = worldName;
                 opt.metadata = meta;
@@ -714,9 +713,8 @@ final class ModCommands {
         }
     }
 
-    private SnapshotCreator.Options options(String diffChain, double threshold) {
+    private SnapshotCreator.Options options(double threshold) {
         SnapshotCreator.Options o = new SnapshotCreator.Options();
-        o.diffChainMode = diffChain;
         o.diffThreshold = threshold;
         o.threads = threads;
         o.log = Log::info;
@@ -780,7 +778,6 @@ final class ModCommands {
         Path notifyPath = path(a.one("--notify-failure-path"));
         Path policyFile = path(a.one("--environment-policy-file"));
         String environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environmentPath.getFileName().toString();
-        String diffChain = a.one("--diff-chain") != null ? a.one("--diff-chain") : "jump";
         double threshold = a.one("--diff-threshold") != null ? Double.parseDouble(a.one("--diff-threshold")) : 0.5;
         Files.createDirectories(storePath);
         storePath = real(storePath);
@@ -817,7 +814,7 @@ final class ModCommands {
             meta.put("policy_files", strings(policy.policyFiles));
             meta.put("policy_patterns", new ArrayList<Object>(policy.patterns));
             meta.putAll(runtimeMetadata(a));
-            SnapshotCreator.Options opt = options(diffChain, threshold);
+            SnapshotCreator.Options opt = options(threshold);
             opt.snapshotKind = "environment";
             opt.name = a.one("--name");
             opt.worldName = environmentName;

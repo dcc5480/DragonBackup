@@ -116,7 +116,7 @@ public final class Main {
     }
 
     private static final List<String> VALUE_OPTIONS = Arrays.asList(
-            "--store", "--threads", "--name", "-n", "--diff-chain", "--diff-threshold", "--exclude", "--include",
+            "--store", "--threads", "--name", "-n", "--diff-threshold", "--exclude", "--include",
             "--policy-file", "--environment", "--environment-store", "--environment-name", "--environment-exclude",
             "--environment-include", "--environment-policy-file", "--region", "-r", "--from", "--to", "--dimension",
             "--world-path", "--additional-world-path", "--store-path", "--restore-path", "--world-name", "--notify-failure-path",
@@ -370,9 +370,6 @@ public final class Main {
         }
         SnapshotCreator.Options base = new SnapshotCreator.Options();
         base.enableDiffs = !a.flag("--disable-diffs");
-        if (a.one("--diff-chain") != null) {
-            base.diffChainMode = a.one("--diff-chain");
-        }
         if (a.one("--diff-threshold") != null) {
             base.diffThreshold = Double.parseDouble(a.one("--diff-threshold"));
         }
@@ -478,7 +475,6 @@ public final class Main {
     private SnapshotCreator.Options copy(SnapshotCreator.Options base) {
         SnapshotCreator.Options o = new SnapshotCreator.Options();
         o.enableDiffs = base.enableDiffs;
-        o.diffChainMode = base.diffChainMode;
         o.diffThreshold = base.diffThreshold;
         o.threads = threads;
         o.log = this::log;

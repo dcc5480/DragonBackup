@@ -479,11 +479,20 @@ and rotate.
 | vanilla 1.21.11 (2 snapshots) | 56.6 MB | 56.7 MB | | unchanged |
 | LOTR (5.5 GB world, 2 snapshots) | 3,779 MB | 3,779 MB | | unchanged |
 
-Small stores grow by about 65 KB once: the content-hash index's first 64 KiB page. Backup,
-validation and restore times did not change measurably: engine CPU time over each series
-was within the ±7% that identical runs differ by on the test machine (compressing changed
-files costs about what writing fewer bytes saves), and ten alternating restores of the
-vanilla 1.14.1 store took the same CPU time (7.4 s) with either version.
+Small stores grow by about 65 KB once: the content-hash index's first 64 KiB page.
+
+Backup, validation and restore times did not change measurably. The two versions ran twice
+in turn, once each first. Which version ran first mattered more than the format: in each
+round the second one used 0–22% less engine CPU time on the worlds. Across both rounds:
+
+- **Worlds:** no slowdown.
+- **Server folder:** backups took 1–3% more CPU time in both rounds, from compressing
+  changed text files.
+- **Restores and validation:** the same, within 0.1 s.
+- **Python engine:** the same, within ±10%.
+
+Ten alternating restores of the vanilla 1.14.1 store also took the same CPU time (7.4 s)
+with either version.
 
 What this means for removing backups later: a stored version can be the target of
 references from other paths and snapshots. Deleting one needs a lookup of the versions that

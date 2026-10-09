@@ -54,8 +54,6 @@ public final class SnapshotCreator {
     /** Snapshot options. */
     public static final class Options {
         public boolean enableDiffs = true;
-        /** "jump" (O(log n) restore chains) or "linear". */
-        public String diffChainMode = "jump";
         /** A diff is stored only if smaller than this fraction of the full version. */
         public double diffThreshold = 0.5;
         /** "world" or "environment" (environment snapshots do not treat .mca specially). */
@@ -126,9 +124,6 @@ public final class SnapshotCreator {
         if (!Files.exists(source)) {
             throw new IOException("World path does not exist: " + source);
         }
-        if (!opt.diffChainMode.equals("jump") && !opt.diffChainMode.equals("linear")) {
-            throw new IllegalArgumentException("Invalid diff chain mode: " + opt.diffChainMode);
-        }
         boolean world = opt.snapshotKind.equals("world");
         version = store.nextVersion();
         String mcVersion = null;
@@ -160,7 +155,6 @@ public final class SnapshotCreator {
         manifest.put("created_at", (opt.createdAt != null ? opt.createdAt : ZonedDateTime.now(ZoneOffset.UTC))
                 .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         manifest.put("enable_diffs", opt.enableDiffs);
-        manifest.put("diff_chain_mode", opt.diffChainMode);
         manifest.put("keys_exact", true);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
         manifest.put("engine", "java");
@@ -695,7 +689,7 @@ public final class SnapshotCreator {
                             }
                         }
                     }
-                    base = opt.diffChainMode.equals("linear") ? prev.version : Chains.jumpBase(upToPrev, prev.version);
+                    base = Chains.jumpBase(upToPrev, prev.version);
                     Replayed replayed = base == prev.version && prevReplayed != null ? prevReplayed
                             : replayOrNull(reader, rr.key, x, z, base);
                     if (replayed == null && base != prev.version) {
@@ -713,7 +707,7 @@ public final class SnapshotCreator {
                 }
                 if (diff != null && diff.serialized.length < blob.length * opt.diffThreshold) {
                     rr.rows.add(ChunkRow.diff(x, z, diff.serialized, rawHash != null ? rawHash : XXHash.xxh3Digest(raw)));
-                    rr.entry.put(coord, opt.diffChainMode.equals("jump") ? "D:" + version + ":" + base : "D:" + version);
+                    rr.entry.put(coord, "D:" + version + ":" + base);
                     rr.diff++;
                     rr.diffSize += diff.serialized.length;
                     result = "diff";
@@ -1055,8 +1049,7 @@ public final class SnapshotCreator {
                 Diff diff = null;
                 int base = prev.version;
                 if (prevData != null) {
-                    base = opt.diffChainMode.equals("linear") ? prev.version
-                            : Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
+                    base = Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
                     byte[] baseData;
                     if (base == prev.version) {
                         baseData = prevData;
@@ -1071,19 +1064,18 @@ public final class SnapshotCreator {
                     if (diff != null && diff.serialized.length < data.length * opt.diffThreshold) {
                         fr.data = diff.serialized;
                         fr.isDiff = true;
-                        fr.entry = Manifests.fileEntry(opt.diffChainMode.equals("jump") ? "D:" + version + ":" + base : "D:" + version, mode);
+                        fr.entry = Manifests.fileEntry("D:" + version + ":" + base, mode);
                         fr.result = "diff";
                         fr.storedSize = diff.serialized.length;
                     }
                 }
             } else if (prev != null && opt.enableDiffs && !FileEncoding.alreadyCompressed(data)) {
-                int base = opt.diffChainMode.equals("linear") ? prev.version
-                        : Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
+                int base = Chains.jumpBase(reader.fileVersions(fr.key, prev.version), prev.version);
                 byte[] diff = appendDiff(reader, fr.key, base, data);
                 if (diff != null) {
                     fr.data = diff;
                     fr.isDiff = true;
-                    fr.entry = Manifests.fileEntry(opt.diffChainMode.equals("jump") ? "D:" + version + ":" + base : "D:" + version, mode);
+                    fr.entry = Manifests.fileEntry("D:" + version + ":" + base, mode);
                     fr.result = "diff";
                     fr.storedSize = diff.length;
                 }

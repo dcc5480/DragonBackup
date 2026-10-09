@@ -46,7 +46,7 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
   --world-path /srv/mc/world --store-path /srv/mc/dragon_backups/world \
   --restore-path /srv/mc/dragon_backups/.temp-copies/dragonbackup_20261008_120000_42/world \
   --world-name world --environment-path /srv/mc --environment-name mc \
-  --validate --diff-chain jump --diff-threshold 0.5 \
+  --validate --diff-threshold 0.5 \
   --notify-failure-path /srv/mc/dragon_backups/.temp-copies/dragonbackup_notify_1759924800000.json \
   --progress-file /srv/mc/dragon_backups/.temp-copies/progress.json --verbose
 ```
@@ -61,7 +61,7 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--policy-file`, `--exclude-path P` | Extra ignore rules, and paths to leave out (the store and temporary folders). |
 | `--environment-path`, `--environment-name`, `--environment-store-path`, `--environment-policy-file` | Also back up this game folder into the environment store (default `_environments/<name>` next to the store), linked to the world snapshot. |
 | `--validate` / `--no-validate`, `--full-validate` | Check the snapshot against the copy afterwards (the default; see [validation](validation.md)); `--full-validate` rebuilds everything. |
-| `--diff-chain`, `--diff-threshold` | The `diffChain` and `diffThreshold` settings. |
+| `--diff-threshold` | The `diffThreshold` setting. |
 | `--notify-failure-path` | Where to write the notification file (below), on success too. |
 | `--progress-file` | Where to write progress (below). |
 | `--project-root`, `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |

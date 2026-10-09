@@ -79,7 +79,6 @@ singleplayer the game folder.
 | `backupAllWorldsBeforeEnvironmentRestore` | `true` | Back up every world in `saves/` before an environment restore. |
 | `allowBackupsInHardcore` | `false` | Allow backups (and so restores) of hardcore worlds. |
 | `schedulerEnabled`, `schedulerIntervalHours` | `false`, `6` | The schedule for worlds that have none of their own (`/dragonbackup schedule` sets a world's). |
-| `diffChain` | `"jump"` | `"jump"` keeps restores fast however many backups there are; `"linear"` stores each change against the backup before it. |
 | `diffThreshold` | `0.5` | Store a change as a diff only when it is smaller than this fraction of the whole chunk or file. |
 | `backupEngine` | `"java"` | `"java"`: the engine in the jar. `"python"`: the Python engine (below). |
 

@@ -179,8 +179,6 @@ Options:
   --environment-exclude P, --environment-include P, --environment-policy-file F
                            The same for the environment (DIR/.dragonbackupignore is read)
   --disable-diffs          Store changed chunks and files whole instead of as diffs
-  --diff-chain jump|linear jump (default) keeps restores fast however many snapshots
-                           there are; linear diffs against the previous snapshot
   --diff-threshold F       Keep a diff only if it is smaller than F times the whole
                            chunk or file (default 0.5)
 
