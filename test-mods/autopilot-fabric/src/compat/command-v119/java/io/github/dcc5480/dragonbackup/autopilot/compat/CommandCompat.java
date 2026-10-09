@@ -19,4 +19,12 @@ final class CommandCompat {
         ServerPlayerEntity player = server.getPlayerManager().getPlayer(client.player.getUuid());
         server.execute(() -> server.getCommandManager().executeWithPrefix(player.getCommandSource(), command));
     }
+
+    static void openToLan(MinecraftClient client, int port, boolean commands) {
+        throw new UnsupportedOperationException("opening to LAN is driven on Minecraft 1.21.2+ only");
+    }
+
+    static void serverCommand(MinecraftClient client, String command) {
+        throw new UnsupportedOperationException("server commands are driven on Minecraft 1.21.2+ only");
+    }
 }

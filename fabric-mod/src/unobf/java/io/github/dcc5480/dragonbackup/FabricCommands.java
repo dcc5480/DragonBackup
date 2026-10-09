@@ -66,6 +66,17 @@ public final class FabricCommands {
             }
 
             @Override
+            public boolean isWorldHost() {
+                return source.getEntity() instanceof ServerPlayer
+                    && DragonBackupCommands.isLocalConnection(((ServerPlayer) source.getEntity()).getIpAddress());
+            }
+
+            @Override
+            public boolean isGameMaster() {
+                return PermissionCompat.hasPermissionLevel(source, 2);
+            }
+
+            @Override
             public String name() {
                 return source.getTextName();
             }

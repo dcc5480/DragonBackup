@@ -32,14 +32,24 @@ public final class DragonBackupCommands {
     }
 
     /**
-     * Who may use /dragonbackup: in singleplayer the player (unless backups are disabled for
-     * this hardcore world); on servers, operators only.
+     * Who may use /dragonbackup: in singleplayer the world's host, cheats or not, and anyone
+     * they made an operator, but not other players who joined over LAN (unless backups are
+     * disabled for this hardcore world); on servers, operators only.
      */
     public static boolean canUse(ServerPlatform server, CommandSender source) {
         if (server != null && server.isSingleplayer()) {
-            return DragonBackupWorldSettings.areBackupsAllowed(server);
+            return DragonBackupWorldSettings.areBackupsAllowed(server) && (source.isWorldHost() || source.isGameMaster());
         }
         return source.isOperator();
+    }
+
+    /**
+     * Whether a player's address as Minecraft reports it (ServerPlayer.getIpAddress) is the
+     * in-memory connection a singleplayer world's host plays over: "local" up to Minecraft
+     * 1.18, "<unknown>" since. Players who joined over LAN have an IP address.
+     */
+    public static boolean isLocalConnection(String address) {
+        return "local".equals(address) || "<unknown>".equals(address);
     }
 
     /** Runs /dragonbackup with the given words; returns 1 on success, 0 otherwise. */

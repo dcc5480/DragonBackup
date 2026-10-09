@@ -11,5 +11,14 @@ public interface CommandSender {
     /** A player (as opposed to the console). */
     boolean isPlayer();
 
+    /**
+     * The player of a singleplayer world, who may have opened it to LAN (its host), as
+     * opposed to players who joined over LAN.
+     */
+    boolean isWorldHost();
+
+    /** Permission level 2 or more: on a singleplayer or LAN world, /op gives level 2. */
+    boolean isGameMaster();
+
     String name();
 }

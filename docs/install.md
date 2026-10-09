@@ -108,7 +108,8 @@ On Apple Silicon Macs, see [Python architecture mismatches](python-venv-architec
 1. The jar must be the one for your Minecraft version ([version coverage](versions.md)),
    and on Fabric, Fabric API for that version must be installed.
 2. Search `logs/latest.log` for `dragonbackup`.
-3. On a server, only operators see the command.
+3. On a server, only operators see the command; on a world opened to LAN, only its host
+   and the players they made operators.
 
 ### Forge: `java.lang.UnsupportedClassVersionError`
 

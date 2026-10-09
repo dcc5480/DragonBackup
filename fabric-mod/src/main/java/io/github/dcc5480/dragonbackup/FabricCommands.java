@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.compat.ChatCompat;
 import io.github.dcc5480.dragonbackup.compat.PermissionCompat;
+import io.github.dcc5480.dragonbackup.compat.PlayerCompat;
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
@@ -64,6 +65,17 @@ public final class FabricCommands {
             @Override
             public boolean isPlayer() {
                 return source.getEntity() instanceof ServerPlayerEntity;
+            }
+
+            @Override
+            public boolean isWorldHost() {
+                return source.getEntity() instanceof ServerPlayerEntity
+                    && DragonBackupCommands.isLocalConnection(PlayerCompat.ipAddress((ServerPlayerEntity) source.getEntity()));
+            }
+
+            @Override
+            public boolean isGameMaster() {
+                return PermissionCompat.hasPermissionLevel(source, 2);
             }
 
             @Override

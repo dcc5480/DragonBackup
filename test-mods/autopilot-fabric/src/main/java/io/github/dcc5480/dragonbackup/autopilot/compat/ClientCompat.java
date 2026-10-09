@@ -24,6 +24,14 @@ public final class ClientCompat {
         CommandCompat.send(client, command);
     }
 
+    public static void openToLan(MinecraftClient client, int port, boolean commands) {
+        CommandCompat.openToLan(client, port, commands);
+    }
+
+    public static void serverCommand(MinecraftClient client, String command) {
+        CommandCompat.serverCommand(client, command);
+    }
+
     public static void leaveWorld(MinecraftClient client) {
         SingleplayerCompat.leaveToTitle(client);
     }

@@ -12,14 +12,6 @@ Planned or considered, not yet done.
   NeoForge 1.20.2 (ModDevGradle cannot set up NeoForge 20.2); see
   [version coverage](versions.md).
 
-## Permissions
-
-- **Worlds opened to LAN**: in singleplayer `/dragonbackup` needs no cheats, but the check
-  (`DragonBackupCommands.canUse`) allows every player of the integrated server, so guests
-  on a world opened to LAN can use it too, restores included. Once the world is opened
-  to LAN it should need operator permission (or be limited to the host). Each loader
-  adapter needs a version-specific "is published" (or "is the host") call for that.
-
 ## Backup size
 
 See [size-ideas.md](size-ideas.md): lossless improvements (files other than chunks stored

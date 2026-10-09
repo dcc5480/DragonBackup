@@ -11,7 +11,9 @@ covers working with backups outside the game.
 
 ## Who can use it
 
-- **Singleplayer:** you can, without enabling cheats.
+- **Singleplayer:** you can, without enabling cheats. On a world you open to LAN, players
+  who join can't, unless you make them operators (`/op`, which needs cheats on) or open
+  it with cheats allowed for everyone.
 - **Servers:** operators. On Bukkit servers (Spigot, Paper), anyone with the
   `dragonbackup.use` permission, which operators have by default.
 - **Hardcore worlds:** backups are off, since a backup would let you undo a death. Turn

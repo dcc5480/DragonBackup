@@ -93,6 +93,16 @@ public class DragonBackupPlugin extends JavaPlugin {
             }
 
             @Override
+            public boolean isWorldHost() {
+                return false;  // Bukkit servers are never singleplayer worlds
+            }
+
+            @Override
+            public boolean isGameMaster() {
+                return isOperator();
+            }
+
+            @Override
             public String name() {
                 return sender.getName();
             }

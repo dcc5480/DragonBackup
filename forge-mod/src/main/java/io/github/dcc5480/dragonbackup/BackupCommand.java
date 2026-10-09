@@ -65,6 +65,18 @@ public class BackupCommand extends CommandBase {
             }
 
             @Override
+            public boolean isWorldHost() {
+                // The player the integrated server records as its owner (null on servers).
+                MinecraftServer server = MinecraftServer.getServer();
+                return sender instanceof EntityPlayerMP && server != null && sender.getCommandSenderName().equals(server.getServerOwner());
+            }
+
+            @Override
+            public boolean isGameMaster() {
+                return sender.canCommandSenderUseCommand(2, "dragonbackup");
+            }
+
+            @Override
             public String name() {
                 return sender.getCommandSenderName();
             }
