@@ -236,7 +236,7 @@ class BackupPolicyTests(unittest.TestCase):
             scanned = scan_snapshot_files(env_root, classify_regions=False,
                                           policy=BackupScanPolicy(base_patterns=DEFAULT_ENVIRONMENT_PATTERNS))
             kept = {path.relative_to(env_root).as_posix() for path in scanned["other_files"]}
-            self.assertEqual(kept, {"launcher_profiles.json", "options.txt"})
+            self.assertEqual(kept, {"options.txt"})
 
     def test_default_restore_patterns_do_not_exclude_backup_stores_or_worlds(self) -> None:
         self.assertNotIn("dragon_backups/", DEFAULT_WORLD_RESTORE_PATTERNS)

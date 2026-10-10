@@ -34,7 +34,7 @@ public final class ScanPolicy {
         // World folders at the top of the environment only: a mod's own "world" folder (for
         // example config/<mod>/world/) is part of the environment.
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
-                "/launcher_accounts*.json", "/launcher_msa_credentials*.bin"));
+                "/launcher_accounts*.json", "/launcher_msa_credentials*.bin", "/launcher_profiles*.json"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 

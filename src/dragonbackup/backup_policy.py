@@ -24,7 +24,8 @@ DEFAULT_SHARED_BACKUP_PATTERNS = (
     "[Bb]ackup/",
     "[Bb]ackups/",
     # Saved logins: folders and files whose name warns against sending them (such as an
-    # account-switcher mod's), and the official launcher's account files.
+    # account-switcher mod's), and the official launcher's account files (environment:
+    # below; old launchers kept access tokens in launcher_profiles.json).
     "*DO_NOT_SEND*",
     "*DO_NOT_SHARE*",
     "*do_not_send*",
@@ -40,6 +41,7 @@ DEFAULT_ENVIRONMENT_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS + (
     "/world_the_end/",
     "/launcher_accounts*.json",
     "/launcher_msa_credentials*.bin",
+    "/launcher_profiles*.json",
 )
 # Restore rules: a restore leaves the paths a rule matches as they are (the current ones
 # are kept, even where backups keep them too); a negated rule ("!cache/") makes the

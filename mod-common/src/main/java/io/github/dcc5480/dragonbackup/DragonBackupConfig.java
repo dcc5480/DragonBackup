@@ -57,7 +57,8 @@ public class DragonBackupConfig {
         "/world_nether/",
         "/world_the_end/",
         "/launcher_accounts*.json",
-        "/launcher_msa_credentials*.bin"
+        "/launcher_msa_credentials*.bin",
+        "/launcher_profiles*.json"
     };
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
         "!.temp-copies/",
