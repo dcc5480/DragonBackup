@@ -12,8 +12,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Applies diff operations to parsed NBT in place. A port of the Python engine's
- * apply_nbt_diff with the same semantics, including its path syntax quirks, so stores
+ * Applies diff operations to parsed NBT in place. It keeps the semantics of the retired
+ * Python engine's apply_nbt_diff, including its path syntax quirks, so stored diffs
  * written by either implementation restore identically.
  */
 public final class DiffApply {

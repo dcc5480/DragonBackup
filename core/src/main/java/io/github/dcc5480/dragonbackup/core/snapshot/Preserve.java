@@ -20,7 +20,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * What a restore does with the folder it replaces (port of move_restore_preserved_paths). A
+ * What a restore does with the folder it replaces. A
  * restore is written to a new folder and swapped in when the game has closed; then what
  * persists is moved over from the old folder whole, replacing any copy the snapshot had, so
  * the two are never merged: what backups leave out, unless a negated restore rule drops it

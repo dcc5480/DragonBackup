@@ -4,15 +4,13 @@
 """
 import glob
 import json
-import os
-import subprocess
-import sys
 import time
 
 import pytest
 
-from harness.server import REPO, TestServer, built_forge_1102_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar
+from harness.server import TestServer, built_forge_1102_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar
 from harness.world import block_at, day_time, level_data, read_chunk
+from java_cli import cli
 
 TARGETS = {
     '1.7.10': {'forge_version': '1.7.10-10.13.4.1614-1.7.10', 'mod': built_forge_1710_mod_jar, 'pig': 'Pig'},
@@ -25,8 +23,7 @@ BACKUP_DONE = r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation
 
 
 def dragonbackup_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
+    return cli(*args)
 
 
 def make_server(root, mc_version, **kwargs):

@@ -86,10 +86,6 @@ final class ModCommands {
 
     private static Map<String, Object> runtimeMetadata(Main.ArgsView a) {
         Map<String, Object> m = new LinkedHashMap<>();
-        String projectRoot = a.one("--project-root");
-        if (projectRoot != null) {
-            m.put("dragonbackup_project_root", path(projectRoot).toString());
-        }
         String loader = a.one("--mod-loader");
         String version = a.one("--mod-version");
         String mc = a.one("--mod-minecraft-version");

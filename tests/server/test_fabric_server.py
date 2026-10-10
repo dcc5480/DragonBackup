@@ -7,14 +7,13 @@ mod for that version, and drives the server over RCON. Run with:
 """
 import os
 import shutil
-import subprocess
-import sys
 import time
 
 import pytest
 
-from harness.server import REPO, TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
+from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
 from harness.world import block_at, day_time, entities_in_chunk
+from java_cli import cli
 
 # Every Fabric target in the CI matrix, plus the versions at the ends of each jar's declared
 # range (tested_versions); each runs the jar that claims it.
@@ -24,8 +23,7 @@ MARKER = (3, 100, 3)  # x, y, z inside chunk (0, 0)
 
 
 def dragonbackup_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
+    return cli(*args)
 
 
 def start_backup(server: TestServer) -> str:

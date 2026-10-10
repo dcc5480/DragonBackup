@@ -9,18 +9,16 @@ Covers both world layouts (dimensions in DIM-1/DIM1 or in separate Bukkit folder
 Minecraft 26.1, dimensions/minecraft/<name> from 26.1) and both dimension lookups.
 """
 import json
-import os
-import subprocess
-import sys
 import time
 
 import pytest
 
-from harness.server import (REPO, TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, built_forge_modern_mod_jar,
+from harness.server import (TestServer, built_bukkit_plugin_jar, built_fabric_mod_jar, built_forge_modern_mod_jar,
                             fabric_api_jar_for,
                             built_neoforge_mod_jar)
 from harness.world import block_at, dimension
 from test_fabric_server import wait_for_restore_state
+from java_cli import cli
 
 LEVEL = 'survival'
 RESTORED = (3, 100, 3)   # chunk 0,0: inside the restored range
@@ -28,8 +26,7 @@ KEPT = (35, 100, 3)      # chunk 2,0: outside it
 
 
 def dragonbackup_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
+    return cli(*args)
 
 
 def dimension_folder(server, loader, name):

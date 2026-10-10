@@ -60,7 +60,7 @@ public class DragonBackupConfig {
         "/launcher_msa_credentials*.bin",
         "/launcher_profiles*.json"
     };
-    // Restore rules (see backup_policy.py): kept through a restore, then dropped ("!").
+    // Restore rules (see core's Preserve.java): kept through a restore, then dropped ("!").
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
         "dragon_backups/",
         "_environments/",
@@ -161,21 +161,8 @@ public class DragonBackupConfig {
     // Singleplayer: open the world again after a world restore (the game stays open either way).
     public boolean reopenWorldAfterRestore = true;
 
-    // Backup engine: "java" (built into the mod, default) or "python" (external Python
-    // engine from the Minecraft-Compression repository; uses the Python settings below).
-    public String backupEngine = "java";
-    // Worker threads for the Java engine: 0 = automatic (half the CPU cores, at most 8).
+    // Worker threads for the backup engine: 0 = automatic (half the CPU cores, at most 8).
     public int backupThreads = 0;
-
-    // Python process configuration (only used when backupEngine is "python")
-    public String pythonExecutable = "python3";  // python executable (or full path)
-    public String pythonPath = null;             // PYTHONPATH env var, if needed
-    public boolean autoSetupVenv = false;        // create/use venv automatically on first backup
-    public String venvPath = null;               // optional absolute/relative path to venv dir
-    public String projectRoot = null;            // optional path to Minecraft-Compression repository root
-    public boolean autoCloneRepo = false;        // clone Minecraft-Compression automatically if missing
-    public String gitExecutable = "git";        // git executable used for auto-clone
-    public String repositoryUrl = "https://github.com/dcc5480/Minecraft-Compression.git";
 
     // Scheduler configuration
     public boolean schedulerEnabled = false;
@@ -428,30 +415,6 @@ public class DragonBackupConfig {
         } catch (Exception e) {
             return false;
         }
-    }
-
-    public static boolean shouldAutoSetupVenv() {
-        return load().autoSetupVenv;
-    }
-
-    public static String getVenvPath() {
-        return load().venvPath;
-    }
-
-    public static String getProjectRoot() {
-        return load().projectRoot;
-    }
-
-    public static boolean shouldAutoCloneRepo() {
-        return load().autoCloneRepo;
-    }
-
-    public static String getGitExecutable() {
-        return load().gitExecutable;
-    }
-
-    public static String getRepositoryUrl() {
-        return load().repositoryUrl;
     }
 
     /** The loader's config directory; the mod's files go in its dragonbackup/ subfolder. */

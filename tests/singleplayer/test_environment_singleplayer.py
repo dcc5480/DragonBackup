@@ -5,8 +5,6 @@
 An environment restore replaces files the running game has loaded (mods, configs), so the
 game closes completely and a helper swaps the files in after the process exits.
 """
-import os
-import subprocess
 import sys
 import time
 
@@ -21,6 +19,7 @@ from test_forge_family_singleplayer import client_mods
 
 sys.path.insert(0, str(REPO / 'tests' / 'server'))
 from test_fabric_server import wait_for_restore_state  # noqa: E402
+from java_cli import cli
 
 WORLD = 'SpTest'
 X, Y, Z = 3, 100, 3
@@ -29,8 +28,7 @@ TARGETS = [('fabric', '1.21.11'), ('fabric', '26.3'), ('neoforge', '1.21.1'), ('
 
 
 def dragonbackup_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
+    return cli(*args)
 
 
 def make_client(tmp_path, loader, mc_version):

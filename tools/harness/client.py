@@ -25,7 +25,7 @@ from typing import List, Optional, Sequence
 from . import fetch
 from .server import REPO
 
-from dragonbackup.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
+from mcdata.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
 
 AUTOPILOT_PROJECT = REPO / 'test-mods' / 'autopilot-fabric'
 _live_process_groups: set = set()

@@ -1,4 +1,4 @@
-"""The Java CLI's import command: world folders, archives and URLs become validated snapshots.
+"""The import command: world folders, archives and URLs become validated snapshots.
 
 Worlds are assembled from the corpus (see test_end_to_end). Sources must be left as they
 were, downloads and extracted copies removed, and every snapshot must restore exactly.
@@ -13,21 +13,12 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from conftest import CORPUS, corpus_versions
+from conftest import CORPUS, cli, corpus_versions
 
 from compare_worlds import compare
-from test_chunk_hashes import _java_cli
-from test_end_to_end import write_world
+from test_end_to_end import THRESHOLD, write_world
 
 VERSION = corpus_versions()[-1]
-
-
-def _java_built():
-    from java_parity import CLI_JAR
-    return CLI_JAR.exists()
-
-
-pytestmark = pytest.mark.skipif(not _java_built(), reason='Java CLI not built')
 
 
 def _server_dir(root: Path, side: str) -> Path:
@@ -82,7 +73,7 @@ def test_import_folders_archives_and_urls(tmp_path):
     try:
         url = f'http://127.0.0.1:{server.server_address[1]}/daily.0.tar.gz'
         store, report = tmp_path / 'store', tmp_path / 'report.jsonl'
-        proc = _java_cli('--store', str(store), 'import', str(folder), str(sources / 'daily.1.zip'), url,
+        proc = cli('--store', str(store), 'import', str(folder), str(sources / 'daily.1.zip'), url,
                          '--restore-check', '--report', str(report), '--sort', 'given')
     finally:
         server.shutdown()
@@ -99,11 +90,11 @@ def test_import_folders_archives_and_urls(tmp_path):
     assert [r['snapshot'] for r in records] == [0, 1, 2]
     assert all(r['ignored'] == ['backup/'] for r in records)
 
-    listing = _java_cli('--store', str(store), 'list')
+    listing = cli('--store', str(store), 'list')
     assert [line.split()[-1] for line in listing.stdout.splitlines()] == ['daily.2', 'daily.1', 'daily.0']
     for snapshot, expected in enumerate((folder, staging, staging_c)):
         out = tmp_path / f'restored-{snapshot}'
-        proc = _java_cli('--store', str(store), 'restore', str(snapshot), str(out))
+        proc = cli('--store', str(store), 'restore', str(snapshot), str(out))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         shutil.rmtree(expected / 'server' / 'world' / 'backup')
         problems, summary = compare(expected / 'server' / 'world', out, exact=True)
@@ -114,11 +105,11 @@ def test_import_resumes_and_stops_when_validation_fails(tmp_path):
     first = _server_dir(tmp_path / 'first', 'a')
     second = _server_dir(tmp_path / 'second', 'b')
     store = tmp_path / 'store'
-    proc = _java_cli('--store', str(store), 'import', str(first))
+    proc = cli('--store', str(store), 'import', str(first))
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # Rerunning with one more source imports only that one.
-    proc = _java_cli('--store', str(store), 'import', str(first), str(second))
+    proc = cli('--store', str(store), 'import', str(first), str(second))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert len(_snapshot_metadata(store)) == 2
 
@@ -129,7 +120,7 @@ def test_import_resumes_and_stops_when_validation_fails(tmp_path):
     del data['metadata']['import_validated']
     manifest.write_text(json.dumps(data))
     (second / 'server' / 'world' / 'icon.png').write_bytes(b'\x89PNG changed')
-    proc = _java_cli('--store', str(store), 'import', str(first), str(second))
+    proc = cli('--store', str(store), 'import', str(first), str(second))
     assert proc.returncode == 1
     assert 'does not match its source' in proc.stderr and 'icon.png' in proc.stderr
     assert len(_snapshot_metadata(store)) == 2
@@ -139,9 +130,9 @@ def test_import_refuses_ambiguous_sources(tmp_path):
     source = tmp_path / 'two-worlds'
     write_world(source / 'world', VERSION, 'a')
     write_world(source / 'world_nether', VERSION, 'b')
-    proc = _java_cli('--store', str(tmp_path / 'store'), 'import', str(source))
+    proc = cli('--store', str(tmp_path / 'store'), 'import', str(source))
     assert proc.returncode == 1 and 'choose one with --world' in proc.stderr
-    proc = _java_cli('--store', str(tmp_path / 'store'), 'import', str(source), '--world', 'world_nether')
+    proc = cli('--store', str(tmp_path / 'store'), 'import', str(source), '--world', 'world_nether')
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -160,16 +151,16 @@ def test_import_names_unreadable_sources(tmp_path):
     empty.write_bytes(b'')
     store, report = tmp_path / 'store', tmp_path / 'report.jsonl'
 
-    proc = _java_cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good))
+    proc = cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good))
     assert proc.returncode == 1
     assert '2 source(s) cannot be read, so nothing was imported' in proc.stderr
     assert f'{cut}: the zip file is cut off' in proc.stderr and f'{empty}: the file is empty' in proc.stderr
     assert '--skip-unreadable' in proc.stderr and not store.exists()
 
-    proc = _java_cli('--store', str(store), 'import', str(cut), str(archive), '--sort', 'given')
+    proc = cli('--store', str(store), 'import', str(cut), str(archive), '--sort', 'given')
     assert proc.returncode == 1 and f'{cut}: the zip file is cut off' in proc.stderr
 
-    proc = _java_cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good),
+    proc = cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good),
                      '--skip-unreadable', '--report', str(report))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stderr.count('skipped the world, which cannot be read') == 2
@@ -178,18 +169,19 @@ def test_import_names_unreadable_sources(tmp_path):
     assert skipped == [str(cut), str(empty)]
 
     # A world folder given as its own environment is refused before anything is read.
-    proc = _java_cli('--store', str(tmp_path / 'store2'), 'import', str(good), '--environments', str(good))
+    proc = cli('--store', str(tmp_path / 'store2'), 'import', str(good), '--environments', str(good))
     assert proc.returncode == 2 and 'is the world folder' in proc.stderr
 
 
 def _java_cli_loud(*args):
+    """The CLI without -q (its progress and summary lines)."""
     import subprocess
-    from java_parity import java_command, java_env
+    from java_cli import java_command, java_env
     return subprocess.run([*java_command(), *args], env=java_env(), capture_output=True, text=True)
 
 
 def _set_last_played(world: Path, millis: int):
-    from dragonbackup.nbt import parse_nbt, serialize_nbt
+    from mcdata.nbt import parse_nbt, serialize_nbt
     name, root = parse_nbt((world / 'level.dat').read_bytes())
     data = root.get('Data', root)
     data['LastPlayed'] = millis  # above 2^31, so stored as a long
@@ -205,7 +197,7 @@ def test_import_orders_by_save_time_and_explains_ties(tmp_path):
     ties go by the newest chunk save time, then file times, then the order given (with a
     warning when the tied worlds differ); identical copies are reported as unchanged."""
     import os
-    from dragonbackup.restore_v2 import RegionFileWriter
+    from mcdata.region import RegionFileWriter
     base = tmp_path / 'rsnapshot'
     a = base / 'monthly.4' / 'world'
     write_world(a, VERSION, 'a')
@@ -231,7 +223,7 @@ def test_import_orders_by_save_time_and_explains_ties(tmp_path):
     proc = _java_cli_loud('--store', str(store), 'import', str(d), str(b), str(c), str(e), str(a), '--restore-check')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'ordered by save time' in proc.stdout
-    listing = _java_cli('--store', str(store), 'list')
+    listing = cli('--store', str(store), 'list')
     assert [line.split()[-1] for line in listing.stdout.splitlines()] == [
         'monthly.4/world', 'monthly.0/world', 'monthly.1/world', 'monthly.2/world', 'monthly.3/world']
     lines = {line.split()[1]: line for line in proc.stdout.splitlines() if line.startswith('[')}
@@ -265,7 +257,7 @@ def test_import_with_environments(tmp_path):
     worlds = [str(s / 'world') for s in servers]
     args = ['--store', str(store), 'import', *worlds, '--environments', str(servers[0]), '-', str(servers[2]),
             str(servers[1]), '--environment', str(extra), '--restore-check', '--report', str(tmp_path / 'report.jsonl')]
-    proc = _java_cli(*args)
+    proc = cli(*args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'environment: 1 path(s) left out by the ignore rules: cache/' in proc.stderr  # latest.log is kept
     env_store = tmp_path / 'stores' / '_environments' / 'server'
@@ -280,14 +272,14 @@ def test_import_with_environments(tmp_path):
     assert len(records) == 5 and sum(1 for r in records if r['source'] is None) == 2
 
     out = tmp_path / 'restored-env'
-    assert _java_cli('--store', str(env_store), 'restore', '1', str(out)).returncode == 0
+    assert cli('--store', str(env_store), 'restore', '1', str(out)).returncode == 0
     assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 12
     assert (out / 'server.properties').exists()
     assert (out / 'logs' / 'latest.log').read_text() == 'log\n'
     assert not (out / 'world').exists() and not (out / 'cache').exists()
 
     # Rerunning finds every snapshot again instead of adding new ones.
-    proc = _java_cli(*args)
+    proc = cli(*args)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert len(_snapshot_metadata(env_store)) == 4 and len(_snapshot_metadata(store)) == 3
 
@@ -304,7 +296,7 @@ def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
         z.write_bytes(z.read_bytes()[:z.stat().st_size // 2])
         cut.append(z)
     store = tmp_path / 'stores' / 'world-store'
-    proc = _java_cli('--store', str(store), 'import', str(cut[0]), str(servers[1] / 'world'),
+    proc = cli('--store', str(store), 'import', str(cut[0]), str(servers[1] / 'world'),
                      '--environments', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert f'skipped the world, which cannot be read: {cut[0]}: the zip file is cut off' in proc.stderr
@@ -322,7 +314,6 @@ def test_import_large_environment_file(tmp_path):
     """A large file in an environment (an old world archive left in the server folder) is
     stored in parts, validated and restore-checked part by part, and reported."""
     import os
-    from dragonbackup.large_files import THRESHOLD
     server = _server_dir(tmp_path / 'hourly.0', 'a') / 'server'
     big = os.urandom(THRESHOLD + 12345)
     (server / 'world-20190426.zip').write_bytes(big)
@@ -332,7 +323,7 @@ def test_import_large_environment_file(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'world-20190426.zip (0.07 GB) is backed up in parts' in proc.stderr
     out = tmp_path / 'restored'
-    assert _java_cli('--store', str(tmp_path / 'stores' / '_environments' / 'server'), 'restore', '0', str(out)).returncode == 0
+    assert cli('--store', str(tmp_path / 'stores' / '_environments' / 'server'), 'restore', '0', str(out)).returncode == 0
     assert (out / 'world-20190426.zip').read_bytes() == big
 
 
@@ -351,12 +342,12 @@ def test_import_environment_from_the_worlds_archive(tmp_path):
     env_list = tmp_path / 'environments.txt'
     env_list.write_text(f'# first world without one\n-\n{zips[1]}\n\n')
     store = tmp_path / 'stores' / 'w'
-    proc = _java_cli('--store', str(store), 'import', *map(str, zips), '--environment-sources-file', str(env_list))
+    proc = cli('--store', str(store), 'import', *map(str, zips), '--environment-sources-file', str(env_list))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     env_store = tmp_path / 'stores' / '_environments' / 'server'
     assert [m.get('linked_environment_snapshot_version') for m in _snapshot_metadata(store)] == [None, 0]
     out = tmp_path / 'restored-env'
-    assert _java_cli('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
+    assert cli('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
     assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 11
     assert not (out / 'world').exists()
 
@@ -439,11 +430,11 @@ def test_import_orders_zip_links_by_save_time(tmp_path):
     try:
         base = f'http://127.0.0.1:{server.server_address[1]}'
         store = tmp_path / 'store'
-        proc = _java_cli('--store', str(store), 'import', f'{base}/b.zip', f'{base}/a.zip')
+        proc = cli('--store', str(store), 'import', f'{base}/b.zip', f'{base}/a.zip')
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        listing = _java_cli('--store', str(store), 'list')
+        listing = cli('--store', str(store), 'list')
         assert [line.split()[-1] for line in listing.stdout.splitlines()] == ['a', 'b']
-        proc = _java_cli('--store', str(tmp_path / 'other'), 'import', f'http://127.0.0.1:{plain.server_address[1]}/b.zip')
+        proc = cli('--store', str(tmp_path / 'other'), 'import', f'http://127.0.0.1:{plain.server_address[1]}/b.zip')
         assert proc.returncode != 0 and '--sort given' in proc.stderr
     finally:
         server.shutdown()

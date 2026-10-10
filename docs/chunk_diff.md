@@ -1,6 +1,6 @@
 # NBT-Aware Chunk Diffing System
 
-This document describes the chunk diffing system in `chunk_diff.py`, which provides compact, semantic diffs for Minecraft NBT data with cross-version compatibility.
+This document describes the chunk diffing system (`core/.../diff/`: `DiffEngine` computes diffs, `Level2` canonicalizes block data, `DiffApply` replays them, `DiffCodec` stores them, `ChunkDiffs` ties them together), which provides compact, semantic diffs for Minecraft NBT data with cross-version compatibility. The examples below show NBT as Python-like literals.
 
 ## Overview
 
@@ -167,22 +167,16 @@ values are stored on their own ([store format 5](java-engine.md#chunks-saved-aga
 
 ## Usage Example
 
-```python
-from dragonbackup.chunk_diff import compute_chunk_diff, apply_chunk_diff
+```java
+// Diff from the chunk version a chain ends at to a new chunk blob, verified by replaying it
+ChunkDiffs.ChainState chain = ChunkDiffs.replay(baseBlob, earlierDiffs);
+Diff diff = ChunkDiffs.computeChunkDiff(chain, baseBlob, newBlob, null, ":" + baseVersion, stats);
+if (diff == null || diff.serialized.length >= threshold * newBlob.length) {
+    // store the full chunk
+}
 
-# Compute diff between two chunk blobs
-diff = compute_chunk_diff(old_blob, new_blob, old_hash, use_level2=True)
-
-# Check if diff is efficient
-if diff and diff.is_efficient(len(new_blob), threshold=0.5):
-    # Store diff instead of full chunk
-    store_diff(diff)
-else:
-    # Store full chunk
-    store_chunk(new_blob)
-
-# Later: reconstruct chunk from base + diff
-restored_blob = apply_chunk_diff(base_blob, diff, use_level2=True)
+// Later: rebuild the chunk from its base and diffs (oldest first)
+byte[] restored = ChunkDiffs.rebuildBlob(baseBlob, diffs);
 ```
 
 ## Performance Considerations

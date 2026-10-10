@@ -1,23 +1,16 @@
-"""Chunk range backups (Java engine): a snapshot that stores only a rectangle of chunks
+"""Chunk range backups: a snapshot that stores only a rectangle of chunks
 and lists the rest of the world as in the snapshot before it. Also notes and who made a
 backup, which list --json shows."""
 import json
 import shutil
 import struct
 
-import pytest
 
 from compare_worlds import _chunks
-from dragonbackup.restore_v2 import RegionFileWriter
-from test_chunk_restore import VERSION, java_cli
-from test_end_to_end import dragonbackup as python_cli, write_world
-
-
-@pytest.fixture(autouse=True)
-def _needs_java():
-    from java_parity import CLI_JAR
-    if not CLI_JAR.exists():
-        pytest.skip('Java CLI not built')
+from conftest import cli
+from mcdata.region import RegionFileWriter
+from test_chunk_restore import VERSION
+from test_end_to_end import write_world
 
 
 def copy_range(world, dest, x1, z1, x2, z2, folder='region'):
@@ -49,7 +42,7 @@ def copy_range(world, dest, x1, z1, x2, z2, folder='region'):
 
 
 def listing(store):
-    proc = java_cli('--store', str(store), 'list', '--json')
+    proc = cli('--store', str(store), 'list', '--json')
     assert proc.returncode == 0, proc.stderr
     return {s['version']: s for s in json.loads(proc.stdout)}
 
@@ -63,7 +56,7 @@ def test_chunk_range_backup(tmp_path):
     store, world, old = tmp_path / 'store', tmp_path / 'world', tmp_path / 'old'
     write_world(world, VERSION, 'a')
     write_world(old, VERSION, 'a')
-    assert java_cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
 
@@ -71,7 +64,7 @@ def test_chunk_range_backup(tmp_path):
     # mods back up a copy of only those chunks and validate the snapshot against it.
     chunks = tmp_path / 'chunks'
     copy_range(world, chunks, 30, 0, 35, 1)
-    proc = java_cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--restore-path', str(chunks),
+    proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--restore-path', str(chunks),
                     '--from=30,0', '--to=35,1', '--dimension', 'region', '--validate', '--note=portal area',
                     '--initiated-by=player', '--initiated-by-name=Alex')
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -79,43 +72,42 @@ def test_chunk_range_backup(tmp_path):
     assert entry['chunk_range'] == {'region_dir': 'region', 'from': [30, 0], 'to': [35, 1], 'base_snapshot': 0}
     assert entry['note'] == 'portal area' and entry['initiated_by'] == {'kind': 'player', 'name': 'Alex'}
 
-    # Restored whole (either engine), it is snapshot 0 with the range's chunks from world b,
+    # Restored whole, it is snapshot 0 with the range's chunks from world b,
     # and validate checks that whole world.
     reference = tmp_path / 'reference'
     write_world(reference, VERSION, 'a')
-    for cli in (java_cli, python_cli):
-        out = tmp_path / f'whole-{cli.__name__}'
-        proc = cli('--store', str(store), 'restore', '1', str(out))
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        for name in ('r.0.0.mca', 'r.1.0.mca'):
-            restored, new, a = (_chunks(w / 'region' / name) for w in (out, world, reference))
-            for coord in set(restored) | set(new) | set(a):
-                assert restored.get(coord) == (new if in_range(coord, name) else a).get(coord), (cli, name, coord)
-        assert java_cli('--store', str(store), 'validate', '1', str(out)).returncode == 0
-    assert java_cli('--store', str(store), 'validate', '1', str(world)).returncode != 0, 'outside the range it is snapshot 0'
+    out = tmp_path / 'whole'
+    proc = cli('--store', str(store), 'restore', '1', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for name in ('r.0.0.mca', 'r.1.0.mca'):
+        restored, new, a = (_chunks(w / 'region' / name) for w in (out, world, reference))
+        for coord in set(restored) | set(new) | set(a):
+            assert restored.get(coord) == (new if in_range(coord, name) else a).get(coord), (name, coord)
+    assert cli('--store', str(store), 'validate', '1', str(out)).returncode == 0
+    assert cli('--store', str(store), 'validate', '1', str(world)).returncode != 0, 'outside the range it is snapshot 0'
 
     # Its chunks go back into a world with restore-chunks; a request beyond it is warned about.
-    proc = java_cli('--store', str(store), 'restore-chunks', '1', str(old), '--from', '30,0', '--to', '35,1')
+    proc = cli('--store', str(store), 'restore-chunks', '1', str(old), '--from', '30,0', '--to', '35,1')
     assert proc.returncode == 0, proc.stderr
     for name in ('r.0.0.mca', 'r.1.0.mca'):
         restored, new, a = (_chunks(w / 'region' / name) for w in (old, world, reference))
         for coord in set(restored) | set(new) | set(a):
             assert restored.get(coord) == (new if in_range(coord, name) else a).get(coord), (name, coord)
-    proc = java_cli('--store', str(store), 'restore-chunks', '1', str(old), '--from', '0,0', '--to', '35,1', '--dry-run')
+    proc = cli('--store', str(store), 'restore-chunks', '1', str(old), '--from', '0,0', '--to', '35,1', '--dry-run')
     assert proc.returncode == 0 and 'chunk range backup' in proc.stderr
 
     # The next full backup is based on it and restores exactly.
-    proc = java_cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
     assert proc.returncode == 0, proc.stderr
-    assert java_cli('--store', str(store), 'validate', '2', str(world)).returncode == 0
+    assert cli('--store', str(store), 'validate', '2', str(world)).returncode == 0
     out = tmp_path / 'out'
-    proc = java_cli('--store', str(store), 'restore', '2', str(out))
+    proc = cli('--store', str(store), 'restore', '2', str(out))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     for name in ('r.0.0.mca', 'r.1.0.mca'):
         assert _chunks(out / 'region' / name) == _chunks(world / 'region' / name)
 
     # The command line's backup makes chunk range backups too (block coordinates here).
-    proc = java_cli('--store', str(store), 'backup', str(world), '--blocks', '--from', '0,0', '--to', '15,15')
+    proc = cli('--store', str(store), 'backup', str(world), '--blocks', '--from', '0,0', '--to', '15,15')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert listing(store)[3]['chunk_range'] == {'region_dir': 'region', 'from': [0, 0], 'to': [0, 0], 'base_snapshot': 2}
 
@@ -148,7 +140,7 @@ def test_stacked_chunk_range_backups_restore_whole(tmp_path):
         if world.exists():
             shutil.rmtree(world)
         shutil.copytree(versions[side], world)
-        proc = java_cli('--store', str(store), 'backup', str(world), '--no-environment', *args)
+        proc = cli('--store', str(store), 'backup', str(world), '--no-environment', *args)
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # Chunks 26..35 from world b, then 31..40 from world c; both cross from r.0.0 into r.1.0,
@@ -172,25 +164,24 @@ def test_stacked_chunk_range_backups_restore_whole(tmp_path):
     reference = {side: {name: _chunks(path / 'region' / name) for name in ('r.0.0.mca', 'r.1.0.mca')}
                  for side, path in versions.items()}
     for version, layers in cases.items():
-        for cli in (java_cli, python_cli):
-            out = tmp_path / f'restored-{version}-{cli.__name__}'
-            proc = cli('--store', str(store), 'restore', str(version), str(out))
-            assert proc.returncode == 0, proc.stdout + proc.stderr
-            sides = set()
-            for name in ('r.0.0.mca', 'r.1.0.mca'):
-                restored = _chunks(out / 'region' / name)
-                coords = set(restored).union(*(reference[side][name] for side in 'abc'))
-                for coord in coords:
-                    side = expected(name, coord, layers)
-                    sides.add(side)
-                    assert restored.get(coord) == reference[side][name].get(coord), (version, cli, name, coord, side)
-            assert sides == {'a'} | {side for side, _ in layers}, (version, sides)
-            assert java_cli('--store', str(store), 'validate', str(version), str(out)).returncode == 0
+        out = tmp_path / f'restored-{version}'
+        proc = cli('--store', str(store), 'restore', str(version), str(out))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        sides = set()
+        for name in ('r.0.0.mca', 'r.1.0.mca'):
+            restored = _chunks(out / 'region' / name)
+            coords = set(restored).union(*(reference[side][name] for side in 'abc'))
+            for coord in coords:
+                side = expected(name, coord, layers)
+                sides.add(side)
+                assert restored.get(coord) == reference[side][name].get(coord), (version, name, coord, side)
+        assert sides == {'a'} | {side for side, _ in layers}, (version, sides)
+        assert cli('--store', str(store), 'validate', str(version), str(out)).returncode == 0
 
     # A full backup on top of them is the world itself again.
     backup('c')
     out = tmp_path / 'restored-3'
-    assert java_cli('--store', str(store), 'restore', '3', str(out)).returncode == 0
+    assert cli('--store', str(store), 'restore', '3', str(out)).returncode == 0
     for name in ('r.0.0.mca', 'r.1.0.mca'):
         assert _chunks(out / 'region' / name) == reference['c'][name]
 
@@ -198,13 +189,13 @@ def test_stacked_chunk_range_backups_restore_whole(tmp_path):
 def test_notes_can_be_changed(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
-    assert java_cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     assert listing(store)[0]['note'] is None
-    assert java_cli('--store', str(store), 'note', 'latest', 'before', 'the', 'raid').returncode == 0
+    assert cli('--store', str(store), 'note', 'latest', 'before', 'the', 'raid').returncode == 0
     assert listing(store)[0]['note'] == 'before the raid'
-    assert java_cli('--store', str(store), 'note', '0', '--note=-- keep --').returncode == 0
+    assert cli('--store', str(store), 'note', '0', '--note=-- keep --').returncode == 0
     assert listing(store)[0]['note'] == '-- keep --'
-    assert java_cli('--store', str(store), 'note', '0').returncode == 0
+    assert cli('--store', str(store), 'note', '0').returncode == 0
     assert listing(store)[0]['note'] is None
 
 
@@ -214,7 +205,7 @@ def test_prepared_chunk_restore_is_applied_to_the_closed_world(tmp_path):
     chunks into the live world, keeping everything outside the range as saved."""
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
-    assert java_cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
     shutil.rmtree(world)
     write_world(world, VERSION, 'b')
     before = {name: _chunks(world / 'region' / name) for name in ('r.0.0.mca', 'r.1.0.mca')}
@@ -223,7 +214,7 @@ def test_prepared_chunk_restore_is_applied_to_the_closed_world(tmp_path):
         'status': 'prepared_chunks', 'live_world_path': str(world), 'chunk_restore_target': str(world),
         'store_path': str(store), 'rollback_world_path': str(tmp_path / 'rollback'), 'snapshot_version': 0,
         'chunks_from': [30, 0], 'chunks_to': [35, 1], 'dimension': 'overworld', 'force': False}))
-    proc = java_cli('complete-restore-swap', '--state-file', str(state))
+    proc = cli('complete-restore-swap', '--state-file', str(state))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert json.loads(state.read_text())['status'] == 'swapped'
     reference = tmp_path / 'reference'

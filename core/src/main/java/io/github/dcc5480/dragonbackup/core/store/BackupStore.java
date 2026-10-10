@@ -279,7 +279,9 @@ public final class BackupStore implements AutoCloseable {
             return id;
         }
         if (!create) {
-            return -1;
+            // Rows the oldest Windows engines wrote, with backslash separators (as keyVariants).
+            id = regionIds.get(key.replace('/', '\\'));
+            return id != null ? id : -1;
         }
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO regions (path) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, key);

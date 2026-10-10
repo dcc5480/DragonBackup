@@ -21,8 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Restores a rectangle of chunks from a snapshot into an existing world, in place (port
- * of chunk_restore.py). Chunks outside the range keep their exact bytes; chunks inside
+ * Restores a rectangle of chunks from a snapshot into an existing world, in place. Chunks outside the range keep their exact bytes; chunks inside
  * are replaced by the snapshot's version or removed if it had none. Original region
  * files are copied to a backup folder first; 1.17+ entities/ and poi/ chunks follow.
  *

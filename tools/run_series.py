@@ -16,7 +16,6 @@ extra disk space), which keeps the world name constant like a real world over ti
 import argparse
 import glob
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -25,8 +24,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / 'Sample Worlds' / 'Tests'
-sys.path.insert(0, str(REPO / 'src'))
 sys.path.insert(0, str(REPO / 'tools'))
+
+from java_cli import java_command, java_env  # noqa: E402
 
 PRESETS = {
     # Large heavily-played modded singleplayer world, oldest to newest.
@@ -63,10 +63,7 @@ def main():
     parser.add_argument('--environment', type=Path, help='environment directory to back up with each snapshot')
     parser.add_argument('--report', type=Path, default=REPO / 'tmp' / 'series-report.txt')
     parser.add_argument('--keep', action='store_true', help='keep the store and restored world afterwards')
-    parser.add_argument('--src', type=Path, default=REPO / 'src', help='Python source tree to test (default: this checkout)')
-    parser.add_argument('--engine', choices=['python', 'java'], default='python',
-                        help='Engine to run (java uses core/dragonbackup; build it with ./gradlew cliJar)')
-    parser.add_argument('--threads', type=int, default=None, help='Java engine worker threads')
+    parser.add_argument('--threads', type=int, default=None, help='engine worker threads')
     parser.add_argument('--validate', action='store_true',
                         help='time a quick validation (what the mods run) of each snapshot against its world')
     parser.add_argument('--no-compare', action='store_true',
@@ -75,22 +72,16 @@ def main():
     worlds = PRESETS[args.preset] if args.preset else args.worlds
     if not worlds:
         parser.error('give world directories or --preset')
-    label = (args.preset or worlds[0].parent.name) + ('' if args.engine == 'python' else f'-{args.engine}')
-    if args.engine == 'java' and args.threads:
+    label = args.preset or worlds[0].parent.name
+    if args.threads:
         label += f'-t{args.threads}'
 
     work = args.work / label
     if work.exists():
         shutil.rmtree(work)
     store, world = work / 'store', work / 'world' / worlds[-1].name
-    env = dict(os.environ, PYTHONPATH=str(args.src.resolve()))
-
-    if args.engine == 'java':
-        from java_parity import java_command, java_env
-        env = java_env()
-        base_cmd = [*java_command(), '-q'] + (['--threads', str(args.threads)] if args.threads else [])
-    else:
-        base_cmd = [sys.executable, '-m', 'dragonbackup', '-q']
+    env = java_env()
+    base_cmd = [*java_command(), '-q'] + (['--threads', str(args.threads)] if args.threads else [])
 
     def cli(*cli_args):
         start = time.perf_counter()
@@ -130,7 +121,7 @@ def main():
             f'{stats["added_chunks"]:6d} {stats["unchanged_chunks"]:9d} '
             f'{verify.get("mismatch", 0) + verify.get("error", 0):9d}{validation}')
 
-    if args.validate and args.engine == 'java':
+    if args.validate:
         proc, seconds = cli('validate', str(len(worlds) - 1), str(world), '--full-validate')
         out(f'full validation of the last snapshot: {"OK" if proc.returncode == 0 else "FAILED"} ({seconds:.1f} s)')
     store_mb = sum(p.stat().st_size for p in store.rglob('*') if p.is_file()) / 1e6

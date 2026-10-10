@@ -37,7 +37,7 @@ import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
 /**
- * Creates snapshots (port of the Python engine's create_snapshot_v2).
+ * Creates snapshots.
  *
  * <p>Region files and other files are processed by worker threads, each with its own
  * read connection to the store; the calling thread is the only writer and assembles

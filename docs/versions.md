@@ -83,5 +83,5 @@ on 1.8.8 and later. Tested on Paper 1.8.8, 1.12.2, 1.21.1 and 26.3, Purpur 1.21.
 
 ## Command line
 
-The engine's command-line interface (`java -jar` on any mod jar, or the Python engine)
+The engine's command-line interface (`java -jar` on any mod jar)
 backs up, restores, imports and validates worlds of every format without a running game.

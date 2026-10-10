@@ -15,7 +15,6 @@ For developers:
 - [Mod architecture](mod-architecture.md): how the mods for every loader and version share
   their code
 - [How the mods run the engine](mod-interface.md): commands, exit codes, notification files
-- [The engine](java-engine.md): the Java and Python engines, store formats, speed
+- [The engine](java-engine.md): store formats, speed
 - [Chunk diffs](chunk_diff.md): how changed chunks and NBT files are diffed
 - [Future work](future-work.md) and [ideas for smaller backups](size-ideas.md)
-- [Python engine on Apple Silicon](python-venv-architecture.md)

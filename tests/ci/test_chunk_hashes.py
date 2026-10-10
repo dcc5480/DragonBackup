@@ -1,41 +1,17 @@
 """Full chunk versions are identified by their compressed bytes (store format 3).
 
 New and byte-identical chunks are never decompressed; a chunk recompressed differently
-but with the same NBT is still unchanged. Run with both engines.
+but with the same NBT is still unchanged.
 """
-import os
 import sqlite3
 import struct
-import subprocess
-import sys
 import zlib
 
-import pytest
 import xxhash
-from conftest import REPO, corpus_versions
+from conftest import cli, corpus_versions
 
-from dragonbackup.region import RegionFile
-from dragonbackup.restore_v2 import RegionFileWriter
+from mcdata.region import RegionFile, RegionFileWriter
 from test_end_to_end import write_world
-
-
-def _python_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', '-q', *args], env=env, capture_output=True, text=True)
-
-
-def _java_cli(*args):
-    from java_parity import java_command, java_env
-    return subprocess.run([*java_command(), '-q', *args], env=java_env(), capture_output=True, text=True)
-
-
-def _engines():
-    from java_parity import CLI_JAR
-    return ['python', pytest.param('java', marks=pytest.mark.skipif(not CLI_JAR.exists(), reason='Java CLI not built'))]
-
-
-def _cli(engine):
-    return _python_cli if engine == 'python' else _java_cli
 
 
 def _backup(cli, store, world):
@@ -68,9 +44,7 @@ def _recompress(blob, level):
     return struct.pack('>I', len(body) + 1) + blob[4:5] + body
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_full_versions_carry_blob_hash_and_diffs_content_hash(tmp_path, engine):
-    cli = _cli(engine)
+def test_full_versions_carry_blob_hash_and_diffs_content_hash(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     version = '26.3'  # its pairs change more than LastUpdate/InhabitedTime (older ones only those)
     write_world(world, version, 'a')
@@ -94,9 +68,7 @@ def test_full_versions_carry_blob_hash_and_diffs_content_hash(tmp_path, engine):
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_recompressed_chunks_with_same_nbt_are_unchanged(tmp_path, engine):
-    cli = _cli(engine)
+def test_recompressed_chunks_with_same_nbt_are_unchanged(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, corpus_versions()[-1], 'a')
     _backup(cli, store, world)
@@ -118,9 +90,7 @@ def test_recompressed_chunks_with_same_nbt_are_unchanged(tmp_path, engine):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_undecompressable_chunk_is_stored_and_recognised_by_its_bytes(tmp_path, engine):
-    cli = _cli(engine)
+def test_undecompressable_chunk_is_stored_and_recognised_by_its_bytes(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     garbage = struct.pack('>I', 41) + b'\x02' + bytes(range(40))  # zlib type, not a zlib stream
     writer = RegionFileWriter(world / 'region' / 'r.0.0.mca')
@@ -135,9 +105,7 @@ def test_undecompressable_chunk_is_stored_and_recognised_by_its_bytes(tmp_path, 
     assert RegionFile(out / 'region' / 'r.0.0.mca').get_chunk(0, 0).get_raw_blob() == garbage
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_deep_verify_detects_a_changed_byte_in_a_full_version(tmp_path, engine):
-    cli = _cli(engine)
+def test_deep_verify_detects_a_changed_byte_in_a_full_version(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, corpus_versions()[0], 'a')
     _backup(cli, store, world)
@@ -151,9 +119,7 @@ def test_deep_verify_detects_a_changed_byte_in_a_full_version(tmp_path, engine):
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode != 0
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_store_from_a_newer_format_is_refused(tmp_path, engine):
-    cli = _cli(engine)
+def test_store_from_a_newer_format_is_refused(tmp_path):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, corpus_versions()[0], 'a')
     _backup(cli, store, world)

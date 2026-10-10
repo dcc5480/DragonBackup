@@ -1,28 +1,34 @@
 """Store format 5: chunks Minecraft saved again with only LastUpdate/InhabitedTime changed
 keep their stored version; the two values go into one small row per region and snapshot,
-and every snapshot still restores exactly, in both engines."""
-import json
+and every snapshot still restores exactly. (The row format and finding the fields are
+tested in VolatileFieldsTest.java.)"""
 import shutil
 import sqlite3
 
-import pytest
-from conftest import CORPUS
+from conftest import CORPUS, cli, manifest, payload
 
 from compare_worlds import compare
-from dragonbackup import volatile_fields
-from dragonbackup.chunk_diff import compress_chunk_payload
-from dragonbackup.hashing import decompress_chunk_blob
-from dragonbackup.restore_v2 import RegionFileWriter
-from test_chunk_hashes import _cli, _engines
+from mcdata.chunks import compress_chunk_payload, decompress_chunk_blob
+from mcdata.nbt import Long, parse_nbt, serialize_nbt
+from mcdata.region import RegionFile, RegionFileWriter
 
 MODERN = 'region/r.0.0.mca'   # a 26.3 chunk: the fields are at the top level
 OLD = 'region/r.1.0.mca'      # a 1.7.10 chunk: the fields are in its Level compound
 
 
+def _fields(root):
+    """The compound holding LastUpdate (and InhabitedTime): the chunk's own, or its Level
+    compound (chunks before 1.18); None if it has neither."""
+    for compound in (root, root.get('Level')):
+        if isinstance(compound, dict) and 'LastUpdate' in compound:
+            return compound
+    return None
+
+
 def _pair():
     """A 26.3 terrain chunk and a later version of it (entity chunks have neither field)."""
     for a in sorted((CORPUS / '26.3' / 'pairs').glob('*.a.bin')):
-        if volatile_fields.locate(decompress_chunk_blob(a.read_bytes())) is not None:
+        if _fields(parse_nbt(decompress_chunk_blob(a.read_bytes()), compressed=False)[1]) is not None:
             return a.read_bytes(), a.with_name(a.name.replace('.a.bin', '.b.bin')).read_bytes()
     raise AssertionError('no 26.3 terrain chunk pair in the corpus')
 
@@ -32,14 +38,14 @@ def _old_chunk():
 
 
 def resave(blob, last_update=0, inhabited_time=0):
-    """The chunk as Minecraft saves it again later: only the two fields changed."""
-    raw = decompress_chunk_blob(blob)
-    located = volatile_fields.locate(raw)
-    values = dict(located.values)
-    values['LastUpdate'] += last_update
-    if 'InhabitedTime' in values:
-        values['InhabitedTime'] += inhabited_time
-    return compress_chunk_payload(volatile_fields.patch(raw, located, values), blob[4])
+    """The chunk as Minecraft saves it again later: only the two fields changed (the NBT
+    round trip is byte-exact, so nothing else moves)."""
+    name, root = parse_nbt(decompress_chunk_blob(blob), compressed=False)
+    fields = _fields(root)
+    fields['LastUpdate'] = Long(fields['LastUpdate'] + last_update)
+    if 'InhabitedTime' in fields:
+        fields['InhabitedTime'] = Long(fields['InhabitedTime'] + inhabited_time)
+    return compress_chunk_payload(serialize_nbt(name, root, compress=False), blob[4])
 
 
 def _write(world, modern, old):
@@ -73,13 +79,10 @@ EXPECTED_RESAVED = [0, 2, 0, 1, 1, 1, 0]
 
 
 def _manifest(store, version):
-    from dragonbackup.snapshot_v2 import load_payload_file
-    path = next((store / 'snapshots').glob(f'*_{version}.json'))
-    manifest = json.loads(path.read_text())
-    return manifest, load_payload_file(store / 'snapshots', manifest['payload_file'])
+    return manifest(store, version), payload(store, version)
 
 
-def _backup_series(cli, store, tmp_path, engine):
+def _backup_series(store, tmp_path):
     expected = []
     for index, (modern, old) in enumerate(_series()):
         world = tmp_path / f'world-{index}'
@@ -88,40 +91,16 @@ def _backup_series(cli, store, tmp_path, engine):
         proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         # Validation compares the snapshot with the world it was taken from (as mods do after
-        # each backup); the Java engine's --full-validate also skips its quick hash checks.
-        for extra in ([], ['--full-validate']) if engine == 'java' else ([],):
+        # each backup); --full-validate also skips the quick hash checks.
+        for extra in ([], ['--full-validate']):
             proc = cli('--store', str(store), 'validate', str(index), str(world), *extra)
             assert proc.returncode == 0, proc.stdout + proc.stderr
     return expected
 
 
-def test_rows_round_trip_and_detect_damage():
-    entries = {0: {'LastUpdate': 123456789, 'InhabitedTime': 0},
-               5: {'LastUpdate': -5, 'InhabitedTime': 2 ** 63 - 1},
-               1023: {'LastUpdate': -(2 ** 63)},
-               700: {'InhabitedTime': -1}}
-    row = volatile_fields.encode_row(entries)
-    assert volatile_fields.decode_row(row) == entries
-    assert len(volatile_fields.encode_row({3: {'LastUpdate': 72000, 'InhabitedTime': 1200}})) < 20
-    damaged = bytearray(row)
-    damaged[3] ^= 1
-    with pytest.raises(ValueError):
-        volatile_fields.decode_row(bytes(damaged))
-
-
-def test_fields_are_found_in_both_chunk_layouts():
-    a, _ = _pair()
-    assert volatile_fields.locate(decompress_chunk_blob(a)).prefix == ''
-    old = volatile_fields.locate(decompress_chunk_blob(_old_chunk()))
-    assert old.prefix == 'Level.' and set(old.values) == {'LastUpdate', 'InhabitedTime'}
-    assert volatile_fields.locate(b'\x0a\x00\x00\x00') is None  # a compound without them
-
-
-@pytest.mark.parametrize('engine', _engines())
-def test_resaved_chunks_keep_their_stored_version_and_restore_exactly(tmp_path, engine):
-    cli = _cli(engine)
+def test_resaved_chunks_keep_their_stored_version_and_restore_exactly(tmp_path):
     store = tmp_path / 'store'
-    expected = _backup_series(cli, store, tmp_path, engine)
+    expected = _backup_series(store, tmp_path)
 
     conn = sqlite3.connect(store / 'store.db')
     rows = {(path, v) for path, v in conn.execute(
@@ -139,21 +118,17 @@ def test_resaved_chunks_keep_their_stored_version_and_restore_exactly(tmp_path, 
         assert manifest['stats'].get('resaved_chunks', 0) == resaved, (index, manifest['stats'])
 
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
-    from java_parity import CLI_JAR
-    for reader in ['python'] + (['java'] if CLI_JAR.exists() else []):
-        for index, world in enumerate(expected):
-            out = tmp_path / f'restored-{reader}-{index}'
-            proc = _cli(reader)('--store', str(store), 'restore', str(index), str(out))
-            assert proc.returncode == 0, proc.stdout + proc.stderr
-            problems, summary = compare(world, out, exact=True)
-            assert not problems, f'{reader} reading snapshot {index}: {summary}: {problems[:3]}'
+    for index, world in enumerate(expected):
+        out = tmp_path / f'restored-{index}'
+        proc = cli('--store', str(store), 'restore', str(index), str(out))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        problems, summary = compare(world, out, exact=True)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_a_damaged_or_missing_row_is_reported(tmp_path, engine):
-    cli = _cli(engine)
+def test_a_damaged_or_missing_row_is_reported(tmp_path):
     store = tmp_path / 'store'
-    _backup_series(cli, store, tmp_path, engine)
+    _backup_series(store, tmp_path)
     conn = sqlite3.connect(store / 'store.db')
     data = bytearray(conn.execute('SELECT data FROM chunk_volatile WHERE version = 1 LIMIT 1').fetchone()[0])
     data[2] ^= 0xFF
@@ -169,16 +144,13 @@ def test_a_damaged_or_missing_row_is_reported(tmp_path, engine):
         assert 'LastUpdate/InhabitedTime' in proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_restoring_a_resaved_chunk_into_a_world_writes_its_values(tmp_path, engine):
-    cli = _cli(engine)
+def test_restoring_a_resaved_chunk_into_a_world_writes_its_values(tmp_path):
     store = tmp_path / 'store'
-    expected = _backup_series(cli, store, tmp_path, engine)
+    expected = _backup_series(store, tmp_path)
     world = tmp_path / 'live'
     shutil.copytree(expected[6], world)
     proc = cli('--store', str(store), 'restore-chunks', '3', str(world), '--from', '0,0', '--to', '0,0')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    from dragonbackup.region import RegionFile
     restored = decompress_chunk_blob(RegionFile(world / MODERN).get_chunk_raw(0, 0)[0])
     wanted = decompress_chunk_blob(RegionFile(expected[3] / MODERN).get_chunk_raw(0, 0)[0])
     assert restored == wanted

@@ -36,7 +36,7 @@ import java.util.TreeMap;
  * per entry (chunk index ascending) the index delta, a flags byte (1: LastUpdate,
  * 2: InhabitedTime), LastUpdate as a signed delta from the previous entry's, and
  * InhabitedTime; all varints (signed ones zigzag-encoded), then the xxh3-64 of everything
- * before. Same bytes as the Python engine (src/dragonbackup/volatile_fields.py).
+ * before.
  */
 public final class VolatileFields {
     public static final String LAST_UPDATE = "LastUpdate";

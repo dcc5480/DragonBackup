@@ -85,26 +85,9 @@ singleplayer the game folder.
 | `allowBackupsInHardcore` | `false` | Allow backups (and so restores) of hardcore worlds. |
 | `schedulerEnabled`, `schedulerIntervalHours` | `false`, `6` | The schedule for worlds that have none of their own (`/dragonbackup schedule` sets a world's). |
 | `diffThreshold` | `0.5` | Store a change as a diff only when it is smaller than this fraction of the whole chunk or file. |
-| `backupEngine` | `"java"` | `"java"`: the engine in the jar. `"python"`: the Python engine (below). |
 
 Ignore rules (what backups leave out) are separate files; see
 [what is backed up](guide.md#what-is-backed-up).
-
-### Optional: Python engine
-
-With `"backupEngine": "python"` the mod runs `python -m dragonbackup` from a checkout of this
-repository instead of the engine in the jar. Both engines write the same backups.
-Settings used only by the Python engine:
-
-| Setting | Default | What it does |
-|---|---|---|
-| `pythonExecutable` | `"python3"` | Python command or absolute path. |
-| `pythonPath` | `null` | `PYTHONPATH` for the engine, e.g. `/path/to/Minecraft-Compression/src`. |
-| `projectRoot` | `null` | Repository root (found automatically when `null`). |
-| `autoSetupVenv`, `venvPath` | `false`, `null` | Create and use a virtual environment (default `<projectRoot>/.venv`) on first use; `/dragonbackup setup` runs this. |
-| `autoCloneRepo`, `gitExecutable`, `repositoryUrl` | `false`, `"git"`, this repository | Clone the repository if `projectRoot` does not exist. |
-
-On Apple Silicon Macs, see [Python architecture mismatches](python-venv-architecture.md).
 
 ## Troubleshooting
 

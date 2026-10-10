@@ -1,0 +1,113 @@
+"""What backups leave out (the defaults, a world's or game folder's .dragonbackupignore, rule
+files, the store), and what a restore carries over from the folder it replaces."""
+import gzip
+
+from conftest import cli, payload
+
+
+def write(root, files):
+    for name, data in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def world(root):
+    write(root, {'level.dat': gzip.compress(b'\x0a\x00\x00\x00'), 'region/.keep': ''})
+    return root
+
+
+def backed_up_files(store, version=0):
+    return set(payload(store, version)['other_files'])
+
+
+def test_environment_rules_choose_what_is_backed_up(tmp_path):
+    env = tmp_path / 'server'
+    write(env, {
+        'server.properties': 'level-name=test\n',
+        'logs/latest.log': 'log\n',
+        'crash-reports/crash-1.txt': 'crash\n',
+        'saves/Other/level.dat': 'not nbt',
+        'config/mod.cfg': 'a=1\n',
+    })
+    rules = tmp_path / 'rules'
+    rules.write_text('logs/\ncrash-reports/\n!crash-reports/crash-1.txt\n')
+    store = tmp_path / 'dragon_backups' / 'world'
+    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
+               '--environment-name', 'server', '--environment-policy-file', str(rules))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    files = backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'server')
+    assert {'server.properties', 'config/mod.cfg', 'crash-reports/crash-1.txt'} <= files
+    assert not any(f.startswith(('logs/', 'saves/')) for f in files), files
+
+
+def test_a_store_inside_the_folder_is_never_backed_up(tmp_path):
+    root = world(tmp_path / 'world')
+    store = root / 'my-store'
+    for _ in range(2):
+        proc = cli('--store', str(store), 'backup', str(root), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not any(f.startswith('my-store/') for f in backed_up_files(store, 1))
+
+
+def test_world_rules_and_defaults(tmp_path):
+    root = world(tmp_path / 'world')
+    write(root, {
+        '.dragonbackupignore': 'keep.tmp\n',
+        'cache/chunk-cache.bin': 'cache',
+        'backups/other-mod.zip': 'zip',
+        'keep.tmp': 'ignore me\n',
+        'data/raids.dat': 'raids',
+    })
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(root), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    files = backed_up_files(store)
+    assert {'level.dat', 'data/raids.dat'} <= files
+    assert not {'cache/chunk-cache.bin', 'backups/other-mod.zip', 'keep.tmp'} & files
+
+
+def test_a_negated_rule_overrides_a_default(tmp_path):
+    root = world(tmp_path / 'world')
+    write(root, {'.dragonbackupignore': '!cache/\n', 'cache/chunk-cache.bin': 'keep me'})
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(root), '--no-environment').returncode == 0
+    assert 'cache/chunk-cache.bin' in backed_up_files(store)
+
+
+def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
+    env = tmp_path / 'game'
+    write(env, {name: 'x' for name in (
+        '_SOMEMOD_ACCOUNTS_DO_NOT_SEND_TO_ANYONE/accounts.dat', 'config/x/do_not_share.json', 'launcher_accounts.json',
+        'launcher_accounts_microsoft_store.json', 'launcher_msa_credentials.bin', 'launcher_profiles.json', 'options.txt')})
+    store = tmp_path / 'dragon_backups' / 'world'
+    proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
+               '--environment-name', 'game')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'game') == {'options.txt'}
+
+
+def test_estimated_size_follows_the_rules(tmp_path):
+    root = tmp_path / 'world'
+    write(root, {'level.dat': 'abc', 'cache/chunk-cache.bin': 'ignored-data'})
+    proc = cli('estimate-size', '--source-path', str(root), '--snapshot-kind', 'world', '--store-path', str(tmp_path / 'store'))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.strip() == '3'
+
+
+def test_a_restore_carries_over_what_backups_leave_out_except_dropped_caches(tmp_path):
+    old, restored = tmp_path / 'old', tmp_path / 'restored'
+    write(old, {
+        'cache/session.bin': 'cache',
+        'backups/other-mod.zip': 'zip',
+        'notes.txt': 'backed up, so the snapshot has its own',
+        'dragon_backups/store.db': 'sqlite',
+        'dragon_backups/.temp-copies/old-temp/stale.tmp': 'stale',
+    })
+    restored.mkdir()
+    proc = cli('restore-preserve-ignored', '--source-path', str(old), '--dest-path', str(restored))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (restored / 'backups' / 'other-mod.zip').exists() and not (old / 'backups').exists()
+    assert (restored / 'dragon_backups' / 'store.db').exists()
+    assert not (restored / 'dragon_backups' / '.temp-copies').exists(), 'dropped inside a folder that is kept'
+    assert not (restored / 'cache').exists() and (old / 'cache' / 'session.bin').exists()
+    assert not (restored / 'notes.txt').exists()

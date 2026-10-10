@@ -8,8 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
- * How versions of files other than region files are stored (store format 8); the same as
- * the Python engine's file_encoding.py.
+ * How versions of files other than region files are stored (store format 8).
  *
  * <p>A full version's row says how its data is kept (files.encoding): {@link #RAW}, the
  * file's bytes; {@link #DEFLATE}, a raw deflate stream (level 6) of them, for a file not in

@@ -16,11 +16,11 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / 'src'))
+sys.path.insert(0, str(REPO / 'tools'))
 
-from dragonbackup.hashing import decompress_chunk_blob  # noqa: E402
-from dragonbackup.nbt import parse_nbt  # noqa: E402
-from dragonbackup.region import RegionFile  # noqa: E402
+from mcdata.chunks import decompress_chunk_blob  # noqa: E402
+from mcdata.nbt import parse_nbt  # noqa: E402
+from mcdata.region import RegionFile  # noqa: E402
 
 TESTS = REPO / 'Sample Worlds' / 'Tests'
 OUT = REPO / 'tests' / 'fixtures' / 'corpus'

@@ -18,7 +18,7 @@ Restores are **byte-exact**: every chunk's NBT, every region timestamp table, an
 A restored chunk that was stored as a diff is recompressed, and its compressed bytes match the original whenever the restore uses the same compressor as the game that wrote it:
 
 - **zlib** (the default): Java's zlib at level 6. On sample worlds from Minecraft 1.2 to 1.21, including a Linux server world, 100% of about 22,000 recompressed chunks matched byte for byte. A game running on a differently built zlib (for example zlib-ng) can write other, equally valid bytes.
-- **LZ4** (`region-file-compression=lz4`, 1.20.5+): the Java engine reproduces lz4-java's pure-Java compressor, which Minecraft servers use. It matched every sample chunk and 3,000 fuzzed inputs. Clients that load lz4-java's native library produced different bytes for 2 of 12 sample chunks. The Python engine uses the LZ4 C library and matches the native output instead.
+- **LZ4** (`region-file-compression=lz4`, 1.20.5+): the engine reproduces lz4-java's pure-Java compressor, which Minecraft servers use. It matched every sample chunk and 3,000 fuzzed inputs. Clients that load lz4-java's native library produced different bytes for 2 of 12 sample chunks.
 
 The NBT is exact either way, and Minecraft reads either form.
 
@@ -62,7 +62,6 @@ Java engine (the mods' default):
 - **Files** are compared byte for byte.
 - `--full-validate` rebuilds carried-over versions too.
 
-The Python engine rebuilds every chunk outside the region fast path.
 
 ## How the checks relate
 
@@ -81,7 +80,6 @@ java -jar <dragonbackup jar> --store <store> verify <snapshot> --deep
 java -jar <dragonbackup jar> --store <store> verify all --deep
 ```
 
-(The Python engine, `python -m dragonbackup`, takes the same arguments.)
 
 `verify --deep` needs no source world. It rebuilds every chunk and file version a snapshot references (following diff chains) and compares each with the hash recorded when it was backed up; full chunk versions are checked by hashing their stored bytes. It detects corrupted store data, broken diff chains, and restore bugs. With `all`, each stored version is checked once even if many snapshots reference it.
 

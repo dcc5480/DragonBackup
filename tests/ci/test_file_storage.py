@@ -1,5 +1,6 @@
-"""Store format 8 (file_encoding.py, FileEncoding.java): how versions of files other than
-region files are stored, in both engines.
+"""Store format 8 (FileEncoding.java): how versions of files other than region files are
+stored. (Which formats count as already compressed, and when a full version is deflated,
+are tested in FileEncodingTest.java.)
 
 - Full versions of files not already compressed are kept deflated; archives, jars, images
   and gzip NBT files as they are.
@@ -8,29 +9,16 @@ region files are stored, in both engines.
   changed back) refers to it: by hash for a version of the same path, by hash and bytes
   for another path.
 
-Every snapshot must restore exactly with either engine, validate and pass verify --deep.
+Every snapshot must restore exactly, validate and pass verify --deep.
 """
 import shutil
 import sqlite3
-import zlib
-
-import pytest
 
 from compare_worlds import compare
-from test_chunk_hashes import _engines, _java_cli
-from test_end_to_end import dragonbackup
-
-from dragonbackup.file_encoding import (APPEND_TAG, DEFLATE, RAW, SAME_AS, already_compressed, decode_same_as,
-                                        encode_full)
-
-
-def _java_available():
-    from java_parity import CLI_JAR
-    return CLI_JAR.exists()
-
-
-def _run(engine, *args):
-    return dragonbackup(*args) if engine == 'python' else _java_cli(*args)
+from conftest import cli
+from store_format import (APPEND_OTHER_TAG, APPEND_TAG, DEFLATE, RAW, SAME_AS, append_base, decode_append, decode_same_as,
+                          deflate)
+from test_end_to_end import PART_SIZE, THRESHOLD, _cli_small_heap
 
 
 def _ok(proc):
@@ -53,48 +41,19 @@ def _log_lines(start, count):
                    for i in range(start, start + count)).encode()
 
 
-def _check_every_snapshot(engine, store, worlds, tmp_path):
-    """Each snapshot restores to its world with both engines, validates, and the store verifies."""
+def _check_every_snapshot(store, worlds, tmp_path):
+    """Each snapshot restores to its world, validates, and the store verifies."""
     for version, world in enumerate(worlds):
-        for reader in ('python', 'java'):
-            if reader == 'java' and not _java_available():
-                continue
-            out = tmp_path / f'out-{reader}-{version}'
-            _ok(_run(reader, '--store', str(store), 'restore', str(version), str(out)))
-            problems, summary = compare(world, out, exact=True)
-            assert not problems, f'{reader} restoring snapshot {version}: {summary}: {problems[:5]}'
-            shutil.rmtree(out)
-        _ok(_run(engine, '--store', str(store), 'validate', str(version), str(world)))
-    _ok(_run(engine, '--store', str(store), 'verify', 'all', '--deep'))
+        out = tmp_path / f'out-{version}'
+        _ok(cli('--store', str(store), 'restore', str(version), str(out)))
+        problems, summary = compare(world, out, exact=True)
+        assert not problems, f'restoring snapshot {version}: {summary}: {problems[:5]}'
+        shutil.rmtree(out)
+        _ok(cli('--store', str(store), 'validate', str(version), str(world)))
+    _ok(cli('--store', str(store), 'verify', 'all', '--deep'))
 
 
-@pytest.mark.parametrize('data, compressed', [
-    (b'PK\x03\x04' + bytes(200), True),       # jar, zip
-    (b'\x1f\x8b\x08' + bytes(200), True),     # gzip NBT
-    (b'\x78\x9c' + bytes(200), True),         # zlib
-    (b'\x89PNG\r\n' + bytes(200), True),
-    (b'RIFF\0\0\0\0WEBPVP8 ', True),
-    (b'\0\0\0\x20ftypisom' + bytes(20), True),
-    (b'x = 1\n' * 50, False),                 # text starting with 'x'
-    (b'\x0a\x00\x00' + bytes(200), False),    # uncompressed NBT
-])
-def test_already_compressed(data, compressed):
-    assert already_compressed(data) is compressed
-
-
-def test_encode_full():
-    assert encode_full(b'tiny') == (RAW, b'tiny')
-    text = b'option=value\n' * 100
-    encoding, stored = encode_full(text)
-    assert encoding == DEFLATE and zlib.decompress(stored, -15) == text
-    noise = bytes((i * 7919 + 13) % 251 for i in range(4000))
-    assert encode_full(noise)[0] in (RAW, DEFLATE)
-    jar = b'PK\x03\x04' + b'a' * 1000
-    assert encode_full(jar) == (RAW, jar)
-
-
-@pytest.mark.parametrize('engine', _engines())
-def test_logs_configs_and_copies(tmp_path, engine):
+def test_logs_configs_and_copies(tmp_path):
     root = tmp_path / 'env'
     (root / 'logs').mkdir(parents=True)
     (root / 'config').mkdir()
@@ -107,7 +66,7 @@ def test_logs_configs_and_copies(tmp_path, engine):
         copy = tmp_path / f'state-{len(worlds)}'
         shutil.copytree(root, copy)
         worlds.append(copy)
-        _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment', '--name', name))
+        _ok(cli('--store', str(store), 'backup', str(root), '--no-environment', '--name', name))
 
     store = tmp_path / 'store'
     log = _log_lines(0, 300)
@@ -153,11 +112,10 @@ def test_logs_configs_and_copies(tmp_path, engine):
     assert decode_same_as(rows[('disabled/mod-1.0.jar', 4)][3]) == ('mods/mod-1.0.jar', 0)
     assert decode_same_as(rows[('config/mod-copy.cfg', 4)][3]) == ('config/mod.cfg', 0)
     assert decode_same_as(rows[('config/mod.cfg', 5)][3]) == ('config/mod.cfg', 0), 'changed back'
-    _check_every_snapshot(engine, store, worlds, tmp_path)
+    _check_every_snapshot(store, worlds, tmp_path)
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_same_content_in_one_snapshot(tmp_path, engine):
+def test_same_content_in_one_snapshot(tmp_path):
     root, store = tmp_path / 'env', tmp_path / 'store'
     data = b'shared content line\n' * 500
     for folder in ('a', 'b', 'c'):
@@ -165,61 +123,57 @@ def test_same_content_in_one_snapshot(tmp_path, engine):
         (root / folder / 'same.txt').write_bytes(data)
     (root / 'small.txt').write_bytes(b'tiny\n')
     (root / 'small-copy.txt').write_bytes(b'tiny\n')
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     rows = _rows(store)
     assert rows[('a/same.txt', 0)][1] == DEFLATE
     assert decode_same_as(rows[('b/same.txt', 0)][3]) == ('a/same.txt', 0)
     assert decode_same_as(rows[('c/same.txt', 0)][3]) == ('a/same.txt', 0)
     assert rows[('small-copy.txt', 0)][1] != SAME_AS, 'files under 4 KiB are not shared'
-    _check_every_snapshot(engine, store, [root], tmp_path)
+    _check_every_snapshot(store, [root], tmp_path)
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_another_path_needs_equal_bytes(tmp_path, engine):
+def test_another_path_needs_equal_bytes(tmp_path):
     """A stored version of another path whose hash matches but whose bytes do not (as a hash
     collision would) is not shared."""
     root, store = tmp_path / 'env', tmp_path / 'store'
     root.mkdir()
     data = b'first file contents\n' * 400
     (root / 'one.txt').write_bytes(data)
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     # Make the stored bytes of one.txt differ while its hash and size stay those of data.
     other = bytearray(data)
     other[5] ^= 1
-    encoding, stored = encode_full(bytes(other))
     conn = sqlite3.connect(store / 'store.db')
-    conn.execute('UPDATE files SET data = ?, encoding = ? WHERE path = ?', (stored, encoding, 'one.txt'))
+    conn.execute('UPDATE files SET data = ?, encoding = ? WHERE path = ?', (deflate(bytes(other)), DEFLATE, 'one.txt'))
     conn.commit()
     conn.close()
     (root / 'two.txt').write_bytes(data)
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     assert _rows(store)[('two.txt', 1)][1] != SAME_AS
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_damage_is_found(tmp_path, engine):
+def test_damage_is_found(tmp_path):
     root, store = tmp_path / 'env', tmp_path / 'store'
     root.mkdir()
     (root / 'a.txt').write_bytes(b'line of text\n' * 1000)
     (root / 'b.txt').write_bytes(b'line of text\n' * 1000)
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     conn = sqlite3.connect(store / 'store.db')
     data = bytearray(conn.execute("SELECT data FROM files WHERE path = 'a.txt'").fetchone()[0])
     data[len(data) // 2] ^= 0xFF
     conn.execute("UPDATE files SET data = ? WHERE path = 'a.txt'", (bytes(data),))
     conn.commit()
-    proc = _run(engine, '--store', str(store), 'verify', 'all', '--deep')
+    proc = cli('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode != 0, 'a damaged compressed version must fail verify --deep'
     # A version whose shared content is gone is missing, deep or not.
     conn.execute("DELETE FROM files WHERE path = 'a.txt'")
     conn.commit()
     conn.close()
-    proc = _run(engine, '--store', str(store), 'verify', 'all')
+    proc = cli('--store', str(store), 'verify', 'all')
     assert proc.returncode != 0, proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_versions_stored_before_format_8(tmp_path, engine):
+def test_versions_stored_before_format_8(tmp_path):
     """Versions from older stores (raw, no recorded length) are read as before, and a log
     that grew is stored as an append diff against one by comparing its bytes."""
     root, store = tmp_path / 'env', tmp_path / 'store'
@@ -227,7 +181,7 @@ def test_versions_stored_before_format_8(tmp_path, engine):
     log = _log_lines(0, 400)
     (root / 'server.log').write_bytes(log)
     (root / 'notes.txt').write_bytes(b'notes\n' * 1000)
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     conn = sqlite3.connect(store / 'store.db')
     for path, data in (('server.log', log), ('notes.txt', b'notes\n' * 1000)):
         conn.execute('UPDATE files SET data = ?, encoding = 0, size = NULL WHERE path = ?', (data, path))
@@ -236,10 +190,10 @@ def test_versions_stored_before_format_8(tmp_path, engine):
     first = tmp_path / 'state-0'
     shutil.copytree(root, first)
     (root / 'server.log').write_bytes(log + _log_lines(400, 50))
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     is_diff, _, _, data = _rows(store)[('server.log', 1)]
     assert is_diff == 1 and data[0] == APPEND_TAG
-    _check_every_snapshot(engine, store, [first, root], tmp_path)
+    _check_every_snapshot(store, [first, root], tmp_path)
 
 
 def _big_log(start, size):
@@ -250,19 +204,13 @@ def _big_log(start, size):
     return b''.join(line % (i, i % 7) for i in range(start, start + count))[:size], start + count
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_large_log_grows_by_append_diffs(tmp_path, engine):
+def test_large_log_grows_by_append_diffs(tmp_path):
     """A log over 64 MiB is stored in compressed parts, then as append diffs while it grows by
     at most a part since its diff base, and in parts again when it grows more or changes in
-    the middle. The Java engine runs with a 96 MB heap, so it never holds the log whole;
-    both engines restore every snapshot, and verify --deep finds a damaged append diff."""
+    the middle. The engine runs with a 96 MB heap, so it never holds the log whole; every
+    snapshot restores, and verify --deep finds a damaged append diff."""
     import hashlib
-    from dragonbackup.large_files import PART_SIZE, THRESHOLD
-    from test_end_to_end import _java_cli_small_heap
-    if engine == 'java':
-        run = _java_cli_small_heap
-    else:
-        run = dragonbackup
+    run = _cli_small_heap
     root, store = tmp_path / 'env', tmp_path / 'store'
     (root / 'logs').mkdir(parents=True)
     log, n = _big_log(0, THRESHOLD + 3 * PART_SIZE // 8)
@@ -303,16 +251,12 @@ def test_large_log_grows_by_append_diffs(tmp_path, engine):
     count, _ = parts()
     assert count == 9 + 3 + 1, count               # v4: parts 8, 9 and 10 (11 full parts); v5: one
 
-    for reader in ('python', 'java'):
-        if reader == 'java' and not _java_available():
-            continue
-        cli = dragonbackup if reader == 'python' else _java_cli_small_heap
-        _ok(cli('--store', str(store), 'verify', 'all', '--deep'))
-        for version, digest in enumerate(expected):
-            out = tmp_path / f'out-{reader}'
-            _ok(cli('--store', str(store), 'restore', str(version), str(out)))
-            assert hashlib.sha256((out / 'logs' / 'server.log').read_bytes()).digest() == digest, (reader, version)
-            shutil.rmtree(out)
+    _ok(run('--store', str(store), 'verify', 'all', '--deep'))
+    for version, digest in enumerate(expected):
+        out = tmp_path / 'out'
+        _ok(run('--store', str(store), 'restore', str(version), str(out)))
+        assert hashlib.sha256((out / 'logs' / 'server.log').read_bytes()).digest() == digest, version
+        shutil.rmtree(out)
     _ok(run('--store', str(store), 'validate', '5', str(root)))
 
     conn = sqlite3.connect(store / 'store.db')
@@ -325,13 +269,11 @@ def test_large_log_grows_by_append_diffs(tmp_path, engine):
     assert run('--store', str(store), 'restore', '2', str(tmp_path / 'damaged')).returncode != 0
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_rotated_logs_are_stored_as_appends_to_another_file(tmp_path, engine):
+def test_rotated_logs_are_stored_as_appends_to_another_file(tmp_path):
     """Restarts rename the logs: the live log1 becomes log2 (with the lines written since the
     last backup), log2 becomes log3. The new log2 is stored as an append diff of log1's last
     version, and log3 as a reference (to a full version) or an empty append diff (to an
-    append diff); every snapshot restores exactly with both engines."""
-    from dragonbackup.file_encoding import APPEND_OTHER_TAG, append_base, decode_append
+    append diff); every snapshot restores exactly."""
     root, store = tmp_path / 'env', tmp_path / 'store'
     (root / 'logs').mkdir(parents=True)
     worlds = []
@@ -349,7 +291,7 @@ def test_rotated_logs_are_stored_as_appends_to_another_file(tmp_path, engine):
         copy = tmp_path / f'state-{len(worlds)}'
         shutil.copytree(root, copy)
         worlds.append(copy)
-        _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+        _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
 
     def restart():
         logs['log3'] = logs['log2']
@@ -374,27 +316,37 @@ def test_rotated_logs_are_stored_as_appends_to_another_file(tmp_path, engine):
     diff = rows[('logs/log3.log', 3)][3]
     assert append_base(diff, 'logs/log3.log')[:2] == ('logs/log2.log', 2), 'a copy of an append diff'
     assert decode_append(diff)[1] == b''
-    _check_every_snapshot(engine, store, worlds, tmp_path)
+    _check_every_snapshot(store, worlds, tmp_path)
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_another_file_must_match_bytes_to_be_appended_to(tmp_path, engine):
+def test_another_file_must_match_bytes_to_be_appended_to(tmp_path):
     """A version of another file whose hash matches the first bytes of a file but whose bytes
     do not (as a hash collision would) is not used as an append diff's base."""
     root, store = tmp_path / 'env', tmp_path / 'store'
     (root / 'logs').mkdir(parents=True)
     log = _log_lines(0, 20000)
     (root / 'logs' / 'log1.log').write_bytes(log)
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     other = bytearray(log)
     other[5] ^= 1
-    encoding, stored = encode_full(bytes(other))
     conn = sqlite3.connect(store / 'store.db')
-    conn.execute("UPDATE files SET data = ?, encoding = ? WHERE path = 'logs/log1.log'", (stored, encoding))
+    conn.execute("UPDATE files SET data = ?, encoding = ? WHERE path = 'logs/log1.log'", (deflate(bytes(other)), DEFLATE))
     conn.commit()
     conn.close()
     (root / 'logs' / 'log1.log').unlink()
     (root / 'logs' / 'log2.log').write_bytes(log + _log_lines(20000, 300))
-    _ok(_run(engine, '--store', str(store), 'backup', str(root), '--no-environment'))
+    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     is_diff, encoding, _, _ = _rows(store)[('logs/log2.log', 1)]
     assert (is_diff, encoding) == (0, DEFLATE)
+
+
+def test_an_unchanged_empty_file_keeps_its_version(tmp_path):
+    from conftest import payload
+    root, store = tmp_path / 'env', tmp_path / 'store'
+    root.mkdir()
+    (root / 'empty.txt').write_bytes(b'')
+    for _ in range(2):
+        _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
+    ref = payload(store, 1)['other_files']['empty.txt']
+    assert (ref['ref'] if isinstance(ref, dict) else ref) == 0
+    assert [v for (p, v) in _rows(store) if p == 'empty.txt'] == [0]

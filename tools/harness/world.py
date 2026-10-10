@@ -4,11 +4,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import server as _server  # noqa: F401 -- importing it puts src/ on sys.path
-from dragonbackup.chunk_diff import _decode_palette_indices_array, _uses_padded_packing
-from dragonbackup.hashing import decompress_chunk_blob
-from dragonbackup.nbt import decompress_nbt_container, parse_nbt
-from dragonbackup.region import RegionFile
+from . import server as _server  # noqa: F401 -- importing it puts tools/ on sys.path
+from mcdata.chunks import decode_palette_indices, decompress_chunk_blob, uses_padded_packing
+from mcdata.nbt import decompress_nbt_container, parse_nbt
+from mcdata.region import RegionFile
 
 
 def dimension(world: Path, name: str = 'overworld') -> Path:
@@ -58,14 +57,14 @@ def block_at(world: Path, x: int, y: int, z: int) -> Optional[str]:
         else:
             palette = section.get('Palette', [])
             data = section.get('BlockStates')
-            padded = _uses_padded_packing(chunk)
+            padded = uses_padded_packing(chunk)
         if not palette:
             return None
         if data is None:
             return _block_name(palette[0])
         bits = max(4, (len(palette) - 1).bit_length())
         index = (y & 15) * 256 + (z & 15) * 16 + (x & 15)
-        return _block_name(palette[int(_decode_palette_indices_array(data, bits, 4096, padded)[index])])
+        return _block_name(palette[int(decode_palette_indices(data, bits, 4096, padded)[index])])
     return 'minecraft:air'
 
 

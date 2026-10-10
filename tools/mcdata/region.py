@@ -347,82 +347,44 @@ def external_chunk_path(region_path: Path, x: int, z: int) -> Optional[Path]:
 
 
 class RegionFileWriter:
-    """
-    Writer for Minecraft region files (.mca).
-    
-    Usage:
-        writer = RegionFileWriter(Path("r.0.0.mca"))
-        writer.add_chunk(0, 0, compressed_data, CompressionType.ZLIB, timestamp)
-        writer.add_chunk(1, 0, compressed_data, CompressionType.ZLIB, timestamp)
-        writer.finalize()
-    """
+    """Writes chunks to a new region file."""
     
     SECTOR_SIZE = 4096
     
-    def __init__(self, path: Path):
-        self.path = path
-        self.chunks: Dict[Tuple[int, int], Tuple[bytes, CompressionType, int]] = {}
-    
-    def add_chunk(self, x: int, z: int, compressed_data: bytes, 
-                  compression: CompressionType, timestamp: int = 0) -> None:
-        """
-        Add a chunk to be written.
+    def __init__(self, output_path: Path):
+        self.output_path = Path(output_path)
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
         
-        Args:
-            x: Chunk X coordinate (0-31)
-            z: Chunk Z coordinate (0-31)
-            compressed_data: Already compressed chunk NBT data
-            compression: Compression type used
-            timestamp: Modification timestamp
-        """
-        self.chunks[(x, z)] = (compressed_data, compression, timestamp)
+        self.locations = [0] * 1024
+        self.timestamps = [0] * 1024
+        self.chunk_data = bytearray()
+        self.next_sector = 2
+    
+    def _get_index(self, x: int, z: int) -> int:
+        return (x & 31) + (z & 31) * 32
+    
+    def add_chunk(self, x: int, z: int, compressed_blob: bytes, timestamp: int = 0) -> None:
+        index = self._get_index(x, z)
+        
+        blob_size = len(compressed_blob)
+        sectors_needed = (blob_size + self.SECTOR_SIZE - 1) // self.SECTOR_SIZE
+        
+        if sectors_needed > 255:
+            raise ValueError(f"Chunk too large: {blob_size} bytes")
+        
+        padded_size = sectors_needed * self.SECTOR_SIZE
+        padded_blob = compressed_blob + bytes(padded_size - blob_size)
+        
+        self.locations[index] = (self.next_sector << 8) | sectors_needed
+        self.timestamps[index] = timestamp
+        
+        self.chunk_data.extend(padded_blob)
+        self.next_sector += sectors_needed
     
     def finalize(self) -> None:
-        """Write all chunks to the region file."""
-        # Calculate sector assignments
-        locations: List[Tuple[int, int]] = [(0, 0)] * 1024
-        timestamps: List[int] = [0] * 1024
-        
-        current_sector = 2  # First 2 sectors are headers
-        chunk_data_list: List[Tuple[int, int, bytes]] = []  # (x, z, full_data)
-        
-        for (x, z), (compressed, compression, timestamp) in self.chunks.items():
-            idx = (x & 31) + (z & 31) * 32
-            
-            # Build chunk data: length (4 bytes) + compression (1 byte) + data
-            length = len(compressed) + 1
-            chunk_bytes = struct.pack('>I', length) + bytes([compression]) + compressed
-            
-            # Pad to sector boundary
-            padded_length = ((len(chunk_bytes) + self.SECTOR_SIZE - 1) 
-                            // self.SECTOR_SIZE * self.SECTOR_SIZE)
-            chunk_bytes = chunk_bytes.ljust(padded_length, b'\x00')
-            
-            sector_count = len(chunk_bytes) // self.SECTOR_SIZE
-            
-            locations[idx] = (current_sector, sector_count)
-            timestamps[idx] = timestamp
-            chunk_data_list.append((current_sector, idx, chunk_bytes))
-            
-            current_sector += sector_count
-        
-        # Write file
-        with open(self.path, 'wb') as f:
-            # Write location table
-            for offset, count in locations:
-                entry = (offset << 8) | (count & 0xFF)
-                f.write(struct.pack('>I', entry))
-            
-            # Write timestamp table
-            for ts in timestamps:
-                f.write(struct.pack('>I', ts))
-            
-            # Write chunk data (already in sector order)
-            chunk_data_list.sort(key=lambda x: x[0])
-            for sector, idx, data in chunk_data_list:
-                expected_pos = sector * self.SECTOR_SIZE
-                current_pos = f.tell()
-                if current_pos < expected_pos:
-                    f.write(b'\x00' * (expected_pos - current_pos))
-                f.write(data)
-
+        with open(self.output_path, 'wb') as f:
+            for loc in self.locations:
+                f.write(loc.to_bytes(4, 'big'))
+            for ts in self.timestamps:
+                f.write(ts.to_bytes(4, 'big'))
+            f.write(self.chunk_data)

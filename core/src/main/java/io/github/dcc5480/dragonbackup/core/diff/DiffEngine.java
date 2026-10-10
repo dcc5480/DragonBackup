@@ -15,8 +15,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Computes NBT diffs. A faithful port of the Python engine's compute_nbt_diff, so both
- * produce identical operations (and identical stored bytes) for the same input.
+ * Computes NBT diffs. It began as a port of the retired Python engine's compute_nbt_diff,
+ * whose semantics ("Python ==", untyped values) the comments below still name.
  */
 public final class DiffEngine {
     private DiffEngine() {

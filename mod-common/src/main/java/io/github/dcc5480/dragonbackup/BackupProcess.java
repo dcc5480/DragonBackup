@@ -922,53 +922,8 @@ public class BackupProcess {
             + ". Store total: " + formatBytes(storeTotalSize) + ".";
     }
 
-    static boolean usesPythonEngine(DragonBackupConfig cfg) {
-        return cfg.backupEngine != null && cfg.backupEngine.trim().equalsIgnoreCase("python");
-    }
-
     public static String getEnvironmentIssue() {
-        DragonBackupConfig cfg = DragonBackupConfig.load();
-        if (!usesPythonEngine(cfg)) {
-            return EmbeddedEngine.available() ? null : "The backup engine is missing from the mod jar; reinstall the mod.";
-        }
-        if (!cfg.autoSetupVenv) {
-            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-                Path pythonPath = Paths.get(cfg.pythonPath);
-                Path resolved = pythonPath.isAbsolute()
-                    ? pythonPath.normalize()
-                    : Paths.get(System.getProperty("user.dir")).resolve(pythonPath).normalize();
-                if (!Files.exists(resolved)) {
-                    return "Configured pythonPath does not exist: " + resolved;
-                }
-                return null;
-            }
-
-            Path projectRoot = resolveProjectRootForConfig(cfg);
-            if (Files.isDirectory(projectRoot.resolve("src"))) {
-                return null;
-            }
-
-            return "DragonBackup Python prerequisites are not configured. Set pythonPath/projectRoot, or enable autoSetupVenv/autoCloneRepo and run /dragonbackup setup.";
-        }
-
-        Path projectRoot = resolveProjectRootForConfig(cfg);
-        if (!Files.isDirectory(projectRoot.resolve("src")) && !cfg.autoCloneRepo) {
-            return "Missing project repository at " + projectRoot
-                + ". Set projectRoot correctly or enable autoCloneRepo.";
-        }
-
-        Path venvPython = resolveVenvPythonForConfig(cfg, projectRoot);
-        if (!Files.exists(venvPython)) {
-            return "Python virtual environment is not initialized (expected " + venvPython + ")";
-        }
-
-        return null;
-    }
-
-    public static void setupEnvironment() throws IOException, InterruptedException {
-        DragonBackupConfig cfg = DragonBackupConfig.load();
-        AbstractBackupTask task = new AbstractBackupTask(null);
-        task.engineCommand(cfg);
+        return EmbeddedEngine.available() ? null : "The backup engine is missing from the mod jar; reinstall the mod.";
     }
 
     /** The world's store, or its environment store. */
@@ -1010,7 +965,7 @@ public class BackupProcess {
         command.add("list");
         command.add("--json");
 
-        String output = runStructuredMaintenanceCommand(command, probe.resolvePythonPath(cfg), 5L, "list snapshots");
+        String output = runStructuredMaintenanceCommand(command, 5L, "list snapshots");
         return parseSnapshotList(output, environment ? "environment" : "world");
     }
 
@@ -1048,7 +1003,7 @@ public class BackupProcess {
         command.add("--temp-base");
         command.add(new File(DragonBackupConfig.getTempCopyBase()).getAbsolutePath());
 
-        return runMaintenanceCommand(command, task.resolvePythonPath(cfg), 5L, "prune orphaned artifacts");
+        return runMaintenanceCommand(command, 5L, "prune orphaned artifacts");
     }
 
     private static TempCopyQueueSummary advanceTempCopyQueue(AbstractBackupTask task, DragonBackupConfig cfg) throws IOException, InterruptedException {
@@ -1068,21 +1023,17 @@ public class BackupProcess {
         command.add(new File(DragonBackupConfig.getTempCopyBase()).getAbsolutePath());
         command.add("--json");
 
-        String output = runStructuredMaintenanceCommand(command, task.resolvePythonPath(cfg), 5L, "advance temp copy queue");
+        String output = runStructuredMaintenanceCommand(command, 5L, "advance temp copy queue");
         return TempCopyQueueSummary.fromJson(output);
     }
 
     private static String runStructuredMaintenanceCommand(
         List<String> command,
-        String pythonPath,
         long timeoutMinutes,
         String action
     ) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
-        if (pythonPath != null && !pythonPath.isEmpty()) {
-            pb.environment().put("PYTHONPATH", pythonPath);
-        }
 
         Process process = pb.start();
         StringBuilder output = new StringBuilder();
@@ -1203,7 +1154,7 @@ public class BackupProcess {
         if (note != null) {
             command.add("--note=" + note);  // one value, even if it starts with "-"
         }
-        runStructuredMaintenanceCommand(command, probe.resolvePythonPath(cfg), 5L, "set note");
+        runStructuredMaintenanceCommand(command, 5L, "set note");
     }
 
     private static final class TempCopyQueueSummary {
@@ -1433,7 +1384,7 @@ public class BackupProcess {
             command.add("complete-restore-swap");
             command.add("--state-file");
             command.add(getRestoreStatePath(server).toAbsolutePath().normalize().toString());
-            output = runStructuredMaintenanceCommand(command, helper.resolvePythonPath(cfg), 30L, "put the chunks back");
+            output = runStructuredMaintenanceCommand(command, 30L, "put the chunks back");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while putting the chunks back", e);
@@ -1458,7 +1409,6 @@ public class BackupProcess {
             File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
             return startDetachedWorldRestoreHelper(
                 enginePrefix,
-                helper.resolvePythonPath(cfg),
                 getRestoreStatePath(server).toAbsolutePath().normalize(),
                 helperLog,
                 waitForProcessExit
@@ -1471,7 +1421,6 @@ public class BackupProcess {
 
     private static boolean startDetachedWorldRestoreHelper(
         List<String> enginePrefix,
-        String pythonPath,
         Path stateFile,
         File helperLog,
         boolean waitForProcessExit
@@ -1494,9 +1443,6 @@ public class BackupProcess {
 
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
-            if (pythonPath != null && !pythonPath.isEmpty()) {
-                pb.environment().put("PYTHONPATH", pythonPath);
-            }
 
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
             pb.start();
@@ -1604,7 +1550,6 @@ public class BackupProcess {
 
         List<String> outputLines = runMaintenanceCommand(
             command,
-            helper.resolvePythonPath(cfg),
             2,
             "preserve ignored world paths during restore"
         );
@@ -1851,15 +1796,11 @@ public class BackupProcess {
 
     private static List<String> runMaintenanceCommand(
         List<String> command,
-        String pythonPath,
         long timeoutMinutes,
         String action
     ) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
-        if (pythonPath != null && !pythonPath.isEmpty()) {
-            pb.environment().put("PYTHONPATH", pythonPath);
-        }
 
         Process process = pb.start();
         List<String> outputLines = new ArrayList<String>();
@@ -1954,10 +1895,6 @@ public class BackupProcess {
 
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
-        String pythonPath = task.resolvePythonPath(cfg);
-        if (pythonPath != null && !pythonPath.isEmpty()) {
-            pb.environment().put("PYTHONPATH", pythonPath);
-        }
 
         Process process = pb.start();
         StringBuilder output = new StringBuilder();
@@ -2090,49 +2027,6 @@ public class BackupProcess {
         }
     }
 
-    private static Path resolveProjectRootForConfig(DragonBackupConfig cfg) {
-        if (cfg.projectRoot != null && !cfg.projectRoot.isEmpty()) {
-            Path configured = Paths.get(cfg.projectRoot);
-            if (configured.isAbsolute()) {
-                return configured;
-            }
-            return Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
-        }
-
-        if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-            Path pythonPath = Paths.get(cfg.pythonPath);
-            Path normalized = pythonPath.isAbsolute()
-                ? pythonPath.normalize()
-                : Paths.get(System.getProperty("user.dir")).resolve(pythonPath).normalize();
-            if (normalized.getFileName() != null && normalized.getFileName().toString().equals("src")) {
-                Path parent = normalized.getParent();
-                if (parent != null) {
-                    return parent;
-                }
-            }
-        }
-
-        return Paths.get(System.getProperty("user.dir")).resolve("Minecraft-Compression");
-    }
-
-    private static Path resolveVenvPythonForConfig(DragonBackupConfig cfg, Path projectRoot) {
-        Path venvDir;
-        if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
-            Path configured = Paths.get(cfg.venvPath);
-            venvDir = configured.isAbsolute()
-                ? configured
-                : Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
-        } else {
-            venvDir = projectRoot.resolve(".venv");
-        }
-
-        String os = System.getProperty("os.name").toLowerCase();
-        if (os.contains("win")) {
-            return venvDir.resolve("Scripts").resolve("python.exe");
-        }
-        return venvDir.resolve("bin").resolve("python");
-    }
-
     /**
      * Background task for running the backup.
      */
@@ -2179,7 +2073,7 @@ public class BackupProcess {
                 Path liveEnvironmentRoot = helper.resolveGameRoot();
                 seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
 
-                if (chunks != null && !usesPythonEngine(cfg)) {
+                if (chunks != null) {
                     runChunkRestoreInPlace(liveWorldRoot);
                     return;
                 }
@@ -2230,10 +2124,7 @@ public class BackupProcess {
                 }
 
                 helper.recordSuccessfulBackup();
-                if (chunks != null) {
-                    announceRestorePhase("Pre-restore backup complete. Restoring " + chunks.describe() + " from snapshot #"
-                        + snapshotVersion + " now...");
-                } else if (snapshotVersion != null) {
+                if (snapshotVersion != null) {
                     announceRestorePhase("Pre-restore backup complete. Restoring snapshot #" + snapshotVersion + " now...");
                 } else {
                     announceRestorePhase("Pre-restore backup complete. Restoring environment snapshot #" + environmentSnapshotVersion + " now...");
@@ -2313,23 +2204,12 @@ public class BackupProcess {
                         return;
                     }
                 } else {
-                    // A chunk restore prepares the world as it is now (the pre-restore
-                    // backup just taken) and puts the chunks back into that.
-                    Integer rebuild = chunks != null ? preRestoreSnapshotVersion() : snapshotVersion;
-                    if (rebuild == null || !runRestoreProcess(liveWorldRoot, restoredWorldRoot, rebuild.intValue())) {
-                        if (rebuild == null) {
-                            helper.notifyOps("Restore failed: the pre-restore backup's snapshot number is unknown.");
-                        }
+                    if (!runRestoreProcess(liveWorldRoot, restoredWorldRoot, snapshotVersion.intValue())) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
                     }
                     restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
-                    if (chunks != null && !runChunkRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
-                        helper.enableWorldSaving();
-                        cleanupRestoreArtifacts();
-                        return;
-                    }
                     if (!verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
@@ -2533,37 +2413,12 @@ public class BackupProcess {
             return Integer.valueOf(notify.get("latest_snapshot_version").getAsInt());
         }
 
-        /** Puts the requested chunks from the snapshot into the prepared world. */
-        private boolean runChunkRestoreProcess(Path liveWorldRoot, Path preparedRoot) {
-            try {
-                String worldName = helper.resolveWorldName(liveWorldRoot);
-                Path storeDir = new File(DragonBackupConfig.getBackupStore(), worldName).toPath();
-                List<String> output = new ArrayList<String>();
-                int exitCode = helper.runEngine(storeDir, chunks.engineArguments(preparedRoot, false), output);
-                if (exitCode != 0) {
-                    String reason = output.isEmpty() ? "exit code " + exitCode : output.get(output.size() - 1);
-                    helper.notifyOps("Chunk restore failed: " + reason);
-                    return false;
-                }
-                for (String line : output) {
-                    if (line.startsWith("Restored") || line.contains("Warning")) {
-                        helper.notifyOps(line.trim());
-                    }
-                }
-                return true;
-            } catch (Exception e) {
-                Log.error("Failed to run chunk restore process", e);
-                helper.notifyOps("Chunk restore failed: " + e.getMessage());
-                return false;
-            }
-        }
-
         private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath, int version) {
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
                 List<String> enginePrefix = helper.engineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    helper.notifyOps("Restore failed: no usable Python executable found.");
+                    helper.notifyOps("Restore failed: the backup engine is unavailable.");
                     return false;
                 }
 
@@ -2582,10 +2437,6 @@ public class BackupProcess {
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
-                String pythonPath = helper.resolvePythonPath(cfg);
-                if (pythonPath != null && !pythonPath.isEmpty()) {
-                    pb.environment().put("PYTHONPATH", pythonPath);
-                }
 
                 Log.info("Spawning restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
@@ -2608,7 +2459,7 @@ public class BackupProcess {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
                 List<String> enginePrefix = helper.engineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    helper.notifyOps("Restore failed: no usable Python executable found.");
+                    helper.notifyOps("Restore failed: the backup engine is unavailable.");
                     return false;
                 }
 
@@ -2628,10 +2479,6 @@ public class BackupProcess {
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
-                String pythonPath = helper.resolvePythonPath(cfg);
-                if (pythonPath != null && !pythonPath.isEmpty()) {
-                    pb.environment().put("PYTHONPATH", pythonPath);
-                }
 
                 Log.info("Spawning environment restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
@@ -2741,10 +2588,6 @@ public class BackupProcess {
 
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
-            String pythonPath = helper.resolvePythonPath(cfg);
-            if (pythonPath != null && !pythonPath.isEmpty()) {
-                pb.environment().put("PYTHONPATH", pythonPath);
-            }
 
             Process process = pb.start();
             StringBuilder output = new StringBuilder();
@@ -3147,7 +2990,7 @@ public class BackupProcess {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
                 List<String> enginePrefix = helper.engineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
-                    helper.notifyOps("Restore failed: no usable Python executable found for deferred environment swap.");
+                    helper.notifyOps("Restore failed: the backup engine is unavailable for the deferred environment swap.");
                     return false;
                 }
 
@@ -3167,10 +3010,6 @@ public class BackupProcess {
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
-                String pythonPath = helper.resolvePythonPath(cfg);
-                if (pythonPath != null && !pythonPath.isEmpty()) {
-                    pb.environment().put("PYTHONPATH", pythonPath);
-                }
 
                 File helperLog = restoreSessionRoot.resolve("environment-restore-helper.log").toFile();
                 pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
@@ -3808,10 +3647,6 @@ public class BackupProcess {
             command.addAll(arguments);
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
-            String pythonPath = resolvePythonPath(cfg);
-            if (pythonPath != null && !pythonPath.isEmpty()) {
-                pb.environment().put("PYTHONPATH", pythonPath);
-            }
             Log.info("Running engine: {}", String.join(" ", command));
             Process process = pb.start();
             try (java.io.BufferedReader reader = new java.io.BufferedReader(
@@ -3985,8 +3820,6 @@ public class BackupProcess {
                     command.add("--exclude-path");
                     command.add(excluded.toString());
                 }
-                command.add("--project-root");
-                command.add(resolveProjectRoot(cfg).toAbsolutePath().toString());
                 command.add("--mod-loader");
                 command.add(server.loaderName());
                 command.add("--mod-version");
@@ -4011,10 +3844,6 @@ public class BackupProcess {
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
-                String pythonPath = resolvePythonPath(cfg);
-                if (pythonPath != null && !pythonPath.isEmpty()) {
-                    pb.environment().put("PYTHONPATH", pythonPath);
-                }
 
                 Log.info("Spawning environment backup process: {}", String.join(" ", command));
                 return pb.start();
@@ -4095,8 +3924,6 @@ public class BackupProcess {
                 }
                 command.add("--policy-file");
                 command.add(DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
-                command.add("--project-root");
-                command.add(resolveProjectRoot(cfg).toAbsolutePath().toString());
                 command.add("--mod-loader");
                 command.add(server.loaderName());
                 command.add("--mod-version");
@@ -4144,13 +3971,8 @@ public class BackupProcess {
                     command.add(progressPath);
                 }
 
-                // Set PYTHONPATH if configured
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
-                String pythonPath = resolvePythonPath(cfg);
-                if (pythonPath != null && !pythonPath.isEmpty()) {
-                    pb.environment().put("PYTHONPATH", pythonPath);
-                }
 
                 Log.info("Spawning backup process: {}", String.join(" ", command));
                 return pb.start();
@@ -4192,176 +4014,8 @@ public class BackupProcess {
         }
 
         /** The command prefix that runs the configured backup engine's CLI, or null. */
-        private List<String> engineCommand(DragonBackupConfig cfg) throws IOException, InterruptedException {
-            if (!usesPythonEngine(cfg)) {
-                return EmbeddedEngine.command(DragonBackupConfig.getPolicyDirectory(), cfg.backupThreads);
-            }
-            String python = resolvePythonExecutable(cfg);
-            if (python == null || python.isEmpty()) {
-                return null;
-            }
-            return Arrays.asList(python, "-m", "dragonbackup");
-        }
-
-        private String resolvePythonExecutable(DragonBackupConfig cfg) throws IOException, InterruptedException {
-            if (!cfg.autoSetupVenv) {
-                return cfg.pythonExecutable;
-            }
-
-            Path venvDir = resolveVenvDirectory(cfg);
-            Path venvPython = resolveVenvPython(venvDir);
-            if (!Files.exists(venvPython)) {
-                Log.info("Bootstrapping DragonBackup virtual environment at {}", venvDir);
-                bootstrapVenv(cfg, venvDir, venvPython);
-            }
-            return venvPython.toAbsolutePath().toString();
-        }
-
-        private String resolvePythonPath(DragonBackupConfig cfg) {
-            if (!usesPythonEngine(cfg)) {
-                return null;
-            }
-            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-                Path configured = Paths.get(cfg.pythonPath);
-                Path normalized = configured.isAbsolute()
-                    ? configured.normalize()
-                    : Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
-                return normalized.toAbsolutePath().toString();
-            }
-
-            Path projectRoot = resolveProjectRoot(cfg);
-            Path srcDir = projectRoot.resolve("src");
-            if (Files.isDirectory(srcDir)) {
-                return srcDir.toAbsolutePath().toString();
-            }
-
-            return null;
-        }
-
-        private Path resolveVenvDirectory(DragonBackupConfig cfg) {
-            if (cfg.venvPath != null && !cfg.venvPath.isEmpty()) {
-                Path configured = Paths.get(cfg.venvPath);
-                if (configured.isAbsolute()) {
-                    return configured;
-                }
-                return Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
-            }
-
-            return resolveProjectRoot(cfg).resolve(".venv");
-        }
-
-        private Path resolveProjectRoot(DragonBackupConfig cfg) {
-            if (cfg.projectRoot != null && !cfg.projectRoot.isEmpty()) {
-                Path configured = Paths.get(cfg.projectRoot);
-                if (configured.isAbsolute()) {
-                    return configured;
-                }
-                return Paths.get(System.getProperty("user.dir")).resolve(configured).normalize();
-            }
-
-            if (cfg.pythonPath != null && !cfg.pythonPath.isEmpty()) {
-                Path pythonPath = Paths.get(cfg.pythonPath);
-                Path normalized = pythonPath.isAbsolute()
-                    ? pythonPath.normalize()
-                    : Paths.get(System.getProperty("user.dir")).resolve(pythonPath).normalize();
-                if (normalized.getFileName() != null && normalized.getFileName().toString().equals("src")) {
-                    Path parent = normalized.getParent();
-                    if (parent != null) {
-                        return parent;
-                    }
-                }
-            }
-
-            return Paths.get(System.getProperty("user.dir")).resolve("Minecraft-Compression");
-        }
-
-        private Path resolveVenvPython(Path venvDir) {
-            String os = System.getProperty("os.name").toLowerCase();
-            if (os.contains("win")) {
-                return venvDir.resolve("Scripts").resolve("python.exe");
-            }
-            return venvDir.resolve("bin").resolve("python");
-        }
-
-        private void bootstrapVenv(DragonBackupConfig cfg, Path venvDir, Path venvPython) throws IOException, InterruptedException {
-            ensureProjectRootAvailable(cfg);
-            Files.createDirectories(venvDir.getParent() == null ? venvDir : venvDir.getParent());
-
-            List<String> createCmd = Arrays.asList(cfg.pythonExecutable, "-m", "venv", venvDir.toAbsolutePath().toString());
-            if (!runAndWait(createCmd, "create venv")) {
-                throw new IOException("Failed to create virtual environment at " + venvDir);
-            }
-
-            if (!Files.exists(venvPython)) {
-                throw new IOException("Virtual environment python not found at " + venvPython);
-            }
-
-            runAndWait(
-                Arrays.asList(venvPython.toAbsolutePath().toString(), "-m", "pip", "install", "--upgrade", "pip"),
-                "upgrade pip"
-            );
-
-            Path projectRoot = resolveProjectRoot(cfg);
-            Path requirements = projectRoot.resolve("requirements.txt");
-            if (Files.exists(requirements)) {
-                if (!runAndWait(
-                    Arrays.asList(
-                        venvPython.toAbsolutePath().toString(),
-                        "-m",
-                        "pip",
-                        "install",
-                        "-r",
-                        requirements.toAbsolutePath().toString()
-                    ),
-                    "install requirements"
-                )) {
-                    throw new IOException("Failed to install Python requirements from " + requirements);
-                }
-            }
-        }
-
-        private void ensureProjectRootAvailable(DragonBackupConfig cfg) throws IOException, InterruptedException {
-            Path projectRoot = resolveProjectRoot(cfg);
-            if (Files.isDirectory(projectRoot.resolve("src"))) {
-                return;
-            }
-
-            if (!cfg.autoCloneRepo) {
-                return;
-            }
-
-            Path parent = projectRoot.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-
-            if (!runAndWait(
-                Arrays.asList(cfg.gitExecutable, "clone", "--depth", "1", cfg.repositoryUrl, projectRoot.toAbsolutePath().toString()),
-                "clone repository"
-            )) {
-                throw new IOException("Failed to clone Minecraft-Compression into " + projectRoot);
-            }
-        }
-
-        private boolean runAndWait(List<String> command, String description) throws IOException, InterruptedException {
-            ProcessBuilder pb = new ProcessBuilder(command);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-
-            new Thread(() -> {
-                try (Scanner scanner = new Scanner(process.getInputStream())) {
-                    while (scanner.hasNextLine()) {
-                        Log.info("[venv:{}] {}", description, scanner.nextLine());
-                    }
-                }
-            }, "DragonBackup-Venv-" + description.replace(' ', '-')).start();
-
-            boolean finished = process.waitFor(10, TimeUnit.MINUTES);
-            if (!finished) {
-                process.destroyForcibly();
-                return false;
-            }
-            return process.exitValue() == 0;
+        private List<String> engineCommand(DragonBackupConfig cfg) throws IOException {
+            return EmbeddedEngine.command(DragonBackupConfig.getPolicyDirectory(), cfg.backupThreads);
         }
 
         private int waitForBackupProcess(Process process) {

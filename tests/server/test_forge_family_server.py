@@ -7,23 +7,21 @@ Versions (and loader builds) come from the CI matrix in .github/workflows/build.
 """
 import json
 import os
-import subprocess
-import sys
 
 import pytest
 
-from harness.server import (REPO, TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar,
+from harness.server import (TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar,
                             forge_modern_runtime_versions, neoforge_runtime_versions, version_key)
 from harness.world import block_at, day_time, entities_in_chunk
 from test_fabric_server import wait_for_restore_state
+from java_cli import cli
 
 LEVEL = 'survival'
 MARKER = (3, 100, 3)
 
 
 def dragonbackup_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
+    return cli(*args)
 
 
 def start_backup(server):

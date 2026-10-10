@@ -13,8 +13,8 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * Which paths a backup skips, using gitignore semantics (as Python's pathspec
- * "gitignore" matcher): the last matching pattern wins and "!" negates. Built from
+ * Which paths a backup skips, using gitignore semantics (as the pathspec library's
+ * "gitignore" matcher, whose test vectors CoreFormatsTest checks): the last matching pattern wins and "!" negates. Built from
  * default patterns, .dragonbackupignore files, extra patterns and excluded paths (the store
  * itself, world folders inside an environment, ...).
  */
@@ -32,7 +32,13 @@ public final class ScanPolicy {
     static {
         List<String> env = new ArrayList<>(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
-        // example config/<mod>/world/) is part of the environment.
+        // example config/<mod>/world/) is part of the environment. These names are only the
+        // defaults: the world folders the game or server reports are left out of environment
+        // backups (and kept through environment restores) whatever they are called, such as a
+        // custom level-name, Bukkit's <level>_nether and plugin worlds or modded dimension
+        // folders. The mods pass them as exclude paths (environment_preserve_exclude_relpaths).
+        // Then the official launcher's account files (old launchers kept access tokens in
+        // launcher_profiles.json).
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
                 "/launcher_accounts*.json", "/launcher_msa_credentials*.bin", "/launcher_profiles*.json"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
@@ -51,7 +57,7 @@ public final class ScanPolicy {
     }
 
     /**
-     * The policy the Python CLI builds (_build_scan_policy): defaults, then root/.dragonbackupignore
+     * The policy a backup uses: defaults, then root/.dragonbackupignore
      * and an optional extra policy file, then --exclude / --include patterns, then paths.
      */
     public static ScanPolicy build(Path root, List<String> basePatterns, Path storePath, List<String> exclude,

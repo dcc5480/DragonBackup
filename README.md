@@ -49,7 +49,7 @@ For developers:
 
 - [Building](docs/building.md) and [testing](docs/testing.md)
 - [Mod architecture](docs/mod-architecture.md) and [how the mods run the engine](docs/mod-interface.md)
-- [The engine](docs/java-engine.md): store formats, speed, the Java and Python engines;
+- [The engine](docs/java-engine.md): store formats, speed;
   [chunk diffs](docs/chunk_diff.md); [validation](docs/validation.md)
 - [Future work](docs/future-work.md) and [ideas for smaller backups](docs/size-ideas.md)
 
@@ -65,8 +65,8 @@ forge-*/         Forge: forge-modern (1.17.1-1.20.1) and the builds of its code 
                  forge-1122 (1.12.2) and its 1.10.2/1.8.9 build; forge-legacy (1.6.4, 1.5.2)
 mojang-compat/   version-specific Minecraft calls in Mojang names
 bukkit-plugin/   Bukkit (Spigot, Paper)
-src/dragonbackup/ the Python engine (the reference implementation, same store format)
 tests/, tools/   tests, the test harness that runs real servers and clients, benchmarks
+                 (Python; tools/mcdata reads and writes world files for them)
 docs/
 ```
 

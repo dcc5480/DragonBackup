@@ -11,7 +11,7 @@ def _run(*paths):
 @pytest.mark.parametrize('paths, expected', [
     (['docs/install.md', 'README.md', 'LICENSE'], set()),
     (['tests/server/test_fabric_server.py', 'tests/singleplayer/x.py'], set()),
-    (['src/dragonbackup/cli.py'], {'engine'}),
+    (['tools/mcdata/nbt.py'], {'engine'}),
     (['tests/ci/test_end_to_end.py', 'tools/harness/server.py'], {'engine'}),
     (['fabric-mod/src/main/java/A.java'], {'fabric'}),
     (['forge-1202/build.gradle', 'neoforge-mod/gradle.properties'], {'forge', 'neoforge'}),

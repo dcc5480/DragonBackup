@@ -125,14 +125,14 @@ cd bukkit-plugin
 ./gradlew build                      # build/libs/dragonbackup-bukkit-0.1.0.jar
 ```
 
-## Python engine
+## Tests and tools
 
-The Python engine needs Python 3.10+ and `requirements.txt`
-(`requirements-dev.txt` adds the test tools):
+The tests and tools are Python 3.10+ (`requirements-dev.txt`); they run the command-line
+tool, so build it first:
 
 ```bash
+(cd core && ./gradlew cliJar)
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-PYTHONPATH=src python -m dragonbackup --help
 python -m pytest -q                  # the CI suite, see testing.md
 ```

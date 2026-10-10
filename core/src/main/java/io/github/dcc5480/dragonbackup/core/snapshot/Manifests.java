@@ -31,7 +31,6 @@ import java.util.zip.GZIPOutputStream;
  * identical to the previous one names the previous snapshot's payload file as its own.
  * (Deleting a snapshot must first rewrite the deltas naming its payload as full ones, and
  * keep its payload file while later snapshots name it.)
- * Python's dragonbackup.snapshot_v2 implements the same format.
  */
 public final class Manifests {
     private Manifests() {

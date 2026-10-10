@@ -1,0 +1,38 @@
+"""Reading a store's snapshot manifests (plain JSON; docs/java-engine.md) from tests and tools."""
+import gzip
+import json
+
+
+def manifest(store, version):
+    """A snapshot's main manifest (snapshots/<time>_<version>.json)."""
+    path, = (store / 'snapshots').glob(f'*_{version}.json')
+    return json.loads(path.read_text())
+
+
+def payload(store, version):
+    """A snapshot's "regions" and "other_files", with a delta payload applied to its base."""
+    def read(name):
+        return json.loads(gzip.decompress((store / 'snapshots' / name).read_bytes()))
+    data = read(manifest(store, version)['payload_file'])
+    base = data.get('delta_of')
+    if base is None:
+        return {'regions': data.get('regions', {}), 'other_files': data.get('other_files', {})}
+    full = read(base)
+    regions, files = dict(full.get('regions', {})), dict(full.get('other_files', {}))
+    for region, entries in data.get('regions', {}).items():
+        if entries is None:
+            regions.pop(region, None)
+            continue
+        merged = dict(regions.get(region, {}))
+        for key, value in entries.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        regions[region] = merged
+    for key, value in data.get('other_files', {}).items():
+        if value is None:
+            files.pop(key, None)
+        else:
+            files[key] = value
+    return {'regions': regions, 'other_files': files}

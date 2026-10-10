@@ -23,7 +23,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-/** Restores a snapshot into a directory (port of restore_snapshot_v2). */
+/** Restores a snapshot into a directory. */
 public final class Restorer {
     /** Outcome counts. */
     public static final class Result {
@@ -204,7 +204,7 @@ public final class Restorer {
     }
 
     /** A file deleted in this snapshot, or a region (not kept as an empty file) whose chunks all were: nothing to write. */
-    private static boolean writesNothing(Object entry, boolean region) {
+    static boolean writesNothing(Object entry, boolean region) {
         if (!region) {
             return Manifests.parseFileRef(entry).removed;
         }

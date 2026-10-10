@@ -18,9 +18,9 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from . import fetch
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / 'src'))
+sys.path.insert(0, str(REPO / 'tools'))
 
-from dragonbackup.rcon import RconClient  # noqa: E402
+from mcdata.rcon import RconClient  # noqa: E402
 
 RCON_PASSWORD = 'dragonbackup-test'
 DEFAULT_PROPERTIES = {
@@ -338,24 +338,13 @@ class TestServer:
             (config_dir / 'dragonbackup.json').write_text(json.dumps(self.dragonbackup_config, indent=2))
 
     @staticmethod
-    def engine_config(engine: Optional[str] = None, **overrides) -> Dict:
-        """dragonbackup.json for tests. The mod's built-in Java engine is the default; with
-        engine='python' (or DRAGONBACKUP_TEST_ENGINE=python) it runs this checkout's Python
-        engine with the current interpreter instead."""
-        engine = engine or os.environ.get('DRAGONBACKUP_TEST_ENGINE', 'java')
+    def engine_config(**overrides) -> Dict:
+        """dragonbackup.json for tests."""
         config = {
-            'backupEngine': engine,
             'validate': True,
             'verbose': True,
             'backupStore': './dragon_backups',
         }
-        if engine == 'python':
-            config.update({
-                'pythonExecutable': sys.executable,
-                'pythonPath': str(REPO / 'src'),
-                'autoSetupVenv': False,
-                'autoCloneRepo': False,
-            })
         config.update(overrides)
         return config
 

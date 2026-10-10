@@ -9,24 +9,21 @@ them together; a custom level-name makes sure no folder name is assumed.
 """
 import glob
 import json
-import os
-import subprocess
-import sys
 import time
 
 import pytest
 
 from harness.fetch import release
-from harness.server import REPO, TestServer, built_bukkit_plugin_jar
+from harness.server import TestServer, built_bukkit_plugin_jar
 from harness.world import block_at, day_time, dimension
+from java_cli import cli
 
 LEVEL = 'survival'
 X, Y, Z = 3, 100, 5  # inside chunk 0,0 in every dimension
 
 
 def dragonbackup_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
+    return cli(*args)
 
 
 def wait_for_restore_state(root, statuses, timeout=600):

@@ -1,18 +1,16 @@
 """Palettes that name the same biome or block state twice (Minecraft's upgrade of pre-1.18
 chunks writes them). Hashes cannot say which of the two
 entries a cell used, so store format 4 keeps such sections' packed data: their diffs must
-verify instead of falling back to full chunks, and restore exactly, in both engines."""
+verify instead of falling back to full chunks, and restore exactly."""
 import json
 import zlib
 
-import pytest
-from conftest import CORPUS
+from conftest import CORPUS, cli
 
 from compare_worlds import compare
-from dragonbackup.hashing import decompress_chunk_blob
-from dragonbackup.nbt import LongArray, parse_nbt, serialize_nbt
-from dragonbackup.restore_v2 import RegionFileWriter
-from test_chunk_hashes import _cli, _engines
+from mcdata.chunks import decompress_chunk_blob
+from mcdata.nbt import LongArray, parse_nbt, serialize_nbt
+from mcdata.region import RegionFileWriter
 
 SOURCE = CORPUS / '1.21.11' / 'chunks' / 'region_r.0.0.mca_0_0.bin'
 
@@ -52,9 +50,7 @@ def _write_world(world, blob):
     writer.finalize()
 
 
-@pytest.mark.parametrize('engine', _engines())
-def test_duplicate_palette_entries_diff_and_restore_exactly(tmp_path, engine):
-    cli = _cli(engine)
+def test_duplicate_palette_entries_diff_and_restore_exactly(tmp_path):
     store = tmp_path / 'store'
     name, root = _source_chunk()
     versions = [(100, [0, 1, 2, 1]), (200, [0, 2, 1, 2]), (300, [1, 1, 2, 0])]

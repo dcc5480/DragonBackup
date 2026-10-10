@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Validates a snapshot against its source directory (port of validate_snapshot_v2):
+ * Validates a snapshot against its source directory:
  * every chunk and file in the source must be referenced by the snapshot and restore to
  * the same bytes (chunks: the same uncompressed NBT), and region timestamp tables must
  * match.
@@ -32,10 +32,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * compared byte for byte, while versions carried over from earlier snapshots are checked
  * through their recorded hash: of the compressed bytes for full versions, of the
  * uncompressed NBT for diffs (they were validated when written; {@code verify --deep}
- * re-checks stored data). Full mode rebuilds everything, like the Python engine.
+ * re-checks stored data). Full mode rebuilds everything.
  */
 public final class Validator {
-    /** Validation result, with the same keys as the Python engine's result dict. */
+    /** Validation result. */
     public static final class Result {
         public final AtomicLong chunksTotal = new AtomicLong();
         public final AtomicLong chunksManifestTotal = new AtomicLong();

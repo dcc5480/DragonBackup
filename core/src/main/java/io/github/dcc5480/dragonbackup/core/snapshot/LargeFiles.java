@@ -21,7 +21,7 @@ import java.util.Set;
  * shorter) in the store's file_parts table, each under a 16-byte key (its XXH3-64 then its
  * XXH64, big-endian), so a part that is already stored is not stored again. The file's row
  * holds the parts' keys in order, and its content hash is the XXH3-64 of those keys. NBT
- * diffs are not made for them. Same layout as the Python engine (large_files.py).
+ * diffs are not made for them.
  *
  * <p>From store format 8, parts are kept compressed unless the file's first bytes show an
  * already compressed format, until a part does not compress by 10% ({@link PartWriter}). A

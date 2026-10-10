@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Checks that every version a snapshot references exists; with deep=true also rebuilds
  * each one through its diff chain and compares it with the content hash recorded at
- * backup time (port of verify_snapshot_v2). Needs no source world.
+ * backup time. Needs no source world.
  */
 public final class Verifier {
     /** Verification result of one snapshot. */

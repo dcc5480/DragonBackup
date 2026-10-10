@@ -121,7 +121,7 @@ public final class Main {
             "--policy-file", "--environment", "--environment-store", "--environment-name", "--environment-exclude",
             "--environment-include", "--environment-policy-file", "--region", "-r", "--from", "--to", "--dimension",
             "--world-path", "--additional-world-path", "--store-path", "--restore-path", "--world-name", "--notify-failure-path",
-            "--environment-path", "--environment-store-path", "--environment-restore-path", "--project-root", "--mod-loader",
+            "--environment-path", "--environment-store-path", "--environment-restore-path", "--mod-loader",
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",

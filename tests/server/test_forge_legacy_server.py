@@ -6,22 +6,19 @@ These versions have no /setblock or /summon, so the unsaved change is the world 
 it reaches level.dat only if the mod flushes the world before copying it. A custom
 level-name checks that the mod asks the server for its world folder.
 """
-import os
-import subprocess
-import sys
 import time
 
 import pytest
 
-from harness.server import REPO, TestServer, built_forge_legacy_mod_jar
+from harness.server import TestServer, built_forge_legacy_mod_jar
 from harness.world import day_time
+from java_cli import cli
 
 FORGE_VERSIONS = {'1.6.4': '1.6.4-9.11.1.1345', '1.5.2': '1.5.2-7.8.1.738'}
 
 
 def dragonbackup_cli(*args):
-    env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
-    return subprocess.run([sys.executable, '-m', 'dragonbackup', *args], env=env, capture_output=True, text=True)
+    return cli(*args)
 
 
 @pytest.mark.parametrize('mc_version', sorted(FORGE_VERSIONS))

@@ -14,7 +14,7 @@ import java.util.zip.CRC32;
 /**
  * The backup engine bundled inside the mod jar ({@code dragonbackup/dragonbackup-cli.jar}, built
  * from core/). It runs as a separate Java process using the game's own Java, so backups
- * need no Python install and never load the engine's classes into the game.
+ * need nothing installed and never load the engine's classes into the game.
  *
  * <p>The embedded jar is extracted once to {@code config/dragonbackup/cli/}; its file name
  * includes a checksum, so mod updates extract the new engine alongside the old one.

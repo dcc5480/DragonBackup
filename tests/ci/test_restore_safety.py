@@ -5,14 +5,13 @@ import json
 
 import pytest
 
-from test_chunk_restore import VERSION, _engines, java_cli
-from test_end_to_end import dragonbackup as python_cli, write_world
+from conftest import cli
+from test_chunk_restore import VERSION
+from test_end_to_end import write_world
 
 
-@pytest.mark.parametrize('engine', _engines())
 @pytest.mark.parametrize('key', ['../escaped.txt', 'sub/../../escaped.txt', '/tmp/escaped.txt', 'C:/escaped.txt'])
-def test_restore_refuses_paths_outside_the_target(tmp_path, engine, key):
-    cli = python_cli if engine == 'python' else java_cli
+def test_restore_refuses_paths_outside_the_target(tmp_path, key):
     store, world = tmp_path / 'store', tmp_path / 'world'
     write_world(world, VERSION, 'a')
     assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0

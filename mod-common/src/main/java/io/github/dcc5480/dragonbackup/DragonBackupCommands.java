@@ -20,13 +20,11 @@ public final class DragonBackupCommands {
     private static final int LIST_PAGE_SIZE = 8;
     private static final long RESTORE_CONFIRM_WINDOW_MS = 600000L;
     private static final long START_ALL_CONFIRM_WINDOW_MS = 60000L;
-    private static volatile long setupConfirmUntilMs = 0L;
     private static volatile long startAllConfirmUntilMs = 0L;
-    private static volatile boolean setupRunning = false;
     private static volatile PendingRestoreRequest pendingRestoreRequest = null;
 
     private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "list", "info", "note", "restore", "schedule",
-        "prune", "setup", "op", "deop", "help");
+        "prune", "op", "deop", "help");
     private static final List<String> ENVIRONMENT_WORDS = Arrays.asList("environment", "env", "envs", "environments");
 
     private DragonBackupCommands() {
@@ -57,7 +55,6 @@ public final class DragonBackupCommands {
             case "note":
                 return DragonBackupPermissions.BACKUP;
             case "prune":
-            case "setup":
                 return DragonBackupPermissions.RESTORE;
             case "op":
             case "deop":
@@ -175,8 +172,6 @@ public final class DragonBackupCommands {
                         return pruneOrphaned(server, source, args[2].equalsIgnoreCase("all"));
                     }
                     return usage(source, "/dragonbackup prune orphaned <tempcopies|all>");
-                case "setup":
-                    return setupEnvironment(server, source);
                 case "op":
                     if (args.length == 2 && args[1].equalsIgnoreCase("list")) {
                         return listPermissions(server, source);
@@ -389,10 +384,6 @@ public final class DragonBackupCommands {
             source.sendMessage("§cDragonBackup is disabled in config");
             return 0;
         }
-        if (BackupProcess.usesPythonEngine(DragonBackupConfig.load())) {
-            source.sendMessage("§cChunk range backups need the Java engine (backupEngine \"java\" in the config).");
-            return 0;
-        }
         String envIssue = BackupProcess.getEnvironmentIssue();
         if (envIssue != null) {
             sendEnvironmentIssueMessages(source, envIssue);
@@ -508,8 +499,6 @@ public final class DragonBackupCommands {
             if (runningFor >= 0L) {
                 source.sendMessage("§aRunning for: " + formatDuration(runningFor));
             }
-        } else if (setupRunning) {
-            source.sendMessage("§eSetup in progress...");
         } else {
             source.sendMessage("§eNo backup currently running");
             String envIssue = BackupProcess.getEnvironmentIssue();
@@ -904,13 +893,8 @@ public final class DragonBackupCommands {
         pending.chunks = request;
         pending.note = note;
         pendingRestoreRequest = pending;
-        if (BackupProcess.usesPythonEngine(DragonBackupConfig.load())) {
-            source.sendMessage("§6[DragonBackup] The rest of the world stays as it is now. Like a world restore, this backs up the "
-                + "world first, then closes it to put the chunks back.");
-        } else {
-            source.sendMessage("§6[DragonBackup] This backs up these chunks first, then closes the world to put them back; the rest "
-                + "of the world keeps everything until it closes.");
-        }
+        source.sendMessage("§6[DragonBackup] This backs up these chunks first, then closes the world to put them back; the rest "
+            + "of the world keeps everything until it closes.");
         source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin.");
     }
 
@@ -1143,55 +1127,6 @@ public final class DragonBackupCommands {
         return 1;
     }
 
-    private static int setupEnvironment(ServerPlatform server, CommandSender source) {
-        DragonBackupConfig cfg = DragonBackupConfig.load();
-        if (!cfg.autoSetupVenv && !cfg.autoCloneRepo) {
-            source.sendMessage("§eAutomatic setup is disabled in config. Enable autoSetupVenv or autoCloneRepo first.");
-            return 0;
-        }
-
-        if (setupRunning) {
-            source.sendMessage("§eSetup is already running.");
-            return 0;
-        }
-
-        String issue = BackupProcess.getEnvironmentIssue();
-        if (issue == null) {
-            source.sendMessage("§aSetup already complete. Environment is ready.");
-            return 1;
-        }
-
-        long now = System.currentTimeMillis();
-        if (now > setupConfirmUntilMs) {
-            setupConfirmUntilMs = now + 60000;
-            source.sendMessage("§6Setup will run external commands (git clone, python -m venv, pip install)." );
-            source.sendMessage("§6Run /dragonbackup setup again within 60s to proceed.");
-            return 1;
-        }
-
-        setupConfirmUntilMs = 0L;
-        setupRunning = true;
-                source.sendMessage("§aStarting setup in background...");
-
-        new Thread(() -> {
-            try {
-                BackupProcess.setupEnvironment();
-                if (server != null) {
-                    server.execute(() -> source.sendMessage("§aSetup complete. Prerequisites are ready."));
-                }
-            } catch (Exception e) {
-                Log.error("DragonBackup setup failed", e);
-                if (server != null) {
-                    server.execute(() -> source.sendMessage("§cSetup failed: " + e.getMessage()));
-                }
-            } finally {
-                setupRunning = false;
-            }
-        }, "DragonBackup-SetupTask").start();
-
-        return 1;
-    }
-
     /** Checks a chunk range against the limit for the sender's level (level 1 backups, level 3 restores). */
     static boolean withinChunkLimit(CommandSender source, int level, int sideX, int sideZ, boolean restore) {
         int limit = DragonBackupPermissions.chunkRangeLimit(level, restore);
@@ -1316,13 +1251,7 @@ public final class DragonBackupCommands {
     }
 
     private static void sendEnvironmentIssueMessages(CommandSender source, String envIssue) {
-        source.sendMessage("§ePrerequisites not ready: " + envIssue);
-        DragonBackupConfig cfg = DragonBackupConfig.load();
-        if (cfg.autoSetupVenv || cfg.autoCloneRepo) {
-            source.sendMessage("§eRun /dragonbackup setup twice to initialize prerequisites.");
-        } else {
-            source.sendMessage("§eEnable autoSetupVenv/autoCloneRepo or configure pythonPath/projectRoot.");
-        }
+        source.sendMessage("§cDragon Backup cannot run: " + envIssue);
     }
 
 }

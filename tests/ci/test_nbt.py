@@ -1,12 +1,14 @@
-"""NBT parse/serialize must be byte-exact."""
+"""The test library's NBT (tools/mcdata) parses and writes byte-exactly: tests build worlds
+and change chunks with it, so a difference would show up as an engine bug. (The engine's
+own NBT is tested in DiffTest.java.)"""
 import math
 import struct
 
 import pytest
 from conftest import corpus_chunks, corpus_files, ids
 
-from dragonbackup.hashing import decompress_chunk_blob
-from dragonbackup.nbt import (
+from mcdata.chunks import decompress_chunk_blob
+from mcdata.nbt import (
     Byte, EmptyList, Float, Int, Long, RawString, Short, TagType,
     decode_mutf8, decompress_nbt_container, compress_nbt_container, encode_mutf8,
     nbt_equals, parse_nbt, serialize_nbt,

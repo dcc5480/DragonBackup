@@ -126,7 +126,7 @@ dimension's id). Saving pauses only while those chunks are copied, a few millise
 small area, and the backup stores just them. The rest of the world in this snapshot is the
 world as the snapshot before it had it: restoring it whole gives that world with these
 chunks as they were when you backed them up, and `/dragonbackup restore chunks <snapshot>`
-(below) puts back only these chunks. It needs the Java engine (the default).
+(below) puts back only these chunks.
 
 ### Scheduled backups
 
@@ -227,8 +227,7 @@ while it is closed. Everything outside the area keeps what was done up to then.
 
 Without corners, the chunks of a chunk backup are put back (a backup of the whole world
 has no chunks of its own, so it needs corners): the pre-restore backup of a chunk restore
-undoes it this way. (With `"backupEngine": "python"`, a chunk restore
-backs up and rebuilds the whole world instead, as before.)
+undoes it this way.
 
 It refuses chunks saved by a newer Minecraft version than the world, which the game could
 not load, and on 1.7.10 Forge chunks whose block ids mean other blocks in the world now.

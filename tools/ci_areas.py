@@ -18,7 +18,7 @@ AREAS = ('engine', 'bukkit', 'fabric', 'neoforge', 'forge')
 # Changes that build or test nothing in CI (docs-only pushes do not start the workflow at
 # all; tests/server and tests/singleplayer start real games and run only locally).
 NOTHING = ('docs/', 'LICENSE', '.gitignore', 'tests/server/', 'tests/singleplayer/')
-ENGINE = ('src/', 'core/', 'tests/', 'tools/', 'requirements', 'pytest.ini')
+ENGINE = ('core/', 'tests/', 'tools/', 'requirements', 'pytest.ini')
 # Sources every mod build compiles.
 SHARED = ('core/', 'mod-common/', 'mojang-compat/', 'test-mods/')
 LOADERS = {'bukkit': ('bukkit-plugin/',), 'fabric': ('fabric-mod/',),

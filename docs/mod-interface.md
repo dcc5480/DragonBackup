@@ -8,15 +8,11 @@ tool itself (`java -jar <mod jar> help`) and in the [command-line guide](command
 
 ## Starting the engine
 
-- **Java engine (the default):** the CLI jar is embedded in every mod jar as
-  `dragonbackup/dragonbackup-cli.jar`. On first use `EmbeddedEngine` extracts it to
-  `config/dragonbackup/cli/dragonbackup-cli-<crc>.jar` (a mod update extracts its own copy
-  next to the old one) and runs it with the game's Java:
-  `java -jar dragonbackup-cli-<crc>.jar --threads N <command> ...`, where `N` is the
-  `backupThreads` setting (0: half the cores, at most 8).
-- **Python engine** (`"backupEngine": "python"`): `python -m dragonbackup <command> ...`
-  from a checkout of this repository, with the same commands and arguments. See
-  [install](install.md#optional-python-engine).
+The engine's CLI jar is embedded in every mod jar as `dragonbackup/dragonbackup-cli.jar`.
+On first use `EmbeddedEngine` extracts it to `config/dragonbackup/cli/dragonbackup-cli-<crc>.jar`
+(a mod update extracts its own copy next to the old one) and runs it with the game's Java:
+`java -jar dragonbackup-cli-<crc>.jar --threads N <command> ...`, where `N` is the
+`backupThreads` setting (0: half the cores, at most 8).
 
 Running the engine as its own process keeps its classes and SQLite's native library out
 of the game, and a failing backup cannot take the server down. The command lines the mod
@@ -140,7 +136,7 @@ A restore never replaces files the running game has open:
    --backup-policy-file F --restore-policy-file F` moves what persists from the old world
    into the restored one: the paths the backup left out (by its ignore rules) unless a
    negated restore rule drops them, and the paths the restore rules keep (defaults in
-   `backup_policy.py`: `DEFAULT_*_KEPT_ON_RESTORE`, `DEFAULT_SHARED_DROPPED_ON_RESTORE`).
+   `Preserve.java`: `*_KEPT_ON_RESTORE`, `SHARED_DROPPED_ON_RESTORE`).
    Each moves whole and replaces the restored copy, if the snapshot had one; restored
    copies of paths that persist but no longer exist are removed. Nothing is merged.
 3. The world is closed: singleplayer returns to the title screen, a dedicated server
@@ -164,7 +160,7 @@ A restore never replaces files the running game has open:
    `<level>_nether`, ...) into the game folder.
 
 Partial restores run `restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z --blocks --dimension D`
-first with `--dry-run` (the summary the player confirms). With the Java engine the
+first with `--dry-run` (the summary the player confirms). The
 pre-restore backup is then a chunk range backup of the same chunks (saving pauses only
 while they are copied), and the state file says `prepared_chunks`, with `snapshot_version`,
 `chunks_from`, `chunks_to` (chunk coordinates), `dimension`, `force`, `store_path`,
@@ -172,9 +168,7 @@ while they are copied), and the state file says `prepared_chunks`, with `snapsho
 world folders) and `rollback_world_path`. Once the world is closed,
 `complete-restore-swap --state-file F` puts the chunks into the live region files, copying
 the originals to `rollback_world_path` first, and marks the state `swapped` (or
-`swap_failed`, reported at the next start; a failed one is never applied later). With the
-Python engine, the whole world is backed up and rebuilt with the chunks restored, then
-swapped as for a world restore.
+`swap_failed`, reported at the next start; a failed one is never applied later).
 
 ## Housekeeping
 

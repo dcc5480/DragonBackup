@@ -1,6 +1,0 @@
-blake3>=0.3.0
-lz4>=4.0.0
-numpy>=1.20.0
-msgpack>=1.0.0
-xxhash>=3.0.0
-pathspec>=0.12.1

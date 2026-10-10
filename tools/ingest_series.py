@@ -31,13 +31,12 @@ from typing import Optional
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / 'src'))
 sys.path.insert(0, str(REPO / 'tools'))
 
 from compare_worlds import compare  # noqa: E402
-from dragonbackup.backup_policy import DEFAULT_BACKUP_POLICY_FILE, DEFAULT_WORLD_PATTERNS, BackupScanPolicy  # noqa: E402
-from dragonbackup.nbt import parse_nbt  # noqa: E402
-from java_parity import java_command, java_env  # noqa: E402
+from java_cli import java_command, java_env  # noqa: E402
+from mcdata.nbt import parse_nbt  # noqa: E402
+from storeinfo import payload  # noqa: E402
 
 ARCHIVE_SUFFIXES = ('.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')
 DRIVE_ID = re.compile(r'drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]+)')
@@ -285,12 +284,15 @@ def main():
         if not args.no_restore_check:
             remove(restored)
             restore_seconds = cli('restore', str(index), str(restored))
-            # Files the default ignore rules leave out (e.g. mods' own backup/ folders) are not restored.
-            policy = BackupScanPolicy(base_patterns=DEFAULT_WORLD_PATTERNS,
-                                      policy_files=(world / DEFAULT_BACKUP_POLICY_FILE,)).compile(world)
+            # Files the ignore rules left out (e.g. mods' own backup/ folders) are not restored.
+            entries = payload(store, index)
+            stored = set(entries['regions']) | set(entries['other_files'])
+            # (Oversized chunks' c.<x>.<z>.mcc files are stored as chunks of their region.)
             ignored = [p.relative_to(world).as_posix() for p in world.rglob('*')
-                       if p.is_file() and policy.should_exclude(p)]
-            problems, summary = compare(world, restored, exact=True, skip=policy.should_exclude)
+                       if p.is_file() and p.suffix != '.mcc' and p.relative_to(world).as_posix() not in stored]
+            left_out = set(ignored)
+            problems, summary = compare(world, restored, exact=True,
+                                        skip=lambda p: p.relative_to(world).as_posix() in left_out)
             exact = not problems
             remove(restored)
         record = {'index': index, 'source': source, 'world': found.name, 'world_bytes': world_bytes,

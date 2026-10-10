@@ -23,7 +23,7 @@ import java.util.Map;
  * integer N, a later piece .key the string "key", any other piece its text (a string when
  * first, else extension 10); code numbers the operation ({@link Op.Kind} order); an
  * array_patch value becomes {@code [type code, gaps, values]} (values as bytes for
- * ByteArray). Python's dragonbackup.chunk_diff has the same description and must agree byte for byte.
+ * ByteArray).
  *
  * <p>Store format 3 (tag 0x01) and 2 (zlib): msgpack of
  * {@code {"base": ..., "ops": [{"p": path, "o": op, "v": value}, ...], "file": {...}}}.

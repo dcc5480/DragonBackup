@@ -1,13 +1,10 @@
-# Java engine
+# The engine
 
-The backup engine exists in two implementations that share one store format:
-
-- **Java** (`core/`): the engine the mods use. It is compiled for Java 8, so it runs with
-  the game's own Java on every supported Minecraft version.
-- **Python** (`src/dragonbackup`): the original implementation. It stays as the reference
-  engine and as test tooling.
-
-Each can read, restore and verify stores written by the other.
+The backup engine (`core/`) is Java, compiled for Java 8, so it runs with the game's own
+Java on every supported Minecraft version; the mods embed it, and it is also the
+command-line tool. Until 2026-10-10 a second implementation in Python shared its store
+format; stores the Python engine wrote are read, restored and verified as any other (see
+[Stores from the Python engine](#stores-from-the-python-engine)).
 
 ## Command-line use
 
@@ -21,8 +18,7 @@ from this repository:
 core/dragonbackup --store ./store list   # runs it
 ```
 
-The Python engine (`python -m dragonbackup`) has the same commands except `import`. The
-commands the mods run (`mod-backup` and others) are in [mod-interface.md](mod-interface.md).
+The commands the mods run (`mod-backup` and others) are in [mod-interface.md](mod-interface.md).
 `--threads N` sets the worker threads; the default is the core count, up to 8, and the
 mods pass their `backupThreads` setting.
 
@@ -36,38 +32,22 @@ produce it automatically.
 2. The mod runs it with the game's Java: `java -jar dragonbackup-cli-<crc>.jar <command> ...`.
 
 Running the engine in a separate process keeps its classes and its SQLite native library
-out of the game, and a failing backup cannot affect the server. The mods' arguments,
-progress files and notification files are unchanged from the Python engine.
+out of the game, and a failing backup cannot affect the server.
 
-`backupEngine` in `config/dragonbackup/dragonbackup.json` selects the engine:
-- `"java"` (the default).
-- `"python"`: uses the existing Python settings (`pythonExecutable`, `pythonPath`, ...).
+## Stores from the Python engine
 
-## Compatibility with the Python engine
+The Python engine (retired 2026-10-10) wrote the same diffs, full versions, hashes and
+manifests as this one; the two were compared row by row on every generated series until
+then. Its stores differ only in what this engine reads anyway:
 
-For the same input, both engines write:
-- the same diffs, byte for byte (msgpack payloads);
-- the same full versions;
-- the same hashes;
-- manifests that reference the same versions.
-
-`tools/java_parity.py` checks all of this. The Java engine differs in four ways:
-
-- **Region-file hash.** The whole-file hash used to skip unchanged region files is XXH3
-  (`_file_xxh3`) rather than BLAKE3 (`_file_hash`). Each engine ignores the other's key.
-  The only effect is that the first backup after switching engines re-reads every region.
-- **LZ4 chunk compression.** The Java engine reproduces lz4-java's pure-Java compressor,
-  which Minecraft servers use, so LZ4 chunks rebuilt from diffs get their original
-  compressed bytes back. The Python engine uses the LZ4 C library, which makes different
-  choices for some chunks. See [validation.md](validation.md#compressed-bytes).
-- **Unknown chunk compression.** Chunks with compression types outside 1–4, such as 1.15+
-  external `.mcc` chunks, are stored as-is. The Python engine records the whole region as
-  an error.
-- **Payload JSON.** Manifest payload JSON is written compactly, which saves a little space.
-- **Chunk range backups** (below) are made by the Java engine only. The Python engine
-  reads and restores them like any other snapshot.
-
-Mixing engines on one store works, but there is no reason to do it.
+- **Region-file hash.** Its manifests record the whole-file hash that skips unchanged
+  region files as BLAKE3 (`_file_hash`); this engine records and reads XXH3 (`_file_xxh3`)
+  and ignores the other key, so the first backup into such a store re-reads every region.
+- **LZ4 chunks.** It used the LZ4 C library, whose bytes differ from lz4-java's for some
+  chunks; a chunk is stored as it was read, and this engine rebuilds diffs with lz4-java's
+  compressor, as Minecraft servers do (see [validation.md](validation.md#compressed-bytes)).
+- **Unknown chunk compression** (types outside 1–4): it recorded such a region as an
+  error, which restores as before.
 
 ## Speed
 
@@ -75,7 +55,7 @@ Measured on the LOTR series: 7 snapshots of a 5.5 GB modded 1.7.10 world with 1.
 million chunks, on a 12-core Apple M-series Mac with JDK 21, one run at a time (store
 format 5, 2026-10-04). Every engine and thread count stores exactly the same data.
 
-| | Python | Java, 1 thread | 2 | 4 | 8 |
+| | Python (retired) | Java, 1 thread | 2 | 4 | 8 |
 |---|---|---|---|---|---|
 | First (full) backup | 23 s | 9–11 s | 10 s | 9 s | 9–10 s |
 | 6 incremental backups (total) | 128 s | 51–53 s | 34 s | 33 s | 31–36 s |
@@ -136,7 +116,7 @@ text and keeps identical files once.
 - **The first backup** no longer decompresses anything (see
   [store format 3](#store-format-3)). It is bound by reading the world and writing
   3.5 GB into the store, so more threads do not help.
-- **Incremental backups** are 2.5× faster than Python on one thread. Only chunks in
+- **Incremental backups** are 2.5× faster than the retired Python engine on one thread. Only chunks in
   changed region files whose bytes changed are decompressed and diffed. Beyond about 4
   threads the fixed per-backup work dominates: reading and hashing every region file, and
   the single writer. That is why the mods default to half the CPU cores.
@@ -150,7 +130,7 @@ therefore come out identical whatever the thread count.
 
 ## Store page size
 
-New stores (from either engine) use 64 KiB SQLite pages instead of SQLite's default
+New stores use 64 KiB SQLite pages instead of SQLite's default
 4 KiB. Most stored chunks are a few KiB, and with 4 KiB pages many of them straddle pages
 and leave them part-empty.
 
@@ -174,7 +154,7 @@ Override the page size with `-Ddragonbackup.pageSize=N`.
 
 ## Store format 3
 
-Two changes, made in both engines. A format 2 store is upgraded in place the first time
+Two changes. A format 2 store is upgraded in place the first time
 a format 3 engine writes to it: older versions stay readable, and new versions are
 written in format 3. An engine refuses to open a store written in a newer format than it
 supports.
@@ -197,10 +177,10 @@ bundled zlib inflates about 3× more slowly than JDK 26, the saving is about 2 m
 
 Diffs are small (often under 200 bytes of msgpack) and repeat the same keys, NBT paths,
 tag names and block names from chunk to chunk. zlib cannot exploit that within a single
-diff. Both engines therefore compress diffs with one built-in 32 KiB dictionary,
-`src/dragonbackup/data/diff-dictionary-1.bin`, which the Java build bundles into the jar.
-It was trained on diffs from 18 series covering Alpha to 1.21.11, modded and vanilla, by
-`tools/build_diff_dictionary.py`. About half of it is readable text, for example:
+diff. The engine therefore compresses diffs with one built-in 32 KiB dictionary,
+`core/src/main/resources/dragonbackup/diff-dictionary-1.bin`. It was trained on diffs
+from 18 series covering Alpha to 1.21.11, modded and vanilla, by
+`tools/build_diff_dictionary.py` (removed with the Python engine; see the git history). About half of it is readable text, for example:
 - op paths: `Level.LastUpdate`, `Level.Entities`, `sections[Y=-3].block_states.palette[5]`;
 - entity data: `generic.maxHealth`, `generic.movementSpeed`, `UUIDMost`, `HurtByTimestamp`;
 - block palettes: `minecraft:deepslate_redstone_ore`, `minecraft:lava`, `waterlogged`, `east`.
@@ -211,7 +191,7 @@ Diffs also name their base by version only (`:5`). Format 2 repeated the region 
 A diff is stored as `0x01`, the dictionary id (LEB128) and a raw deflate stream; format 2
 diffs (zlib streams, which never start with `0x01`) stay readable. Shipped dictionaries
 never change, and a test pins their hashes: a better dictionary would be added under the
-next id, and both engines would keep reading the old one. Raw deflate has no checksum of
+next id, and the engine would keep reading the old one. Raw deflate has no checksum of
 its own, so restores check every rebuilt diff against its recorded hash.
 
 How well one dictionary generalises was measured leave-one-out: built from 17 of the 18
@@ -239,8 +219,7 @@ Alternatives measured on the same diffs:
 - **A dictionary per era** (numeric ids up to 1.12, palettes 1.13–1.17, 1.18+): no better
   than one dictionary for all versions.
 - **zstd:** 90–100% without a dictionary, 26–51% with a 128 KiB dictionary. That is no better
-  than zlib with a dictionary, and it would need a native library in the mods and an extra
-  Python package.
+  than zlib with a dictionary, and it would need a native library in the mods.
 
 Dictionary 1 has visible flaws: the trainer kept many paths that differ only in an index
 (`Level.TileTicks[54]` and `Level.TileTicks[35]`), and some very common block names such as
@@ -269,7 +248,7 @@ recompress them.
 
 ## Store format 4
 
-Two changes, made in both engines; a format 3 store is upgraded in place like format 2
+Two changes; a format 3 store is upgraded in place like format 2
 was (older diffs and manifests stay readable).
 
 ### Compact diff layout and dictionary 2
@@ -280,8 +259,7 @@ The operations in a diff are unchanged; only their encoding is smaller. A diff i
 an operation lists only the pieces after those it shares with the previous operation's
 path, `[N]` pieces are integers, and the operation is a number instead of a name. Sparse
 array patches (mostly light arrays) store index gaps and, for byte arrays, the new values
-as one byte string. `dragonbackup.chunk_diff` and `DiffCodec` describe the layout exactly;
-both engines write the same bytes, which the parity tests check. These diffs are
+as one byte string. `DiffCodec` describes the layout exactly. These diffs are
 compressed with dictionary 2 (`diff-dictionary-2.bin`), trained on the new layout from
 the same 20 worlds as the comparison above, and stored as `0x02`, the dictionary id and a
 raw deflate stream.
@@ -331,7 +309,7 @@ chunks per snapshot) gain least, because new chunks are stored whole.
 
 ## Store format 5
 
-Two changes, made in both engines; format 4 stores are upgraded in place (older data
+Two changes; format 4 stores are upgraded in place (older data
 stays readable).
 
 ### Chunks saved again without changes
@@ -351,8 +329,7 @@ A backup recognises these chunks without rebuilding the stored version: it takes
 stored version's two values from the diffs that set them (or from its full version),
 writes them into the new chunk, and requires the result to hash exactly to the stored
 version. The fields are read from the chunk's top-level compound, or its `Level`
-compound before 1.18 (`volatile_fields.py` and `VolatileFields.java` describe the
-layout).
+compound before 1.18 (`VolatileFields.java` describes the layout).
 
 ### Oversized chunks stored as chunks
 
@@ -384,7 +361,7 @@ those chunks are recompressed.
 
 ## Store format 6
 
-Files of 64 MiB or more are stored in parts, in both engines; format 5 stores are upgraded
+Files of 64 MiB or more are stored in parts; format 5 stores are upgraded
 in place. Before, such a file was read into memory whole, which needs as much memory as
 the file per backup thread, and from 2 GiB (Java's array limit) or about 1 GB (SQLite's
 default blob limit) it could not be backed up at all. Such files are rarely part of a
@@ -395,7 +372,7 @@ folder.
   table `file_parts` under a 16-byte key: its XXH3-64 then its XXH64, big-endian. The
   file's row in `files` has `parts = 1` and holds the parts' keys in order; its content
   hash is the XXH3-64 of those keys. A changed byte stores one new part, and an unchanged
-  file stores nothing (`large_files.py`, `LargeFiles.java`).
+  file stores nothing (`LargeFiles.java`).
 - Restores, validation, `verify --deep` and the import restore check read the parts one
   at a time and check each against its key. NBT diffs are not made for these files.
 - The Java engine hashes such a file in its worker thread to tell whether it changed and
@@ -405,7 +382,7 @@ folder.
 
 ## Store format 7
 
-A backslash in a file or folder name is kept as part of the name, in both engines; format 6
+A backslash in a file or folder name is kept as part of the name; format 6
 stores are upgraded in place. Before, every backslash in a path was read as a folder
 separator, so a folder such as `world\Mod statistics\` (which some mods create on Linux
 servers by building paths with backslashes) was stored as `world/Mod statistics/`. The
@@ -424,7 +401,7 @@ refused it.
 - Names Windows cannot hold (a `<>:"|?*` or control character, a trailing dot or space,
   or a device name such as `aux.txt`) are refused by name when such a store is restored
   on Windows: the rest is restored and the restore reports the files it left out
-  (`PortableNames`, `windows_name_problem`). Without this, a ':' in a name would have
+  (`PortableNames`). Without this, a ':' in a name would have
   written an NTFS alternate data stream of another file.
 
 Environment backups also store region files with chunk-level storage now, as world
@@ -435,8 +412,7 @@ files too, rebuilt whole.
 ## Store format 8
 
 Files other than region files used to be stored whole and uncompressed each time they
-changed. Five changes, in both engines (`file_encoding.py`, `FileEncoding.java`,
-`large_files.py`, `LargeFiles.java`); format 7 stores are upgraded in place (older
+changed. Five changes (`FileEncoding.java`, `LargeFiles.java`); format 7 stores are upgraded in place (older
 versions stay readable):
 
 - **Compressed full versions.** A full version of a file that is not in an already
@@ -463,8 +439,7 @@ versions stay readable):
   another path only if its bytes are equal too, so a hash collision cannot make a restore
   wrong. The lookup uses an index of the hashes of full versions of 4 KiB or more (a
   partial index, about 30 bytes per such version). Identical files in one snapshot share
-  too: the Java engine decides this in its single writer thread, in the snapshot's file
-  order, as the Python engine does.
+  too: the engine decides this in its single writer thread, in the snapshot's file order.
 - **Renamed logs.** A file of 1 MiB or more that is another file's version from the
   previous snapshot, in the same folder, with bytes added is stored as a diff of `0x04`,
   the base version, the length of the base's path (both LEB128), that path and a raw
@@ -489,15 +464,13 @@ versions stay readable):
   --deep` read such versions piece by piece: the parts, then each appended piece, checked
   against the recorded hash at the end.
 
-Every reader goes through one function that undoes this (`FileStoreV2.get`,
-`BackupStore.getFile`), so restores, validation, `verify --deep`, NBT diff bases and
+Every reader goes through one function that undoes this (`BackupStore.getFile`), so restores, validation, `verify --deep`, NBT diff bases and
 `restore-files` see the file's bytes. A reference whose target is missing counts as a
 missing version, and a damaged deflate stream as damaged data.
 
 ### Effect
 
-Format 7 against format 8, Java engine, `tools/bench.py` (the Python engine stores the same
-amounts). The environment series replays 45 snapshots of a modded 1.7.10 server folder
+Format 7 against format 8, `tools/bench.py`. The environment series replays 45 snapshots of a modded 1.7.10 server folder
 from the [six-year import](#six-years-of-a-modded-server): mods, configs, and logs that grow
 and rotate.
 
@@ -520,7 +493,7 @@ server folder's later snapshots add less with each change since:
 
 Append diffs based on the previous version, against jump-chain bases, on one log appended
 to 1,000 times without a restart (18 MB in the end): the store was 6.5 MB instead of
-15.6 MB (Java; Python 7.3 MB instead of 16.4 MB). Restoring and deep-verifying the last
+15.6 MB (the Python engine of the time: 7.3 MB instead of 16.4 MB). Restoring and deep-verifying the last
 version, at the end of a 999-step chain, took 5–31 ms more CPU time (Java's restore 0.53 s
 against 0.51 s, including the JVM's start), and each of the last backups, which measure
 the chain, 6–36 ms more.
@@ -540,7 +513,7 @@ chains with no size limit.
 Splitting before compressing costs 0.04% (8 MiB parts restart deflate's 32 KiB window). A
 log that grows by more than 8 MiB in one step starts a new chain in parts, which costs
 only the changed part and the new ones, as the other parts are shared. Backup and restore
-CPU time did not change. The Python engine stores the same amounts.
+CPU time did not change.
 
 Backup, validation and restore times did not change measurably. The two versions ran twice
 in turn, once each first. Which version ran first mattered more than the format: in each
@@ -550,7 +523,6 @@ round the second one used 0–22% less engine CPU time on the worlds. Across bot
 - **Server folder:** backups took 1–3% more CPU time in both rounds, from compressing
   changed text files.
 - **Restores and validation:** the same, within 0.1 s.
-- **Python engine:** the same, within ±10%.
 
 Ten alternating restores of the vanilla 1.14.1 store also took the same CPU time (7.4 s)
 with either version.
@@ -596,7 +568,7 @@ warns when asked for chunks outside its range.
 Every restore checks the paths a snapshot names before writing anything, and refuses one
 that is absolute, names a drive or has a `..` part: a store copied from someone else must
 not write outside the restore's target. `restore-chunks` checks its region folder the same
-way. Both engines do this.
+way.
 
 ## Snapshot metadata kept for people
 
@@ -619,7 +591,7 @@ with `chunk_range`.
   diffs by the hash of their uncompressed NBT. It was validated when it was first
   written, and `verify --deep` re-checks stored data.
 
-**Full mode (`--full-validate`):** rebuilds everything, as the Python engine does.
+**Full mode (`--full-validate`):** rebuilds everything.
 
 [validation.md](validation.md#how-the-checks-relate) explains how this relates to
 verify-on-write and `verify --deep`.
@@ -630,13 +602,13 @@ verify-on-write and `verify --deep`.
   - XXH32/XXH64/XXH3 against vectors generated with Python's xxhash;
   - ignore patterns against pathspec;
   - NBT round trips, msgpack encodings and real LZ4 chunks;
+  - diffs of every chunk pair, chunk and NBT file in `tests/fixtures/corpus` and of
+    hand-built cases, the palette codec, and the stored layouts (`DiffTest`,
+    `StoreFormatsTest`);
   - the mods' shared code (`../mod-common`, compiled into the test sources), which needs
     no Minecraft classes: permission levels, `dragonbackup-ops.json`, `/dragonbackup op`
     and `deop`, chunk range limits and notification recipients (`DragonBackupPermissionsTest`),
     and the chunk range copy (`ChunkCopierTest`).
-- `python3 tools/java_parity.py [versions...]` backs up every generated series with both
-  engines, compares the stores row by row, and cross-restores. Presets for the large
-  sample series: `--preset lotr-1710` and `--preset the-1710-pack`.
-- `python3 tools/run_series.py --preset lotr-1710 --engine java` times a large series.
-- The end-to-end tests (`tests/server`, `tests/singleplayer`) use the Java engine by
-  default. Set `DRAGONBACKUP_TEST_ENGINE=python` to run them with the Python engine.
+- `tests/ci` runs the command-line tool on worlds built from the corpus (see
+  [testing.md](testing.md)).
+- `python3 tools/run_series.py --preset lotr-1710` times a large series.
