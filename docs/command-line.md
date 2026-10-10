@@ -59,6 +59,21 @@ Every backup the mods make is already checked against the world when it is made.
 --deep` checks the store on its own, for example after copying it to another drive or
 after a disk error. See [validation](validation.md) for what each check covers.
 
+## Finding a player's data or a secret
+
+```bash
+dragonbackup --store dragon_backups/world find 0f3b9c2e-1111-2222-3333-444455556666
+dragonbackup --store dragon_backups/_environments/server find --ignore-case password
+```
+
+`find` searches every chunk and file version the store holds, rebuilt as it was (also
+versions no snapshot uses any more), and lists each one that holds the text: the chunk or
+file, where in it (NBT paths, the file's name, or its bytes), and which snapshots use it.
+A UUID is also found as Minecraft and mods store it in NBT (an int array, a pair of longs)
+and in file names such as `playerdata/<uuid>.dat`. `--json` prints the matches for scripts.
+It reads every version, so it takes about as long as `verify --deep`. Removing or
+rewriting what it finds is planned.
+
 ## Restoring
 
 ### A whole world
@@ -224,7 +239,9 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
 ## Moving stores between computers
 
 A store is an ordinary folder: copy it whole (while no backup is running) and point
-`--store` or the mod's `backupStore` at the copy. Stores work the same on Windows, macOS
+`--store` or the mod's `backupStore` at the copy. Its `private` folder holds this
+computer's paths and who made each backup (see [sharing backups](guide.md#sharing-backups));
+a copy without it still restores. Stores work the same on Windows, macOS
 and Linux, and can move between them. One limit: Windows cannot hold some file names that
 Linux and macOS allow (names containing `<>:"|?*`, ending in a dot or space, or device
 names such as `aux.txt`). Restoring on Windows a store made elsewhere skips such files,

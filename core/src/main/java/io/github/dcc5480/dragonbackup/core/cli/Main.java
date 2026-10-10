@@ -267,6 +267,8 @@ public final class Main {
                 return note(a);
             case "stats":
                 return stats();
+            case "find":
+                return find(a);
             default:
                 throw new UsageException("unknown command " + command);
         }
@@ -274,7 +276,7 @@ public final class Main {
 
     /** Commands that only read a store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
-            "restore-files", "restore-chunks", "snapshot-counts");
+            "restore-files", "restore-chunks", "snapshot-counts", "find");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -714,6 +716,46 @@ public final class Main {
             int version = snapshotArg(a, 0, store);
             out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(Manifests.loadMain(store, version), true));
             return 0;
+        }
+    }
+
+    /** Every stored version holding a text or a UUID (StoreSearch). */
+    private int find(Args a) throws IOException {
+        if (a.positional().isEmpty()) {
+            throw new UsageException("usage: find TEXT_OR_UUID [--ignore-case] [--json]");
+        }
+        String query = String.join(" ", a.positional());
+        try (BackupStore store = BackupStore.open(storePath)) {
+            io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r =
+                    new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, a.flag("--ignore-case"), threads).run();
+            if (a.flag("--json")) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                List<Object> matches = new ArrayList<>();
+                for (io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Match match : r.matches) {
+                    matches.add(match.toMap());
+                }
+                m.put("matches", matches);
+                m.put("chunk_versions_searched", r.chunkVersions);
+                m.put("file_versions_searched", r.fileVersions);
+                m.put("errors", new ArrayList<Object>(r.errors));
+                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(m, true));
+            } else {
+                for (io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Match match : r.matches) {
+                    String what = match.chunk != null ? "chunk " + match.key + ":" + match.chunk : match.key;
+                    String used = match.firstSnapshot == null ? "in no snapshot"
+                            : match.firstSnapshot.equals(match.lastSnapshot) ? "snapshot " + match.firstSnapshot
+                            : "snapshots " + match.firstSnapshot + "-" + match.lastSnapshot + " (" + match.snapshotCount + ")";
+                    out.println(what + " v" + match.version + " (" + used + "): " + String.join(", ", match.where));
+                }
+                for (String e : r.errors) {
+                    err.println("Could not search " + e);
+                }
+                if (!quiet) {
+                    out.println(r.matches.size() + " stored version(s) hold it, of " + r.chunkVersions + " chunk and " + r.fileVersions
+                            + " file versions searched.");
+                }
+            }
+            return r.errors.isEmpty() ? 0 : 1;
         }
     }
 

@@ -18,6 +18,7 @@ Look at a store:
   note             Set or clear a snapshot's note
   stats            Show what a store holds and how large it is
   verify           Check that snapshots are complete and undamaged
+  find             Find a text or a player's UUID in every stored version
 
 Restore:
   restore          Restore a snapshot into a folder
@@ -50,6 +51,27 @@ Options:
 Examples:
   PROG --store dragon_backups/MyWorld list
   PROG --store dragon_backups/_environments/server list
+
+@@ find
+Usage: PROG --store STORE find TEXT_OR_UUID [--ignore-case] [--json]
+
+Searches every chunk and file version the store holds, rebuilt as it was, including
+versions no snapshot uses any more, and lists each version that holds the text: the region
+file and chunk, or the file, where in it (NBT paths, the file's name, or its bytes), and
+the snapshots that use that version. A UUID (with or without dashes) is also found in the
+other forms Minecraft and mods write it: an int array of four, a pair of longs (UUIDMost
+and UUIDLeast, or a long array of two), and in file names such as playerdata/<uuid>.dat.
+
+Use it to see where a player's data is before removing it, or whether a store holds a
+secret such as a token. It reads every version, so it takes about as long as verify --deep.
+
+Options:
+  --ignore-case    Match the text in any case (a UUID always is)
+  --json           Print the matches as JSON
+
+Examples:
+  PROG --store dragon_backups/MyWorld find 0f3b9c2e-1111-2222-3333-444455556666
+  PROG --store dragon_backups/_environments/server find --ignore-case password
 
 @@ info
 Usage: PROG --store STORE info SNAPSHOT

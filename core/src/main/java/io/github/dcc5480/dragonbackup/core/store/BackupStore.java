@@ -464,6 +464,29 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** Every region the store has chunks of. */
+    public List<String> regionPathList() {
+        synchronized (regionIds) {
+            List<String> out = new ArrayList<>(regionIds.keySet());
+            Collections.sort(out);
+            return out;
+        }
+    }
+
+    /** Every stored file version as {path, version}, by path then version. */
+    public List<Object[]> fileVersionList() {
+        List<Object[]> out = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT path, version FROM files ORDER BY path, version")) {
+            while (rs.next()) {
+                out.add(new Object[]{rs.getString(1), rs.getInt(2)});
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored files", e);
+        }
+    }
+
     public static int chunkKey(int cx, int cz) {
         return (cx << 5) | cz;
     }
