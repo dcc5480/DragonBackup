@@ -1582,22 +1582,28 @@ final class ModCommands {
         move(liveEnv, rollbackEnv);
         move(restoredEnv, liveEnv);
         Map<String, Object> worldPreserve = zeroPreserve();
+        // Worlds restored together with the environment: their own restore handled them, so
+        // the environment's must not carry the old world's files into them.
+        List<String> restoredWorlds = new ArrayList<>();
         if (!environmentOnly) {
             List<Path[]> entries = new ArrayList<>();
             entries.add(new Path[]{liveWorld, rollbackWorld});
-            Path rollbackParent = rollbackWorld.getParent();
-            if (rollbackParent != null && Files.exists(rollbackParent)) {
-                for (Path child : FileOps.children(rollbackParent)) {
-                    if (child.equals(rollbackWorld) || !Files.isDirectory(child)) {
-                        continue;
-                    }
-                    Path liveCandidate = liveWorld.getParent().resolve(child.getFileName().toString());
-                    if (Files.exists(liveCandidate)) {
-                        entries.add(new Path[]{liveCandidate, child});
+            // The other folders the world restore wrote (Bukkit's <level>_nether and the
+            // like), as the mod lists them.
+            Object others = state.get("restored_world_relpaths");
+            if (others instanceof List) {
+                for (Object r : (List<Object>) others) {
+                    Path live = r instanceof String && !((String) r).isEmpty() ? liveEnv.resolve((String) r).normalize() : null;
+                    if (live != null && !live.equals(liveWorld.normalize())) {
+                        entries.add(new Path[]{live, rollbackEnv.resolve((String) r).normalize()});
                     }
                 }
             }
             for (Path[] e : entries) {
+                restoredWorlds.add(SourceScan.relative(liveEnv.toAbsolutePath().normalize(), e[0].toAbsolutePath().normalize()));
+                if (!Files.isDirectory(e[1]) || !Files.isDirectory(e[0])) {
+                    continue;
+                }
                 Path worldPolicy = e[1].resolve("config").resolve("dragonbackup").resolve(ScanPolicy.DEFAULT_POLICY_FILE);
                 Path worldRestorePolicy = e[1].resolve("config").resolve("dragonbackup").resolve(Preserve.DEFAULT_RESTORE_POLICY_FILE);
                 addStats(worldPreserve, Preserve.movePreserved(e[1], e[0],
@@ -1605,12 +1611,16 @@ final class ModCommands {
                         Preserve.restorePolicy(e[1], "world", Files.exists(worldRestorePolicy) ? worldRestorePolicy : null)));
             }
         }
+        // What environment backups left out (world folders the server named, the stores):
+        // kept as it is.
         List<Path> envExcludes = new ArrayList<>();
+        List<String> kept = new ArrayList<>();
         Object rels = state.get("environment_preserve_exclude_relpaths");
         if (rels instanceof List) {
             for (Object r : (List<Object>) rels) {
                 if (r instanceof String && !((String) r).isEmpty()) {
                     envExcludes.add(real(rollbackEnv.resolve((String) r)));
+                    kept.add(SourceScan.relative(rollbackEnv, rollbackEnv.resolve((String) r).normalize()));
                 }
             }
         }
@@ -1618,7 +1628,8 @@ final class ModCommands {
         Path envRestorePolicy = rollbackEnv.resolve("config").resolve("dragonbackup").resolve(Preserve.DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE);
         Map<String, Object> envPreserve = Preserve.movePreserved(rollbackEnv, liveEnv,
                 Preserve.backupPolicy(rollbackEnv, "environment", Files.exists(envPolicy) ? envPolicy : null, envExcludes),
-                Preserve.restorePolicy(rollbackEnv, "environment", Files.exists(envRestorePolicy) ? envRestorePolicy : null));
+                Preserve.restorePolicy(rollbackEnv, "environment", Files.exists(envRestorePolicy) ? envRestorePolicy : null), kept,
+                restoredWorlds);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("world_preserve", worldPreserve);
         out.put("environment_preserve", envPreserve);

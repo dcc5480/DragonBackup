@@ -2945,6 +2945,8 @@ def _preserve_from_state(
     backup_policy_file: Path | None,
     restore_policy_file: Path | None,
     exclude_paths: list[Path] | None = None,
+    keep: tuple[str, ...] = (),
+    skip: tuple[str, ...] = (),
 ) -> dict[str, int]:
     backup_policy = _build_scan_policy(
         root_path=source_root,
@@ -2962,6 +2964,8 @@ def _preserve_from_state(
         dest_root,
         backup_policy=backup_policy,
         restore_policy=restore_policy,
+        keep=keep,
+        skip=skip,
     )
 
 
@@ -3040,22 +3044,17 @@ def _world_restore_swap_entries(
     return [(live_world_root, restored_world_root, rollback_world_root)]
 
 
-def _world_preserve_entries_from_rollback(
-    live_world_root: Path,
-    rollback_world_root: Path,
-) -> list[tuple[Path, Path]]:
+def _restored_world_entries(state: dict, live_environment_root: Path, rollback_environment_root: Path,
+                            live_world_root: Path, rollback_world_root: Path) -> list[tuple[Path, Path]]:
+    """The world restored with the environment, and the other folders its restore wrote
+    (Bukkit's <level>_nether and the like), as the mod lists them."""
     entries = [(live_world_root, rollback_world_root)]
-    live_parent = live_world_root.parent
-    rollback_parent = rollback_world_root.parent
-    if rollback_parent == rollback_world_root or not rollback_parent.exists():
-        return entries
-
-    for child in sorted(rollback_parent.iterdir()):
-        if child == rollback_world_root or not child.is_dir():
+    for relative in state.get('restored_world_relpaths', []) or []:
+        if not isinstance(relative, str) or not relative:
             continue
-        live_candidate = live_parent / child.name
-        if live_candidate.exists():
-            entries.append((live_candidate, child))
+        live = Path(os.path.normpath(live_environment_root / relative))
+        if live != Path(os.path.normpath(live_world_root)):
+            entries.append((live, Path(os.path.normpath(rollback_environment_root / relative))))
     return entries
 
 
@@ -3151,6 +3150,9 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
     _move_with_retries(live_environment_root, rollback_environment_root)
     _move_with_retries(restored_environment_root, live_environment_root)
 
+    # Worlds restored together with the environment: their own restore handled them, so the
+    # environment's must not carry the old world's files into them.
+    restored_worlds: list[str] = []
     if environment_only_restore:
         world_preserve = {
             'paths_selected': 0,
@@ -3169,10 +3171,12 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
             'bytes_moved': 0,
             'conflicts_skipped': 0,
         }
-        for live_root, rollback_root in _world_preserve_entries_from_rollback(
-            live_world_root,
-            rollback_world_root,
+        for live_root, rollback_root in _restored_world_entries(
+            state, live_environment_root, rollback_environment_root, live_world_root, rollback_world_root,
         ):
+            restored_worlds.append(os.path.relpath(os.path.abspath(live_root), os.path.abspath(live_environment_root)).replace(os.sep, '/'))
+            if not live_root.is_dir() or not rollback_root.is_dir():
+                continue
             world_policy_file = _environment_policy_path(rollback_root, DEFAULT_BACKUP_POLICY_FILE)
             world_restore_policy_file = _environment_policy_path(rollback_root, DEFAULT_RESTORE_POLICY_FILE)
             preserve_stats = _preserve_from_state(
@@ -3185,11 +3189,15 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
             for key, value in preserve_stats.items():
                 world_preserve[key] = int(world_preserve.get(key, 0)) + int(value)
 
+    # What environment backups left out (world folders the server named, the stores): kept
+    # as it is.
     environment_exclude_paths = []
+    kept: list[str] = []
     for raw_relative in state.get('environment_preserve_exclude_relpaths', []) or []:
         exclude_path = _state_relative_path(rollback_environment_root, raw_relative)
         if exclude_path is not None:
             environment_exclude_paths.append(exclude_path)
+            kept.append(os.path.normpath(raw_relative).replace(os.sep, '/'))
 
     env_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_ENVIRONMENT_POLICY_FILE)
     env_restore_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE)
@@ -3200,6 +3208,8 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
         backup_policy_file=env_policy_file if env_policy_file.exists() else None,
         restore_policy_file=env_restore_policy_file if env_restore_policy_file.exists() else None,
         exclude_paths=environment_exclude_paths,
+        keep=tuple(kept),
+        skip=tuple(restored_worlds),
     )
 
     return {

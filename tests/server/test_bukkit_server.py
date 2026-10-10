@@ -156,6 +156,46 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     assert dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 
 
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3')])
+def test_world_and_environment_restore(tmp_path, loader, mc_version):
+    """Restoring the world with its environment: every folder of the world (split ones
+    before 26.1) is the restored one, the environment comes back, the plugin's settings and
+    a world the server does not load stay as they are."""
+    server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
+                        properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
+    server.prepare()
+    root = server.root
+    (root / 'config').mkdir(exist_ok=True)
+    (root / 'config' / 'marker_a.txt').write_text('v1\n')
+    (root / 'lobby' / 'region').mkdir(parents=True)
+    (root / 'lobby' / 'level.dat').write_bytes(b'\x1f\x8b')
+    server.start()
+    try:
+        set_blocks(server, 'minecraft:gold_block')
+        mark = server.line_count()
+        server.command('dragonbackup start')
+        assert 'succeeded' in server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+        (root / 'config' / 'marker_a.txt').write_text('v2\n')
+        (root / 'lobby' / 'level.dat').write_bytes(b'\x1f\x8b current')
+        (root / 'plugins' / 'DragonBackup' / 'note.txt').write_text('current\n')
+        set_blocks(server, 'minecraft:diamond_block')
+        server.command('save-all flush')
+        server.command('dragonbackup restore 0 0')
+        server.command('dragonbackup restore confirm')
+        server.wait_for_exit(900)
+        state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
+        assert state['status'] == 'swapped', state
+    finally:
+        server.stop()
+
+    assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
+    assert block_at(server.world, X, Y, Z) == 'minecraft:gold_block'
+    assert block_at(nether(server.world), X, Y, Z) == 'minecraft:gold_block'
+    assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version)
+    assert (root / 'lobby' / 'level.dat').read_bytes() == b'\x1f\x8b current'
+    assert (root / 'plugins' / 'DragonBackup' / 'note.txt').read_text() == 'current\n'
+
+
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3'), ('spigot', '1.21.1')])
 def test_environment_restore(tmp_path, loader, mc_version):
     """Restoring an environment snapshot in game puts plugins and configs back after the

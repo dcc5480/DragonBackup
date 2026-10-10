@@ -149,7 +149,14 @@ A restore never replaces files the running game has open:
 4. An environment restore (and every Bukkit world restore, since Bukkit disables plugins
    before it saves) writes a state file and starts
    `complete-restore-swap --state-file F --wait-pid PID` as a detached process. It waits
-   for the game process to exit and then swaps the folders.
+   for the game process to exit and then swaps the folders. The state lists what
+   environment backups left out (`environment_preserve_exclude_relpaths`: the world
+   folders the server reports, the stores), which the swap keeps as it is, and for a world
+   restored with the environment the folders its restore wrote (`restored_world_relpaths`,
+   besides the world itself), which the environment's preservation leaves alone. Before
+   restoring a world into the restored game folder, the mod removes any copy of it the
+   environment snapshot held, and spreads a restored snapshot of several folders (Bukkit's
+   `<level>_nether`, ...) into the game folder.
 
 Partial restores run `restore-chunks SNAPSHOT WORLD --from X,Z --to X,Z --blocks --dimension D`
 first with `--dry-run` (the summary the player confirms). With the Java engine the

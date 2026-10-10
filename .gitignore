@@ -58,6 +58,7 @@ dragon_backups/
 
 # The maintainer's notes
 docs/concerns.md
+docs/release-checklist.md
 
 # Eclipse launch configurations Gradle generates (they hold local paths)
 .eclipse/

@@ -192,7 +192,10 @@ can always be undone by restoring that one. Then:
 - **Environment restores** replace mods and configs the game has loaded, so the game or
   server closes completely and the files are swapped after it exits. Before such a
   restore, every other world in `saves/` is backed up too (setting
-  `backupAllWorldsBeforeEnvironmentRestore`), in case the old mods change them.
+  `backupAllWorldsBeforeEnvironmentRestore`), in case the old mods change them. An
+  environment restore leaves every world as it is (worlds have their own backups), even if
+  the environment snapshot holds an old copy of one because a rule let it in; restoring a
+  world together with the environment gives exactly the restored world.
 
 The world you replaced is kept until the restored world has started, and anything the
 backup left out on purpose (such as a mod's own `backups/` folder) is carried over from

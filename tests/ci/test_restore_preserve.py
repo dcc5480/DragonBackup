@@ -71,3 +71,75 @@ def test_world_restore_keeps_the_worlds_levels(tmp_path, engine):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     # kept.txt is kept as it is, and it did not exist: the restore leaves it absent.
     assert tree(restored) == {'level.dat': 'old', 'dragonbackup/dragonbackup-ops.json': 'current levels'}
+
+
+def swap(engine, tmp_path, state):
+    import json
+    path = tmp_path / 'restore-state.json'
+    path.write_text(json.dumps(dict(state, status='prepared_external_swap')))
+    cli = java_cli if engine == 'java' else python_cli
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(path.read_text())['status'] == 'swapped'
+
+
+def game_folders(tmp_path, world='survival'):
+    """A server whose world is not called "world", with a plugin world, before and after:
+    the restored game folder comes from an environment snapshot made while a rule let the
+    worlds in, so it holds old copies of them."""
+    live, restored = tmp_path / 'server', tmp_path / 'session' / 'server'
+    write(live, {
+        f'{world}/level.dat': 'current', f'{world}/region/r.0.0.mca': 'current',
+        f'{world}/region/r.5.5.mca': 'explored since',
+        'plugin_world/level.dat': 'current plugin world',
+        'saves/Other/level.dat': 'current other',
+        'config/mod.cfg': 'current config',
+    })
+    write(restored, {
+        f'{world}/level.dat': 'old', f'{world}/region/r.0.0.mca': 'old', f'{world}/region/r.9.9.mca': 'old only',
+        'plugin_world/level.dat': 'old plugin world', 'plugin_world/old.dat': 'old only',
+        'saves/Other/level.dat': 'old other', 'saves/Gone/level.dat': 'deleted since',
+        'config/mod.cfg': 'old config',
+    })
+    state = {
+        'live_environment_path': str(live), 'restored_environment_path': str(restored),
+        'rollback_environment_path': str(tmp_path / 'server__old'),
+        'live_world_path': str(live / world), 'rollback_world_path': str(tmp_path / 'server__old' / world),
+        'world_relative_path': world,
+        'environment_preserve_exclude_relpaths': [world, 'plugin_world'],
+    }
+    return live, restored, state
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_environment_restore_keeps_every_world_whole(tmp_path, engine):
+    """An environment restore leaves every world as it is, however it is named: the old
+    copies in the snapshot are not merged into them (a mix of old and new region files)."""
+    live, _, state = game_folders(tmp_path)
+    swap(engine, tmp_path, dict(state, environment_only_restore=True))
+    assert tree(live) == {
+        'survival/level.dat': 'current', 'survival/region/r.0.0.mca': 'current',
+        'survival/region/r.5.5.mca': 'explored since',
+        'plugin_world/level.dat': 'current plugin world',
+        'saves/Other/level.dat': 'current other',
+        'config/mod.cfg': 'old config',
+    }
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_world_and_environment_restore_does_not_leak_current_files_into_the_world(tmp_path, engine):
+    """Restoring a world with its environment: the world is the restored one alone (no
+    region file explored since then), and the other worlds are kept whole."""
+    live, restored, state = game_folders(tmp_path)
+    # The mods restore the world into the restored game folder after taking the old world
+    # copies out of it.
+    import shutil
+    shutil.rmtree(restored / 'survival')
+    write(restored, {'survival/level.dat': 'restored', 'survival/region/r.0.0.mca': 'restored'})
+    swap(engine, tmp_path, dict(state, environment_only_restore=False))
+    assert tree(live) == {
+        'survival/level.dat': 'restored', 'survival/region/r.0.0.mca': 'restored',
+        'plugin_world/level.dat': 'current plugin world',
+        'saves/Other/level.dat': 'current other',
+        'config/mod.cfg': 'old config',
+    }

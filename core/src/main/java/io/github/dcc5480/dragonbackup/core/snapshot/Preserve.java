@@ -33,13 +33,20 @@ public final class Preserve {
     public static final String DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE = ".dragonbackupignore.environment.restore";
     public static final List<String> DEFAULT_RESTORE_PATTERNS = Collections.unmodifiableList(Arrays.asList(
             "!.temp-copies/", "!__pycache__/", "!.pytest_cache/", "![Cc]ache/", "dragonbackup-ops.json"));
-    /** Also Dragon Backup's own settings (the Bukkit plugin keeps them in plugins/DragonBackup/). */
+    /**
+     * Also Dragon Backup's own settings (the Bukkit plugin keeps them in plugins/DragonBackup/)
+     * and the usual world folders, which have their own backups: an environment snapshot
+     * that holds a world (made while a rule let it in) must not merge its old files into the
+     * current one. The world folders the server names, whatever they are called, are kept
+     * the same way by complete-restore-swap.
+     */
     public static final List<String> DEFAULT_ENVIRONMENT_RESTORE_PATTERNS;
 
     static {
         List<String> env = new ArrayList<>(DEFAULT_RESTORE_PATTERNS);
         env.add("/config/dragonbackup/");
         env.add("/plugins/DragonBackup/");
+        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/"));
         DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = Collections.unmodifiableList(env);
     }
 
@@ -68,8 +75,51 @@ public final class Preserve {
     }
 
     public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore) throws IOException {
+        return movePreserved(source, dest, backup, restore, Collections.<String>emptyList(), Collections.<String>emptyList());
+    }
+
+    /**
+     * The restore rules, with exact paths (relative, '/'-separated) ahead of the patterns:
+     * paths in keep, and inside them, are kept as they are (world folders the server named,
+     * whatever their names); paths in skip, and inside them, are neither kept nor carried
+     * over (a world restored together with the environment, which its own restore handled).
+     */
+    static final class Rules {
+        final ScanPolicy.Compiled patterns;
+        final List<String> keep;
+        final List<String> skip;
+
+        Rules(ScanPolicy.Compiled patterns, List<String> keep, List<String> skip) {
+            this.patterns = patterns;
+            this.keep = keep;
+            this.skip = skip;
+        }
+
+        Boolean decision(String relative) {
+            String r = relative.endsWith("/") ? relative.substring(0, relative.length() - 1) : relative;
+            if (within(r, skip)) {
+                return Boolean.FALSE;
+            }
+            if (within(r, keep)) {
+                return Boolean.TRUE;
+            }
+            return patterns.decision(relative);
+        }
+
+        private static boolean within(String relative, List<String> roots) {
+            for (String root : roots) {
+                if (relative.equals(root) || relative.startsWith(root + "/")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
+                                                    List<String> skip) throws IOException {
         ScanPolicy.Compiled backupC = backup.compile(source);
-        ScanPolicy.Compiled restoreC = restore.compile(source);
+        Rules restoreC = new Rules(restore.compile(source), keep, skip);
         List<Path> candidates = new ArrayList<>();
         Set<Path> replaced = new HashSet<>();
         Set<Path> selected = new HashSet<>();
@@ -78,8 +128,8 @@ public final class Preserve {
                 continue;
             }
             Boolean decision = restoreC.decision(rel(source, p, Files.isDirectory(p)));
-            boolean keep = decision != null ? decision : backupC.excludes(rel(source, p, Files.isDirectory(p)));
-            if (!keep) {
+            boolean preserve = decision != null ? decision : backupC.excludes(rel(source, p, Files.isDirectory(p)));
+            if (!preserve) {
                 continue;
             }
             Path relative = source.relativize(p);
@@ -102,7 +152,7 @@ public final class Preserve {
         stats.put("paths_removed", 0L);
         Files.createDirectories(dest);
         // Kept paths the old tree did not have: the restore leaves them absent.
-        ScanPolicy.Compiled destC = restore.compile(dest);
+        Rules destC = new Rules(restore.compile(dest), keep, skip);
         Set<Path> removed = new java.util.TreeSet<>();
         for (Path p : sortedTree(dest)) {
             Path relative = dest.relativize(p);
@@ -164,7 +214,7 @@ public final class Preserve {
     }
 
     /** Whether a negated restore rule matches something inside dir (so it is not moved whole). */
-    private static boolean hasUnkeptDescendant(Path source, Path dir, ScanPolicy.Compiled restore) throws IOException {
+    private static boolean hasUnkeptDescendant(Path source, Path dir, Rules restore) throws IOException {
         if (!Files.isDirectory(dir)) {
             return false;
         }
@@ -191,7 +241,7 @@ public final class Preserve {
         return found[0];
     }
 
-    private static void mergeMove(Path sourceRoot, Path source, Path destRoot, ScanPolicy.Compiled restore, Map<String, Object> stats,
+    private static void mergeMove(Path sourceRoot, Path source, Path destRoot, Rules restore, Map<String, Object> stats,
                                   boolean replace) throws IOException {
         if (!Files.exists(source)) {
             return;
@@ -222,7 +272,7 @@ public final class Preserve {
         add(stats, "conflicts_skipped", 1);
     }
 
-    private static void mergeChildren(Path sourceRoot, Path source, Path destRoot, ScanPolicy.Compiled restore, Map<String, Object> stats,
+    private static void mergeChildren(Path sourceRoot, Path source, Path destRoot, Rules restore, Map<String, Object> stats,
                                       boolean replace) throws IOException {
         for (Path child : FileOps.children(source)) {
             if (Boolean.FALSE.equals(restore.decision(rel(sourceRoot, child, Files.isDirectory(child))))) {

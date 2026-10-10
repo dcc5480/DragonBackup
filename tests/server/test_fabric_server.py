@@ -113,6 +113,46 @@ def test_start_all_backs_up_the_environment_and_every_world(tmp_path, mc_version
         assert 'Name: All-world backup' in proc.stdout, (store, proc.stdout)
 
 
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version):
+    """Restoring a world together with its environment: the world is the restored one alone
+    (a region file written since does not leak into it), the environment comes back, and
+    Dragon Backup's own settings stay as they are."""
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        properties={'level-name': 'survival'}, dragonbackup_config=TestServer.engine_config())
+    server.prepare()
+    root = server.root
+    (root / 'config' / 'marker_a.txt').write_text('v1\n')
+    x, y, z = MARKER
+    explored = server.world / 'region' / 'r.2.2.mca'
+    server.start()
+    try:
+        server.command('forceload add 0 0')
+        server.command(f'setblock {x} {y} {z} minecraft:gold_block')
+        assert 'succeeded' in start_backup(server)
+        server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
+        server.command('forceload add 1100 1100')
+        server.command('setblock 1100 100 1100 minecraft:emerald_block')
+        server.command('save-all flush')
+        time.sleep(2)
+        assert explored.exists(), 'the far chunk was not saved'
+        (root / 'config' / 'marker_a.txt').write_text('v2\n')
+        (root / 'config' / 'dragonbackup' / 'note.txt').write_text('current\n')
+        server.command('dragonbackup restore 0 0')
+        server.command('dragonbackup restore confirm')
+        server.wait_for_exit(900)
+        wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
+    finally:
+        server.stop()
+
+    state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
+    assert state['status'] == 'swapped', state
+    assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
+    assert not explored.exists(), 'a region file written after the snapshot leaked into the restored world'
+    assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
+    assert (root / 'config' / 'dragonbackup' / 'note.txt').read_text() == 'current\n', "Dragon Backup's settings are kept"
+
+
 @pytest.mark.parametrize('mc_version', FABRIC_TARGETS)
 def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
     mod = os.environ.get('DRAGONBACKUP_TEST_MOD_JAR') or built_fabric_mod_jar(mc_version)

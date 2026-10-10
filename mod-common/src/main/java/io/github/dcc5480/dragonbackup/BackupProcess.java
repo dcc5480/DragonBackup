@@ -2269,13 +2269,22 @@ public class BackupProcess {
                         return;
                     }
 
+                    // A world in the environment snapshot (made while a rule let it in) must
+                    // not mix with the restored one: the world restore starts from nothing.
+                    if (snapshotVersion != null && Files.exists(restoredWorldRoot)) {
+                        Log.warn("Environment snapshot #{} holds a copy of the world {}; the world restore replaces it",
+                            environmentSnapshotVersion, worldRelativePath);
+                        deleteRecursively(restoredWorldRoot);
+                    }
                     if (snapshotVersion != null && !runRestoreProcess(liveWorldRoot, restoredWorldRoot)) {
                         helper.enableWorldSaving();
                         cleanupRestoreArtifacts();
                         return;
                     }
+                    List<String> restoredWorldRelpaths = new ArrayList<String>();
                     if (snapshotVersion != null) {
                         restoredWorldRoot = normalizePreparedWorldRoot(restoredWorldRoot, liveWorldRoot);
+                        restoredWorldRelpaths = unbundleRestoredWorlds(restoredWorldRoot, restoredEnvironmentRoot);
                     }
                     if (snapshotVersion != null && !verifyPreparedRestoreOutput(restoredWorldRoot, false)) {
                         helper.enableWorldSaving();
@@ -2295,7 +2304,8 @@ public class BackupProcess {
                         restoredEnvironmentRoot,
                         rollbackEnvironmentRoot,
                         worldRelativePath,
-                        snapshotVersion == null
+                        snapshotVersion == null,
+                        restoredWorldRelpaths
                     );
                     if (!startExternalEnvironmentRestoreHelper()) {
                         helper.enableWorldSaving();
@@ -2909,6 +2919,36 @@ public class BackupProcess {
             }
         }
 
+        /**
+         * A world restored with the environment from a snapshot of several folders (Bukkit's
+         * <level>, <level>_nether, ...) comes out as a folder holding them: puts each where
+         * it belongs in the restored game folder, replacing any old copy the environment
+         * snapshot held. Returns the folders the world restore wrote, relative to the game folder.
+         */
+        private List<String> unbundleRestoredWorlds(Path restoredWorld, Path restoredEnvironment) throws IOException {
+            List<String> relpaths = new ArrayList<String>();
+            String name = restoredWorld.getFileName().toString();
+            Path nested = restoredWorld.resolve(name);
+            if (!helper.isWorldRoot(restoredWorld) && Files.isDirectory(nested) && helper.isWorldRoot(nested)) {
+                Path bundle = restoredWorld.resolveSibling(name + ".dragonbackup_bundle");
+                moveWithRetries(restoredWorld, bundle);
+                try (java.util.stream.Stream<Path> children = Files.list(bundle)) {
+                    for (Path child : children.toArray(Path[]::new)) {
+                        Path target = restoredWorld.resolveSibling(child.getFileName().toString());
+                        if (Files.exists(target)) {
+                            Log.warn("Environment snapshot #{} holds a copy of the world folder {}; the world restore replaces it",
+                                environmentSnapshotVersion, child.getFileName());
+                            deleteRecursively(target);
+                        }
+                        moveWithRetries(child, target);
+                        relpaths.add(restoredEnvironment.relativize(target).toString().replace(File.separatorChar, '/'));
+                    }
+                }
+                Files.deleteIfExists(bundle);
+            }
+            return relpaths;
+        }
+
         private Path normalizePreparedWorldRoot(Path preparedRoot, Path liveWorldRoot) throws IOException {
             if (preparedRoot == null || !Files.isDirectory(preparedRoot) || helper.isWorldRoot(preparedRoot)) {
                 return preparedRoot;
@@ -3027,7 +3067,8 @@ public class BackupProcess {
             Path restoredEnvironmentRootPath,
             Path rollbackEnvironmentRoot,
             Path worldRelativePath,
-            boolean environmentOnlyRestore
+            boolean environmentOnlyRestore,
+            List<String> restoredWorldRelpaths
         ) throws IOException {
             JsonObject state = new JsonObject();
             state.addProperty("status", "prepared_external_swap");
@@ -3044,6 +3085,11 @@ public class BackupProcess {
             state.addProperty("rollback_environment_path", rollbackEnvironmentRoot.toAbsolutePath().toString());
             state.addProperty("world_relative_path", worldRelativePath.toString().replace(File.separatorChar, '/'));
             state.addProperty("environment_only_restore", environmentOnlyRestore);
+            JsonArray restoredWorlds = new JsonArray();
+            for (String relative : restoredWorldRelpaths) {
+                restoredWorlds.add(new com.google.gson.JsonPrimitive(relative));
+            }
+            state.add("restored_world_relpaths", restoredWorlds);
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             }
