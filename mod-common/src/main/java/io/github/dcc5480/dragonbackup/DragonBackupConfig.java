@@ -60,21 +60,45 @@ public class DragonBackupConfig {
         "/launcher_msa_credentials*.bin",
         "/launcher_profiles*.json"
     };
+    // Restore rules (see backup_policy.py): kept through a restore, then dropped ("!").
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
+        "dragon_backups/",
+        "_environments/",
+        "[Bb]ackup/",
+        "[Bb]ackups/",
+        "*DO_NOT_SEND*",
+        "*DO_NOT_SHARE*",
+        "*do_not_send*",
+        "*do_not_share*",
+        "dragonbackup-ops.json",
         "!.temp-copies/",
         "!__pycache__/",
         "!.pytest_cache/",
-        "![Cc]ache/",
-        "dragonbackup-ops.json"
+        "![Cc]ache/"
     };
     private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
+        "dragon_backups/",
+        "_environments/",
+        "[Bb]ackup/",
+        "[Bb]ackups/",
+        "*DO_NOT_SEND*",
+        "*DO_NOT_SHARE*",
+        "*do_not_send*",
+        "*do_not_share*",
+        "dragonbackup-ops.json",
+        "/saves/",
+        "/world/",
+        "/world_nether/",
+        "/world_the_end/",
+        "/launcher_accounts*.json",
+        "/launcher_msa_credentials*.bin",
+        "/launcher_profiles*.json",
+        "/config/dragonbackup/",
+        "/plugins/DragonBackup/",
         "!.temp-copies/",
         "!__pycache__/",
         "!.pytest_cache/",
-        "![Cc]ache/",
-        "dragonbackup-ops.json",
-        "/config/dragonbackup/",
-        "/plugins/DragonBackup/"
+        "![Cc]ache/"
     };
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# Additional DragonBackup world exclusions for the mod.",
@@ -89,14 +113,14 @@ public class DragonBackupConfig {
         "# mods/some-large-cache/"
     );
     private static final String WORLD_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# Paths a world restore leaves as they are: the current ones are kept, even if backups keep them too.",
-        "# Paths backups leave out are kept as well; !pattern makes the restore drop them instead.",
+        "# What persists through a world restore: everything backups leave out, and the paths named here (the current",
+        "# ones replace the snapshot's, even if backups keep them). !pattern drops a path instead.",
         DEFAULT_WORLD_RESTORE_PATTERNS,
         "# data/somemod_settings.dat"
     );
     private static final String ENVIRONMENT_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# Paths an environment restore leaves as they are: the current ones are kept, even if backups keep them too.",
-        "# Paths backups leave out are kept as well; !pattern makes the restore drop them instead.",
+        "# What persists through an environment restore: everything backups leave out, and the paths named here (the current",
+        "# ones replace the snapshot's, even if backups keep them). !pattern drops a path instead.",
         DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
         "# config/somemod/accounts.json"
     );

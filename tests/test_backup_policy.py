@@ -148,7 +148,7 @@ class BackupPolicyTests(unittest.TestCase):
             self.assertFalse((dest_root / "cache").exists())
             self.assertFalse((dest_root / "notes.txt").exists())
 
-    def test_restore_preserve_merges_directories_without_overwriting_restore_files(self) -> None:
+    def test_restore_preserve_replaces_directories_instead_of_merging(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             source_root = Path(tmp_dir) / "old-world"
             dest_root = Path(tmp_dir) / "restored-world"
@@ -168,9 +168,10 @@ class BackupPolicyTests(unittest.TestCase):
                 restore_policy=BackupScanPolicy(),
             )
 
-            self.assertEqual((dest_root / "backups" / "existing.zip").read_bytes(), b"restored")
+            # The folder as it was replaces the snapshot's copy whole.
+            self.assertEqual((dest_root / "backups" / "existing.zip").read_bytes(), b"old")
             self.assertEqual((dest_root / "backups" / "keep.zip").read_bytes(), b"keep")
-            self.assertEqual(result["conflicts_skipped"], 1)
+            self.assertEqual(result["conflicts_skipped"], 0)
             self.assertFalse((source_root / "backups" / "keep.zip").exists())
 
     def test_restore_preserve_skips_restore_excluded_descendants_inside_ignored_parent(self) -> None:
@@ -238,15 +239,14 @@ class BackupPolicyTests(unittest.TestCase):
             kept = {path.relative_to(env_root).as_posix() for path in scanned["other_files"]}
             self.assertEqual(kept, {"options.txt"})
 
-    def test_default_restore_patterns_do_not_exclude_backup_stores_or_worlds(self) -> None:
-        self.assertNotIn("dragon_backups/", DEFAULT_WORLD_RESTORE_PATTERNS)
-        self.assertNotIn("_environments/", DEFAULT_WORLD_RESTORE_PATTERNS)
-        self.assertNotIn("dragon_backups/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
-        self.assertNotIn("_environments/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
-        self.assertNotIn("saves/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
-        self.assertNotIn("world/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
-        self.assertNotIn("world_nether/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
-        self.assertNotIn("world_the_end/", DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+    def test_default_restore_patterns_keep_backup_stores_other_backups_and_worlds(self) -> None:
+        for kept in ("dragon_backups/", "_environments/", "[Bb]ackup/", "[Bb]ackups/", "dragonbackup-ops.json"):
+            self.assertIn(kept, DEFAULT_WORLD_RESTORE_PATTERNS)
+            self.assertIn(kept, DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+            self.assertNotIn("!" + kept, DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+        for world in ("/saves/", "/world/", "/world_nether/", "/world_the_end/"):
+            self.assertIn(world, DEFAULT_ENVIRONMENT_RESTORE_PATTERNS)
+            self.assertNotIn(world, DEFAULT_WORLD_RESTORE_PATTERNS)
 
 
 

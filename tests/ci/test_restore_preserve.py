@@ -143,3 +143,24 @@ def test_world_and_environment_restore_does_not_leak_current_files_into_the_worl
         'saves/Other/level.dat': 'current other',
         'config/mod.cfg': 'old config',
     }
+
+
+@pytest.mark.parametrize('engine', _engines())
+def test_what_persists_replaces_the_snapshots_copy_whole(tmp_path, engine):
+    """What a user leaves out of backups persists through a restore without a rule of its
+    own, and replaces whatever copy an older snapshot held instead of merging with it; the
+    worlds persist even while a rule lets them into environment backups."""
+    old, restored = tmp_path / 'old', tmp_path / 'restored'
+    rules = tmp_path / 'rules'
+    rules.write_text('bluemap/\n!/saves/\n')
+    write(old, {'bluemap/web/tile.png': 'current', 'saves/W/region/r.0.0.mca': 'current',
+                'backups/mod-backup.zip': 'current'})
+    write(restored, {'bluemap/web/tile.png': 'old', 'bluemap/web/stale.png': 'old only',
+                     'saves/W/region/r.0.0.mca': 'old', 'saves/W/region/r.9.9.mca': 'old only',
+                     'backups/mod-backup.zip': 'old', 'backups/deleted-since.zip': 'old only'})
+    cli = java_cli if engine == 'java' else python_cli
+    proc = cli('restore-preserve-ignored', '--source-path', str(old), '--dest-path', str(restored),
+               '--snapshot-kind', 'environment', '--backup-policy-file', str(rules))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert tree(restored) == {'bluemap/web/tile.png': 'current', 'saves/W/region/r.0.0.mca': 'current',
+                              'backups/mod-backup.zip': 'current'}

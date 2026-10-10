@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -19,11 +20,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * After a restore, puts back from the old tree what the restore leaves as it is (port of
- * move_restore_preserved_paths): paths the restore rules match replace the restored ones
- * (or, missing from the old tree, are removed from the restored one), and paths backups
- * ignore (caches, logs, the backup store...) are merged in, unless a negated restore rule
- * ("!cache/") matches them.
+ * What a restore does with the folder it replaces (port of move_restore_preserved_paths). A
+ * restore is written to a new folder and swapped in when the game has closed; then what
+ * persists is moved over from the old folder whole, replacing any copy the snapshot had, so
+ * the two are never merged: what backups leave out, unless a negated restore rule drops it
+ * ("!cache/"), and what the restore rules keep (paths that persist although backups keep
+ * them, or must persist even if a rule lets them into backups).
  */
 public final class Preserve {
     private Preserve() {
@@ -31,23 +33,37 @@ public final class Preserve {
 
     public static final String DEFAULT_RESTORE_POLICY_FILE = ".dragonbackupignore.restore";
     public static final String DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE = ".dragonbackupignore.environment.restore";
-    public static final List<String> DEFAULT_RESTORE_PATTERNS = Collections.unmodifiableList(Arrays.asList(
-            "!.temp-copies/", "!__pycache__/", "!.pytest_cache/", "![Cc]ache/", "dragonbackup-ops.json"));
+    public static final List<String> SHARED_KEPT_ON_RESTORE = Collections.unmodifiableList(Arrays.asList(
+            "dragon_backups/", "_environments/", "[Bb]ackup/", "[Bb]ackups/",
+            "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*", "dragonbackup-ops.json"));
     /**
-     * Also Dragon Backup's own settings (the Bukkit plugin keeps them in plugins/DragonBackup/)
-     * and the usual world folders, which have their own backups: an environment snapshot
-     * that holds a world (made while a rule let it in) must not merge its old files into the
-     * current one. The world folders the server names, whatever they are called, are kept
-     * the same way by complete-restore-swap.
+     * Also every world (worlds have their own backups, so an environment restore never
+     * changes one; the folders the server names, whatever they are called, are kept by
+     * complete-restore-swap the same way) and Dragon Backup's own settings.
      */
+    public static final List<String> ENVIRONMENT_KEPT_ON_RESTORE;
+    /** Left out of backups and not worth keeping: rebuilt as needed. Dropped even inside what is kept. */
+    public static final List<String> SHARED_DROPPED_ON_RESTORE = Collections.unmodifiableList(Arrays.asList(
+            ".temp-copies/", "__pycache__/", ".pytest_cache/", "[Cc]ache/"));
+    public static final List<String> DEFAULT_RESTORE_PATTERNS;
     public static final List<String> DEFAULT_ENVIRONMENT_RESTORE_PATTERNS;
 
     static {
-        List<String> env = new ArrayList<>(DEFAULT_RESTORE_PATTERNS);
-        env.add("/config/dragonbackup/");
-        env.add("/plugins/DragonBackup/");
-        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/"));
-        DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = Collections.unmodifiableList(env);
+        List<String> env = new ArrayList<>(SHARED_KEPT_ON_RESTORE);
+        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
+                "/launcher_accounts*.json", "/launcher_msa_credentials*.bin", "/launcher_profiles*.json",
+                "/config/dragonbackup/", "/plugins/DragonBackup/"));
+        ENVIRONMENT_KEPT_ON_RESTORE = Collections.unmodifiableList(env);
+        DEFAULT_RESTORE_PATTERNS = withDropped(SHARED_KEPT_ON_RESTORE);
+        DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = withDropped(ENVIRONMENT_KEPT_ON_RESTORE);
+    }
+
+    private static List<String> withDropped(List<String> kept) {
+        List<String> patterns = new ArrayList<>(kept);
+        for (String p : SHARED_DROPPED_ON_RESTORE) {
+            patterns.add("!" + p);
+        }
+        return Collections.unmodifiableList(patterns);
     }
 
     public static ScanPolicy backupPolicy(Path root, String kind, Path policyFile, List<Path> excludePaths) {
@@ -80,21 +96,24 @@ public final class Preserve {
 
     /**
      * The restore rules, with exact paths (relative, '/'-separated) ahead of the patterns:
-     * paths in keep, and inside them, are kept as they are (world folders the server named,
-     * whatever their names); paths in skip, and inside them, are neither kept nor carried
-     * over (a world restored together with the environment, which its own restore handled).
+     * paths in keep, and inside them, are kept (world folders the server named, whatever
+     * their names); paths in skip, and inside them, are neither kept nor removed (a world
+     * restored together with the environment, which its own restore handled).
      */
     static final class Rules {
         final ScanPolicy.Compiled patterns;
+        final ScanPolicy.Compiled backup;
         final List<String> keep;
         final List<String> skip;
 
-        Rules(ScanPolicy.Compiled patterns, List<String> keep, List<String> skip) {
+        Rules(ScanPolicy.Compiled patterns, ScanPolicy.Compiled backup, List<String> keep, List<String> skip) {
             this.patterns = patterns;
+            this.backup = backup;
             this.keep = keep;
             this.skip = skip;
         }
 
+        /** True: kept; false: dropped (or skipped); null: as backups decide. */
         Boolean decision(String relative) {
             String r = relative.endsWith("/") ? relative.substring(0, relative.length() - 1) : relative;
             if (within(r, skip)) {
@@ -104,6 +123,11 @@ public final class Preserve {
                 return Boolean.TRUE;
             }
             return patterns.decision(relative);
+        }
+
+        boolean persists(String relative) {
+            Boolean decision = decision(relative);
+            return decision != null ? decision : backup.excludes(relative);
         }
 
         private static boolean within(String relative, List<String> roots) {
@@ -118,32 +142,10 @@ public final class Preserve {
 
     public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
                                                     List<String> skip) throws IOException {
-        ScanPolicy.Compiled backupC = backup.compile(source);
-        Rules restoreC = new Rules(restore.compile(source), keep, skip);
-        List<Path> candidates = new ArrayList<>();
-        Set<Path> replaced = new HashSet<>();
-        Set<Path> selected = new HashSet<>();
-        for (Path p : sortedTree(source)) {
-            if (!Files.exists(p)) {
-                continue;
-            }
-            Boolean decision = restoreC.decision(rel(source, p, Files.isDirectory(p)));
-            boolean preserve = decision != null ? decision : backupC.excludes(rel(source, p, Files.isDirectory(p)));
-            if (!preserve) {
-                continue;
-            }
-            Path relative = source.relativize(p);
-            if (underAny(relative, selected)) {
-                continue;
-            }
-            candidates.add(p);
-            selected.add(relative);
-            if (Boolean.TRUE.equals(decision)) {
-                replaced.add(p);
-            }
-        }
+        Rules sourceRules = new Rules(restore.compile(source), backup.compile(source), keep, skip);
+        Rules destRules = new Rules(restore.compile(dest), backup.compile(dest), keep, skip);
         Map<String, Object> stats = new LinkedHashMap<>();
-        stats.put("paths_selected", (long) candidates.size());
+        stats.put("paths_selected", 0L);
         stats.put("paths_moved", 0L);
         stats.put("files_moved", 0L);
         stats.put("directories_moved", 0L);
@@ -151,16 +153,12 @@ public final class Preserve {
         stats.put("conflicts_skipped", 0L);
         stats.put("paths_removed", 0L);
         Files.createDirectories(dest);
-        // Kept paths the old tree did not have: the restore leaves them absent.
-        Rules destC = new Rules(restore.compile(dest), keep, skip);
+        // Restored copies of what persists but is gone from the old folder.
         Set<Path> removed = new java.util.TreeSet<>();
         for (Path p : sortedTree(dest)) {
             Path relative = dest.relativize(p);
-            if (underAny(relative, removed)) {
-                continue;
-            }
-            if (Boolean.TRUE.equals(destC.decision(rel(dest, p, Files.isDirectory(p))))
-                    && !Files.exists(source.resolve(relative.toString()), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (!underAny(relative, removed) && destRules.persists(rel(dest, p, Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)))
+                    && !Files.exists(source.resolve(relative.toString()), LinkOption.NOFOLLOW_LINKS)) {
                 removed.add(relative);
             }
         }
@@ -168,8 +166,18 @@ public final class Preserve {
             FileOps.deleteWithRetries(dest.resolve(relative.toString()));
             add(stats, "paths_removed", 1);
         }
+        List<Path> candidates = new ArrayList<>();
+        Set<Path> selected = new HashSet<>();
+        for (Path p : sortedTree(source)) {
+            Path relative = source.relativize(p);
+            if (!underAny(relative, selected) && sourceRules.persists(rel(source, p, Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)))) {
+                candidates.add(p);
+                selected.add(relative);
+            }
+        }
+        stats.put("paths_selected", (long) candidates.size());
         for (Path p : candidates) {
-            mergeMove(source, p, dest, restoreC, stats, replaced.contains(p));
+            moveReplacing(source, p, dest, sourceRules, stats);
         }
         return stats;
     }
@@ -213,16 +221,13 @@ public final class Preserve {
         stats.put(key, (Long) stats.get(key) + n);
     }
 
-    /** Whether a negated restore rule matches something inside dir (so it is not moved whole). */
-    private static boolean hasUnkeptDescendant(Path source, Path dir, Rules restore) throws IOException {
-        if (!Files.isDirectory(dir)) {
-            return false;
-        }
+    /** Whether something inside dir is dropped (so dir is moved piece by piece). */
+    private static boolean hasDroppedDescendant(Path source, Path dir, Rules rules) throws IOException {
         final boolean[] found = {false};
         Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
-                if (!d.equals(dir) && Boolean.FALSE.equals(restore.decision(rel(source, d, true)))) {
+                if (!d.equals(dir) && Boolean.FALSE.equals(rules.decision(rel(source, d, true)))) {
                     found[0] = true;
                     return FileVisitResult.TERMINATE;
                 }
@@ -231,7 +236,7 @@ public final class Preserve {
 
             @Override
             public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) {
-                if (Boolean.FALSE.equals(restore.decision(rel(source, f, false)))) {
+                if (Boolean.FALSE.equals(rules.decision(rel(source, f, false)))) {
                     found[0] = true;
                     return FileVisitResult.TERMINATE;
                 }
@@ -241,49 +246,28 @@ public final class Preserve {
         return found[0];
     }
 
-    private static void mergeMove(Path sourceRoot, Path source, Path destRoot, Rules restore, Map<String, Object> stats,
-                                  boolean replace) throws IOException {
-        if (!Files.exists(source)) {
+    private static void moveReplacing(Path sourceRoot, Path source, Path destRoot, Rules rules, Map<String, Object> stats)
+            throws IOException {
+        Path dest = destRoot.resolve(sourceRoot.relativize(source).toString());
+        boolean dir = Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS);
+        if (dir && hasDroppedDescendant(sourceRoot, source, rules)) {
+            // Move it piece by piece, leaving what is dropped behind.
+            Files.createDirectories(dest);
+            for (Path child : FileOps.children(source)) {
+                if (!Boolean.FALSE.equals(rules.decision(rel(sourceRoot, child, Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS))))) {
+                    moveReplacing(sourceRoot, child, destRoot, rules, stats);
+                }
+            }
             return;
         }
-        Path relative = sourceRoot.relativize(source);
-        Path dest = destRoot.resolve(relative.toString());
-        if (Files.isDirectory(source) && hasUnkeptDescendant(sourceRoot, source, restore)) {
-            mergeChildren(sourceRoot, source, destRoot, restore, stats, replace);
-            return;
-        }
-        if (replace && Files.exists(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
             FileOps.deleteWithRetries(dest);
         }
-        if (!Files.exists(dest)) {
-            Files.createDirectories(dest.toAbsolutePath().getParent());
-            long size = FileOps.treeSize(source);
-            boolean dir = Files.isDirectory(source);
-            FileOps.moveWithRetries(source, dest);
-            add(stats, "paths_moved", 1);
-            add(stats, dir ? "directories_moved" : "files_moved", 1);
-            add(stats, "bytes_moved", size);
-            return;
-        }
-        if (Files.isDirectory(source) && Files.isDirectory(dest)) {
-            mergeChildren(sourceRoot, source, destRoot, restore, stats, false);
-            return;
-        }
-        add(stats, "conflicts_skipped", 1);
-    }
-
-    private static void mergeChildren(Path sourceRoot, Path source, Path destRoot, Rules restore, Map<String, Object> stats,
-                                      boolean replace) throws IOException {
-        for (Path child : FileOps.children(source)) {
-            if (Boolean.FALSE.equals(restore.decision(rel(sourceRoot, child, Files.isDirectory(child))))) {
-                continue;
-            }
-            mergeMove(sourceRoot, child, destRoot, restore, stats, replace);
-        }
-        try {
-            Files.delete(source);
-        } catch (IOException ignored) {
-            // left behind when not empty
-        }
+        Files.createDirectories(dest.toAbsolutePath().getParent());
+        long size = FileOps.treeSize(source);
+        FileOps.moveWithRetries(source, dest);
+        add(stats, "paths_moved", 1);
+        add(stats, dir ? "directories_moved" : "files_moved", 1);
+        add(stats, "bytes_moved", size);
     }
 }

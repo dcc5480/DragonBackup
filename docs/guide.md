@@ -197,11 +197,13 @@ can always be undone by restoring that one. Then:
   the environment snapshot holds an old copy of one because a rule let it in; restoring a
   world together with the environment gives exactly the restored world.
 
-The world you replaced is kept until the restored world has started, and anything the
-backup left out on purpose (such as a mod's own `backups/` folder) is carried over from
-it into the restored world. Dragon Backup's own settings (`config/dragonbackup/`, on
-Bukkit `plugins/DragonBackup/`) and permission levels (`dragonbackup-ops.json`) are backed
-up, so older ones can be looked at, but a restore keeps the current ones.
+The restore is written to a new folder and swapped in once the game has closed; the
+world you replaced is kept until the restored world has started. Anything the backup left
+out on purpose (such as a mod's own `backups/` folder) is moved over from it whole,
+replacing any copy an older backup held, so old and new files are never mixed; only
+caches are dropped. Dragon Backup's own settings (`config/dragonbackup/`, on Bukkit
+`plugins/DragonBackup/`) and permission levels (`dragonbackup-ops.json`) are backed up, so
+older ones can be looked at, but a restore keeps the current ones the same way.
 
 ### Restoring part of a world
 
@@ -286,13 +288,15 @@ config/somemod/cache/
 !backups/keep-me.txt
 ```
 
-Paths left out of a backup are left as they are by a restore of it. More paths a restore
-should leave as they are, even though backups keep them, go in
+Paths left out of a backup are left as they are by a restore of it: the current ones are
+kept. More paths a restore should keep, even though backups keep them, go in
 `config/dragonbackup/.dragonbackupignore.restore` (world restores) and
 `config/dragonbackup/.dragonbackupignore.environment.restore` (environment restores); a
 negated rule there, such as `!cache/`, makes the restore drop a path backups leave out
-instead of carrying it over. By default caches are dropped, and Dragon Backup's settings
-and `dragonbackup-ops.json` are kept.
+instead of keeping it. By default caches are dropped, and the backup stores, other mods'
+`backup/` and `backups/` folders, saved logins, Dragon Backup's settings,
+`dragonbackup-ops.json` and (for environment restores) every world are kept, even if a
+rule lets them into backups.
 
 ## Where backups are kept, and how much space they take
 
