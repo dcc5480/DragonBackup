@@ -53,9 +53,10 @@ public final class BackupStore implements AutoCloseable {
      * name, not a separator (manifests say so with "keys_exact"; see normalizeKey); 8 full
      * file versions and large files' parts compressed, or shared with another stored
      * version, and append diffs for files that only grew (files.encoding, files.size,
-     * file_parts.encoding; see FileEncoding and LargeFiles).
+     * file_parts.encoding; see FileEncoding and LargeFiles); 9 manifests hold no absolute
+     * paths, which go with other private data into private/ (see PrivateData).
      */
-    public static final int STORE_FORMAT_VERSION = 8;
+    public static final int STORE_FORMAT_VERSION = 9;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -67,6 +68,8 @@ public final class BackupStore implements AutoCloseable {
     private final Map<String, Integer> regionIds = new HashMap<>();
     private final Map<Integer, String> regionPaths = new HashMap<>();
     private int pendingWrites;
+    /** The store's format before this open upgraded it, or 0 for a new store. */
+    private int formatBefore;
 
     private PreparedStatement insertChunk;
     private PreparedStatement insertFile;
@@ -129,6 +132,19 @@ public final class BackupStore implements AutoCloseable {
                 createSchema();
             }
             loadRegions();
+            if (!readOnly && formatBefore > 0 && formatBefore < 9) {
+                try {
+                    PrivateData.upgrade(this.root);
+                } catch (IOException | RuntimeException e) {
+                    // Tried again at the next open.
+                    try (Statement st = conn.createStatement()) {
+                        st.execute("UPDATE store_meta SET value = '" + formatBefore + "' WHERE key = 'format_version'");
+                    }
+                    conn.close();
+                    throw new IOException("Cannot upgrade the store to format 9 (moving private data into "
+                            + PrivateData.dir(this.root) + "): " + e.getMessage(), e);
+                }
+            }
             // Writers batch commits; readers use autocommit so they never pin an old snapshot.
             conn.setAutoCommit(readOnly);
         } catch (SQLException e) {
@@ -194,6 +210,7 @@ public final class BackupStore implements AutoCloseable {
                 throw new SQLException("The store was written by a newer version of dragonbackup (store format "
                         + current + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update dragonbackup to use it.");
             }
+            formatBefore = current != null ? parseFormat(current) : 0;
             if (current == null) {
                 boolean hasData;
                 try (ResultSet rs = st.executeQuery("SELECT 1 FROM chunks LIMIT 1")) {
@@ -206,6 +223,7 @@ public final class BackupStore implements AutoCloseable {
                 }
                 st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('created_format_version', '"
                         + (hasData ? 1 : STORE_FORMAT_VERSION) + "')");
+                formatBefore = hasData ? 1 : 0;
             }
             st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
         }

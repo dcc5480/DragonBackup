@@ -170,7 +170,7 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
     and a paired one is linked to its world snapshot.
   - Their ignore rules are those of environment backups, changed with
     `--environment-exclude`, `--environment-include`, `--environment-policy-file` and each
-    folder's own `.dragonbackupignore`; the store and the import's own files are left out.
+    folder's own `dragonbackup/rules/backup.txt`; the store and the import's own files are left out.
   - Imported snapshots do not record the source as the place to restore the environment to,
     so an in-game restore never writes into an archive.
 - **Order** (`--sort`):
@@ -210,8 +210,8 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
 - **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
   sources out of order or tied, and damaged region files (kept as ordinary files, see
   [validation](validation.md)) go to the terminal and the store's log. `--exclude`,
-  `--include`, `--policy-file` and each world's own `.dragonbackupignore` change the
-  rules as for `backup`.
+  `--include`, `--policy-file` and each world's own `dragonbackup/rules/backup.txt` change
+  the rules as for `backup`.
 - **Files:**
   - Local sources are only read.
   - Downloads and extracted copies go to `--temp-base` (by default

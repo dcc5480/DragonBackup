@@ -19,6 +19,9 @@ import java.util.regex.Pattern;
  * itself, world folders inside an environment, ...).
  */
 public final class ScanPolicy {
+    /** A folder's own rules (a world's, or a game folder's), backed up with it. */
+    public static final String FOLDER_RULES = "dragonbackup/rules/backup.txt";
+    /** The name of a folder's own rules before they moved into dragonbackup/rules/ (still read). */
     public static final String DEFAULT_POLICY_FILE = ".dragonbackupignore";
     public static final List<String> DEFAULT_SHARED_PATTERNS = Collections.unmodifiableList(Arrays.asList(
             "dragon_backups/", ".temp-copies/", "_environments/", "__pycache__/", ".pytest_cache/",
@@ -26,6 +29,8 @@ public final class ScanPolicy {
             // Saved logins: folders and files whose name warns against sending them (such as
             // an account-switcher mod's), and the official launcher's account files.
             "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*"));
+    // (A folder's own dragonbackup/ folder, with its rules and levels, is backed up: the
+    // rules travel with the world. Restores keep the current one; see Preserve.)
     public static final List<String> DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_PATTERNS;
     public static final List<String> DEFAULT_ENVIRONMENT_PATTERNS;
 
@@ -57,7 +62,9 @@ public final class ScanPolicy {
     }
 
     /**
-     * The policy a backup uses: defaults, then root/.dragonbackupignore
+     * The policy a backup uses: defaults, then a rule file (the mods' shared one), then the
+     * folder's own rules (root/dragonbackup/rules/backup.txt, and root/.dragonbackupignore as
+     * older versions named them)
      * and an optional extra policy file, then --exclude / --include patterns, then paths.
      */
     public static ScanPolicy build(Path root, List<String> basePatterns, Path storePath, List<String> exclude,
@@ -72,12 +79,15 @@ public final class ScanPolicy {
             }
         }
         List<Path> files = new ArrayList<>();
-        Path defaultFile = root.resolve(DEFAULT_POLICY_FILE);
-        if (Files.exists(defaultFile)) {
-            files.add(defaultFile);
-        }
         if (policyFile != null) {
             files.add(policyFile);
+        }
+        // The folder's own rules come last, so they override the shared ones.
+        for (String name : new String[]{DEFAULT_POLICY_FILE, FOLDER_RULES}) {
+            Path own = root.resolve(name);
+            if (Files.exists(own)) {
+                files.add(own);
+            }
         }
         List<Path> excludes = new ArrayList<>();
         if (storePath != null) {

@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 
 import java.io.IOException;
@@ -49,6 +50,61 @@ public final class Manifests {
     /** Store format 5. ["x,z", ...]: chunks too large for the region file, kept in a
      *  c.&lt;x&gt;.&lt;z&gt;.mcc file beside it; stored like any chunk, written back as that file. */
     public static final String EXTERNAL_KEY = "_ext";
+
+    /**
+     * Store format 9. Changes made to a snapshot after it was taken (by the store editing
+     * tools: removing or rewriting data such as a player's): a list of
+     * {@code {"at": time, "action": "removed" | "rewritten", "files": [path, ...],
+     * "chunks": {region: ["x,z", ...]}, "note": text}}. Validating the snapshot against the
+     * world it came from leaves these paths and chunks out.
+     */
+    public static final String EDITS_KEY = "edits";
+
+    /** Files a snapshot's edits changed or removed. */
+    @SuppressWarnings("unchecked")
+    public static java.util.Set<String> editedFiles(Map<String, Object> manifest) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (Map<String, Object> edit : edits(manifest)) {
+            if (edit.get("files") instanceof java.util.List) {
+                for (Object f : (java.util.List<Object>) edit.get("files")) {
+                    out.add(String.valueOf(f));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Chunks ({region: {"x,z", ...}}) a snapshot's edits changed or removed. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, java.util.Set<String>> editedChunks(Map<String, Object> manifest) {
+        Map<String, java.util.Set<String>> out = new LinkedHashMap<>();
+        for (Map<String, Object> edit : edits(manifest)) {
+            if (!(edit.get("chunks") instanceof Map)) {
+                continue;
+            }
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) edit.get("chunks")).entrySet()) {
+                if (e.getValue() instanceof java.util.List) {
+                    for (Object c : (java.util.List<Object>) e.getValue()) {
+                        out.computeIfAbsent(e.getKey(), k -> new java.util.HashSet<>()).add(String.valueOf(c));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.List<Map<String, Object>> edits(Map<String, Object> manifest) {
+        java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
+        if (manifest.get(EDITS_KEY) instanceof java.util.List) {
+            for (Object o : (java.util.List<Object>) manifest.get(EDITS_KEY)) {
+                if (o instanceof Map) {
+                    out.add((Map<String, Object>) o);
+                }
+            }
+        }
+        return out;
+    }
 
     /** A parsed chunk or file reference. */
     public static final class Ref {
@@ -186,12 +242,36 @@ public final class Manifests {
     // Loading and writing
     // ------------------------------------------------------------------------------
 
+    /**
+     * A snapshot's main manifest, with its private data (PrivateData) back in its metadata and
+     * links to other stores as paths.
+     */
+    @SuppressWarnings("unchecked")
     public static Map<String, Object> loadMain(BackupStore store, int version) throws IOException {
         Path path = store.manifestPath(version);
         if (path == null) {
             throw new IOException("Snapshot not found: version " + version);
         }
-        return Json.parseObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+        Map<String, Object> manifest = Json.parseObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+        if (manifest.get("metadata") instanceof Map) {
+            PrivateData.merge(store.root, (Map<String, Object>) manifest.get("metadata"), PrivateData.read(store.root, path));
+        }
+        return manifest;
+    }
+
+    /**
+     * Writes a snapshot's main manifest, its private data (absolute paths, who asked for it,
+     * where an import came from) into its private file instead.
+     */
+    @SuppressWarnings("unchecked")
+    public static long writeMain(BackupStore store, Path path, Map<String, Object> manifest) throws IOException {
+        Map<String, Object> out = new LinkedHashMap<>(manifest);
+        if (manifest.get("metadata") instanceof Map) {
+            Map<String, Object> metadata = new LinkedHashMap<>((Map<String, Object>) manifest.get("metadata"));
+            PrivateData.write(store.root, path, PrivateData.split(store.root, metadata));
+            out.put("metadata", metadata);
+        }
+        return writeJson(path, out);
     }
 
     public static final double PAYLOAD_DELTA_MAX_RATIO = 0.5;

@@ -43,7 +43,7 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
   --restore-path /srv/mc/dragon_backups/.temp-copies/dragonbackup_20261008_120000_42/world \
   --world-name world --environment-path /srv/mc --environment-name mc \
   --validate --diff-threshold 0.5 \
-  --notify-failure-path /srv/mc/dragon_backups/.temp-copies/dragonbackup_notify_1759924800000.json \
+  --notify-failure-path /srv/mc/dragon_backups/world/private/logs/notify/dragonbackup_notify_1759924800000.json \
   --progress-file /srv/mc/dragon_backups/.temp-copies/progress.json --verbose
 ```
 
@@ -84,7 +84,8 @@ chunks (see `help restore-chunks`).
 
 ### Notification file
 
-Written to `--notify-failure-path` when the backup ends, whatever the outcome:
+Written to `--notify-failure-path` when the backup ends, whatever the outcome (the mods put it in the store's
+`private/logs/notify/`, which keeps the newest successful ones and every failure's):
 
 ```json
 {
@@ -136,7 +137,11 @@ A restore never replaces files the running game has open:
    --backup-policy-file F --restore-policy-file F` moves what persists from the old world
    into the restored one: the paths the backup left out (by its ignore rules) unless a
    negated restore rule drops them, and the paths the restore rules keep (defaults in
-   `Preserve.java`: `*_KEPT_ON_RESTORE`, `SHARED_DROPPED_ON_RESTORE`).
+   `Preserve.java`: `*_KEPT_ON_RESTORE`, `SHARED_DROPPED_ON_RESTORE`). The mods pass their
+   shared rule files (`rules/world-backup.txt`, `rules/world-restore.txt` and the
+   environment ones in their config folder); a folder's own rules
+   (`dragonbackup/rules/backup.txt` and `restore.txt`, which the mods create in each world at
+   server start) are read from the folder and come after them.
    Each moves whole and replaces the restored copy, if the snapshot had one; restored
    copies of paths that persist but no longer exist are removed. Nothing is merged.
 3. The world is closed: singleplayer returns to the title screen, a dedicated server

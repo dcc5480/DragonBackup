@@ -264,16 +264,20 @@ recognize: leave those out with a rule (below) if the backups may be shared.
 
 ### Leaving more out
 
-Rules use the same syntax as `.gitignore` files. Put them in:
+Rules use the same syntax as `.gitignore` files: one pattern per line, `cache/` a folder
+of that name anywhere, `/logs/` only at the top, `*.zip` files by name, and a line starting
+with `!` takes back what an earlier rule (or a default) says. They are in plain text files,
+which Dragon Backup creates with explanations and the defaults listed:
 
 | File | Applies to |
 |---|---|
-| `config/dragonbackup/.dragonbackupignore` | Every world backup |
-| `config/dragonbackup/.dragonbackupignore.environment` | Every environment backup |
-| `.dragonbackupignore` in a world folder | That world |
-| `.dragonbackupignore` in the game folder | That game folder |
+| `config/dragonbackup/rules/world-backup.txt` | Every world's backups |
+| `config/dragonbackup/rules/environment-backup.txt` | Game folder backups |
+| `<world>/dragonbackup/rules/backup.txt` | That world's backups (after the file above, so it can override it) |
 
-(On Bukkit servers, the first two are in `plugins/DragonBackup/`.) For example:
+On Bukkit servers the first two are in `plugins/DragonBackup/rules/`. A world's own rules are
+backed up with it, so they travel with the world (on Bukkit, worlds whose dimensions are in
+separate folders use only the shared file). For example:
 
 ```gitignore
 # Old world copies and archives kept in the server folder
@@ -289,13 +293,16 @@ config/somemod/cache/
 
 Paths left out of a backup are left as they are by a restore of it: the current ones are
 kept. More paths a restore should keep, even though backups keep them, go in
-`config/dragonbackup/.dragonbackupignore.restore` (world restores) and
-`config/dragonbackup/.dragonbackupignore.environment.restore` (environment restores); a
-negated rule there, such as `!cache/`, makes the restore drop a path backups leave out
-instead of keeping it. By default caches are dropped, and the backup stores, other mods'
-`backup/` and `backups/` folders, saved logins, Dragon Backup's settings,
-`dragonbackup-ops.json` and (for environment restores) every world are kept, even if a
-rule lets them into backups.
+`config/dragonbackup/rules/world-restore.txt` (world restores, and a world's own
+`<world>/dragonbackup/rules/restore.txt`) and `environment-restore.txt` (game folder
+restores); a rule there starting with `!`, such as `!cache/`, makes the restore drop a path
+backups leave out instead of keeping it. By default caches are dropped, and the backup
+stores, other mods' `backup/` and `backups/` folders, saved logins, Dragon Backup's settings
+and a world's `dragonbackup/` folder (its rules and levels), and (for game folder restores)
+every world are kept, even if a rule lets them into backups.
+
+Rule files from versions before 0.1.0 (`.dragonbackupignore` and its variants) are moved to
+these names once.
 
 ## Where backups are kept, and how much space they take
 
@@ -315,6 +322,25 @@ To keep a second copy of your backups, copy the whole `dragon_backups` folder (w
 backup is running), for example to an external drive or with a sync tool. A store copied
 between Windows, macOS and Linux keeps working.
 
+### Sharing backups
+
+Each store (`dragon_backups/<world>`, `dragon_backups/_environments/<game folder>`) has a
+`private` folder: the folders on this computer that each backup came from (which name your
+account on it), who asked for each backup, where imported backups were downloaded from,
+and the logs. To give someone a world's history, copy its store without `private`: it
+restores the same, and its links between a world's backups and its game folder's backups
+still work if you share both stores in the same layout.
+
+What a backup holds is still yours to judge before sharing:
+
+- **A world's backups** hold every player's UUID (their player files, statistics and
+  advancements, the owners of pets), from which their current names can be looked up, and
+  anything players wrote: signs, books, item names.
+- **A game folder's backups are not for sharing.** Besides mods and configs, they hold logs
+  (player names, IP addresses, chat), the server's list of players, and whatever mods keep
+  in their configs, such as tokens or passwords. Saved logins are left out by default
+  ([what is backed up](#what-is-backed-up)), but no rule can recognise every secret.
+
 ### Deleting backups
 
 Dragon Backup keeps every backup; there is no automatic deletion. Deleting a world's
@@ -328,4 +354,4 @@ from a store is planned.
   `/dragonbackup prune orphaned tempcopies` deletes those copies once you are done with
   them (with `autoPruneTempCopies`, they are deleted automatically after later backups).
 - See [troubleshooting](install.md#troubleshooting) for common problems. Each store keeps
-  a log, `dragon_backups/<world>/logs/dragonbackup-<year>-<month>.log`.
+  a log, `dragon_backups/<world>/private/logs/dragonbackup-<year>-<month>.log`.

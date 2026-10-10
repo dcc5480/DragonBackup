@@ -1,5 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.util;
 
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,8 +26,8 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * Store log in {@code <store>/logs/dragonbackup-<yyyy-MM>.log}: one file per month that every
- * command appends to (same layout as the Python engine). Earlier months are compressed into
+ * Store log in {@code <store>/private/logs/dragonbackup-<yyyy-MM>.log} (private: it names
+ * folders on this machine): one file per month that every command appends to. Earlier months are compressed into
  * {@code dragonbackup-<yyyy-MM>.log.gz}, together with any per-command logs from older versions,
  * so an hourly backup costs a few hundred bytes of log rather than a file (and a disk
  * block) per run. Each record is appended and the file closed again, so it is never held
@@ -43,7 +45,7 @@ public final class Log {
 
     public static synchronized void setup(Path storePath, String command) {
         try {
-            Path dir = storePath.resolve("logs");
+            Path dir = PrivateData.logsDir(storePath);
             Files.createDirectories(dir);
             String month = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM"));
             file = dir.resolve("dragonbackup-" + month + ".log");
@@ -62,9 +64,9 @@ public final class Log {
         return file;
     }
 
-    /** Bytes of everything under {@code <store>/logs} (logs and the mod's notification files). */
+    /** Bytes of everything under {@code <store>/private/logs} (logs and the mods' status files). */
     public static long storeLogsSize(Path storePath) {
-        Path dir = storePath.resolve("logs");
+        Path dir = PrivateData.logsDir(storePath);
         if (!Files.isDirectory(dir)) {
             return 0;
         }

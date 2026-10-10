@@ -61,11 +61,13 @@ def test_world_restore_keeps_the_worlds_levels(tmp_path):
     old, restored = tmp_path / 'old', tmp_path / 'restored'
     write(old, {'level.dat': 'new', 'dragonbackup/dragonbackup-ops.json': 'current levels'})
     write(restored, {'level.dat': 'old', 'dragonbackup/dragonbackup-ops.json': 'old levels', 'kept.txt': 'old'})
-    (old / '.dragonbackupignore.restore').write_text('kept.txt\n')
+    write(old, {'dragonbackup/rules/restore.txt': 'kept.txt\n'})
     proc = cli('restore-preserve-ignored', '--source-path', str(old), '--dest-path', str(restored))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    # kept.txt is kept as it is, and it did not exist: the restore leaves it absent.
-    assert tree(restored) == {'level.dat': 'old', 'dragonbackup/dragonbackup-ops.json': 'current levels'}
+    # kept.txt is kept as it is, and it did not exist: the restore leaves it absent. The
+    # world's dragonbackup/ folder (its levels and rules) is the current one.
+    assert tree(restored) == {'level.dat': 'old', 'dragonbackup/dragonbackup-ops.json': 'current levels',
+                              'dragonbackup/rules/restore.txt': 'kept.txt\n'}
 
 
 def swap(tmp_path, state):
@@ -164,16 +166,16 @@ def test_environment_swap_uses_the_rule_files_the_mod_names(tmp_path, rules_dir)
     live, restored, state = game_folders(tmp_path)
     write(live, {
         'bluemap/web/tile.png': 'current', 'logs/latest.log': 'current log',
-        f'{rules_dir}/.dragonbackupignore': 'logs/\n',  # world rules: not for the game folder
-        f'{rules_dir}/.dragonbackupignore.environment': 'bluemap/\n',
-        f'{rules_dir}/.dragonbackupignore.environment.restore': 'config/mod.cfg\n',
+        f'{rules_dir}/rules/world-backup.txt': 'logs/\n',  # world rules: not for the game folder
+        f'{rules_dir}/rules/environment-backup.txt': 'bluemap/\n',
+        f'{rules_dir}/rules/environment-restore.txt': 'config/mod.cfg\n',
     })
     write(restored, {'logs/latest.log': 'old log'})
     state.update({key: str(live / rules_dir / name) for key, name in (
-        ('world_backup_policy_file', '.dragonbackupignore'),
-        ('world_restore_policy_file', '.dragonbackupignore.restore'),
-        ('environment_backup_policy_file', '.dragonbackupignore.environment'),
-        ('environment_restore_policy_file', '.dragonbackupignore.environment.restore'),
+        ('world_backup_policy_file', 'rules/world-backup.txt'),
+        ('world_restore_policy_file', 'rules/world-restore.txt'),
+        ('environment_backup_policy_file', 'rules/environment-backup.txt'),
+        ('environment_restore_policy_file', 'rules/environment-restore.txt'),
     )})
     # A path that would leave the game folder is ignored.
     state['environment_preserve_exclude_relpaths'].append('../outside')
@@ -183,5 +185,5 @@ def test_environment_swap_uses_the_rule_files_the_mod_names(tmp_path, rules_dir)
     assert result['bluemap/web/tile.png'] == 'current'
     assert result['config/mod.cfg'] == 'current config'
     assert result['logs/latest.log'] == 'old log'
-    assert result[f'{rules_dir}/.dragonbackupignore.environment'] == 'bluemap/\n'
+    assert result[f'{rules_dir}/rules/environment-backup.txt'] == 'bluemap/\n'
     assert (tmp_path / 'outside').is_dir()

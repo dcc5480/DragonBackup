@@ -31,11 +31,15 @@ public final class Preserve {
     private Preserve() {
     }
 
+    /** A folder's own restore rules (a world's, or a game folder's). */
+    public static final String FOLDER_RESTORE_RULES = "dragonbackup/rules/restore.txt";
+    /** Names of a folder's own restore rules before they moved into dragonbackup/rules/ (still read). */
     public static final String DEFAULT_RESTORE_POLICY_FILE = ".dragonbackupignore.restore";
     public static final String DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE = ".dragonbackupignore.environment.restore";
+    /** Also a folder's own dragonbackup/ folder (its rules and levels): the current one stays. */
     public static final List<String> SHARED_KEPT_ON_RESTORE = Collections.unmodifiableList(Arrays.asList(
             "dragon_backups/", "_environments/", "[Bb]ackup/", "[Bb]ackups/",
-            "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*", "dragonbackup-ops.json"));
+            "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*", "dragonbackup-ops.json", "/dragonbackup/"));
     /**
      * Also every world (worlds have their own backups, so an environment restore never
      * changes one; the folders the server names, whatever they are called, are kept by
@@ -73,13 +77,16 @@ public final class Preserve {
 
     public static ScanPolicy restorePolicy(Path root, String kind, Path policyFile) {
         boolean world = kind.equals("world");
-        Path defaultFile = root.resolve(world ? DEFAULT_RESTORE_POLICY_FILE : DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE);
         List<Path> files = new ArrayList<>();
-        if (Files.exists(defaultFile)) {
-            files.add(defaultFile);
-        }
         if (policyFile != null) {
             files.add(policyFile);
+        }
+        // The folder's own rules come last, so they override the shared ones.
+        for (String name : new String[]{world ? DEFAULT_RESTORE_POLICY_FILE : DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE, FOLDER_RESTORE_RULES}) {
+            Path own = root.resolve(name);
+            if (Files.exists(own)) {
+                files.add(own);
+            }
         }
         return new ScanPolicy(world ? DEFAULT_RESTORE_PATTERNS : DEFAULT_ENVIRONMENT_RESTORE_PATTERNS, Collections.emptyList(), files,
                 Collections.emptyList());

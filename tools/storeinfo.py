@@ -9,6 +9,18 @@ def manifest(store, version):
     return json.loads(path.read_text())
 
 
+def private(store, version):
+    """A snapshot's private data (<store>/private/snapshots/<manifest name>), or {}."""
+    main, = (store / 'snapshots').glob(f'*_{version}.json')
+    path = store / 'private' / 'snapshots' / main.name
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def metadata(store, version):
+    """A snapshot's metadata as its owner sees it: with its private data (paths as recorded)."""
+    return {**manifest(store, version).get('metadata', {}), **private(store, version)}
+
+
 def payload(store, version):
     """A snapshot's "regions" and "other_files", with a delta payload applied to its base."""
     def read(name):

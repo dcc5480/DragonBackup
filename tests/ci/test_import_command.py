@@ -49,8 +49,10 @@ def _serve(directory: Path):
 
 
 def _snapshot_metadata(store: Path):
-    return [json.loads(p.read_text())['metadata'] for p in sorted((store / 'snapshots').glob('*.json'),
-                                                                   key=lambda p: int(p.stem.rsplit('_', 1)[1]))]
+    """Each snapshot's metadata with its private data (where it was imported from)."""
+    from storeinfo import metadata
+    versions = sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*.json'))
+    return [metadata(store, v) for v in versions]
 
 
 def test_import_folders_archives_and_urls(tmp_path):
@@ -86,6 +88,8 @@ def test_import_folders_archives_and_urls(tmp_path):
     meta = _snapshot_metadata(store)
     assert [m['import_validated'] for m in meta] == [True, True, True]
     assert meta[2]['import_source'] == url
+    assert 'import_source' not in json.loads(next((store / 'snapshots').glob('*_2.json')).read_text())['metadata'], \
+        'where a snapshot came from is private'
     records = [json.loads(line) for line in report.read_text().splitlines()]
     assert [r['snapshot'] for r in records] == [0, 1, 2]
     assert all(r['ignored'] == ['backup/'] for r in records)

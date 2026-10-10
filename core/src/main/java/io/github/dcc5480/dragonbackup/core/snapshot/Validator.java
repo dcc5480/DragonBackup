@@ -42,6 +42,9 @@ public final class Validator {
         public final AtomicLong chunksRemoved = new AtomicLong();
         public final AtomicLong chunksValid = new AtomicLong();
         public final AtomicLong chunksInvalid = new AtomicLong();
+        /** Chunks and files the snapshot's edits changed (Manifests.EDITS_KEY): not compared. */
+        public final AtomicLong chunksEdited = new AtomicLong();
+        public final AtomicLong filesEdited = new AtomicLong();
         public final List<String> chunkErrors = Collections.synchronizedList(new ArrayList<>());
         public final List<String> regionErrors = Collections.synchronizedList(new ArrayList<>());
         public final AtomicLong filesTotal = new AtomicLong();
@@ -78,6 +81,8 @@ public final class Validator {
             m.put("chunks_total", chunksTotal.get());
             m.put("chunks_manifest_total", chunksManifestTotal.get());
             m.put("chunks_removed", chunksRemoved.get());
+            m.put("chunks_edited", chunksEdited.get());
+            m.put("files_edited", filesEdited.get());
             m.put("chunks_valid", chunksValid.get());
             m.put("chunks_invalid", chunksInvalid.get());
             m.put("chunk_errors", new ArrayList<>(chunkErrors));
@@ -147,6 +152,8 @@ public final class Validator {
         try {
             List<Future<?>> futures = new ArrayList<>();
             Map<String, Object> files = (Map<String, Object>) manifest.get("other_files");
+            java.util.Set<String> editedFiles = Manifests.editedFiles(manifest);
+            Map<String, java.util.Set<String>> editedChunks = Manifests.editedChunks(manifest);
             // mod-backup checks a chunk range backup against its source (the range's chunks) only in the range.
             ChunkRange range = onlyChunkRange ? ChunkRange.fromManifest(manifest) : null;
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
@@ -161,7 +168,8 @@ public final class Validator {
                         : (Map<String, Object>) e.getValue();
                 futures.add(pool.submit(() -> {
                     try {
-                        validateRegion(version, e.getKey(), entry, source, result, range);
+                        validateRegion(version, e.getKey(), entry, source, result, range,
+                                editedChunks.getOrDefault(e.getKey(), Collections.<String>emptySet()));
                     } finally {
                         if (onRegionProcessed != null) {
                             onRegionProcessed.run();
@@ -172,6 +180,10 @@ public final class Validator {
             }
             for (Map.Entry<String, Object> e : range != null ? Collections.<String, Object>emptyMap().entrySet()
                     : ((Map<String, Object>) manifest.get("other_files")).entrySet()) {
+                if (editedFiles.contains(e.getKey())) {
+                    result.filesEdited.incrementAndGet();
+                    continue;
+                }
                 futures.add(pool.submit(() -> {
                     try {
                         validateFile(version, e.getKey(), e.getValue(), source, result);
@@ -227,7 +239,7 @@ public final class Validator {
     }
 
     private void validateRegion(int snapshotVersion, String key, Map<String, Object> entry, Path source, Result result,
-                                ChunkRange range) throws IOException {
+                                ChunkRange range, java.util.Set<String> edited) throws IOException {
         if (entry.containsKey(Manifests.ERROR_KEY)) {  // older snapshots left damaged region files out
             result.error(result.regionErrors, key + " - not backed up: " + entry.get(Manifests.ERROR_KEY));
             return;
@@ -252,7 +264,7 @@ public final class Validator {
         byte[] bytes = Files.readAllBytes(regionPath);
         Object recordedHash = entry.get(Manifests.FILE_XXH3_KEY);
         Object recordedSize = entry.get(Manifests.FILE_SIZE_KEY);
-        if (!full && recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
+        if (!full && edited.isEmpty() && recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
                 && recordedHash.equals(hex(XXHash.xxh3Digest(bytes))) && !createdHere(entry, snapshotVersion)
                 && !entry.containsKey(Manifests.EXTERNAL_KEY)) {  // .mcc files are not in the region file's hash
             long total = 0;
@@ -275,7 +287,7 @@ public final class Validator {
         RegionFile region = new RegionFile(regionPath, bytes);
         BackupStore reader = reader();
         Object tsRef = entry.get(Manifests.TIMESTAMPS_KEY);
-        if (tsRef instanceof Long) {
+        if (tsRef instanceof Long && edited.isEmpty()) {
             byte[] stored = reader.getTimestamps(key, (int) (long) (Long) tsRef);
             byte[] sourceTable = bytes.length >= 8192 ? Arrays.copyOfRange(bytes, 4096, 8192) : Arrays.copyOfRange(bytes, Math.min(4096, bytes.length), bytes.length);
             if (range != null && stored != null && stored.length == 4096 && sourceTable.length == 4096) {
@@ -292,7 +304,7 @@ public final class Validator {
             }
         }
         for (RegionFile.Chunk chunk : region.chunks()) {
-            if (range != null && !range.contains(key, chunk.x, chunk.z)) {
+            if ((range != null && !range.contains(key, chunk.x, chunk.z)) || edited.contains(chunk.x + "," + chunk.z)) {
                 continue;
             }
             Object ref = entry.get(chunk.x + "," + chunk.z);
@@ -307,6 +319,10 @@ public final class Validator {
         for (Map.Entry<String, Object> c : entry.entrySet()) {
             String coord = c.getKey();
             if (coord.startsWith("_")) {
+                continue;
+            }
+            if (edited.contains(coord)) {
+                result.chunksEdited.incrementAndGet();
                 continue;
             }
             result.chunksManifestTotal.incrementAndGet();

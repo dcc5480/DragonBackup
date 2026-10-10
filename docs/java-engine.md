@@ -533,6 +533,43 @@ refer to it (by its content hash, which the same index answers) and either keepi
 moving its data to one of them. That is a few index lookups per deleted version, not a scan
 of the store.
 
+## Store format 9
+
+The store format to be kept from the first release on. Format 8 stores are upgraded in
+place the first time a backup or restore writes to them.
+
+### Private data out of the manifests
+
+Manifests used to record absolute paths (the world and game folder a snapshot came from,
+the stores it links to, the rule files it used), who asked for the backup, and for an
+import where it came from, which may be a download link. A store shared with someone, or
+attached to a bug report, gave all of that away, including the computer's account name in
+every path. Now:
+
+- Those values are in `<store>/private/snapshots/<manifest name>` (`PrivateData`). The
+  engine reads them back with the manifest, so nothing changes for the store's owner;
+  `list --json` still shows who asked for each backup.
+- The store's log and the mods' status files are in `<store>/private/logs/`.
+- A link to another store in the same backup folder (a world store's environment store,
+  `_environments/<name>`) is also kept in the manifest, relative to that folder. When the
+  recorded path holds no store (the backups were moved, or copied without `private/`), the
+  relative link is used, and the next change to the manifest records the new path.
+- Upgrading moves each manifest's private values and the old `logs/` folder into
+  `private/`; a log both folders have keeps the old lines first.
+
+So a store copied without its `private/` folder holds no paths, names or links of this
+computer, and still restores, linked environment included. It still holds the world
+itself: player files and UUIDs, and whatever players wrote (see the
+[guide](guide.md#sharing-backups)).
+
+### Edits
+
+A manifest may list changes made to its snapshot after it was taken, by the store editing
+tools (planned; for example removing a player's data on request):
+`"edits": [{"at": time, "action": "removed" | "rewritten", "files": [path, ...],
+"chunks": {region: ["x,z", ...]}, "note": text}]`. Validating such a snapshot against the
+world it came from leaves those files and chunks out and counts them as edited.
+
 ## Chunk range backups
 
 A chunk range backup (`backup --from X,Z --to X,Z [--blocks] [--dimension D]`, or
@@ -574,9 +611,9 @@ way.
 
 Besides what the engine needs, a snapshot's metadata records `source_size` (the bytes the
 backup read), `initiated_by` (`{"kind": "player", "name": ..., "uuid": ...}`, or the kinds
-`console`, `command` and `schedule`, from the mods) and `note` (set by `--note` or later by
-the `note` command, which rewrites only the manifest's main file). `list --json` shows them
-with `chunk_range`.
+`console`, `command` and `schedule`, from the mods; kept in the private file) and `note` (set
+by `--note` or later by the `note` command, which rewrites only the manifest's main file).
+`list --json` shows them with `chunk_range`.
 
 ## Validation after mod backups
 

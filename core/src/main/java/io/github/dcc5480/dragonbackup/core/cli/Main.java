@@ -531,7 +531,7 @@ public final class Main {
         Map<String, Object> metadata = meta instanceof Map ? (Map<String, Object>) meta : new LinkedHashMap<>();
         metadata.putAll(updates);
         manifest.put("metadata", metadata);
-        Manifests.writeJson(path, manifest);
+        Manifests.writeMain(store, path, manifest);
     }
 
     @SuppressWarnings("unchecked")
@@ -648,8 +648,11 @@ public final class Main {
             int version = snapshotArg(a, 0, store);
             Validator.Result r = new Validator(store, threads, a.flag("--full-validate")).validate(version, world, 10);
             if (!quiet || !r.valid.get()) {
-                out.println(String.format("Snapshot %d: chunks %d/%d, files %d/%d: %s", version, r.chunksValid.get(), r.chunksTotal.get(),
-                        r.filesValid.get(), r.filesTotal.get(), r.valid.get() ? "VALID" : "INVALID"));
+                long edited = r.chunksEdited.get() + r.filesEdited.get();
+                out.println(String.format("Snapshot %d: chunks %d/%d, files %d/%d%s: %s", version, r.chunksValid.get(), r.chunksTotal.get(),
+                        r.filesValid.get(), r.filesTotal.get(),
+                        edited > 0 ? String.format(" (%d chunks and %d files edited since, not compared)", r.chunksEdited.get(), r.filesEdited.get())
+                                : "", r.valid.get() ? "VALID" : "INVALID"));
                 List<String> errors = new ArrayList<>(r.regionErrors);
                 errors.addAll(r.chunkErrors);
                 errors.addAll(r.fileErrors);
@@ -731,7 +734,7 @@ public final class Main {
                 metadata.put("note", text);
             }
             manifest.put("metadata", metadata);
-            Manifests.writeJson(path, manifest);
+            Manifests.writeMain(store, path, manifest);
             if (!quiet) {
                 out.println(text.isEmpty() ? "Removed the note of snapshot " + version + "." : "Set the note of snapshot " + version + ".");
             }

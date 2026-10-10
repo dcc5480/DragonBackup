@@ -400,6 +400,12 @@ public class BackupProcess {
         } catch (Exception e) {
             Log.error("Failed to finalize deferred restore cleanup", e);
         }
+        try {
+            DragonBackupConfig.load();  // creates the shared rule files
+            DragonBackupConfig.ensureWorldRuleFiles(server.worldRoot());
+        } catch (Exception e) {
+            Log.warn("Could not create the world's rule files: {}", e.getMessage());
+        }
     }
 
     public static void onServerTick(ServerPlatform server) {
@@ -4015,7 +4021,7 @@ public class BackupProcess {
 
         /** The command prefix that runs the configured backup engine's CLI, or null. */
         private List<String> engineCommand(DragonBackupConfig cfg) throws IOException {
-            return EmbeddedEngine.command(DragonBackupConfig.getPolicyDirectory(), cfg.backupThreads);
+            return EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads);
         }
 
         private int waitForBackupProcess(Process process) {

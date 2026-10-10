@@ -320,7 +320,7 @@ public final class SnapshotCreator {
             statsMap.put("manifest_payload_size", payloadSize);
             statsMap.put("manifest_write_time_sec", (System.nanoTime() - writeStart) / 1e9);
             statsMap.put("snapshot_total_time_sec", (System.nanoTime() - start) / 1e9);
-            long mainSize = Manifests.writeJson(manifestPath, manifest);
+            long mainSize = Manifests.writeMain(store, manifestPath, manifest);
             statsMap.put("manifest_main_size", mainSize);
             statsMap.put("manifest_size", mainSize + payloadSize);
             if (mainSize == previous) {

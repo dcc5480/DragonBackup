@@ -67,7 +67,7 @@ def test_backup_and_in_game_restore(tmp_path, loader, mc_version):
                          properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     x, y, z = MARKER
     server.prepare()
-    notify = plant_notify_files(server.root / 'dragon_backups' / LEVEL / 'logs' / 'notify')
+    notify = plant_notify_files(server.root / 'dragon_backups' / LEVEL / 'private' / 'logs' / 'notify')
     server.start()
     try:
         server.command('forceload add 0 0')

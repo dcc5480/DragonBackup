@@ -21,10 +21,22 @@ import java.nio.file.StandardCopyOption;
  */
 public class DragonBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final String WORLD_POLICY_FILE_NAME = ".dragonbackupignore";
-    private static final String ENVIRONMENT_POLICY_FILE_NAME = ".dragonbackupignore.environment";
-    private static final String WORLD_RESTORE_POLICY_FILE_NAME = ".dragonbackupignore.restore";
-    private static final String ENVIRONMENT_RESTORE_POLICY_FILE_NAME = ".dragonbackupignore.environment.restore";
+    // Rule files, in <mod directory>/rules/ (gitignore syntax). The names before 0.1.0's
+    // release were dot files in the mod directory; they are moved once.
+    private static final String RULES_DIRECTORY = "rules";
+    private static final String WORLD_POLICY_FILE_NAME = "world-backup.txt";
+    private static final String ENVIRONMENT_POLICY_FILE_NAME = "environment-backup.txt";
+    private static final String WORLD_RESTORE_POLICY_FILE_NAME = "world-restore.txt";
+    private static final String ENVIRONMENT_RESTORE_POLICY_FILE_NAME = "environment-restore.txt";
+    private static final String[][] LEGACY_RULE_FILES = {
+        {".dragonbackupignore", WORLD_POLICY_FILE_NAME},
+        {".dragonbackupignore.environment", ENVIRONMENT_POLICY_FILE_NAME},
+        {".dragonbackupignore.restore", WORLD_RESTORE_POLICY_FILE_NAME},
+        {".dragonbackupignore.environment.restore", ENVIRONMENT_RESTORE_POLICY_FILE_NAME},
+    };
+    /** A world's own rules (core's ScanPolicy.FOLDER_RULES, Preserve.FOLDER_RESTORE_RULES). */
+    private static final String WORLD_OWN_RULES = "dragonbackup/rules/backup.txt";
+    private static final String WORLD_OWN_RESTORE_RULES = "dragonbackup/rules/restore.txt";
     private static final String[] DEFAULT_WORLD_PATTERNS = {
         "dragon_backups/",
         ".temp-copies/",
@@ -71,6 +83,7 @@ public class DragonBackupConfig {
         "*do_not_send*",
         "*do_not_share*",
         "dragonbackup-ops.json",
+        "/dragonbackup/",
         "!.temp-copies/",
         "!__pycache__/",
         "!.pytest_cache/",
@@ -86,6 +99,7 @@ public class DragonBackupConfig {
         "*do_not_send*",
         "*do_not_share*",
         "dragonbackup-ops.json",
+        "/dragonbackup/",
         "/saves/",
         "/world/",
         "/world_nether/",
@@ -100,30 +114,67 @@ public class DragonBackupConfig {
         "!.pytest_cache/",
         "![Cc]ache/"
     };
+    private static final String SYNTAX =
+        "# One pattern per line, as in a .gitignore file: \"cache/\" is a folder of that name anywhere,\n"
+        + "# \"/logs/\" only at the top, \"*.zip\" files by name. A line starting with \"!\" makes an\n"
+        + "# exception: it takes back what an earlier pattern (or a built-in default) said. Lines\n"
+        + "# starting with # are comments.\n";
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# Additional DragonBackup world exclusions for the mod.",
-        "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        "# What Dragon Backup leaves out of world backups, in every world.",
+        SYNTAX
+            + "#\n"
+            + "# Each world also has its own rules, which come after these and can override them:\n"
+            + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Game folder backups use\n"
+            + "# environment-backup.txt; what a restore keeps is in the *-restore.txt files.",
         DEFAULT_WORLD_PATTERNS,
         "# logs/"
     );
     private static final String ENVIRONMENT_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# Additional DragonBackup environment exclusions for the mod.",
-        "# Patterns use gitignore syntax and are applied in addition to the CLI defaults.",
+        "# What Dragon Backup leaves out of game folder (environment) backups: the folder holding\n"
+            + "# mods/ and config/, or the server folder. World folders are always left out (worlds\n"
+            + "# have their own backups).",
+        SYNTAX
+            + "#\n"
+            + "# World backups use world-backup.txt; what a restore keeps is in environment-restore.txt.",
         DEFAULT_ENVIRONMENT_PATTERNS,
         "# mods/some-large-cache/"
     );
+    private static final String RESTORE_RULES =
+        "# A restore puts the backup in place of the current folder, then carries over from the\n"
+        + "# current folder everything backups leave out, and every path a pattern here names (even\n"
+        + "# though backups keep it: the current version wins). A line starting with \"!\" drops a path\n"
+        + "# instead, even one backups leave out. What is carried over replaces the backup's copy\n"
+        + "# whole; nothing is ever merged.\n";
     private static final String WORLD_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# What persists through a world restore: everything backups leave out, and the paths named here (the current",
-        "# ones replace the snapshot's, even if backups keep them). !pattern drops a path instead.",
+        "# What persists through a world restore, in every world.",
+        RESTORE_RULES + SYNTAX
+            + "#\n"
+            + "# Each world can add its own: <world folder>/dragonbackup/rules/restore.txt.",
         DEFAULT_WORLD_RESTORE_PATTERNS,
         "# data/somemod_settings.dat"
     );
     private static final String ENVIRONMENT_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# What persists through an environment restore: everything backups leave out, and the paths named here (the current",
-        "# ones replace the snapshot's, even if backups keep them). !pattern drops a path instead.",
+        "# What persists through a game folder (environment) restore.",
+        RESTORE_RULES + SYNTAX,
         DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
         "# config/somemod/accounts.json"
     );
+    private static final String WORLD_OWN_RULES_TEMPLATE =
+        "# What Dragon Backup leaves out of this world's backups, besides the rules for every\n"
+        + "# world (world-backup.txt in Dragon Backup's config folder, config/dragonbackup/rules/ or\n"
+        + "# plugins/DragonBackup/rules/), which come first: a rule here can override them. This\n"
+        + "# file is backed up with the world, so the rules travel with it.\n"
+        + SYNTAX
+        + "#\n"
+        + "# Example:\n"
+        + "# data/somemod_cache/\n";
+    private static final String WORLD_OWN_RESTORE_RULES_TEMPLATE =
+        "# What persists through a restore of this world, besides the rules for every world\n"
+        + "# (world-restore.txt in Dragon Backup's config folder), which come first.\n"
+        + RESTORE_RULES + SYNTAX
+        + "#\n"
+        + "# Example:\n"
+        + "# data/somemod_settings.dat\n";
     private static DragonBackupConfig instance;
     private static Path configFilePath;
     private static volatile Path configDirectory = java.nio.file.Paths.get("config");
@@ -231,6 +282,9 @@ public class DragonBackupConfig {
 
     private static void ensureDefaultPolicyFiles() {
         try {
+            for (String[] names : LEGACY_RULE_FILES) {
+                moveIfMissing(getModDirectory().resolve(names[0]), getRulesDirectory().resolve(names[1]));
+            }
             writePolicyFileIfMissing(getWorldPolicyFile(), WORLD_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getEnvironmentPolicyFile(), ENVIRONMENT_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getWorldRestorePolicyFile(), WORLD_RESTORE_POLICY_TEMPLATE);
@@ -240,12 +294,52 @@ public class DragonBackupConfig {
         }
     }
 
+    /**
+     * Creates a world's own rule files (and moves its rule files from before they moved into
+     * dragonbackup/rules/). Run before each backup and restore of the world.
+     */
+    public static void ensureWorldRuleFiles(Path worldRoot) {
+        if (worldRoot == null) {
+            return;
+        }
+        try {
+            moveIfMissing(worldRoot.resolve(".dragonbackupignore"), worldRoot.resolve(WORLD_OWN_RULES));
+            moveIfMissing(worldRoot.resolve(".dragonbackupignore.restore"), worldRoot.resolve(WORLD_OWN_RESTORE_RULES));
+            writePolicyFileIfMissing(worldRoot.resolve(WORLD_OWN_RULES), WORLD_OWN_RULES_TEMPLATE);
+            writePolicyFileIfMissing(worldRoot.resolve(WORLD_OWN_RESTORE_RULES), WORLD_OWN_RESTORE_RULES_TEMPLATE);
+        } catch (IOException e) {
+            Log.warn("Could not create the world's rule files in {}: {}", worldRoot, e.getMessage());
+        }
+    }
+
+    /**
+     * Moves a rule file from its old name. One holding only comments (an untouched template)
+     * has no rules: it is deleted, and the current template is written instead.
+     */
+    private static void moveIfMissing(Path from, Path to) throws IOException {
+        if (!Files.isRegularFile(from) || Files.exists(to)) {
+            return;
+        }
+        boolean rules = false;
+        for (String line : Files.readAllLines(from, StandardCharsets.UTF_8)) {
+            String t = line.trim();
+            rules |= !t.isEmpty() && !t.startsWith("#");
+        }
+        if (!rules) {
+            Files.delete(from);
+            return;
+        }
+        Files.createDirectories(to.getParent());
+        Files.move(from, to);
+        Log.info("Moved DragonBackup rule file {} to {}", from, to);
+    }
+
     private static String buildPolicyTemplate(String title, String description, String[] defaultPatterns, String exampleLine) {
         StringBuilder builder = new StringBuilder();
         builder.append(title).append("\n");
-        builder.append(description).append("\n");
-        builder.append("# Later negated patterns can override earlier defaults, for example: !cache/\n");
-        builder.append("# Built-in defaults (commented out for reference):\n");
+        builder.append(description.endsWith("\n") ? description : description + "\n");
+        builder.append("#\n");
+        builder.append("# Built-in defaults (always applied first; a \"!\" rule here can take one back):\n");
         for (String pattern : defaultPatterns) {
             builder.append("# ").append(pattern).append("\n");
         }
@@ -365,7 +459,8 @@ public class DragonBackupConfig {
     }
 
     public File getStoreLogsDir(String worldName) {
-        File logsDir = new File(new File(getBackupStoreDir(), worldName), "logs");
+        // The store's private folder (core's PrivateData): status files name folders on this machine.
+        File logsDir = new File(new File(new File(getBackupStoreDir(), worldName), "private"), "logs");
         if (!logsDir.exists()) {
             logsDir.mkdirs();
         }
@@ -445,23 +540,24 @@ public class DragonBackupConfig {
         return dir != null ? dir : configDirectory.resolve("dragonbackup");
     }
 
-    public static Path getPolicyDirectory() {
-        return getModDirectory();
+    /** Where the rule files are: rules/ in the mod directory. */
+    public static Path getRulesDirectory() {
+        return getModDirectory().resolve(RULES_DIRECTORY);
     }
 
     public static Path getWorldPolicyFile() {
-        return getPolicyDirectory().resolve(WORLD_POLICY_FILE_NAME);
+        return getRulesDirectory().resolve(WORLD_POLICY_FILE_NAME);
     }
 
     public static Path getEnvironmentPolicyFile() {
-        return getPolicyDirectory().resolve(ENVIRONMENT_POLICY_FILE_NAME);
+        return getRulesDirectory().resolve(ENVIRONMENT_POLICY_FILE_NAME);
     }
 
     public static Path getWorldRestorePolicyFile() {
-        return getPolicyDirectory().resolve(WORLD_RESTORE_POLICY_FILE_NAME);
+        return getRulesDirectory().resolve(WORLD_RESTORE_POLICY_FILE_NAME);
     }
 
     public static Path getEnvironmentRestorePolicyFile() {
-        return getPolicyDirectory().resolve(ENVIRONMENT_RESTORE_POLICY_FILE_NAME);
+        return getRulesDirectory().resolve(ENVIRONMENT_RESTORE_POLICY_FILE_NAME);
     }
 }

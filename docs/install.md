@@ -86,8 +86,9 @@ singleplayer the game folder.
 | `schedulerEnabled`, `schedulerIntervalHours` | `false`, `6` | The schedule for worlds that have none of their own (`/dragonbackup schedule` sets a world's). |
 | `diffThreshold` | `0.5` | Store a change as a diff only when it is smaller than this fraction of the whole chunk or file. |
 
-Ignore rules (what backups leave out) are separate files; see
-[what is backed up](guide.md#what-is-backed-up).
+Ignore rules (what backups leave out, and what restores keep) are separate files in
+`config/dragonbackup/rules/` (`plugins/DragonBackup/rules/` on Bukkit), and each world has
+its own in `<world>/dragonbackup/rules/`; see [leaving more out](guide.md#leaving-more-out).
 
 ## Troubleshooting
 
@@ -122,8 +123,8 @@ scanning and cloud sync.
 
 A backup that does not reproduce the world exactly is reported to operators and not
 counted as done. Its temporary copy is kept for inspection, and the details are written
-to `<tempCopyBase>/dragonbackup_notify_<time>.json`; the engine's log is in
-`<backupStore>/<world>/logs/`. Please report it: it means that snapshot would not restore
+to `<backupStore>/<world>/private/logs/notify/dragonbackup_notify_<time>.json`; the
+engine's log is in `<backupStore>/<world>/private/logs/`. Please report it: it means that snapshot would not restore
 the world exactly.
 
 ### Logs

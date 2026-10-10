@@ -1,5 +1,6 @@
-"""What backups leave out (the defaults, a world's or game folder's .dragonbackupignore, rule
-files, the store), and what a restore carries over from the folder it replaces."""
+"""What backups leave out (the defaults, rule files, a world's or game folder's own rules in
+dragonbackup/rules/backup.txt, the store), and what a restore carries over from the folder
+it replaces."""
 import gzip
 
 from conftest import cli, payload
@@ -52,7 +53,7 @@ def test_a_store_inside_the_folder_is_never_backed_up(tmp_path):
 def test_world_rules_and_defaults(tmp_path):
     root = world(tmp_path / 'world')
     write(root, {
-        '.dragonbackupignore': 'keep.tmp\n',
+        'dragonbackup/rules/backup.txt': 'keep.tmp\n',
         'cache/chunk-cache.bin': 'cache',
         'backups/other-mod.zip': 'zip',
         'keep.tmp': 'ignore me\n',
@@ -62,16 +63,29 @@ def test_world_rules_and_defaults(tmp_path):
     proc = cli('--store', str(store), 'backup', str(root), '--no-environment')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = backed_up_files(store)
-    assert {'level.dat', 'data/raids.dat'} <= files
+    assert {'level.dat', 'data/raids.dat', 'dragonbackup/rules/backup.txt'} <= files, 'the rules travel with the world'
     assert not {'cache/chunk-cache.bin', 'backups/other-mod.zip', 'keep.tmp'} & files
 
 
 def test_a_negated_rule_overrides_a_default(tmp_path):
+    """(In the name rule files had before they moved into dragonbackup/rules/, still read.)"""
     root = world(tmp_path / 'world')
     write(root, {'.dragonbackupignore': '!cache/\n', 'cache/chunk-cache.bin': 'keep me'})
     store = tmp_path / 'store'
     assert cli('--store', str(store), 'backup', str(root), '--no-environment').returncode == 0
     assert 'cache/chunk-cache.bin' in backed_up_files(store)
+
+
+def test_a_worlds_own_rules_override_the_shared_ones(tmp_path):
+    root = world(tmp_path / 'world')
+    write(root, {'dragonbackup/rules/backup.txt': '!maps/keep.png\n', 'maps/keep.png': 'x', 'maps/other.png': 'y'})
+    shared = tmp_path / 'world-backup.txt'
+    shared.write_text('maps/\n')
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(root), '--no-environment', '--policy-file', str(shared))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    files = backed_up_files(store)
+    assert 'maps/keep.png' in files and 'maps/other.png' not in files
 
 
 def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
@@ -100,6 +114,7 @@ def test_a_restore_carries_over_what_backups_leave_out_except_dropped_caches(tmp
         'cache/session.bin': 'cache',
         'backups/other-mod.zip': 'zip',
         'notes.txt': 'backed up, so the snapshot has its own',
+        'dragonbackup/rules/backup.txt': 'current rules',
         'dragon_backups/store.db': 'sqlite',
         'dragon_backups/.temp-copies/old-temp/stale.tmp': 'stale',
     })
@@ -111,3 +126,6 @@ def test_a_restore_carries_over_what_backups_leave_out_except_dropped_caches(tmp
     assert not (restored / 'dragon_backups' / '.temp-copies').exists(), 'dropped inside a folder that is kept'
     assert not (restored / 'cache').exists() and (old / 'cache' / 'session.bin').exists()
     assert not (restored / 'notes.txt').exists()
+    assert (restored / 'dragonbackup' / 'rules' / 'backup.txt').read_text() == 'current rules', \
+        "a world's own rules and levels stay current"
+

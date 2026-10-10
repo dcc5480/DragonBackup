@@ -211,7 +211,11 @@ def test_environment_restore(tmp_path, loader, mc_version):
     (root / 'bluemap' / 'tile.txt').write_text('v1\n')
     server.start()
     try:
-        rules = root / 'plugins' / 'DragonBackup' / '.dragonbackupignore.environment'
+        rules = root / 'plugins' / 'DragonBackup' / 'rules' / 'environment-backup.txt'
+        for name in ('world-backup.txt', 'world-restore.txt', 'environment-restore.txt'):
+            assert (rules.parent / name).exists(), name
+        for name in ('backup.txt', 'restore.txt'):
+            assert (root / LEVEL / 'dragonbackup' / 'rules' / name).exists(), f"the world's own {name}"
         with rules.open('a') as f:
             f.write('\nbluemap/\n')
         set_blocks(server, 'minecraft:gold_block')
