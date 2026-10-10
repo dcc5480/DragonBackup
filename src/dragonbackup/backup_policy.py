@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import shutil
 
 import pathspec
@@ -22,6 +23,12 @@ DEFAULT_SHARED_BACKUP_PATTERNS = (
     "[Cc]ache/",
     "[Bb]ackup/",
     "[Bb]ackups/",
+    # Saved logins: folders and files whose name warns against sending them (such as an
+    # account-switcher mod's), and the official launcher's account files.
+    "*DO_NOT_SEND*",
+    "*DO_NOT_SHARE*",
+    "*do_not_send*",
+    "*do_not_share*",
 )
 DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS
 # World folders at the top of the environment only: a mod's own "world" folder (for
@@ -31,15 +38,26 @@ DEFAULT_ENVIRONMENT_PATTERNS = DEFAULT_SHARED_BACKUP_PATTERNS + (
     "/world/",
     "/world_nether/",
     "/world_the_end/",
+    "/launcher_accounts*.json",
+    "/launcher_msa_credentials*.bin",
 )
+# Restore rules: a restore leaves the paths a rule matches as they are (the current ones
+# are kept, even where backups keep them too); a negated rule ("!cache/") makes the
+# restore replace or remove them instead. Paths no rule matches are left as they are when
+# backups leave them out, and otherwise come from the snapshot.
 DEFAULT_SHARED_RESTORE_PATTERNS = (
-    ".temp-copies/",
-    "__pycache__/",
-    ".pytest_cache/",
-    "[Cc]ache/",
+    "!.temp-copies/",
+    "!__pycache__/",
+    "!.pytest_cache/",
+    "![Cc]ache/",
+    "dragonbackup-ops.json",
 )
 DEFAULT_WORLD_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS
-DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS
+# Dragon Backup's own settings (the Bukkit plugin keeps them in plugins/DragonBackup/).
+DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = DEFAULT_SHARED_RESTORE_PATTERNS + (
+    "/config/dragonbackup/",
+    "/plugins/DragonBackup/",
+)
 
 
 def _normalize_policy_path(path: str) -> str:
@@ -125,6 +143,14 @@ class CompiledBackupScanPolicy:
         candidate = relative + '/' if path.is_dir() else relative
         return self.spec.match_file(candidate)
 
+    def decision(self, path: Path) -> bool | None:
+        """True or False from the last rule that matches the path, None when none does."""
+        relative = self._relative_posix(path)
+        if not relative:
+            return None
+        candidate = relative + '/' if path.is_dir() else relative
+        return self.spec.check_file(candidate).include
+
 
 def copy_filtered_tree(source_root: Path, dest_root: Path, policy: BackupScanPolicy) -> dict[str, int]:
     compiled_policy = policy.compile(source_root)
@@ -165,18 +191,23 @@ def move_restore_preserved_paths(
     backup_policy: BackupScanPolicy,
     restore_policy: BackupScanPolicy,
 ) -> dict[str, int]:
+    """After a restore into dest_root, puts back from source_root (the world or game folder
+    as it was) what the restore leaves as it is: paths the restore rules match, which
+    replace the restored ones (or, missing from source_root, are removed from dest_root),
+    and paths backups leave out, which are merged in, unless a negated restore rule
+    matches them."""
     compiled_backup_policy = backup_policy.compile(source_root)
     compiled_restore_policy = restore_policy.compile(source_root)
 
     candidates: list[Path] = []
+    replaced: set[Path] = set()
     selected_relatives: set[Path] = set()
 
     for path in sorted(source_root.rglob('*')):
         if not path.exists():
             continue
-        if not compiled_backup_policy.should_exclude(path):
-            continue
-        if compiled_restore_policy.should_exclude(path):
+        decision = compiled_restore_policy.decision(path)
+        if not (compiled_backup_policy.should_exclude(path) if decision is None else decision):
             continue
 
         relative = path.relative_to(source_root)
@@ -185,6 +216,8 @@ def move_restore_preserved_paths(
 
         candidates.append(path)
         selected_relatives.add(relative)
+        if decision:
+            replaced.add(path)
 
     stats = {
         'paths_selected': len(candidates),
@@ -193,13 +226,35 @@ def move_restore_preserved_paths(
         'directories_moved': 0,
         'bytes_moved': 0,
         'conflicts_skipped': 0,
+        'paths_removed': 0,
     }
 
     dest_root.mkdir(parents=True, exist_ok=True)
+    # Kept paths the old folder did not have: the restore leaves them absent.
+    compiled_dest_policy = restore_policy.compile(dest_root)
+    removed: set[Path] = set()
+    for path in sorted(dest_root.rglob('*')):
+        relative = path.relative_to(dest_root)
+        if any(parent in removed for parent in relative.parents):
+            continue
+        if compiled_dest_policy.decision(path) and not os.path.lexists(source_root / relative):
+            removed.add(relative)
+    for relative in sorted(removed):
+        _remove_path(dest_root / relative)
+        stats['paths_removed'] += 1
+
     for source_path in candidates:
-        _merge_move_path(source_root, source_path, dest_root, compiled_restore_policy, stats)
+        _merge_move_path(source_root, source_path, dest_root, compiled_restore_policy, stats,
+                         replace=source_path in replaced)
 
     return stats
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
 
 
 def _merge_move_path(
@@ -208,6 +263,7 @@ def _merge_move_path(
     dest_root: Path,
     restore_policy: CompiledBackupScanPolicy,
     stats: dict[str, int],
+    replace: bool = False,
 ) -> None:
     if not source_path.exists():
         return
@@ -215,16 +271,19 @@ def _merge_move_path(
     relative = source_path.relative_to(source_root)
     dest_path = dest_root / relative
 
-    if source_path.is_dir() and _has_restore_excluded_descendant(source_path, restore_policy):
+    if source_path.is_dir() and _has_unkept_descendant(source_path, restore_policy):
         for child in sorted(source_path.iterdir()):
-            if restore_policy.should_exclude(child):
+            if restore_policy.decision(child) is False:
                 continue
-            _merge_move_path(source_root, child, dest_root, restore_policy, stats)
+            _merge_move_path(source_root, child, dest_root, restore_policy, stats, replace)
         try:
             source_path.rmdir()
         except OSError:
             pass
         return
+
+    if replace and os.path.lexists(dest_path):
+        _remove_path(dest_path)
 
     if not dest_path.exists():
         dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -240,7 +299,7 @@ def _merge_move_path(
 
     if source_path.is_dir() and dest_path.is_dir():
         for child in sorted(source_path.iterdir()):
-            if restore_policy.should_exclude(child):
+            if restore_policy.decision(child) is False:
                 continue
             _merge_move_path(source_root, child, dest_root, restore_policy, stats)
         try:
@@ -270,11 +329,11 @@ def _path_size_bytes(path: Path) -> int:
     return total
 
 
-def _has_restore_excluded_descendant(path: Path, restore_policy: CompiledBackupScanPolicy) -> bool:
+def _has_unkept_descendant(path: Path, restore_policy: CompiledBackupScanPolicy) -> bool:
     if not path.is_dir():
         return False
 
     for child in path.rglob('*'):
-        if restore_policy.should_exclude(child):
+        if restore_policy.decision(child) is False:
             return True
     return False

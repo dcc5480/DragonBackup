@@ -81,7 +81,7 @@ public final class DragonBackupPermissions {
         if (sender.isConsole() || sender.isWorldHost()) {
             return OWNER;
         }
-        Entry entry = find(sender.uuid(), sender.name());
+        Entry entry = find(server, sender.uuid(), sender.name());
         if (opsFileBroken) {
             return NONE;
         }
@@ -174,13 +174,20 @@ public final class DragonBackupPermissions {
     // dragonbackup-ops.json
     // ------------------------------------------------------------------------------
 
-    static Path opsFile() {
-        return DragonBackupConfig.getModDirectory().resolve(OPS_FILE_NAME);
+    /**
+     * config/dragonbackup/dragonbackup-ops.json on servers (next to the config, for every
+     * world of the server); in singleplayer, dragonbackup/dragonbackup-ops.json in the world
+     * folder, so a level given to a LAN guest applies only in that world.
+     */
+    static Path opsFile(ServerPlatform server) {
+        Path world = server != null && server.isSingleplayer() ? server.worldRoot() : null;
+        return world != null ? world.resolve("dragonbackup").resolve(OPS_FILE_NAME)
+            : DragonBackupConfig.getModDirectory().resolve(OPS_FILE_NAME);
     }
 
     /** The entry for this player: by UUID, or by name for an entry without one. */
-    static synchronized Entry find(String uuid, String name) {
-        for (Entry e : entries()) {
+    static synchronized Entry find(ServerPlatform server, String uuid, String name) {
+        for (Entry e : entries(server)) {
             boolean match = e.uuid != null && !e.uuid.isEmpty()
                 ? uuid != null && e.uuid.equalsIgnoreCase(uuid)
                 : e.name != null && name != null && e.name.equalsIgnoreCase(name);
@@ -191,8 +198,8 @@ public final class DragonBackupPermissions {
         return null;
     }
 
-    static synchronized Entry findByName(String name) {
-        for (Entry e : entries()) {
+    static synchronized Entry findByName(ServerPlatform server, String name) {
+        for (Entry e : entries(server)) {
             if (e.name != null && e.name.equalsIgnoreCase(name)) {
                 return e;
             }
@@ -200,14 +207,14 @@ public final class DragonBackupPermissions {
         return null;
     }
 
-    static synchronized List<Entry> list() {
-        return new ArrayList<Entry>(Arrays.asList(entries()));
+    static synchronized List<Entry> list(ServerPlatform server) {
+        return new ArrayList<Entry>(Arrays.asList(entries(server)));
     }
 
     /** Sets a player's level in dragonbackup-ops.json (replacing their entry), or with null removes it. */
-    static synchronized void set(String uuid, String name, Integer level) throws IOException {
+    static synchronized void set(ServerPlatform server, String uuid, String name, Integer level) throws IOException {
         List<Entry> updated = new ArrayList<Entry>();
-        for (Entry e : entries()) {
+        for (Entry e : entries(server)) {
             boolean same = uuid != null && e.uuid != null ? e.uuid.equalsIgnoreCase(uuid)
                 : e.name != null && e.name.equalsIgnoreCase(name);
             if (!same) {
@@ -217,7 +224,7 @@ public final class DragonBackupPermissions {
         if (level != null) {
             updated.add(new Entry(uuid, name, level.intValue()));
         }
-        Path path = opsFile();
+        Path path = opsFile(server);
         Files.createDirectories(path.getParent());
         Path tmp = path.resolveSibling(OPS_FILE_NAME + ".tmp");
         try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
@@ -228,8 +235,8 @@ public final class DragonBackupPermissions {
     }
 
     /** The file's entries, read again whenever it changes (so hand edits apply at once). */
-    private static Entry[] entries() {
-        Path path = opsFile();
+    private static Entry[] entries(ServerPlatform server) {
+        Path path = opsFile(server);
         long modified;
         try {
             modified = Files.exists(path) ? Files.getLastModifiedTime(path).toMillis() : -1L;

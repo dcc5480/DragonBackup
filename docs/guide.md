@@ -9,6 +9,28 @@ This guide covers the `/dragonbackup` command, singleplayer and servers.
 [Installing](install.md) covers setup and settings; the [command-line guide](command-line.md)
 covers working with backups outside the game.
 
+## All commands
+
+`/dragonbackup help` (or `/dbackup help`) lists the commands your level allows. Snapshot
+numbers come from `list`; `latest` works where a number does in `info`. Words at the end
+of a backup or restore command are a note kept with it.
+
+| Command | Level | What it does |
+|---|---|---|
+| `status` | 0 | What is running, the last backup, the schedule, your level |
+| `list [environment] [page]` | 0 | World (or environment) backups, newest first ([Listing backups](#listing-backups)) |
+| `info [environment] <n\|latest>` | 0 | One backup's details: date, size, note, who made it |
+| `schedule` | 0 | The schedule and when the next backup runs |
+| `start chunks <x1> <z1> <x2> <z2> [dimension]` | 1 | Back up only those chunks ([Backing up part of a world](#backing-up-part-of-a-world)) |
+| `start [environment\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([Backing up](#backing-up)) |
+| `note [environment] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
+| `schedule off \| <hours> [minutes]` | 2 | Back up every so often while the world runs ([Scheduled backups](#scheduled-backups)) |
+| `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]] [force]` | 3 | Put back chunks from a backup; without corners, the chunks a chunk backup holds ([Restoring part of a world](#restoring-part-of-a-world)) |
+| `restore <n> [environment n]`, `restore environment <n>` | 4 | Put back a whole world, and the game folder ([Restoring](#restoring)) |
+| `restore confirm`, `restore help [page]` | 3 | Confirm the restore just asked for; explain restores |
+| `prune orphaned <tempcopies\|all>` | 4 | Delete leftovers of interrupted backups ([Deleting backups](#deleting-backups)) |
+| `op <player> [level\|default]`, `deop <player> [level\|default]`, `op list` | 1+ | Give or take Dragon Backup levels ([Giving and taking levels](#giving-and-taking-levels)) |
+
 ## Who can use it
 
 Commands need a Dragon Backup permission level:
@@ -48,13 +70,14 @@ Commands need a Dragon Backup permission level:
 
 A player with level L can give others levels up to L - 1, and lower the level of players
 at L - 1 or below. Level 4 is given or taken only from the server console, by the host of
-a singleplayer world, or by editing the file. The levels are kept in
+a singleplayer world, or by editing the file. On a server the levels are kept in
 `config/dragonbackup/dragonbackup-ops.json` (on Bukkit, `plugins/DragonBackup/`), like
-`ops.json`; a player listed there has exactly that level, higher or lower than their op
-level gives. The player must be online to be added. Edits to the file apply at once; if it
-cannot be read, only the console and a singleplayer host can use Dragon Backup until it is
-fixed. In singleplayer the file belongs to the game folder, so it applies to every world
-you host from it.
+`ops.json`; in singleplayer, in `dragonbackup/dragonbackup-ops.json` inside the world
+folder, so a level you give applies only in that world. A player listed there has exactly
+that level, higher or lower than their op level gives. The player must be online to be
+added. Edits to the file apply at once; if it cannot be read, only the console and a
+singleplayer host can use Dragon Backup until it is fixed. Backups keep the file, but a
+restore leaves the current one as it is.
 
 ## Backing up
 
@@ -173,7 +196,9 @@ can always be undone by restoring that one. Then:
 
 The world you replaced is kept until the restored world has started, and anything the
 backup left out on purpose (such as a mod's own `backups/` folder) is carried over from
-it into the restored world.
+it into the restored world. Dragon Backup's own settings (`config/dragonbackup/`, on
+Bukkit `plugins/DragonBackup/`) and permission levels (`dragonbackup-ops.json`) are backed
+up, so older ones can be looked at, but a restore keeps the current ones.
 
 ### Restoring part of a world
 
@@ -224,6 +249,13 @@ server's world folders), which have their own backups. A world found anywhere el
 game folder, such as an old copy, is backed up with the environment, and operators get a
 warning naming it so it can be left out.
 
+Saved logins are left out too: files and folders whose name says not to send or share
+them (`DO_NOT_SEND`, `DO_NOT_SHARE`), as an account-switcher mod names its folder, and the
+official launcher's account files (`launcher_accounts*.json`,
+`launcher_msa_credentials*.bin`). A restore leaves the current ones as they are. Mods can
+keep other secrets, such as tokens or passwords in their configs, which backups cannot
+recognize: leave those out with a rule (below) if the backups may be shared.
+
 ### Leaving more out
 
 Rules use the same syntax as `.gitignore` files. Put them in:
@@ -249,9 +281,13 @@ config/somemod/cache/
 !backups/keep-me.txt
 ```
 
-Paths left out of a backup are left as they are by a restore of it.
-`config/dragonbackup/.dragonbackupignore.restore` names paths that should not be carried
-over into a restored world even so.
+Paths left out of a backup are left as they are by a restore of it. More paths a restore
+should leave as they are, even though backups keep them, go in
+`config/dragonbackup/.dragonbackupignore.restore` (world restores) and
+`config/dragonbackup/.dragonbackupignore.environment.restore` (environment restores); a
+negated rule there, such as `!cache/`, makes the restore drop a path backups leave out
+instead of carrying it over. By default caches are dropped, and Dragon Backup's settings
+and `dragonbackup-ops.json` are kept.
 
 ## Where backups are kept, and how much space they take
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from dragonbackup.backup_policy import (
     BackupScanPolicy,
+    DEFAULT_ENVIRONMENT_PATTERNS,
     DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
     DEFAULT_WORLD_RESTORE_PATTERNS,
     move_restore_preserved_paths,
@@ -131,7 +132,7 @@ class BackupPolicyTests(unittest.TestCase):
             (source_root / "notes.txt").write_text("keep out of restore helper\n", encoding="utf-8")
 
             backup_policy = BackupScanPolicy(base_patterns=("cache/", "backups/"))
-            restore_policy = BackupScanPolicy(base_patterns=("cache/",))
+            restore_policy = BackupScanPolicy(base_patterns=("!cache/",))
 
             result = move_restore_preserved_paths(
                 source_root,
@@ -185,13 +186,57 @@ class BackupPolicyTests(unittest.TestCase):
                 source_root,
                 dest_root,
                 backup_policy=BackupScanPolicy(base_patterns=("dragon_backups/",)),
-                restore_policy=BackupScanPolicy(base_patterns=(".temp-copies/",)),
+                restore_policy=BackupScanPolicy(base_patterns=("!.temp-copies/",)),
             )
 
             self.assertTrue((dest_root / "dragon_backups" / "store.db").exists())
             self.assertFalse((dest_root / "dragon_backups" / ".temp-copies").exists())
             self.assertTrue((source_root / "dragon_backups" / ".temp-copies" / "old-temp" / "stale.tmp").exists())
             self.assertGreaterEqual(result["paths_moved"], 1)
+
+    def test_restore_keeps_what_restore_rules_match_even_when_backed_up(self) -> None:
+        """Dragon Backup's own settings: backed up, but a restore keeps the current ones,
+        and removes restored ones the folder no longer had."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            source_root = Path(tmp_dir) / "old-env"
+            dest_root = Path(tmp_dir) / "restored-env"
+            (source_root / "config" / "dragonbackup").mkdir(parents=True)
+            (source_root / "config" / "dragonbackup" / "dragonbackup.json").write_text("current")
+            (source_root / "config" / "dragonbackup" / "new.txt").write_text("new")
+            (source_root / "config" / "other.json").write_text("current other")
+            (dest_root / "config" / "dragonbackup" / "cli").mkdir(parents=True)
+            (dest_root / "config" / "dragonbackup" / "dragonbackup.json").write_text("old")
+            (dest_root / "config" / "dragonbackup" / "cli" / "old.jar").write_text("old jar")
+            (dest_root / "config" / "other.json").write_text("old other")
+            (dest_root / "world" / "dragonbackup").mkdir(parents=True)
+            (dest_root / "world" / "dragonbackup" / "dragonbackup-ops.json").write_text("[]")
+
+            result = move_restore_preserved_paths(
+                source_root,
+                dest_root,
+                backup_policy=BackupScanPolicy(base_patterns=DEFAULT_ENVIRONMENT_PATTERNS),
+                restore_policy=BackupScanPolicy(base_patterns=DEFAULT_ENVIRONMENT_RESTORE_PATTERNS),
+            )
+
+            self.assertEqual((dest_root / "config" / "dragonbackup" / "dragonbackup.json").read_text(), "current")
+            self.assertEqual((dest_root / "config" / "dragonbackup" / "new.txt").read_text(), "new")
+            self.assertFalse((dest_root / "config" / "dragonbackup" / "cli").exists())
+            self.assertEqual((dest_root / "config" / "other.json").read_text(), "old other")
+            self.assertFalse((dest_root / "world" / "dragonbackup" / "dragonbackup-ops.json").exists())
+            self.assertEqual(result["paths_removed"], 2)
+
+    def test_saved_logins_are_left_out_of_environment_backups(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            env_root = Path(tmp_dir) / "env"
+            for name in ("_SOMEMOD_ACCOUNTS_DO_NOT_SEND_TO_ANYONE/accounts.dat", "config/x/do_not_share.json",
+                         "launcher_accounts.json", "launcher_accounts_microsoft_store.json",
+                         "launcher_msa_credentials.bin", "launcher_profiles.json", "options.txt"):
+                (env_root / name).parent.mkdir(parents=True, exist_ok=True)
+                (env_root / name).write_text("x", encoding="utf-8")
+            scanned = scan_snapshot_files(env_root, classify_regions=False,
+                                          policy=BackupScanPolicy(base_patterns=DEFAULT_ENVIRONMENT_PATTERNS))
+            kept = {path.relative_to(env_root).as_posix() for path in scanned["other_files"]}
+            self.assertEqual(kept, {"launcher_profiles.json", "options.txt"})
 
     def test_default_restore_patterns_do_not_exclude_backup_stores_or_worlds(self) -> None:
         self.assertNotIn("dragon_backups/", DEFAULT_WORLD_RESTORE_PATTERNS)

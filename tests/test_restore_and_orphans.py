@@ -294,7 +294,7 @@ class RestoreAndOrphanTests(unittest.TestCase):
             (live_env / 'cache').mkdir(parents=True)
             (live_env / 'cache' / 'session.bin').write_bytes(b'cache-old')
             config_dir.mkdir(parents=True)
-            (config_dir / '.dragonbackupignore.environment.restore').write_text('[Cc]ache/\n', encoding='utf-8')
+            (config_dir / '.dragonbackupignore.environment.restore').write_text('![Cc]ache/\n', encoding='utf-8')
 
             restored_world.mkdir(parents=True)
             (restored_world / 'level.dat').write_bytes(b'world-new')

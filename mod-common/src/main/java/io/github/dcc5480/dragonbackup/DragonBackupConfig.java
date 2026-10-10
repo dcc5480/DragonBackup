@@ -33,7 +33,11 @@ public class DragonBackupConfig {
         ".pytest_cache/",
         "[Cc]ache/",
         "[Bb]ackup/",
-        "[Bb]ackups/"
+        "[Bb]ackups/",
+        "*DO_NOT_SEND*",
+        "*DO_NOT_SHARE*",
+        "*do_not_send*",
+        "*do_not_share*"
     };
     private static final String[] DEFAULT_ENVIRONMENT_PATTERNS = {
         "dragon_backups/",
@@ -44,22 +48,32 @@ public class DragonBackupConfig {
         "[Cc]ache/",
         "[Bb]ackup/",
         "[Bb]ackups/",
+        "*DO_NOT_SEND*",
+        "*DO_NOT_SHARE*",
+        "*do_not_send*",
+        "*do_not_share*",
         "/saves/",
         "/world/",
         "/world_nether/",
-        "/world_the_end/"
+        "/world_the_end/",
+        "/launcher_accounts*.json",
+        "/launcher_msa_credentials*.bin"
     };
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
-        ".temp-copies/",
-        "__pycache__/",
-        ".pytest_cache/",
-        "[Cc]ache/"
+        "!.temp-copies/",
+        "!__pycache__/",
+        "!.pytest_cache/",
+        "![Cc]ache/",
+        "dragonbackup-ops.json"
     };
     private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
-        ".temp-copies/",
-        "__pycache__/",
-        ".pytest_cache/",
-        "[Cc]ache/"
+        "!.temp-copies/",
+        "!__pycache__/",
+        "!.pytest_cache/",
+        "![Cc]ache/",
+        "dragonbackup-ops.json",
+        "/config/dragonbackup/",
+        "/plugins/DragonBackup/"
     };
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# Additional DragonBackup world exclusions for the mod.",
@@ -74,16 +88,16 @@ public class DragonBackupConfig {
         "# mods/some-large-cache/"
     );
     private static final String WORLD_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# Additional DragonBackup world restore-preserve exclusions.",
-        "# Paths matched here stay excluded during restore preservation, even if they were ignored for backups.",
+        "# Paths a world restore leaves as they are: the current ones are kept, even if backups keep them too.",
+        "# Paths backups leave out are kept as well; !pattern makes the restore drop them instead.",
         DEFAULT_WORLD_RESTORE_PATTERNS,
-        "# session.lock"
+        "# data/somemod_settings.dat"
     );
     private static final String ENVIRONMENT_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
-        "# Additional DragonBackup environment restore-preserve exclusions.",
-        "# Environment restore preservation is reserved for a future round; this file is created now for convenience.",
+        "# Paths an environment restore leaves as they are: the current ones are kept, even if backups keep them too.",
+        "# Paths backups leave out are kept as well; !pattern makes the restore drop them instead.",
         DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
-        "# logs/"
+        "# config/somemod/accounts.json"
     );
     private static DragonBackupConfig instance;
     private static Path configFilePath;

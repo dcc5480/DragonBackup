@@ -137,8 +137,11 @@ A restore never replaces files the running game has open:
    `<tempCopyBase>/restore-sessions/dragonbackup_restore_<time>` (`snapshot-counts --json`
    gives the totals first), and
    `restore-preserve-ignored --source-path OLD --dest-path NEW --snapshot-kind world|environment
-   --backup-policy-file F --restore-policy-file F` moves the paths the backup left out
-   (by its ignore rules) from the old world into the restored one.
+   --backup-policy-file F --restore-policy-file F` moves what the restore leaves as it
+   is from the old world into the restored one: the paths the backup left out (by its
+   ignore rules) unless a negated restore rule drops them, and the paths the restore rules
+   match, which replace the restored ones (by default `dragonbackup-ops.json`, and for an
+   environment `config/dragonbackup/` and `plugins/DragonBackup/`).
 3. The world is closed: singleplayer returns to the title screen, a dedicated server
    stops. The mod swaps the folders once the server has saved and closed its worlds
    (`BackupProcess.onServerShutdownComplete`), and keeps the old folder until the restored

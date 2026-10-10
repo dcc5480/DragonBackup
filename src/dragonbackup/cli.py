@@ -4115,7 +4115,7 @@ The mods' command-line tool (java -jar <mod jar> help) has the same commands, an
     p_restore_preserve.add_argument('--backup-policy-file', type=Path, default=None,
                                     help='Additional gitignore-style policy file used during backup exclusion')
     p_restore_preserve.add_argument('--restore-policy-file', type=Path, default=None,
-                                    help='Additional gitignore-style policy file used to exclude paths from restore preservation')
+                                    help='Additional restore rules: matched paths keep their old version; !pattern drops ignored paths')
     p_restore_preserve.add_argument('--exclude-path', type=Path, action='append', default=[],
                                     help='Additional path to exclude from restore preservation scanning (can be repeated)')
     p_restore_preserve.set_defaults(func=cmd_restore_preserve_ignored)

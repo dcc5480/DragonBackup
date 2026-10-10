@@ -22,7 +22,10 @@ public final class ScanPolicy {
     public static final String DEFAULT_POLICY_FILE = ".dragonbackupignore";
     public static final List<String> DEFAULT_SHARED_PATTERNS = Collections.unmodifiableList(Arrays.asList(
             "dragon_backups/", ".temp-copies/", "_environments/", "__pycache__/", ".pytest_cache/",
-            "[Cc]ache/", "[Bb]ackup/", "[Bb]ackups/"));
+            "[Cc]ache/", "[Bb]ackup/", "[Bb]ackups/",
+            // Saved logins: folders and files whose name warns against sending them (such as
+            // an account-switcher mod's), and the official launcher's account files.
+            "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*"));
     public static final List<String> DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_PATTERNS;
     public static final List<String> DEFAULT_ENVIRONMENT_PATTERNS;
 
@@ -30,7 +33,8 @@ public final class ScanPolicy {
         List<String> env = new ArrayList<>(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
         // example config/<mod>/world/) is part of the environment.
-        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/"));
+        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
+                "/launcher_accounts*.json", "/launcher_msa_credentials*.bin"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 
@@ -194,8 +198,13 @@ public final class ScanPolicy {
 
         /** Whether a path (relative, '/'-separated; directories end with '/') is excluded. */
         public boolean excludes(String relative) {
+            return Boolean.TRUE.equals(decision(relative));
+        }
+
+        /** True or false from the last rule that matches the path, null when none does. */
+        public Boolean decision(String relative) {
             if (relative.isEmpty()) {
-                return false;
+                return null;
             }
             Boolean result = null;
             for (Rule rule : rules) {
@@ -203,7 +212,7 @@ public final class ScanPolicy {
                     result = rule.include;
                 }
             }
-            return result != null && result;
+            return result;
         }
     }
 

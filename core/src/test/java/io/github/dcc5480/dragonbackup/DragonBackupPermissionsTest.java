@@ -73,16 +73,16 @@ class DragonBackupPermissionsTest {
     void opsFileOverridesOpLevelBothWays() throws Exception {
         FakeSender op = FakeSender.player("Op", 4);
         FakeSender visitor = FakeSender.player("Visitor", 0);
-        Files.createDirectories(dir.resolve("dragonbackup"));
-        Files.write(DragonBackupPermissions.opsFile(), ("[{\"uuid\": \"" + op.uuid + "\", \"name\": \"Op\", \"level\": -1},"
+        Files.createDirectories(DragonBackupPermissions.opsFile(server).getParent());
+        Files.write(DragonBackupPermissions.opsFile(server), ("[{\"uuid\": \"" + op.uuid + "\", \"name\": \"Op\", \"level\": -1},"
             + " {\"name\": \"visitor\", \"level\": 1}]").getBytes(StandardCharsets.UTF_8));
         assertEquals(-1, DragonBackupPermissions.level(server, op));
         assertEquals(1, DragonBackupPermissions.level(server, visitor), "an entry without a UUID matches by name");
         FakeSender sameName = FakeSender.player("Op", 4);  // another account that took the name
         assertEquals(4, DragonBackupPermissions.level(server, sameName));
         // An unreadable file must not hand back what it took away.
-        Files.write(DragonBackupPermissions.opsFile(), "[{".getBytes(StandardCharsets.UTF_8));
-        Files.setLastModifiedTime(DragonBackupPermissions.opsFile(), java.nio.file.attribute.FileTime.fromMillis(1000L));
+        Files.write(DragonBackupPermissions.opsFile(server), "[{".getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(DragonBackupPermissions.opsFile(server), java.nio.file.attribute.FileTime.fromMillis(1000L));
         assertEquals(-1, DragonBackupPermissions.level(server, sameName));
         assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, FakeSender.console()));
     }
@@ -176,6 +176,24 @@ class DragonBackupPermissionsTest {
     }
 
     @Test
+    void singleplayerLevelsBelongToTheWorld() {
+        server.singleplayer = true;
+        FakeSender host = server.join(FakeSender.player("Host", 4));
+        host.host = true;
+        FakeSender guest = server.join(FakeSender.player("Guest", 0));
+        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"op", "Guest", "3"}));
+        assertEquals(dir.resolve("world").resolve("dragonbackup").resolve("dragonbackup-ops.json"),
+            DragonBackupPermissions.opsFile(server));
+        assertTrue(Files.exists(DragonBackupPermissions.opsFile(server)));
+        server.world = "other";
+        assertEquals(-1, DragonBackupPermissions.level(server, guest), "a level given in one world is not given in another");
+        server.world = "world";
+        assertEquals(3, DragonBackupPermissions.level(server, guest));
+        server.singleplayer = false;
+        assertEquals(dir.resolve("dragonbackup").resolve("dragonbackup-ops.json"), DragonBackupPermissions.opsFile(server));
+    }
+
+    @Test
     void notificationsGoToLevelZeroAndUp() {
         FakeSender op = server.join(FakeSender.player("Op", 2));
         FakeSender player = server.join(FakeSender.player("Player", 0));
@@ -263,6 +281,7 @@ class DragonBackupPermissionsTest {
         final List<FakeSender> online = new ArrayList<FakeSender>();
         boolean singleplayer;
         boolean hardcore;
+        String world = "world";
 
         FakeServer(Path root) {
             this.root = root;
@@ -295,7 +314,7 @@ class DragonBackupPermissionsTest {
 
         @Override
         public Path worldRoot() {
-            return root.resolve("world");
+            return root.resolve(world);
         }
 
         @Override

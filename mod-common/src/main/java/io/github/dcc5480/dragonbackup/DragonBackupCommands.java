@@ -179,7 +179,7 @@ public final class DragonBackupCommands {
                     return setupEnvironment(server, source);
                 case "op":
                     if (args.length == 2 && args[1].equalsIgnoreCase("list")) {
-                        return listPermissions(source);
+                        return listPermissions(server, source);
                     }
                     return changeLevel(server, source, level, args, true);
                 case "deop":
@@ -1242,7 +1242,7 @@ public final class DragonBackupCommands {
                 newLevel = DragonBackupPermissions.withoutEntry(server, online);
             }
         } else {
-            DragonBackupPermissions.Entry entry = DragonBackupPermissions.findByName(args[1]);
+            DragonBackupPermissions.Entry entry = DragonBackupPermissions.findByName(server, args[1]);
             if (entry == null) {
                 source.sendMessage("§c" + args[1] + " is not online; a player is added while online.");
                 return 0;
@@ -1267,7 +1267,7 @@ public final class DragonBackupCommands {
             return 0;
         }
         try {
-            DragonBackupPermissions.set(uuid, name, reset ? null : Integer.valueOf(newLevel));
+            DragonBackupPermissions.set(server, uuid, name, reset ? null : Integer.valueOf(newLevel));
         } catch (java.io.IOException e) {
             Log.error("Could not write " + DragonBackupPermissions.OPS_FILE_NAME, e);
             source.sendMessage("§cCould not save the change: " + e.getMessage());
@@ -1293,14 +1293,14 @@ public final class DragonBackupCommands {
         return 1;
     }
 
-    private static int listPermissions(CommandSender source) {
+    private static int listPermissions(ServerPlatform server, CommandSender source) {
         int[] levels = DragonBackupPermissions.opLevels();
         StringBuilder mapping = new StringBuilder();
         for (int i = 0; i < levels.length; i++) {
             mapping.append(i == 0 ? "" : ", ").append(i).append(": op ").append(levels[i] > 4 ? "-" : String.valueOf(levels[i]));
         }
         source.sendMessage("§6[DragonBackup] Minecraft op level needed for each level: " + mapping);
-        List<DragonBackupPermissions.Entry> entries = DragonBackupPermissions.list();
+        List<DragonBackupPermissions.Entry> entries = DragonBackupPermissions.list(server);
         if (entries.isEmpty()) {
             source.sendMessage("§eNo players are listed in " + DragonBackupPermissions.OPS_FILE_NAME + ".");
         }
