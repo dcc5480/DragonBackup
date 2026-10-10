@@ -102,11 +102,12 @@ public class DragonBackupConfig {
     public boolean notifyOpsOnly = true;
     // Permissions: the lowest Minecraft op level for each Dragon Backup permission level, 0 to 4
     // (0 info and notifications, 1 chunk range backups, 2 backups, 3 chunk range restores,
-    // 4 restores and pruning). dragonbackup-ops.json overrides it per player; see docs/guide.md.
+    // 4 restores and pruning; -1 or 5: no op level reaches that level or those above it).
+    // dragonbackup-ops.json overrides it per player; see docs/guide.md.
     public int[] minecraftOpLevels = {2, 3, 3, 4, 4};
     // Singleplayer instead: the level of a player who joins a world opened to LAN with cheats
     // allowed (Minecraft makes them all op level 4); without cheats they have none.
-    public int lanGuestLevel = 2;
+    public int lanGuestLevel = 0;
     // Largest side, in chunks, of a chunk range backup by a level 1 player (-1: no limit).
     public int chunkRangeBackupLimit = 32;
     // Largest side, in chunks, of a chunk range restore by a level 3 player (-1: no limit).

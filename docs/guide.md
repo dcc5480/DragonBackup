@@ -22,13 +22,14 @@ Commands need a Dragon Backup permission level:
 | 4 | Restores of the world or the game folder, pruning | 4 |
 
 - **Servers:** the console can use everything. Players get the levels their op level
-  reaches (`minecraftOpLevels` in the [settings](install.md#configuration)), unless
+  reaches (`minecraftOpLevels` in the [settings](install.md#configuration); `-1` or `5`
+  there means no op level reaches that level, as in `[2, 3, 3, 4, -1]`), unless
   `/dragonbackup op` gave them another (below). On Bukkit servers (Spigot, Paper), which
   have no op levels, operators count as op level 4, and the permissions
   `dragonbackup.oplevel.1` to `dragonbackup.oplevel.4` give a player that op level.
 - **Singleplayer:** you can use everything, without enabling cheats, and give a player any
-  level, including 4. Players who join a world you open to LAN get level 2 (backups) if you
-  open it with cheats allowed, and none without (setting `lanGuestLevel`; the op levels
+  level, including 4. Players who join a world you open to LAN get level 0 (status and
+  backup messages) if you open it with cheats allowed, and none without (setting `lanGuestLevel`; the op levels
   above do not apply, since cheats make every guest op level 4 and Minecraft has no `/op`
   on LAN). `/dragonbackup op` gives a single player another level.
 - **Hardcore worlds:** backups are off, since a backup would let you undo a death. Turn
@@ -41,7 +42,7 @@ Commands need a Dragon Backup permission level:
 /dragonbackup op Alex 3        level 3: chunk restores too
 /dragonbackup deop Alex        level -1: no Dragon Backup commands, whatever Alex's op level
 /dragonbackup deop Alex 0      level 0: status, list and info only
-/dragonbackup op Alex default  back to the level Alex's op level gives
+/dragonbackup op Alex default  back to the level Alex's op level gives (deop Alex default too)
 /dragonbackup op list          the levels set this way, and the op levels each level needs
 ```
 

@@ -41,6 +41,13 @@ class DragonBackupPermissionsTest {
         assertEquals(-1, DragonBackupPermissions.fromOpLevel(2));
         assertEquals(2, DragonBackupPermissions.fromOpLevel(3));
         assertEquals(3, DragonBackupPermissions.fromOpLevel(4));
+        // -1 or 5: no op level reaches that level, nor those above it.
+        DragonBackupConfig.load().minecraftOpLevels = new int[] {2, 3, 3, 4, -1};
+        assertEquals(3, DragonBackupPermissions.fromOpLevel(4));
+        DragonBackupConfig.load().minecraftOpLevels = new int[] {2, -1, 3, 4, 4};
+        assertEquals(0, DragonBackupPermissions.fromOpLevel(4));
+        DragonBackupConfig.load().minecraftOpLevels = new int[] {5, 5, 5, 5, 5};
+        assertEquals(-1, DragonBackupPermissions.fromOpLevel(4));
         DragonBackupConfig.load().minecraftOpLevels = new int[] {1};  // malformed: defaults
         assertEquals(0, DragonBackupPermissions.fromOpLevel(2));
     }
@@ -53,11 +60,11 @@ class DragonBackupPermissionsTest {
         host.host = true;
         assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, host));
         assertEquals(-1, DragonBackupPermissions.level(server, FakeSender.player("Guest", 0)));
-        assertEquals(2, DragonBackupPermissions.level(server, FakeSender.player("Cheater", 4)),
+        assertEquals(0, DragonBackupPermissions.level(server, FakeSender.player("Cheater", 4)),
             "a LAN guest with cheats allowed gets lanGuestLevel, not op level 4's mapping");
         DragonBackupConfig.load().lanGuestLevel = -1;
         assertEquals(-1, DragonBackupPermissions.level(server, FakeSender.player("Cheater", 4)));
-        DragonBackupConfig.load().lanGuestLevel = 2;
+        DragonBackupConfig.load().lanGuestLevel = 0;
         server.hardcore = true;
         assertEquals(-1, DragonBackupPermissions.level(server, host));
     }
@@ -139,6 +146,9 @@ class DragonBackupPermissionsTest {
         assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"op", "Admin", "default"}));
         assertEquals(4, DragonBackupPermissions.level(server, admin), "default: the op level decides again");
         assertEquals(0, DragonBackupCommands.execute(server, alex, new String[] {"op", "Admin", "default"}));
+        assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"deop", "Admin", "1"}));
+        assertEquals(1, DragonBackupCommands.execute(server, console, new String[] {"deop", "Admin", "default"}));
+        assertEquals(4, DragonBackupPermissions.level(server, admin), "deop default does what op default does");
 
         // Offline players: only those already listed can be changed.
         server.online.remove(sam);
@@ -157,6 +167,12 @@ class DragonBackupPermissionsTest {
         assertEquals(4, DragonBackupPermissions.level(server, guest));
         assertEquals(0, DragonBackupCommands.execute(server, guest, new String[] {"deop", "Host"}));
         assertEquals(DragonBackupPermissions.OWNER, DragonBackupPermissions.level(server, host));
+        // Back to the default: the LAN guest level (Guest has no cheats here), not op level 0's mapping.
+        FakeSender cheater = server.join(FakeSender.player("Cheater", 4));
+        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"deop", "Cheater", "-1"}));
+        assertEquals(1, DragonBackupCommands.execute(server, host, new String[] {"deop", "Cheater", "default"}));
+        assertTrue(host.last().contains("gives: 0"), host.messages.toString());
+        assertEquals(0, DragonBackupPermissions.level(server, cheater));
     }
 
     @Test

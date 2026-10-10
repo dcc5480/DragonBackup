@@ -598,7 +598,10 @@ public final class SnapshotCreator {
             Object prevVolatileObj = prevEntry != null ? prevEntry.get(Manifests.VOLATILE_KEY) : null;
             Map<String, Object> prevVolatile = prevVolatileObj instanceof Map ? (Map<String, Object>) prevVolatileObj : Collections.emptyMap();
             for (RegionFile.Chunk chunk : region.chunks()) {
-                processChunk(rr, reader, index, prevRefs, prevVolatile, source, path, chunk);
+                // A chunk range backup of a whole world reads only the range's chunks.
+                if (opt.range == null || opt.range.contains(rr.key, chunk.x, chunk.z)) {
+                    processChunk(rr, reader, index, prevRefs, prevVolatile, source, path, chunk);
+                }
             }
             if (rr.entry.isEmpty()) {
                 rr.entry.put(Manifests.EMPTY_KEY, Boolean.TRUE);

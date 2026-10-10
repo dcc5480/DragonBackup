@@ -1210,7 +1210,7 @@ public final class DragonBackupCommands {
      * Sets a player's Dragon Backup permission level in dragonbackup-ops.json. A player with
      * level L may raise others to at most L - 1, and lower those at L - 1 or below; level 4
      * is given and taken only from the console, by a singleplayer host, or by editing the file.
-     * The level "default" removes the player's entry, so their op level decides again.
+     * The level "default" (with op or deop) removes the player's entry, so their op level decides again.
      */
     private static int changeLevel(ServerPlatform server, CommandSender source, int actorLevel, String[] args, boolean promote) {
         if (args.length < 2 || args.length > 3) {
@@ -1239,7 +1239,7 @@ public final class DragonBackupCommands {
             name = online.name();
             current = DragonBackupPermissions.level(server, online);
             if (reset) {
-                newLevel = DragonBackupPermissions.fromOpLevel(online.permissionLevel());
+                newLevel = DragonBackupPermissions.withoutEntry(server, online);
             }
         } else {
             DragonBackupPermissions.Entry entry = DragonBackupPermissions.findByName(args[1]);

@@ -1,9 +1,8 @@
 """Who may use /dragonbackup on a singleplayer world opened to LAN: its host, without
 cheats, but not a player who joined over LAN, unless the host opened it with commands
 allowed (on LAN that is the only way to make players operators: /op is a dedicated server
-command), which gives guests Dragon Backup level 2, or gave them a level with
-/dragonbackup op. Two real Fabric clients
-on this computer: the guest connects over TCP, the host in memory.
+command), which gives guests Dragon Backup level 0 (status and notifications), or gave
+them a level with /dragonbackup op. Two real Fabric clients on this computer: the guest connects over TCP, the host in memory.
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_fabric_lan.py -v -s
 """
@@ -66,8 +65,8 @@ def test_lan_guests_need_commands_allowed(tmp_path, mc_version):
                 time.sleep(3)
                 lines = status(guest)
                 if commands:
-                    # Operators (op level 4) on LAN, but Dragon Backup gives LAN guests level 2.
-                    assert any('permission level: 2' in l for l in lines), lines
+                    # Operators (op level 4) on LAN, but Dragon Backup gives LAN guests level 0.
+                    assert any('permission level: 0' in l for l in lines), lines
                 else:
                     assert any('Unknown' in l or 'permission' in l.lower() for l in lines), lines
                     assert not any('[DragonBackup]' in l for l in lines), lines
@@ -84,8 +83,8 @@ def test_lan_guests_need_commands_allowed(tmp_path, mc_version):
                     time.sleep(3)
                     lines = status(guest)
                     assert any('Unknown' in l or 'permission' in l.lower() for l in lines), lines
-                    # Level -1 stays until removed, even with cheats allowed: back to the op level.
-                    mark = host.command('dragonbackup op Guest default')
+                    # Level -1 stays until removed, even with cheats allowed: back to the default.
+                    mark = host.command('dragonbackup deop Guest default')
                     time.sleep(3)
                     assert any('back to the level their op level gives' in l for l in chat_lines(host, mark))
             finally:

@@ -567,8 +567,9 @@ A chunk range backup (`backup --from X,Z --to X,Z [--blocks] [--dimension D]`, o
 `mod-backup` with the same options, which the mods use for `/dragonbackup start chunks` and
 for the pre-restore backup of a chunk restore) stores only a rectangle of chunks of one
 region folder, and of the `entities/` and `poi/` folders beside a `region` folder. Its
-source may hold just those chunks (the mods copy only them while saving is paused), so
-everything else is taken from the previous snapshot: the manifest is the previous one with
+source may hold just those chunks (the mods copy only them while saving is paused); from a
+whole world it reads only the range's chunks. Everything else is taken from the previous
+snapshot: the manifest is the previous one with
 the range's chunks replaced, those missing from the source marked removed, and the
 timestamp table, re-saved values and oversized-chunk markers merged the same way. Merged
 region entries have no whole-file hash, since no file holds exactly those chunks. Files
@@ -584,7 +585,10 @@ based on it, so it diffs the range's chunks against their latest versions. `mod-
 validates only the range, against its source (which may hold only the range); `validate`
 checks the whole world the snapshot lists. Restoring one whole gives the base snapshot's
 world with the range's chunks from this one, so someone can back up what they care about
-often and still restore everything at once. `restore-chunks` puts back its chunks, and
+often and still restore everything at once. Range backups stack like full ones: the base
+snapshot may itself be a range backup, so restoring the second of two range backups made
+after a full one gives its range from itself, the first's range (outside the second's) from
+the first, and the rest from the full backup. `restore-chunks` puts back its chunks, and
 warns when asked for chunks outside its range.
 
 ## Restore paths

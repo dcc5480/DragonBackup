@@ -27,13 +27,14 @@ import java.util.List;
  * </ol>
  * A player's level comes from their Minecraft permission (op) level through the config's
  * {@code minecraftOpLevels}, the lowest op level each Dragon Backup level needs (default
- * 2, 3, 3, 4, 4), unless dragonbackup-ops.json lists them: an entry there sets their level,
- * higher or lower, and -1 takes every command away. The server console and a singleplayer
+ * 2, 3, 3, 4, 4; -1 or 5 for a level no op level reaches), unless dragonbackup-ops.json
+ * lists them: an entry there sets their level, higher or lower, and -1 takes every command
+ * away. The server console and a singleplayer
  * world's host have every level, and only they can give or take level 4.
  *
  * <p>On a singleplayer world opened to LAN, minecraftOpLevels does not apply: opening it with
  * cheats allowed makes every guest op level 4, so guests get {@code lanGuestLevel} (default
- * 2, backups) with cheats and nothing without, unless the host gives them a level.
+ * 0, info and notifications) with cheats and nothing without, unless the host gives them a level.
  */
 public final class DragonBackupPermissions {
     public static final int NONE = -1;
@@ -87,6 +88,11 @@ public final class DragonBackupPermissions {
         if (entry != null) {
             return Math.max(NONE, Math.min(RESTORE, entry.level));
         }
+        return withoutEntry(server, sender);
+    }
+
+    /** The level a player has when dragonbackup-ops.json does not list them. */
+    static int withoutEntry(ServerPlatform server, CommandSender sender) {
         if (server != null && server.isSingleplayer() && sender.isPlayer()) {
             return sender.permissionLevel() >= 2
                 ? Math.max(NONE, Math.min(RESTORE, DragonBackupConfig.load().lanGuestLevel)) : NONE;
@@ -106,14 +112,16 @@ public final class DragonBackupPermissions {
 
     /**
      * The config's minecraftOpLevels, each raised to at least the one before it (a level
-     * includes those below it). A value above 4 means only dragonbackup-ops.json grants it.
+     * includes those below it). A value below 0 or above 4 (such as -1 or 5) means no op level
+     * reaches it, nor the levels above it: only dragonbackup-ops.json grants them.
      */
     static int[] opLevels() {
         int[] configured = DragonBackupConfig.load().minecraftOpLevels;
         int[] levels = configured != null && configured.length == DEFAULT_OP_LEVELS.length
             ? configured.clone() : DEFAULT_OP_LEVELS.clone();
         for (int i = 0; i < levels.length; i++) {
-            levels[i] = Math.max(i > 0 ? levels[i - 1] : 0, levels[i]);
+            int required = levels[i] < 0 ? Integer.MAX_VALUE : levels[i];
+            levels[i] = Math.max(i > 0 ? levels[i - 1] : 0, required);
         }
         return levels;
     }

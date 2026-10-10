@@ -8,6 +8,7 @@ import struct
 import pytest
 
 from compare_worlds import _chunks
+from dragonbackup.restore_v2 import RegionFileWriter
 from test_chunk_restore import VERSION, java_cli
 from test_end_to_end import dragonbackup as python_cli, write_world
 
@@ -117,6 +118,81 @@ def test_chunk_range_backup(tmp_path):
     proc = java_cli('--store', str(store), 'backup', str(world), '--blocks', '--from', '0,0', '--to', '15,15')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert listing(store)[3]['chunk_range'] == {'region_dir': 'region', 'from': [0, 0], 'to': [0, 0], 'base_snapshot': 2}
+
+
+def shifted_world(source, dest):
+    """A third version of a world: each chunk of source holds its neighbour's data (x + 1),
+    with newer timestamps, so it differs from both corpus versions almost everywhere."""
+    shutil.copytree(source, dest)
+    for name in ('r.0.0.mca', 'r.1.0.mca'):
+        chunks = _chunks(source / 'region' / name, exact=True)
+        writer = RegionFileWriter(dest / 'region' / name)
+        for (x, z) in chunks:
+            if ((x + 1) % 32, z) in chunks:
+                writer.add_chunk(x, z, chunks[((x + 1) % 32, z)], timestamp=1800000000 + x * 7 + z)
+        writer.finalize()
+
+
+def test_stacked_chunk_range_backups_restore_whole(tmp_path):
+    """Range backups stack like full backups: restored whole, the second of two range backups
+    on top of a full one has its own range from itself, the first's range (where they do not
+    overlap) from the first, and everything else from the full backup."""
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    versions = {side: tmp_path / side for side in 'ab'}
+    for side, path in versions.items():
+        write_world(path, VERSION, side)
+    shifted_world(versions['b'], tmp_path / 'c')
+    versions['c'] = tmp_path / 'c'
+
+    def backup(side, *args):
+        if world.exists():
+            shutil.rmtree(world)
+        shutil.copytree(versions[side], world)
+        proc = java_cli('--store', str(store), 'backup', str(world), '--no-environment', *args)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    # Chunks 26..35 from world b, then 31..40 from world c; both cross from r.0.0 into r.1.0,
+    # and world b and c lack some chunks of r.1.0 the others have.
+    backup('a')
+    backup('b', '--from', '26,0', '--to', '35,1')
+    backup('c', '--from', '31,0', '--to', '40,0')
+    snapshots = listing(store)
+    assert snapshots[1]['chunk_range']['base_snapshot'] == 0
+    assert snapshots[2]['chunk_range'] == {'region_dir': 'region', 'from': [31, 0], 'to': [40, 0], 'base_snapshot': 1}
+
+    def expected(name, coord, layers):
+        x = coord[0] + (32 if name == 'r.1.0.mca' else 0)
+        for side, (x1, z1, x2, z2) in layers:
+            if x1 <= x <= x2 and z1 <= coord[1] <= z2:
+                return side
+        return 'a'
+
+    second = [('c', (31, 0, 40, 0)), ('b', (26, 0, 35, 1))]
+    cases = {1: second[1:], 2: second}
+    reference = {side: {name: _chunks(path / 'region' / name) for name in ('r.0.0.mca', 'r.1.0.mca')}
+                 for side, path in versions.items()}
+    for version, layers in cases.items():
+        for cli in (java_cli, python_cli):
+            out = tmp_path / f'restored-{version}-{cli.__name__}'
+            proc = cli('--store', str(store), 'restore', str(version), str(out))
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            sides = set()
+            for name in ('r.0.0.mca', 'r.1.0.mca'):
+                restored = _chunks(out / 'region' / name)
+                coords = set(restored).union(*(reference[side][name] for side in 'abc'))
+                for coord in coords:
+                    side = expected(name, coord, layers)
+                    sides.add(side)
+                    assert restored.get(coord) == reference[side][name].get(coord), (version, cli, name, coord, side)
+            assert sides == {'a'} | {side for side, _ in layers}, (version, sides)
+            assert java_cli('--store', str(store), 'validate', str(version), str(out)).returncode == 0
+
+    # A full backup on top of them is the world itself again.
+    backup('c')
+    out = tmp_path / 'restored-3'
+    assert java_cli('--store', str(store), 'restore', '3', str(out)).returncode == 0
+    for name in ('r.0.0.mca', 'r.1.0.mca'):
+        assert _chunks(out / 'region' / name) == reference['c'][name]
 
 
 def test_notes_can_be_changed(tmp_path):
