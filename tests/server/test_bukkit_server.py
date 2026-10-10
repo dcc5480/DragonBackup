@@ -105,7 +105,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env / 'plugins' / 'DragonBackup' / 'dragonbackup.json').exists()
-        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups'):
+        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups', 'bluemap'):
             assert not (env / folder).exists(), f'{folder} leaked into the environment snapshot'
 
         # Change both dimensions, then restore snapshot 0 in game: the server stops and a
@@ -199,7 +199,8 @@ def test_world_and_environment_restore(tmp_path, loader, mc_version):
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '26.3'), ('spigot', '1.21.1')])
 def test_environment_restore(tmp_path, loader, mc_version):
     """Restoring an environment snapshot in game puts plugins and configs back after the
-    server exits, and leaves every world folder (split ones before 26.1) alone."""
+    server exits, and leaves every world folder (split ones before 26.1) alone, and what the
+    plugin's environment rules leave out as it is."""
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
     server.prepare()
@@ -209,8 +210,13 @@ def test_environment_restore(tmp_path, loader, mc_version):
     (root / 'plugins' / 'extra-notes.txt').write_text('kept in snapshot 0\n')
     (root / 'lobby' / 'region').mkdir(parents=True)  # a world the server does not load
     (root / 'lobby' / 'level.dat').write_bytes(b'\x1f\x8b')
+    (root / 'bluemap').mkdir()
+    (root / 'bluemap' / 'tile.txt').write_text('v1\n')
     server.start()
     try:
+        rules = root / 'plugins' / 'DragonBackup' / '.dragonbackupignore.environment'
+        with rules.open('a') as f:
+            f.write('\nbluemap/\n')
         set_blocks(server, 'minecraft:gold_block')
         mark = server.line_count()
         server.command('dragonbackup start env')
@@ -222,12 +228,13 @@ def test_environment_restore(tmp_path, loader, mc_version):
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
         assert (contents / 'plugins' / built_bukkit_plugin_jar().name).exists()
-        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups'):
+        for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups', 'bluemap'):
             assert not (contents / folder).exists(), f'{folder} leaked into the environment snapshot'
 
         (root / 'config' / 'marker_a.txt').write_text('v2\n')
         (root / 'config' / 'marker_b.txt').write_text('new after snapshot\n')
         (root / 'plugins' / 'extra-notes.txt').unlink()
+        (root / 'bluemap' / 'tile.txt').write_text('v2\n')
         # A world change after the snapshot must survive the environment restore.
         server.command('save-all flush')
         set_blocks(server, 'minecraft:diamond_block')
@@ -242,6 +249,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert not (root / 'config' / 'marker_b.txt').exists()
     assert (root / 'plugins' / 'extra-notes.txt').read_text() == 'kept in snapshot 0\n'
+    assert (root / 'bluemap' / 'tile.txt').read_text() == 'v2\n', 'what the rules leave out was not kept'
     assert block_at(server.world, X, Y, Z) == 'minecraft:diamond_block'
     assert block_at(nether(server.world), X, Y, Z) == 'minecraft:diamond_block'
     assert sorted(p.name for p in root.iterdir() if p.name.startswith(LEVEL)) == save_folders(mc_version)

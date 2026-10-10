@@ -3090,6 +3090,11 @@ public class BackupProcess {
                 restoredWorlds.add(new com.google.gson.JsonPrimitive(relative));
             }
             state.add("restored_world_relpaths", restoredWorlds);
+            state.addProperty("world_backup_policy_file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
+            state.addProperty("world_restore_policy_file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
+            state.addProperty("environment_backup_policy_file", DragonBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString());
+            state.addProperty("environment_restore_policy_file",
+                DragonBackupConfig.getEnvironmentRestorePolicyFile().toAbsolutePath().toString());
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             }

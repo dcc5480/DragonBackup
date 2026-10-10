@@ -154,7 +154,11 @@ A restore never replaces files the running game has open:
    environment backups left out (`environment_preserve_exclude_relpaths`: the world
    folders the server reports, the stores), which the swap keeps as it is, and for a world
    restored with the environment the folders its restore wrote (`restored_world_relpaths`,
-   besides the world itself), which the environment's preservation leaves alone. Before
+   besides the world itself), which the environment's preservation leaves alone. It also
+   names the rule files in use (`world_backup_policy_file`, `world_restore_policy_file`,
+   `environment_backup_policy_file`, `environment_restore_policy_file`): the swap reads
+   them from the old game folder, where they were before the restore. Paths in the state
+   that would leave the game folder (`..`, absolute) are ignored. Before
    restoring a world into the restored game folder, the mod removes any copy of it the
    environment snapshot held, and spreads a restored snapshot of several folders (Bukkit's
    `<level>_nether`, ...) into the game folder.

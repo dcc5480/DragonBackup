@@ -11,7 +11,7 @@ from .store_v2 import normalize_store_key
 
 
 DEFAULT_BACKUP_POLICY_FILE = ".dragonbackupignore"
-DEFAULT_ENVIRONMENT_POLICY_FILE = DEFAULT_BACKUP_POLICY_FILE
+DEFAULT_ENVIRONMENT_POLICY_FILE = ".dragonbackupignore.environment"
 DEFAULT_RESTORE_POLICY_FILE = ".dragonbackupignore.restore"
 DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE = ".dragonbackupignore.environment.restore"
 # What backups leave out.

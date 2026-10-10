@@ -1473,6 +1473,39 @@ final class ModCommands {
         return Files.exists(p) ? p : null;
     }
 
+    private static Path ifExists(Path p) {
+        return p != null && Files.exists(p) ? p : null;
+    }
+
+    /**
+     * A rule file named in an environment restore's state, moved along with the current game
+     * folder (liveEnv) to rollbackEnv when it is inside it. States from before the mod named
+     * them: config/dragonbackup/{fallbackName} of the current game folder.
+     */
+    private static Path currentRuleFile(Map<String, Object> state, String key, String fallbackName, Path liveEnv, Path rollbackEnv) {
+        Object raw = state.get(key);
+        Path p = raw instanceof String && !((String) raw).isEmpty() ? real(Paths.get((String) raw))
+                : liveEnv.resolve("config").resolve("dragonbackup").resolve(fallbackName);
+        return p.startsWith(liveEnv) ? rollbackEnv.resolve(liveEnv.relativize(p).toString()) : p;
+    }
+
+    /** A path the state gives relative to the game folder that stays inside it (no "..", not absolute). */
+    private static boolean insideRelpath(Object r) {
+        if (!(r instanceof String) || ((String) r).isEmpty()) {
+            return false;
+        }
+        String s = ((String) r).replace('\\', '/');
+        if (s.startsWith("/") || (s.length() > 1 && s.charAt(1) == ':')) {
+            return false;
+        }
+        for (String part : s.split("/")) {
+            if (part.equals("..")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static Path move(Path from, Path to) throws IOException {
         return FileOps.moveWithRetries(from, to);
     }
@@ -1579,8 +1612,21 @@ final class ModCommands {
         if (Files.exists(rollbackEnv)) {
             FileOps.deleteWithRetries(rollbackEnv);
         }
+        // The current rule files (the mod names them), where they are once the current game
+        // folder has become rollbackEnv.
+        Path worldRules = currentRuleFile(state, "world_backup_policy_file", ScanPolicy.DEFAULT_POLICY_FILE, liveEnv, rollbackEnv);
+        Path worldRestoreRules = currentRuleFile(state, "world_restore_policy_file", Preserve.DEFAULT_RESTORE_POLICY_FILE, liveEnv,
+                rollbackEnv);
+        Path envRules = currentRuleFile(state, "environment_backup_policy_file", ScanPolicy.DEFAULT_POLICY_FILE + ".environment",
+                liveEnv, rollbackEnv);
+        Path envRestoreRules = currentRuleFile(state, "environment_restore_policy_file",
+                Preserve.DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE, liveEnv, rollbackEnv);
         move(liveEnv, rollbackEnv);
         move(restoredEnv, liveEnv);
+        worldRules = ifExists(worldRules);
+        worldRestoreRules = ifExists(worldRestoreRules);
+        envRules = ifExists(envRules);
+        envRestoreRules = ifExists(envRestoreRules);
         Map<String, Object> worldPreserve = zeroPreserve();
         // Worlds restored together with the environment: their own restore handled them, so
         // the environment's must not carry the old world's files into them.
@@ -1593,7 +1639,7 @@ final class ModCommands {
             Object others = state.get("restored_world_relpaths");
             if (others instanceof List) {
                 for (Object r : (List<Object>) others) {
-                    Path live = r instanceof String && !((String) r).isEmpty() ? liveEnv.resolve((String) r).normalize() : null;
+                    Path live = insideRelpath(r) ? liveEnv.resolve((String) r).normalize() : null;
                     if (live != null && !live.equals(liveWorld.normalize())) {
                         entries.add(new Path[]{live, rollbackEnv.resolve((String) r).normalize()});
                     }
@@ -1604,11 +1650,8 @@ final class ModCommands {
                 if (!Files.isDirectory(e[1]) || !Files.isDirectory(e[0])) {
                     continue;
                 }
-                Path worldPolicy = e[1].resolve("config").resolve("dragonbackup").resolve(ScanPolicy.DEFAULT_POLICY_FILE);
-                Path worldRestorePolicy = e[1].resolve("config").resolve("dragonbackup").resolve(Preserve.DEFAULT_RESTORE_POLICY_FILE);
-                addStats(worldPreserve, Preserve.movePreserved(e[1], e[0],
-                        Preserve.backupPolicy(e[1], "world", Files.exists(worldPolicy) ? worldPolicy : null, null),
-                        Preserve.restorePolicy(e[1], "world", Files.exists(worldRestorePolicy) ? worldRestorePolicy : null)));
+                addStats(worldPreserve, Preserve.movePreserved(e[1], e[0], Preserve.backupPolicy(e[1], "world", worldRules, null),
+                        Preserve.restorePolicy(e[1], "world", worldRestoreRules)));
             }
         }
         // What environment backups left out (world folders the server named, the stores):
@@ -1618,18 +1661,15 @@ final class ModCommands {
         Object rels = state.get("environment_preserve_exclude_relpaths");
         if (rels instanceof List) {
             for (Object r : (List<Object>) rels) {
-                if (r instanceof String && !((String) r).isEmpty()) {
+                if (insideRelpath(r)) {
                     envExcludes.add(real(rollbackEnv.resolve((String) r)));
                     kept.add(SourceScan.relative(rollbackEnv, rollbackEnv.resolve((String) r).normalize()));
                 }
             }
         }
-        Path envPolicy = rollbackEnv.resolve("config").resolve("dragonbackup").resolve(ScanPolicy.DEFAULT_POLICY_FILE);
-        Path envRestorePolicy = rollbackEnv.resolve("config").resolve("dragonbackup").resolve(Preserve.DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE);
         Map<String, Object> envPreserve = Preserve.movePreserved(rollbackEnv, liveEnv,
-                Preserve.backupPolicy(rollbackEnv, "environment", Files.exists(envPolicy) ? envPolicy : null, envExcludes),
-                Preserve.restorePolicy(rollbackEnv, "environment", Files.exists(envRestorePolicy) ? envRestorePolicy : null), kept,
-                restoredWorlds);
+                Preserve.backupPolicy(rollbackEnv, "environment", envRules, envExcludes),
+                Preserve.restorePolicy(rollbackEnv, "environment", envRestoreRules), kept, restoredWorlds);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("world_preserve", worldPreserve);
         out.put("environment_preserve", envPreserve);

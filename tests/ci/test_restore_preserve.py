@@ -164,3 +164,35 @@ def test_what_persists_replaces_the_snapshots_copy_whole(tmp_path, engine):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert tree(restored) == {'bluemap/web/tile.png': 'current', 'saves/W/region/r.0.0.mca': 'current',
                               'backups/mod-backup.zip': 'current'}
+
+
+@pytest.mark.parametrize('engine', _engines())
+@pytest.mark.parametrize('rules_dir', ['config/dragonbackup', 'plugins/DragonBackup'])
+def test_environment_swap_uses_the_rule_files_the_mod_names(tmp_path, engine, rules_dir):
+    """The swap reads the environment rules the mod names in the state (Bukkit keeps them in
+    plugins/DragonBackup), as they were before the restore, not the world rules: what a user
+    leaves out of environment backups persists, and their restore rules apply."""
+    live, restored, state = game_folders(tmp_path)
+    write(live, {
+        'bluemap/web/tile.png': 'current', 'logs/latest.log': 'current log',
+        f'{rules_dir}/.dragonbackupignore': 'logs/\n',  # world rules: not for the game folder
+        f'{rules_dir}/.dragonbackupignore.environment': 'bluemap/\n',
+        f'{rules_dir}/.dragonbackupignore.environment.restore': 'config/mod.cfg\n',
+    })
+    write(restored, {'logs/latest.log': 'old log'})
+    state.update({key: str(live / rules_dir / name) for key, name in (
+        ('world_backup_policy_file', '.dragonbackupignore'),
+        ('world_restore_policy_file', '.dragonbackupignore.restore'),
+        ('environment_backup_policy_file', '.dragonbackupignore.environment'),
+        ('environment_restore_policy_file', '.dragonbackupignore.environment.restore'),
+    )})
+    # A path that would leave the game folder is ignored.
+    state['environment_preserve_exclude_relpaths'].append('../outside')
+    (tmp_path / 'outside').mkdir()
+    swap(engine, tmp_path, dict(state, environment_only_restore=True))
+    result = tree(live)
+    assert result['bluemap/web/tile.png'] == 'current'
+    assert result['config/mod.cfg'] == 'current config'
+    assert result['logs/latest.log'] == 'old log'
+    assert result[f'{rules_dir}/.dragonbackupignore.environment'] == 'bluemap/\n'
+    assert (tmp_path / 'outside').is_dir()

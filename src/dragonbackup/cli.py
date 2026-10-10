@@ -2969,14 +2969,33 @@ def _preserve_from_state(
     )
 
 
-def _state_relative_path(root: Path, relative_value: str | None) -> Path | None:
+def _inside_relpath(relative_value: object) -> bool:
+    """A path the state gives relative to the game folder that stays inside it (no "..", not
+    absolute)."""
     if not isinstance(relative_value, str) or not relative_value:
+        return False
+    value = relative_value.replace('\\', '/')
+    if value.startswith('/') or (len(value) > 1 and value[1] == ':'):
+        return False
+    return '..' not in value.split('/')
+
+
+def _state_relative_path(root: Path, relative_value: str | None) -> Path | None:
+    if not _inside_relpath(relative_value):
         return None
     return (root / Path(relative_value)).resolve()
 
 
-def _environment_policy_path(root: Path, file_name: str) -> Path:
-    return root / 'config' / 'dragonbackup' / file_name
+def _current_rule_file(state: dict, key: str, fallback_name: str, live_root: Path, rollback_root: Path) -> Path:
+    """A rule file named in an environment restore's state, moved along with the current game
+    folder (live_root) to rollback_root when it is inside it. States from before the mod named
+    them: config/dragonbackup/<fallback_name> of the current game folder."""
+    raw = state.get(key)
+    path = Path(raw).resolve() if isinstance(raw, str) and raw else live_root / 'config' / 'dragonbackup' / fallback_name
+    try:
+        return rollback_root / path.relative_to(live_root)
+    except ValueError:
+        return path
 
 
 def _setup_restore_helper_logging(state: dict) -> None:
@@ -3050,7 +3069,7 @@ def _restored_world_entries(state: dict, live_environment_root: Path, rollback_e
     (Bukkit's <level>_nether and the like), as the mod lists them."""
     entries = [(live_world_root, rollback_world_root)]
     for relative in state.get('restored_world_relpaths', []) or []:
-        if not isinstance(relative, str) or not relative:
+        if not _inside_relpath(relative):
             continue
         live = Path(os.path.normpath(live_environment_root / relative))
         if live != Path(os.path.normpath(live_world_root)):
@@ -3146,9 +3165,22 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
     if rollback_environment_root.exists():
         _remove_path_with_retries(rollback_environment_root)
 
+    # The current rule files (the mod names them), where they are once the current game folder
+    # has become rollback_environment_root.
+    rule_files = {
+        key: _current_rule_file(state, key, fallback, live_environment_root, rollback_environment_root)
+        for key, fallback in (
+            ('world_backup_policy_file', DEFAULT_BACKUP_POLICY_FILE),
+            ('world_restore_policy_file', DEFAULT_RESTORE_POLICY_FILE),
+            ('environment_backup_policy_file', DEFAULT_ENVIRONMENT_POLICY_FILE),
+            ('environment_restore_policy_file', DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE),
+        )
+    }
+
     rollback_environment_root.parent.mkdir(parents=True, exist_ok=True)
     _move_with_retries(live_environment_root, rollback_environment_root)
     _move_with_retries(restored_environment_root, live_environment_root)
+    rule_files = {key: path if path.exists() else None for key, path in rule_files.items()}
 
     # Worlds restored together with the environment: their own restore handled them, so the
     # environment's must not carry the old world's files into them.
@@ -3177,14 +3209,12 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
             restored_worlds.append(os.path.relpath(os.path.abspath(live_root), os.path.abspath(live_environment_root)).replace(os.sep, '/'))
             if not live_root.is_dir() or not rollback_root.is_dir():
                 continue
-            world_policy_file = _environment_policy_path(rollback_root, DEFAULT_BACKUP_POLICY_FILE)
-            world_restore_policy_file = _environment_policy_path(rollback_root, DEFAULT_RESTORE_POLICY_FILE)
             preserve_stats = _preserve_from_state(
                 source_root=rollback_root,
                 dest_root=live_root,
                 snapshot_kind='world',
-                backup_policy_file=world_policy_file if world_policy_file.exists() else None,
-                restore_policy_file=world_restore_policy_file if world_restore_policy_file.exists() else None,
+                backup_policy_file=rule_files['world_backup_policy_file'],
+                restore_policy_file=rule_files['world_restore_policy_file'],
             )
             for key, value in preserve_stats.items():
                 world_preserve[key] = int(world_preserve.get(key, 0)) + int(value)
@@ -3199,14 +3229,12 @@ def _apply_environment_restore_swap(state: dict) -> dict[str, object]:
             environment_exclude_paths.append(exclude_path)
             kept.append(os.path.normpath(raw_relative).replace(os.sep, '/'))
 
-    env_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_ENVIRONMENT_POLICY_FILE)
-    env_restore_policy_file = _environment_policy_path(rollback_environment_root, DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE)
     environment_preserve = _preserve_from_state(
         source_root=rollback_environment_root,
         dest_root=live_environment_root,
         snapshot_kind='environment',
-        backup_policy_file=env_policy_file if env_policy_file.exists() else None,
-        restore_policy_file=env_restore_policy_file if env_restore_policy_file.exists() else None,
+        backup_policy_file=rule_files['environment_backup_policy_file'],
+        restore_policy_file=rule_files['environment_restore_policy_file'],
         exclude_paths=environment_exclude_paths,
         keep=tuple(kept),
         skip=tuple(restored_worlds),
