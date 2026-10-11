@@ -68,14 +68,17 @@ after a disk error. See [validation](validation.md) for what each check covers.
 ```bash
 dragonbackup --store dragon_backups/world find 0f3b9c2e-1111-2222-3333-444455556666
 dragonbackup --store dragon_backups/_environments/server find --ignore-case password
+dragonbackup --store dragon_backups/_environments/server find --regex '/(home|Users)/[^/]+/'
 ```
 
 `find` searches every chunk and file version the store holds, rebuilt as it was (also
 versions no snapshot uses any more), and lists each one that holds the text: the chunk or
 file, where in it (NBT paths, the file's name, or its bytes), and which snapshots use it.
 A UUID is also found as Minecraft and mods store it in NBT (an int array, a pair of longs)
-and in file names such as `playerdata/<uuid>.dat`. `--json` prints the matches for scripts.
-It reads every version, so it takes about as long as `verify --deep`.
+and in file names such as `playerdata/<uuid>.dat`. `--regex` takes a regular expression
+instead (Java syntax), and `--ignore-case` works for both. It looks inside gzip files (old
+logs) and zip files, but not jars. `--json` prints the matches for scripts. It reads every
+version, so it takes about as long as `verify --deep`.
 
 ## Removing files from backups
 
@@ -89,32 +92,54 @@ dragonbackup --store dragon_backups/world remove --path DIM-1/ --snapshots 0-20
 `logs/`, `DIM-1/` for a dimension's region files, `!` to keep one) out of the chosen
 snapshots, all of them unless `--snapshots` says otherwise (`latest`, `5`, `0-20`,
 `3,7`). It then deletes every stored version of those paths that no snapshot names any
-more. A version another one was built on (a diff of it, a copy with the same content, a
-renamed log that grew) is first stored whole in that other one, so every snapshot still
-restores exactly. What is deleted is overwritten in the database and its log, not just
-marked free; `--compact` also rebuilds the database to give all the space back. Each
-changed snapshot records when paths were removed, how many, and `--note`, but not their
-names, which may be what was private.
+more. Where a version that stays was built on a deleted one (a diff of it), the deleted one
+stays as an empty placeholder of the version before it and the one built on it is computed
+again, so every snapshot still restores exactly and the store stays small. Only the first
+version left of a chunk or file whose earlier versions all went is stored whole. What is
+deleted is overwritten in the database and its log, not just marked free. Each changed
+snapshot records when paths were removed, how many, and `--note`, but not their names,
+which may be what was private.
 
 A version that a snapshot you did not choose still names stays. Try `--dry-run` first,
 copy the store if you might want the data back, and run `find` afterwards to check. The
 store's own logs (`private/logs/`) still name the removed paths. A backup that starts
 meanwhile waits until removing is done, and `remove` refuses to start during a backup.
 
-## Replacing a player's UUID or a name
+`remove`, `rewrite` and `delete` then compact the store, giving the freed space back to
+the disk. That needs free space on its disk about the size of what the store holds; if
+there is less, they skip it with a warning (later backups reuse the space). `--no-compact`
+skips it.
+
+## Deleting snapshots
+
+```bash
+dragonbackup --store dragon_backups/world delete 0-19 --dry-run
+dragonbackup --store dragon_backups/world delete 3,7
+```
+
+`delete` removes whole snapshots and every stored version only they held, with
+placeholders where a remaining snapshot's versions were built on them, as `remove` does.
+Snapshot numbers are not used again. An environment snapshot that a world snapshot links
+to is kept unless `--force`: delete the world snapshot first.
+
+## Replacing a player's UUID, a name or a path
 
 ```bash
 dragonbackup --store dragon_backups/world rewrite 0f3b9c2e-1111-2222-3333-444455556666 random
-dragonbackup --store dragon_backups/_environments/server rewrite Alex Player1 --dry-run
+dragonbackup --store dragon_backups/_environments/server rewrite Alex --random --ignore-case
+dragonbackup --store dragon_backups/_environments/server rewrite --regex '(/home/)[^/]+/' '$1someone/'
 ```
 
 `rewrite OLD NEW` replaces OLD in every chunk and file version the store holds, also
 versions no snapshot uses. A UUID is replaced by another (`random` picks one, and `--json`
 prints it) in every form `find` finds it, keeping the form it was written in, and in file
-names: `playerdata/<old>.dat` becomes `playerdata/<new>.dat`. Anything else is a text,
-replaced as it is in NBT strings and in other files' bytes, also inside gzip files such as
-old logs. Unlike `remove`, the player's pets, items and other data stay in the world, no
-longer tied to them.
+names: `playerdata/<old>.dat` becomes `playerdata/<new>.dat`. Anything else is a text (or
+with `--regex` a regular expression, whose groups NEW may name as `$1`), replaced in NBT
+strings and keys, file names, and other files' text, also inside gzip and zip files.
+`--random` puts a random text of the same shape in place of each distinct match (letters
+by letters of the same case, digits by digits), the same one everywhere, so a name or a
+path made anonymous stays one name or path. Unlike `remove`, the player's pets, items and
+other data stay in the world, no longer tied to them.
 
 The rewritten versions keep their numbers and are stored as diffs where one is exact, so
 snapshots stay small and keep pointing at them. Each snapshot that names a rewritten

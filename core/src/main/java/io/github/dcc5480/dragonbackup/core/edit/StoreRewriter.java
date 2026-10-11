@@ -63,6 +63,7 @@ public final class StoreRewriter {
         public long sizeBefore;
         public long sizeAfter;
         public boolean dryRun;
+        public final List<String> warnings = new ArrayList<>();
 
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -79,6 +80,7 @@ public final class StoreRewriter {
             m.put("changed_by_snapshot", bySnapshot);
             m.put("store_size_before", sizeBefore);
             m.put("store_size_after", sizeAfter);
+            m.put("warnings", new ArrayList<Object>(warnings));
             m.put("dry_run", dryRun);
             return m;
         }
@@ -100,8 +102,18 @@ public final class StoreRewriter {
      * @throws IllegalArgumentException when from and to do not fit together
      */
     public StoreRewriter(BackupStore store, String from, String to, String note, boolean compact, int threads) {
+        this(store, from, to, false, false, false, note, compact, threads);
+    }
+
+    /**
+     * @param regex      from is a regular expression (to may name its groups: $1)
+     * @param ignoreCase match a text or expression in any case
+     * @param random     replace each distinct match by a random one of its shape (to may be null)
+     */
+    public StoreRewriter(BackupStore store, String from, String to, boolean regex, boolean ignoreCase, boolean random, String note,
+                         boolean compact, int threads) {
         this.store = store;
-        this.replacement = Replacement.of(from, to);
+        this.replacement = Replacement.of(from, to, regex, ignoreCase, random);
         this.note = note == null || note.trim().isEmpty() ? null : note.trim();
         this.compact = compact;
         this.threads = threads;
@@ -124,7 +136,7 @@ public final class StoreRewriter {
         TreeMap<Integer, Path> manifests = store.manifestFiles();
 
         // Every version that holds it (find, which also reads versions no snapshot names).
-        StoreSearch.Result found = new StoreSearch(store, replacement.query(), false, threads).run();
+        StoreSearch.Result found = replacement.search(store, threads).run();
         if (!found.errors.isEmpty()) {
             throw new IOException("Some stored versions cannot be read, so not every one holding it can be found: "
                     + String.join("; ", found.errors.subList(0, Math.min(3, found.errors.size()))));
@@ -260,9 +272,9 @@ public final class StoreRewriter {
         if (!notes.isEmpty()) {
             result.payloadsWritten = PayloadEdits.rewrite(store, manifests, notes.keySet(), (v, regions, payloadFiles) -> {
                 applyToPayload(regions, payloadFiles, changedChunkNames, renamedKeys);
-            }, notes::get);
+            }, notes::get, null);
         }
-        store.finishErasure(compact);
+        EditFinish.finish(store, compact, result.warnings);
         result.sizeAfter = storeSize();
         return result;
     }
@@ -554,6 +566,13 @@ public final class StoreRewriter {
      * in the bytes inside a gzip file that is not NBT (a compressed log), or in its bytes.
      */
     private byte[] replaceFileData(String path, byte[] data) throws IOException {
+        if (ZipEntries.searched(path, data)) {
+            try {
+                return ZipEntries.rewrite(data, replacement::text, this::replaceFileData);
+            } catch (java.util.zip.ZipException notZip) {
+                // not a readable zip after all: replaced in its bytes below
+            }
+        }
         if (ChunkDiffs.isNbtFile(path) || ChunkDiffs.isNbtData(data)) {
             Compression.Container c;
             try {

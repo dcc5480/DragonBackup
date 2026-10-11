@@ -145,6 +145,8 @@ public final class SnapshotCreator {
         }
         boolean world = opt.snapshotKind.equals("world");
         version = store.nextVersion();
+        // The snapshot before it (deleted snapshots leave gaps in the numbers).
+        Integer prevVersion = store.manifestFiles().lowerKey(version);
         String mcVersion = null;
         Long dataVersion = null;
         if (world) {
@@ -154,9 +156,9 @@ public final class SnapshotCreator {
         }
         // Environments too: a world left in a server folder keeps chunk-level storage.
         SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
-        if (version > 0) {
+        if (prevVersion != null) {
             try {
-                Map<String, Object> prev = Manifests.load(store, version - 1);
+                Map<String, Object> prev = Manifests.load(store, prevVersion);
                 prevRegions = (Map<String, Object>) prev.get("regions");
                 prevFiles = (Map<String, Object>) prev.get("other_files");
                 for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
@@ -187,7 +189,7 @@ public final class SnapshotCreator {
 
         ChunkRange range = opt.range;
         if (range != null) {
-            manifest.put("chunk_range", range.toManifest(version > 0 ? version - 1 : null));
+            manifest.put("chunk_range", range.toManifest(prevVersion));
         }
         // A chunk range backup starts from the previous snapshot's listing.
         Map<String, Object> regions = range != null ? new LinkedHashMap<>(prevRegions) : new LinkedHashMap<>();
@@ -301,7 +303,7 @@ public final class SnapshotCreator {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("regions", regions);
         payload.put("other_files", otherFiles);
-        Map<String, Object> prevMain = prevRegions != null && version > 0 ? Manifests.loadMain(store, version - 1) : null;
+        Map<String, Object> prevMain = prevRegions != null && prevVersion != null ? Manifests.loadMain(store, prevVersion) : null;
         String payloadFile;
         String payloadDeltaOf;
         long payloadSize;
@@ -314,7 +316,7 @@ public final class SnapshotCreator {
             payloadSize = 0;
         } else {
             Path payloadPath = store.payloadPath(manifestPath);
-            String payloadBase = prevRegions != null ? Manifests.payloadBaseForNext(store, version - 1) : null;
+            String payloadBase = prevRegions != null && prevVersion != null ? Manifests.payloadBaseForNext(store, prevVersion) : null;
             payloadDeltaOf = Manifests.writePayload(store, payloadPath, payload, payloadBase);
             payloadSize = Files.size(payloadPath);
             payloadFile = store.snapshotsDir.relativize(payloadPath).toString().replace('\\', '/');
@@ -829,7 +831,7 @@ public final class SnapshotCreator {
      * Minecraft does; a world written with another library (zlib-ng, libdeflate) gets the
      * same data back in other, equally valid bytes. That is the server's doing, not each
      * chunk's, so it is checked on a backup's first changed chunks and then on a sample
-     * (recompressing every one would double a backup's time), until one does not; the backup
+     * (recompressing a chunk costs more than diffing it), until one does not; the backup
      * then warns once.
      */
     private void checkCompression(RegionResult rr, byte[] raw, byte[] blob) {

@@ -38,16 +38,20 @@ final class PayloadEdits {
     /**
      * Rewrites the payloads of the changed snapshots (and those that depend on them),
      * applying transform to each, and appends editNote(version) to the manifest's edits when
-     * it is not null. Returns the number of payload files written.
+     * it is not null. dropFiles (or null): payload files of deleted snapshots, which the
+     * snapshots that name them stop naming. Returns the number of payload files written.
      */
     @SuppressWarnings("unchecked")
     static long rewrite(BackupStore store, TreeMap<Integer, Path> manifests, Set<Integer> changed, Transform transform,
-                        java.util.function.IntFunction<Map<String, Object>> editNote) throws IOException {
+                        java.util.function.IntFunction<Map<String, Object>> editNote, Set<String> dropFiles) throws IOException {
         if (!store.manifestFiles().keySet().equals(manifests.keySet())) {
             throw new IOException("The store's snapshots changed while editing: run the command again");
         }
         Map<Integer, Map<String, Object>> mains = new TreeMap<>();
         Set<String> oldFiles = new HashSet<>();
+        if (dropFiles != null) {
+            oldFiles.addAll(dropFiles);
+        }
         for (int v : manifests.keySet()) {
             Map<String, Object> main = Manifests.loadMain(store, v);
             mains.put(v, main);

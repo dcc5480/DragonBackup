@@ -90,6 +90,23 @@ public final class StoreSearch {
     private final UUID uuid;
     private final String[] uuidTexts;
     private final int[] uuidInts;
+    /** A regular expression (or a quoted text) to find, instead of text. */
+    private final Pattern regex;
+
+    /**
+     * Finds what pattern matches (find --regex, and rewrite): in NBT strings and keys, in file
+     * names, and in files' text (valid UTF-8) or else their bytes.
+     */
+    public StoreSearch(BackupStore store, Pattern pattern, int threads) {
+        this.store = store;
+        this.threads = Math.max(1, threads);
+        this.uuid = null;
+        this.uuidTexts = null;
+        this.uuidInts = null;
+        this.text = null;
+        this.ignoreCase = false;
+        this.regex = pattern;
+    }
 
     /**
      * @param query a text, or a UUID (with or without dashes), which is then also looked for
@@ -117,6 +134,7 @@ public final class StoreSearch {
             this.text = ignoreCase ? query.toLowerCase(Locale.ROOT) : query;
             this.ignoreCase = ignoreCase;
         }
+        this.regex = null;
     }
 
     // -- matching -----------------------------------------------------------------------
@@ -124,6 +142,9 @@ public final class StoreSearch {
     boolean textMatches(String s) {
         if (s == null) {
             return false;
+        }
+        if (regex != null) {
+            return regex.matcher(s).find();
         }
         if (uuidTexts != null) {
             String lower = s.toLowerCase(Locale.ROOT);
@@ -183,6 +204,10 @@ public final class StoreSearch {
 
     /** Whether bytes (not NBT) hold the query as text: UTF-8, any case for a UUID. */
     private boolean bytesMatch(byte[] data, int length) {
+        if (regex != null) {
+            String text = length == data.length ? Replacement.strictUtf8(data) : null;
+            return regex.matcher(text != null ? text : new String(data, 0, length, StandardCharsets.ISO_8859_1)).find();
+        }
         String s = new String(data, 0, length, StandardCharsets.ISO_8859_1);
         if (uuidTexts != null) {
             String lower = s.toLowerCase(Locale.ROOT);
@@ -193,14 +218,23 @@ public final class StoreSearch {
     }
 
     private int overlap() {
+        if (regex != null) {
+            return Replacement.MAX_STREAMED_MATCH - 1;
+        }
         return (uuidTexts != null ? uuidTexts[0].length() : text.getBytes(StandardCharsets.UTF_8).length) - 1;
     }
 
     // -- the search ---------------------------------------------------------------------
 
+    /** Threads the heap allows: each holds a chunk or file rebuilt, measured at up to about 24 MB. */
+    private int threadsForHeap() {
+        long max = Runtime.getRuntime().maxMemory();
+        return (int) Math.max(1, Math.min(threads, (max - (32L << 20)) / (24L << 20)));
+    }
+
     public Result run() throws IOException {
         Result result = new Result();
-        ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
+        ExecutorService pool = Executors.newFixedThreadPool(threadsForHeap(), r -> {
             Thread t = new Thread(r, "dragonbackup-find");
             t.setDaemon(true);
             return t;
@@ -314,6 +348,27 @@ public final class StoreSearch {
     }
 
     private void searchFileData(String path, byte[] data, List<String> where) {
+        if (ZipEntries.searched(path, data)) {
+            List<String> found = new ArrayList<>();
+            try {
+                ZipEntries.forEach(data, (name, entry) -> {
+                    if (textMatches(name)) {
+                        found.add("zip:" + name + " (name)");
+                    }
+                    if (entry != null) {
+                        List<String> inner = new ArrayList<>();
+                        searchFileData(name, entry, inner);
+                        for (String w : inner) {
+                            found.add("zip:" + name + " " + w);
+                        }
+                    }
+                });
+                where.addAll(found);
+                return;
+            } catch (IOException | RuntimeException notZip) {
+                // not a readable zip after all: searched as bytes
+            }
+        }
         if (ChunkDiffs.isNbtFile(path) || ChunkDiffs.isNbtData(data)) {
             Compression.Container c = null;
             try {

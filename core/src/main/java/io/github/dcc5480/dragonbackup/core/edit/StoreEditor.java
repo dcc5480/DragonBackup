@@ -1,25 +1,13 @@
 package io.github.dcc5480.dragonbackup.core.edit;
 
-import io.github.dcc5480.dragonbackup.core.diff.Diff;
-import io.github.dcc5480.dragonbackup.core.diff.DiffCodec;
-import io.github.dcc5480.dragonbackup.core.snapshot.Chains;
-import io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
-import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
-import io.github.dcc5480.dragonbackup.core.hash.XXHash;
 
 import java.io.Closeable;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,34 +20,23 @@ import java.util.TreeSet;
  * the stored versions no snapshot names any more.
  *
  * <p>The chosen snapshots' payloads lose every path the patterns select (gitignore rules,
- * the last matching rule deciding). Then every stored version of a selected path that no
- * snapshot names is deleted, with the region files' timestamp tables and re-saved values no
- * snapshot names, and the large-file parts nothing names. A stored version built directly
- * on a deleted one (a diff of it, a version with the same content, another file's append
- * diff of it) is first stored whole, so every snapshot restores as before. Deleted rows are
- * overwritten (SQLite secure_delete) and the write-ahead log emptied, so the data is left in
- * neither file. Each changed snapshot gets an edit note (Manifests.EDITS_KEY) without the
- * removed paths, which may themselves be private (a player's UUID).
- *
- * <p>Payloads that change, and those based on them, are written under new names; the
- * manifests then name them one by one, and only then are the old payloads and the rows
- * deleted: interrupted, the store stays consistent, and removing again finishes the job.
- * The store's write lock keeps backups out meanwhile.
+ * the last matching rule deciding); each gets an edit note (Manifests.EDITS_KEY) without the
+ * removed paths, which may themselves be private (a player's UUID). Payloads are rewritten
+ * first (PayloadEdits); then the Collector deletes the versions of those paths no snapshot
+ * names, leaving placeholders where kept versions are built on them; then the store is
+ * compacted (EditFinish). Interrupted, the store stays consistent, and removing again
+ * finishes the job. The store's write lock keeps backups out meanwhile.
  */
 public final class StoreEditor {
     public static final class Result {
         /** Paths removed, by snapshot (changed snapshots only). */
         public final Map<Integer, List<String>> removed = new TreeMap<>();
-        public long fileVersionsDeleted;
-        public long chunkVersionsDeleted;
-        public long regionRowsDeleted;
-        public long partsDeleted;
-        /** Versions stored whole because what they were built on was deleted. */
-        public long storedWhole;
+        public Collector.Stats collected = new Collector.Stats();
         public long payloadsWritten;
         public long sizeBefore;
         public long sizeAfter;
         public boolean dryRun;
+        public final List<String> warnings = new ArrayList<>();
 
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -68,14 +45,11 @@ public final class StoreEditor {
                 bySnapshot.put(String.valueOf(e.getKey()), new ArrayList<Object>(e.getValue()));
             }
             m.put("removed", bySnapshot);
-            m.put("file_versions_deleted", fileVersionsDeleted);
-            m.put("chunk_versions_deleted", chunkVersionsDeleted);
-            m.put("region_rows_deleted", regionRowsDeleted);
-            m.put("parts_deleted", partsDeleted);
-            m.put("stored_whole", storedWhole);
+            EditFinish.put(m, collected);
             m.put("payloads_written", payloadsWritten);
             m.put("store_size_before", sizeBefore);
             m.put("store_size_after", sizeAfter);
+            m.put("warnings", new ArrayList<Object>(warnings));
             m.put("dry_run", dryRun);
             return m;
         }
@@ -89,8 +63,7 @@ public final class StoreEditor {
 
     /**
      * @param selected the snapshots to remove the paths from
-     * @param compact  rebuild the database afterwards (VACUUM) instead of only giving back
-     *                 its free pages
+     * @param compact  rebuild the database afterwards if the disk has room (EditFinish)
      */
     public StoreEditor(BackupStore store, List<String> patterns, Set<Integer> selected, String note, boolean compact) {
         this.store = store;
@@ -98,32 +71,6 @@ public final class StoreEditor {
         this.selected = selected;
         this.note = note == null || note.trim().isEmpty() ? null : note.trim();
         this.compact = compact;
-    }
-
-    /** Whether the patterns select a snapshot's key (Manifests.load gives legacy keys with '/'). */
-    private boolean matches(String key) {
-        return patterns.excludes(key);
-    }
-
-    /**
-     * Whether the patterns select a key as stored: with '/' for '\\' too in a store with
-     * legacy keys (the oldest Windows engines stored backslashes as separators; since
-     * "keys_exact", one is part of a name).
-     */
-    private boolean matchesStored(String key, boolean legacyKeys) {
-        return patterns.excludes(key) || (legacyKeys && patterns.excludes(canon(key)));
-    }
-
-    private static String canon(String key) {
-        return key.replace('\\', '/');
-    }
-
-    /** Versions the snapshots name, of the paths the patterns select. */
-    private static final class Named {
-        final Map<String, Set<Integer>> files = new HashMap<>();
-        final Map<String, Map<String, Set<Integer>>> chunks = new HashMap<>();  // region -> "x,z" -> versions
-        final Map<String, Set<Integer>> timestamps = new HashMap<>();
-        final Map<String, Set<Integer>> volatileRows = new HashMap<>();
     }
 
     public Result remove(boolean dryRun) throws IOException {
@@ -135,338 +82,63 @@ public final class StoreEditor {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private Result removeLocked(boolean dryRun) throws IOException {
         Result result = new Result();
         result.dryRun = dryRun;
-        result.sizeBefore = storeSize();
+        result.sizeBefore = EditFinish.storeSize(store);
         TreeMap<Integer, Path> manifests = store.manifestFiles();
         int lastSnapshot = manifests.isEmpty() ? -1 : manifests.lastKey();
-
-        // What each chosen snapshot loses, and what every snapshot still names. In a store
-        // with legacy keys, names are compared with '/' for '\\' (the oldest Windows engines
-        // stored backslashes as separators): keeping a version too many is safe, deleting one
-        // is not.
-        boolean legacyKeys = false;
-        for (int v : manifests.keySet()) {
-            legacyKeys |= !Boolean.TRUE.equals(Manifests.loadMain(store, v).get("keys_exact"));
-        }
-        java.util.function.UnaryOperator<String> name = legacyKeys ? StoreEditor::canon : k -> k;
-        Named named = new Named();
+        boolean legacyKeys = EditFinish.legacyKeys(store, manifests);
+        // Snapshot keys are as Manifests.load gives them (legacy keys with '/'); stored keys
+        // in a store with legacy keys may still hold backslash separators.
+        Collector collector = new Collector(store, lastSnapshot, legacyKeys,
+                key -> patterns.excludes(key) || (legacyKeys && patterns.excludes(key.replace('\\', '/'))));
         for (int v : manifests.keySet()) {
             Map<String, Object> m = Manifests.load(store, v);
-            boolean chosen = selected.contains(v);
-            Set<String> removed = new TreeSet<>();
-            for (Map.Entry<String, Object> e : section(m, "other_files").entrySet()) {
-                if (!matches(e.getKey())) {
-                    continue;
-                }
-                if (chosen) {
-                    removed.add(e.getKey());
-                } else {
-                    addVersion(named.files, name.apply(e.getKey()), Manifests.parseFileRef(e.getValue()).version);
-                }
-            }
-            for (Map.Entry<String, Object> e : section(m, "regions").entrySet()) {
-                if (!matches(e.getKey())) {
-                    continue;
-                }
-                if (chosen) {
-                    removed.add(e.getKey());
-                } else if (e.getValue() instanceof Map) {
-                    addRegion(named, name.apply(e.getKey()), (Map<String, Object>) e.getValue());
-                }
-            }
-            if (!removed.isEmpty()) {
-                result.removed.put(v, new ArrayList<>(removed));
-            }
-        }
-
-        // The rows to delete: stored versions of the selected paths nothing names, keyed as
-        // stored. Versions after the last snapshot are left alone (there are none while the
-        // write lock is held, but they would be a backup's).
-        Map<String, List<Integer>> deadFiles = new TreeMap<>();
-        Set<String> deadFileRows = new HashSet<>();
-        Map<String, List<Integer>> diffsOfSelected = new TreeMap<>();
-        for (Object[] row : store.fileRowList()) {
-            String path = (String) row[0];
-            int version = (Integer) row[1];
-            if (!matchesStored(path, legacyKeys)) {
-                continue;
-            }
-            if (version <= lastSnapshot && !named.files.getOrDefault(name.apply(path), Collections.emptySet()).contains(version)) {
-                deadFiles.computeIfAbsent(path, k -> new ArrayList<>()).add(version);
-                deadFileRows.add(path + "\0" + version);
-            } else if ((Boolean) row[2]) {
-                diffsOfSelected.computeIfAbsent(path, k -> new ArrayList<>()).add(version);
-            }
-        }
-        Map<String, Map<Integer, List<Integer>>> deadChunks = new TreeMap<>();  // region -> chunk key -> versions
-        Map<String, Map<String, List<Integer>>> deadRegionRows = new TreeMap<>();
-        List<String> regions = new ArrayList<>();
-        for (String region : store.regionPathList()) {
-            if (!matchesStored(region, legacyKeys)) {
-                continue;
-            }
-            regions.add(region);
-            Map<String, Set<Integer>> keep = named.chunks.getOrDefault(name.apply(region), Collections.emptyMap());
-            for (Map.Entry<Integer, List<BackupStore.VersionInfo>> e : store.regionIndex(region).entrySet()) {
-                Set<Integer> kept = keep.getOrDefault(coord(e.getKey()), Collections.emptySet());
-                for (BackupStore.VersionInfo info : e.getValue()) {
-                    if (info.version <= lastSnapshot && !kept.contains(info.version)) {
-                        deadChunks.computeIfAbsent(region, k -> new TreeMap<>()).computeIfAbsent(e.getKey(), k -> new ArrayList<>())
-                                .add(info.version);
+            Map<String, Object> regions = new LinkedHashMap<>(PayloadEdits.section(m, "regions"));
+            Map<String, Object> files = new LinkedHashMap<>(PayloadEdits.section(m, "other_files"));
+            if (selected.contains(v)) {
+                Set<String> removed = new TreeSet<>();
+                for (String key : files.keySet()) {
+                    if (patterns.excludes(key)) {
+                        removed.add(key);
                     }
                 }
-            }
-            for (String table : new String[]{"region_timestamps", "chunk_volatile"}) {
-                Set<Integer> kept = (table.equals("chunk_volatile") ? named.volatileRows : named.timestamps)
-                        .getOrDefault(name.apply(region), Collections.emptySet());
-                for (int version : store.regionRowVersions(region, table)) {
-                    if (version <= lastSnapshot && !kept.contains(version)) {
-                        deadRegionRows.computeIfAbsent(region, k -> new TreeMap<>()).computeIfAbsent(table, k -> new ArrayList<>())
-                                .add(version);
+                for (String key : regions.keySet()) {
+                    if (patterns.excludes(key)) {
+                        removed.add(key);
                     }
                 }
-            }
-        }
-
-        // Versions built directly on a deleted one, to store whole first: diffs of the
-        // selected paths, versions with the same content and append diffs of another file.
-        Set<String> wholeFiles = new java.util.LinkedHashSet<>();  // path "\0" version, as stored
-        for (Map.Entry<String, List<Integer>> e : diffsOfSelected.entrySet()) {
-            for (int version : e.getValue()) {
-                String base = fileDiffBase(e.getKey(), version);
-                if (base != null && deadFileRows.contains(base)) {
-                    wholeFiles.add(e.getKey() + "\0" + version);
+                regions.keySet().removeAll(removed);
+                files.keySet().removeAll(removed);
+                if (!removed.isEmpty()) {
+                    result.removed.put(v, new ArrayList<>(removed));
                 }
             }
+            collector.name(regions, files, patterns::excludes);
         }
-        for (Object[] ref : store.crossFileReferences()) {
-            String row = ref[0] + "\0" + ref[1];
-            if (deadFileRows.contains(ref[2] + "\0" + ref[3]) && !deadFileRows.contains(row)) {
-                wholeFiles.add(row);
-            }
-        }
-        List<Object[]> wholeChunks = new ArrayList<>();     // {region, chunk key, version}
-        for (Map.Entry<String, Map<Integer, List<Integer>>> r : deadChunks.entrySet()) {
-            Map<Integer, List<BackupStore.VersionInfo>> index = store.regionIndex(r.getKey());
-            for (Map.Entry<Integer, List<Integer>> c : r.getValue().entrySet()) {
-                Set<Integer> dead = new HashSet<>(c.getValue());
-                List<BackupStore.VersionInfo> versions = index.getOrDefault(c.getKey(), Collections.emptyList());
-                for (BackupStore.VersionInfo info : versions) {
-                    if (info.isDiff && !dead.contains(info.version) && dead.contains(chunkDiffBase(r.getKey(), c.getKey(), info.version, versions))) {
-                        wholeChunks.add(new Object[]{r.getKey(), c.getKey(), info.version});
-                    }
-                }
-            }
-        }
-
-        for (List<Integer> v : deadFiles.values()) {
-            result.fileVersionsDeleted += v.size();
-        }
-        for (Map<Integer, List<Integer>> r : deadChunks.values()) {
-            for (List<Integer> v : r.values()) {
-                result.chunkVersionsDeleted += v.size();
-            }
-        }
-        for (Map<String, List<Integer>> r : deadRegionRows.values()) {
-            for (List<Integer> v : r.values()) {
-                result.regionRowsDeleted += v.size();
-            }
-        }
-        result.storedWhole = wholeFiles.size() + wholeChunks.size();
         if (dryRun) {
+            result.collected = collector.plan();
             result.sizeAfter = result.sizeBefore;
             return result;
         }
-
-        // 1. Store whole what is built on rows about to go (the same content, so safe at any
-        // time). From here on, what is deleted or replaced is overwritten.
         store.secureDelete();
-        for (String f : wholeFiles) {
-            int nul = f.lastIndexOf('\0');
-            storeFileWhole(f.substring(0, nul), Integer.parseInt(f.substring(nul + 1)));
-        }
-        for (Object[] c : wholeChunks) {
-            int key = (Integer) c[1];
-            int version = (Integer) c[2];
-            byte[] blob = Chains.chunkBlob(store, (String) c[0], key >> 5, key & 31, version);
-            if (blob == null) {
-                throw new IOException("Cannot rebuild chunk " + c[0] + ":" + coord(key) + " v" + version + " to store it whole");
-            }
-            store.putChunk((String) c[0], key >> 5, key & 31, version, blob, false, null, XXHash.xxh3Digest(blob));
-        }
-        store.flush();
-
-        // 2. New payloads, then the manifests naming them.
         if (!result.removed.isEmpty()) {
             Map<Integer, List<String>> removed = result.removed;
-            result.payloadsWritten = PayloadEdits.rewrite(store, manifests, removed.keySet(), (v, payloadRegions, payloadFiles) -> {
+            result.payloadsWritten = PayloadEdits.rewrite(store, manifests, removed.keySet(), (v, regions, files) -> {
                 for (String key : removed.get(v)) {
-                    payloadRegions.remove(key);
-                    payloadFiles.remove(key);
+                    regions.remove(key);
+                    files.remove(key);
                 }
             }, v -> {
                 Map<String, Object> edit = PayloadEdits.note("removed", note);
                 edit.put("paths_removed", (long) removed.get(v).size());
                 return edit;
-            });
+            }, null);
         }
-
-        // 3. Delete.
-        Set<ByteBuffer> partsOfDeleted = new HashSet<>();
-        for (Map.Entry<String, List<Integer>> e : deadFiles.entrySet()) {
-            for (int version : e.getValue()) {
-                byte[] keys = store.partKeysOf(e.getKey(), version);
-                for (int i = 0; keys != null && i + LargeFiles.KEY_SIZE <= keys.length; i += LargeFiles.KEY_SIZE) {
-                    partsOfDeleted.add(ByteBuffer.wrap(java.util.Arrays.copyOfRange(keys, i, i + LargeFiles.KEY_SIZE)));
-                }
-                store.deleteFile(e.getKey(), version);
-            }
-        }
-        for (Map.Entry<String, Map<Integer, List<Integer>>> r : deadChunks.entrySet()) {
-            for (Map.Entry<Integer, List<Integer>> c : r.getValue().entrySet()) {
-                for (int version : c.getValue()) {
-                    store.deleteChunk(r.getKey(), c.getKey() >> 5, c.getKey() & 31, version);
-                }
-            }
-        }
-        for (Map.Entry<String, Map<String, List<Integer>>> r : deadRegionRows.entrySet()) {
-            for (Map.Entry<String, List<Integer>> t : r.getValue().entrySet()) {
-                for (int version : t.getValue()) {
-                    store.deleteRegionRow(r.getKey(), t.getKey(), version);
-                }
-            }
-        }
-        if (!partsOfDeleted.isEmpty()) {
-            partsOfDeleted.removeAll(store.partKeysInUse());
-            for (ByteBuffer key : partsOfDeleted) {
-                store.deletePart(key.array());
-                result.partsDeleted++;
-            }
-        }
-        for (String region : regions) {
-            store.deleteRegionIfUnused(region);
-        }
-        store.finishErasure(compact);
-        result.sizeAfter = storeSize();
+        result.collected = collector.run();
+        EditFinish.finish(store, compact, result.warnings);
+        result.sizeAfter = EditFinish.storeSize(store);
         return result;
-    }
-
-    // ------------------------------------------------------------------------------
-    // Rows
-    // ------------------------------------------------------------------------------
-
-    /** The row (path "\0" version, as stored) a file diff is built on, or null. */
-    private String fileDiffBase(String path, int version) throws IOException {
-        BackupStore.Row row = store.getFile(path, version);
-        if (row == null || !row.isDiff) {
-            return null;
-        }
-        if (FileEncoding.isAppend(row.data)) {
-            return FileEncoding.appendBasePath(row.data, path) + "\0" + FileEncoding.appendBase(row.data);
-        }
-        Integer base = DiffCodec.deserialize(row.data).baseVersion();
-        return base == null ? null : path + "\0" + base;
-    }
-
-    /** The version a chunk diff is built on (its own, or the one before it for the oldest diffs). */
-    private Integer chunkDiffBase(String region, int key, int version, List<BackupStore.VersionInfo> versions) throws IOException {
-        BackupStore.Row row = store.getChunk(region, key >> 5, key & 31, version);
-        if (row == null || !row.isDiff) {
-            return null;
-        }
-        Diff diff = DiffCodec.deserialize(row.data);
-        Integer base = diff.baseVersion();
-        if (base == null) {
-            for (BackupStore.VersionInfo info : versions) {
-                if (info.version < version) {
-                    base = info.version;
-                }
-            }
-        }
-        return base;
-    }
-
-    /** Stores a file version whole: its bytes, or for a large file its parts, under the same key. */
-    private void storeFileWhole(String path, int version) throws IOException {
-        String key = store.storedFileKey(path, version);
-        if (key == null) {
-            return;
-        }
-        BackupStore.Row row = store.getFile(key, version);
-        byte[] hash = store.getFileHash(key, version);
-        if (LargeFiles.isLargeVersion(store, key, version, row)) {
-            LargeFiles.PartWriter parts = new LargeFiles.PartWriter(store);
-            byte[] keys;
-            try (InputStream in = LargeFiles.openVersion(store, key, version, true)) {
-                keys = LargeFiles.read(in, parts);
-            }
-            store.putFile(key, version, keys, false, LargeFiles.contentHash(keys), true, FileEncoding.RAW, parts.size);
-            return;
-        }
-        byte[] data = Chains.fileData(store, key, version);
-        if (data == null) {
-            throw new IOException("Cannot rebuild " + key + " v" + version + " to store it whole");
-        }
-        FileEncoding.Encoded encoded = FileEncoding.encodeFull(data);
-        store.putFile(key, version, encoded.data, false, hash != null ? hash : XXHash.xxh3Digest(data), false, encoded.encoding,
-                (long) data.length);
-    }
-
-    // ------------------------------------------------------------------------------
-
-    @SuppressWarnings("unchecked")
-    private static void addRegion(Named named, String region, Map<String, Object> entry) {
-        for (Map.Entry<String, Object> c : entry.entrySet()) {
-            String k = c.getKey();
-            if (k.equals(Manifests.TIMESTAMPS_KEY)) {
-                if (c.getValue() instanceof Long) {
-                    addVersion(named.timestamps, region, (int) (long) (Long) c.getValue());
-                }
-            } else if (k.equals(Manifests.VOLATILE_KEY)) {
-                if (c.getValue() instanceof Map) {
-                    for (Object v : ((Map<String, Object>) c.getValue()).values()) {
-                        if (v instanceof Long) {
-                            addVersion(named.volatileRows, region, (int) (long) (Long) v);
-                        }
-                    }
-                }
-            } else if (!k.startsWith("_")) {
-                Integer version = Manifests.parseChunkRef(c.getValue()).version;
-                if (version != null) {
-                    named.chunks.computeIfAbsent(region, r -> new HashMap<>()).computeIfAbsent(k, x -> new HashSet<>()).add(version);
-                }
-            }
-        }
-    }
-
-    private static void addVersion(Map<String, Set<Integer>> map, String key, Integer version) {
-        if (version != null) {
-            map.computeIfAbsent(key, k -> new HashSet<>()).add(version);
-        }
-    }
-
-    private static String coord(int chunkKey) {
-        return (chunkKey >> 5) + "," + (chunkKey & 31);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> section(Map<String, Object> m, String name) {
-        Object v = m.get(name);
-        return v instanceof Map ? (Map<String, Object>) v : Collections.emptyMap();
-    }
-
-    private long storeSize() {
-        long size = 0;
-        for (String name : new String[]{"store.db", "store.db-wal"}) {
-            try {
-                size += Files.size(store.root.resolve(name));
-            } catch (IOException ignored) {
-                // not there
-            }
-        }
-        return size;
     }
 }

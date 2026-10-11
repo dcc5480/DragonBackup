@@ -274,6 +274,8 @@ public final class Main {
                 return remove(a);
             case "rewrite":
                 return rewrite(a);
+            case "delete":
+                return delete(a);
             default:
                 throw new UsageException("unknown command " + command);
         }
@@ -281,7 +283,7 @@ public final class Main {
 
     /** Commands that read or edit an existing store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
-            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "rewrite");
+            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "rewrite", "delete");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -726,12 +728,24 @@ public final class Main {
     /** Every stored version holding a text or a UUID (StoreSearch). */
     private int find(Args a) throws IOException {
         if (a.positional().isEmpty()) {
-            throw new UsageException("usage: find TEXT_OR_UUID [--ignore-case] [--json]");
+            throw new UsageException("usage: find TEXT_OR_UUID [--ignore-case] [--regex] [--json]");
         }
         String query = String.join(" ", a.positional());
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
-            io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r =
-                    new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, a.flag("--ignore-case"), threads).run();
+            io.github.dcc5480.dragonbackup.core.edit.StoreSearch search;
+            if (a.flag("--regex")) {
+                java.util.regex.Pattern pattern;
+                try {
+                    pattern = java.util.regex.Pattern.compile(query, a.flag("--ignore-case")
+                            ? java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE : 0);
+                } catch (java.util.regex.PatternSyntaxException e) {
+                    throw new UsageException("not a regular expression: " + e.getDescription());
+                }
+                search = new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, pattern, threads);
+            } else {
+                search = new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, a.flag("--ignore-case"), threads);
+            }
+            io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r = search.run();
             if (a.flag("--json")) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 List<Object> matches = new ArrayList<>();
@@ -771,14 +785,14 @@ public final class Main {
         List<String> patterns = a.all("--path");
         if (patterns.isEmpty() || !a.positional().isEmpty()) {
             throw new UsageException("usage: remove --path PATTERN [--path PATTERN ...] [--snapshots all|N|A-B|A,B] [--note TEXT]"
-                    + " [--dry-run] [--compact] [--json]");
+                    + " [--dry-run] [--no-compact] [--json]");
         }
         boolean dryRun = a.flag("--dry-run");
         Log.setup(storePath, "remove");
         try (BackupStore store = BackupStore.open(storePath)) {
             java.util.Set<Integer> selected = snapshotSelection(a.one("--snapshots"), store.snapshotVersions());
             io.github.dcc5480.dragonbackup.core.edit.StoreEditor.Result r = new io.github.dcc5480.dragonbackup.core.edit.StoreEditor(
-                    store, patterns, selected, a.one("--note"), a.flag("--compact")).remove(dryRun);
+                    store, patterns, selected, a.one("--note"), !a.flag("--no-compact")).remove(dryRun);
             for (Map.Entry<Integer, List<String>> e : r.removed.entrySet()) {
                 Log.info((dryRun ? "Would remove from snapshot " : "Removed from snapshot ") + e.getKey() + ": " + String.join(", ", e.getValue()));
             }
@@ -789,12 +803,45 @@ public final class Main {
                     out.println("Snapshot " + e.getKey() + ": " + (dryRun ? "would remove " : "removed ") + e.getValue().size() + " path(s)"
                             + (e.getValue().size() <= 5 ? ": " + String.join(", ", e.getValue()) : ""));
                 }
+                for (String w : r.warnings) {
+                    err.println("Warning: " + w);
+                }
                 if (!quiet) {
-                    String verb = dryRun ? "Would delete " : "Deleted ";
-                    out.println(verb + r.fileVersionsDeleted + " file and " + r.chunkVersionsDeleted + " chunk version(s) no snapshot names"
-                            + (r.partsDeleted > 0 ? ", " + r.partsDeleted + " large-file part(s)" : "")
-                            + (r.storedWhole > 0 ? "; " + r.storedWhole + " version(s) built on them " + (dryRun ? "would be" : "were") + " stored whole" : "")
-                            + ".");
+                    out.println(r.collected.describe(dryRun));
+                    if (!dryRun) {
+                        out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
+                    }
+                }
+            }
+            return 0;
+        }
+    }
+
+    /** Deletes whole snapshots and what only they held (edit.SnapshotDeleter). */
+    private int delete(Args a) throws IOException {
+        if (a.positional().size() != 1) {
+            throw new UsageException("usage: delete SNAPSHOTS [--force] [--dry-run] [--no-compact] [--json]"
+                    + " (SNAPSHOTS: latest, N, A-B, a comma-separated list of those, or all)");
+        }
+        boolean dryRun = a.flag("--dry-run");
+        Log.setup(storePath, "delete");
+        try (BackupStore store = BackupStore.open(storePath)) {
+            java.util.Set<Integer> chosen = snapshotSelection(a.positional().get(0), store.snapshotVersions());
+            if (chosen.isEmpty()) {
+                throw new UsageException("no snapshot matches " + a.positional().get(0));
+            }
+            io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter.Result r = new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(
+                    store, chosen, a.flag("--force"), !a.flag("--no-compact")).delete(dryRun);
+            Log.info((dryRun ? "Would delete snapshots " : "Deleted snapshots ") + r.deleted);
+            if (a.flag("--json")) {
+                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
+            } else {
+                out.println((dryRun ? "Would delete " : "Deleted ") + r.deleted.size() + " snapshot(s): " + r.deleted);
+                for (String w : r.warnings) {
+                    err.println("Warning: " + w);
+                }
+                if (!quiet) {
+                    out.println(r.collected.describe(dryRun));
                     if (!dryRun) {
                         out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
                     }
@@ -806,17 +853,19 @@ public final class Main {
 
     /** Replaces a player's UUID or a text in every stored version (edit.StoreRewriter). */
     private int rewrite(Args a) throws IOException {
-        if (a.positional().size() != 2) {
-            throw new UsageException("usage: rewrite OLD NEW [--note TEXT] [--dry-run] [--compact] [--json]"
-                    + " (OLD a UUID and NEW another or \"random\", or two texts)");
+        boolean random = a.flag("--random");
+        if (a.positional().size() != (random ? 1 : 2)) {
+            throw new UsageException("usage: rewrite OLD (NEW | --random) [--regex] [--ignore-case] [--note TEXT] [--dry-run]"
+                    + " [--no-compact] [--json] (OLD a UUID, a text, or with --regex an expression)");
         }
         boolean dryRun = a.flag("--dry-run");
         Log.setup(storePath, "rewrite");
         try (BackupStore store = BackupStore.open(storePath)) {
             io.github.dcc5480.dragonbackup.core.edit.StoreRewriter rewriter;
             try {
-                rewriter = new io.github.dcc5480.dragonbackup.core.edit.StoreRewriter(store, a.positional().get(0), a.positional().get(1),
-                        a.one("--note"), a.flag("--compact"), threads);
+                rewriter = new io.github.dcc5480.dragonbackup.core.edit.StoreRewriter(store, a.positional().get(0),
+                        random ? null : a.positional().get(1), a.flag("--regex"), a.flag("--ignore-case"), random, a.one("--note"),
+                        !a.flag("--no-compact"), threads);
             } catch (IllegalArgumentException e) {
                 throw new UsageException(e.getMessage());
             }
@@ -830,6 +879,9 @@ public final class Main {
                         + (r.filesRenamed > 0 ? ", renamed " + r.filesRenamed + " file(s)" : "")
                         + (r.storedWhole > 0 ? "; " + r.storedWhole + " stored whole" : "")
                         + (dryRun ? "" : ", with " + r.replacement) + ".");
+                for (String w : r.warnings) {
+                    err.println("Warning: " + w);
+                }
                 if (!dryRun && !quiet) {
                     for (Map.Entry<Integer, Integer> e : r.changedBySnapshot.entrySet()) {
                         out.println("Snapshot " + e.getKey() + ": " + e.getValue() + " file(s) and chunk(s) changed");

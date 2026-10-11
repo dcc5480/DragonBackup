@@ -20,20 +20,16 @@ dropping rarely visited chunks).
 
 ## Removing backups (pruning)
 
-Never on by default. Removing chosen files from snapshots is done: the command-line tool's
-`remove` ([command line](command-line.md#removing-files-from-backups),
-[how](java-engine.md#removing-files)). Still to do:
+Never on by default. Removing chosen files from snapshots and deleting whole snapshots are
+done: the command-line tool's `remove` and `delete` ([command line](command-line.md#removing-files-from-backups),
+[how](java-engine.md#removing-files-and-deleting-snapshots)). Still to do:
 
-- **Delete snapshots**: remove chosen snapshots, then delete every stored version no
-  remaining snapshot names, with the same machinery as `remove` (payloads rewritten under
-  new names before the manifests change, what is built on a deleted version stored whole
-  first, secure delete). A version that is the base of a kept diff is stored whole in that
-  diff's place, so deleting snapshots between kept ones frees space only where the kept
-  versions are not themselves diffs of the deleted ones; rebuilding the kept diffs against
-  kept bases (rebasing) would free more.
-- **A mod command** for `remove`, `rewrite` and deleting snapshots, run like a restore
-  (with a confirmation, and the store's write lock against a backup).
-- **Retention schedules** (keep hourly backups for a day, daily for a month, ...), opt-in.
+- **A mod command** for `remove`, `rewrite` and `delete`, run like a restore (with a
+  confirmation, and the store's write lock against a backup).
+- **Retention schedules** (keep hourly backups for a day, daily for a month, ...), opt-in,
+  built on `delete`.
+- **Rebasing**: after deletions, the first version left of a chunk is stored whole; a
+  later pass could turn it back into a diff of a kept neighbour where that is smaller.
 
 ## Live chunk restores
 

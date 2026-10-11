@@ -63,7 +63,7 @@ public final class BackupStore implements AutoCloseable {
     public final Path root;
     public final Path snapshotsDir;
     public final Path payloadsDir;
-    private final Connection conn;
+    private Connection conn;
     private final boolean readOnly;
     /** Opened with openReadOnly: a read-only connection, nothing written. */
     private final boolean strictlyReadOnly;
@@ -411,7 +411,7 @@ public final class BackupStore implements AutoCloseable {
     }
 
     private void afterWrite() throws SQLException {
-        if (++pendingWrites >= COMMIT_BATCH) {
+        if (++pendingWrites >= COMMIT_BATCH && !holdCommits) {
             conn.commit();
             pendingWrites = 0;
         }
@@ -637,6 +637,70 @@ public final class BackupStore implements AutoCloseable {
     // ------------------------------------------------------------------------------
 
     public static final String WRITE_LOCK = "write.lock";
+
+    private boolean holdCommits;
+
+    /**
+     * While held, writes are not committed in batches: what follows until the hold ends
+     * (which commits) is one transaction, all of it or none if interrupted.
+     */
+    public void holdCommits(boolean hold) {
+        holdCommits = hold;
+        if (!hold) {
+            flush();
+        }
+    }
+
+    /** Every stored file's key (as stored), sorted. */
+    public List<String> filePathList() {
+        List<String> out = new ArrayList<>();
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT DISTINCT path FROM files ORDER BY path")) {
+            while (rs.next()) {
+                out.add(rs.getString(1));
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored files", e);
+        }
+    }
+
+    /** A file's stored versions (key exactly as stored): {version, is a diff, encoding, in parts}, by version. */
+    public List<int[]> fileRows(String storedKey) {
+        List<int[]> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT version, is_diff, encoding, parts FROM files WHERE path = ? ORDER BY version")) {
+            ps.setString(1, storedKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)});
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + storedKey, e);
+        }
+    }
+
+    /**
+     * Keeps snapshot numbers from being used again: the next snapshot is numbered at least
+     * version (after the latest snapshots were deleted).
+     */
+    public void reserveVersionsBelow(int version) {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('next_version', ?)")) {
+            ps.setString(1, String.valueOf(Math.max(version, storedNextVersion())));
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot record the next snapshot number", e);
+        }
+    }
+
+    private int storedNextVersion() {
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'next_version'")) {
+            return rs.next() ? parseFormat(rs.getString(1)) : 0;
+        } catch (SQLException e) {
+            return 0;
+        }
+    }
 
     /**
      * The store's write lock (write.lock in its folder), held until closed: by a backup while
@@ -939,18 +1003,94 @@ public final class BackupStore implements AutoCloseable {
      * auto_vacuum; with compact, rebuilds the whole database instead) and empties the
      * write-ahead log, so deleted data is left in neither file.
      */
-    public void finishErasure(boolean compact) {
+    public void finishErasure() {
         try {
             flush();
             conn.setAutoCommit(true);
             try (Statement st = conn.createStatement()) {
-                st.execute(compact ? "VACUUM" : "PRAGMA incremental_vacuum");
+                st.execute("PRAGMA incremental_vacuum");
                 st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
             } finally {
                 conn.setAutoCommit(false);
             }
         } catch (SQLException e) {
-            throw new StoreException("Cannot compact the store", e);
+            throw new StoreException("Cannot give back the store's free space", e);
+        }
+    }
+
+    /** What compact needs: the bytes the database holds without its free pages, and the bytes free on its disk. */
+    public long[] compactSpace() throws IOException {
+        try (Statement st = conn.createStatement()) {
+            long pageSize = longPragma(st, "page_size");
+            long live = (longPragma(st, "page_count") - longPragma(st, "freelist_count")) * pageSize;
+            // dragonbackup.freeSpace stands in for the disk's free space (tests).
+            long free = Long.getLong("dragonbackup.freeSpace", Files.getFileStore(root).getUsableSpace());
+            return new long[]{live, free};
+        } catch (SQLException e) {
+            throw new IOException("Cannot read the store's size: " + e.getMessage(), e);
+        }
+    }
+
+    private static long longPragma(Statement st, String name) throws SQLException {
+        try (ResultSet rs = st.executeQuery("PRAGMA " + name)) {
+            return rs.next() ? rs.getLong(1) : 0;
+        }
+    }
+
+    /**
+     * Rebuilds the database without its free pages, giving their space back to the disk:
+     * VACUUM INTO a new file beside it, which then takes its place (the old file is intact
+     * until then). Returns false, changing nothing, when the disk has less free space than the
+     * database holds (plus a margin).
+     */
+    public boolean compact() throws IOException {
+        flush();
+        long[] space = compactSpace();
+        if (space[1] < space[0] + space[0] / 10 + (64L << 20)) {
+            return false;
+        }
+        Path db = root.resolve(DB_FILENAME);
+        Path tmp = root.resolve(DB_FILENAME + ".compacting");
+        try {
+            Files.deleteIfExists(tmp);
+            forgetStatements();  // VACUUM refuses to run while a prepared statement is active
+            conn.setAutoCommit(true);
+            try (Statement st = conn.createStatement()) {
+                st.execute("VACUUM INTO '" + tmp.toString().replace("'", "''") + "'");
+                st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+            }
+            conn.close();
+            Files.move(tmp, db, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            Files.deleteIfExists(root.resolve(DB_FILENAME + "-wal"));
+            Files.deleteIfExists(root.resolve(DB_FILENAME + "-shm"));
+            conn = DriverManager.getConnection("jdbc:sqlite:" + db);
+            try (Statement st = conn.createStatement()) {
+                st.execute("PRAGMA journal_mode=WAL");
+                st.execute("PRAGMA synchronous=NORMAL");
+                st.execute("PRAGMA busy_timeout=60000");
+            }
+            conn.setAutoCommit(false);
+            return true;
+        } catch (SQLException e) {
+            Files.deleteIfExists(tmp);
+            throw new IOException("Cannot compact the store: " + e.getMessage(), e);
+        }
+    }
+
+    /** Drops the prepared statements (they belong to a connection being replaced). */
+    private void forgetStatements() {
+        for (java.lang.reflect.Field f : BackupStore.class.getDeclaredFields()) {
+            if (f.getType() == PreparedStatement.class) {
+                try {
+                    PreparedStatement ps = (PreparedStatement) f.get(this);
+                    if (ps != null) {
+                        ps.close();
+                    }
+                    f.set(this, null);
+                } catch (IllegalAccessException | SQLException ignored) {
+                    // prepared again when needed
+                }
+            }
         }
     }
 
@@ -1387,7 +1527,7 @@ public final class BackupStore implements AutoCloseable {
 
     public int nextVersion() {
         TreeMap<Integer, Path> files = manifestFiles();
-        return files.isEmpty() ? 0 : files.lastKey() + 1;
+        return Math.max(files.isEmpty() ? 0 : files.lastKey() + 1, storedNextVersion());
     }
 
     public Path newManifestPath(int version) {

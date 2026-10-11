@@ -417,3 +417,150 @@ def test_rewrite_holds_only_the_rows_later_versions_need(tmp_path):
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     out = restore(store, tmp_path, 9)
     assert (out / 'logs' / 'big.log').read_bytes() == str(NEW).encode() + b'\n' + lines + lines[:8000 * 9]
+
+
+# ---------------------------------------------------------------------------------------
+# placeholders, delete, compacting
+
+
+def test_removing_a_version_others_are_built_on_leaves_a_placeholder(tmp_path):
+    """Removing a log from snapshot 1 of 4: version 2 (an append diff of version 1) is
+    computed again against a placeholder of version 1, not stored whole."""
+    store, copies = backed_up(tmp_path, steps=4)
+    result = remove(store, '--path', 'logs/latest.log', '--snapshots', '1')
+    assert result['placeholders'] == 1 and result['recomputed'] == 1 and result['stored_whole'] == 0, result
+    assert result['file_versions_deleted'] == 0
+    restores_as(store, tmp_path, copies, lambda i, rel: i == 1 and rel == 'logs/latest.log')
+    assert len(find(store, 'UUID of player')['matches']) == 4, 'three kept versions and the placeholder (as its base)'
+
+
+def test_removing_a_chunk_version_others_are_built_on_leaves_a_placeholder(tmp_path):
+    """Chunk 0,0 changes in each of 4 snapshots; version 3 is a diff of version 2. Removing
+    the region file from snapshot 2 keeps version 2 as an empty diff of version 1."""
+    store, copies = backed_up(tmp_path, steps=4)
+    result = remove(store, '--path', 'region/', '--snapshots', '2')
+    assert result['placeholders'] == 1 and result['recomputed'] == 1 and result['stored_whole'] == 0, result
+    restores_as(store, tmp_path, copies, lambda i, rel: i == 2 and rel.startswith('region/'))
+
+
+def test_deleting_snapshots(tmp_path):
+    store, copies = backed_up(tmp_path, steps=5)
+    before = find(store, PLAYER)['matches']
+    result = json.loads(cli('--store', str(store), 'delete', '1-2', '--json').stdout)
+    assert result['deleted'] == [1, 2] and result['stored_whole'] == 0, result
+    assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) == [0, 3, 4]
+    assert not list((store / 'private' / 'snapshots').glob('*_1.json'))
+    assert len(find(store, PLAYER)['matches']) < len(before)
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in (0, 3, 4):
+        problems, summary = compare(copies[index], restore(store, tmp_path, index), exact=True)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
+    # The latest goes too; its number is not used again.
+    assert cli('--store', str(store), 'delete', 'latest').returncode == 0
+    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment').returncode == 0
+    assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) == [0, 3, 5]
+    assert cli('--store', str(store), 'delete', '9').returncode != 0, 'no such snapshot'
+
+
+def test_deleting_an_environment_snapshot_a_world_snapshot_needs(tmp_path):
+    world, env = tmp_path / 'world', tmp_path / 'server'
+    world.mkdir()
+    write_world(world, 0)
+    env.mkdir()
+    (env / 'server.properties').write_text('level-name=world\n')
+    backups = tmp_path / 'dragon_backups'
+    proc = cli('--store', str(backups / 'world'), 'backup', str(world), '--environment', str(env), '--environment-name', 'server')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    env_store = backups / '_environments' / 'server'
+    proc = cli('--store', str(env_store), 'delete', '0')
+    assert proc.returncode != 0 and 'world snapshot 0' in proc.stdout + proc.stderr
+    assert cli('--store', str(backups / 'world'), 'delete', '0').returncode == 0
+    assert cli('--store', str(env_store), 'delete', '0').returncode == 0
+
+
+def test_compacting_needs_room_on_the_disk(tmp_path):
+    """A store without incremental auto-vacuum (as older ones are) keeps freed pages until
+    it is compacted, which needs room on its disk."""
+    def write(world, step):
+        write_world(world, step)
+        (world / 'logs' / 'random.bin').write_bytes(os.urandom(2 << 20))
+
+    store, _ = backed_up(tmp_path, steps=2, write=write)
+    conn = sqlite3.connect(store / 'store.db')
+    conn.execute('PRAGMA auto_vacuum = NONE')
+    conn.execute('VACUUM')
+    conn.close()
+
+    def freelist():
+        c = sqlite3.connect(store / 'store.db')
+        n = c.execute('PRAGMA freelist_count').fetchone()[0]
+        c.close()
+        return n
+
+    proc = cli('--store', str(store), 'remove', '--path', 'logs/', jvm_args=('-Ddragonbackup.freeSpace=1000',))
+    assert proc.returncode == 0 and 'Did not compact the store' in proc.stderr, proc.stdout + proc.stderr
+    assert freelist() > 0
+    proc = cli('--store', str(store), 'remove', '--path', 'playerdata/')
+    assert proc.returncode == 0 and 'Did not compact' not in proc.stderr, proc.stdout + proc.stderr
+    assert freelist() == 0 and not (store / 'store.db.compacting').exists()
+    conn = sqlite3.connect(store / 'store.db')
+    assert conn.execute('PRAGMA journal_mode').fetchone() == ('wal',)
+    conn.close()
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+
+
+# ---------------------------------------------------------------------------------------
+# patterns, random replacement, zip files
+
+
+def write_paths(world, step):
+    write_world(world, step)
+    lines = ''.join(f'[12:00:0{i}] loaded /Users/alex/server/mods/m{i}.jar\n' for i in range(step + 1))
+    (world / 'logs' / 'latest.log').write_text(lines + 'Players: Alex, ALEX\n')
+
+
+def test_find_and_rewrite_an_expression(tmp_path):
+    store, _ = backed_up(tmp_path, steps=2, write=write_paths)
+    assert {m['path'] for m in find(store, '/Users/[^/]+/', '--regex')['matches']} == {'logs/latest.log'}
+    result = rewrite(store, '(/Users/)[^/]+/', '$1someone/', '--regex')
+    assert result['file_versions_rewritten'] == 2
+    out = restore(store, tmp_path, 1)
+    log = (out / 'logs' / 'latest.log').read_text()
+    assert '/Users/alex/' not in log and log.count('/Users/someone/server/mods/') == 2
+
+
+def test_random_replacement_is_one_per_match(tmp_path):
+    store, _ = backed_up(tmp_path, steps=2, write=write_paths)
+    rewrite(store, '/Users/[^/]+/', '--random', '--regex')
+    rewrite(store, 'alex', '--random', '--ignore-case')
+    logs = [(restore(store, tmp_path, i) / 'logs' / 'latest.log').read_text() for i in range(2)]
+    assert all('alex' not in log.lower() for log in logs)
+    homes = {line.split(' loaded ')[1].split('server/')[0] for log in logs for line in log.splitlines() if ' loaded ' in line}
+    assert len(homes) == 1 and len(next(iter(homes))) == len('/Users/alex/'), 'the same random text everywhere, same shape'
+    names = logs[1].splitlines()[-1]
+    assert names.startswith('Players: ') and names[9:13].istitle() and names[15:].isupper(), 'case kept: ' + names
+    assert find(store, '/Users/alex/')['matches'] == []
+
+
+def test_find_and_rewrite_inside_a_zip(tmp_path):
+    import io
+    import zipfile
+
+    def write(world, step):
+        write_world(world, step)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr(f'playerdata/{PLAYER}.dat', b'binary')
+            z.writestr('notes.txt', f'owner {PLAYER}\n')
+            z.writestr('stored.txt', 'nothing', compress_type=zipfile.ZIP_STORED)
+        (world / 'data' / 'archive.zip').parent.mkdir(exist_ok=True)
+        (world / 'data' / 'archive.zip').write_bytes(buf.getvalue())
+
+    store, _ = backed_up(tmp_path, steps=1, write=write)
+    where = {m['path']: m['where'] for m in find(store, PLAYER)['matches'] if m['kind'] == 'file'}
+    assert where['data/archive.zip'] == [f'zip:playerdata/{PLAYER}.dat (name)', 'zip:notes.txt (bytes)']
+    rewrite(store, PLAYER, NEW)
+    with zipfile.ZipFile(restore(store, tmp_path, 0) / 'data' / 'archive.zip') as z:
+        assert z.namelist() == [f'playerdata/{NEW}.dat', 'notes.txt', 'stored.txt']
+        assert z.read('notes.txt') == f'owner {NEW}\n'.encode() and z.read('stored.txt') == b'nothing'
+        assert z.getinfo('stored.txt').compress_type == zipfile.ZIP_STORED

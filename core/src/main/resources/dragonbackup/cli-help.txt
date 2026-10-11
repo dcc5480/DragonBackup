@@ -23,6 +23,7 @@ Look at a store:
 Edit a store:
   remove           Remove files or folders from snapshots and erase them from the store
   rewrite          Replace a player's UUID or a text in every stored version
+  delete           Delete snapshots and what only they hold
 
 Restore:
   restore          Restore a snapshot into a folder
@@ -57,7 +58,7 @@ Examples:
   PROG --store dragon_backups/_environments/server list
 
 @@ find
-Usage: PROG --store STORE find TEXT_OR_UUID [--ignore-case] [--json]
+Usage: PROG --store STORE find TEXT_OR_UUID [--ignore-case] [--regex] [--json]
 
 Searches every chunk and file version the store holds, rebuilt as it was, including
 versions no snapshot uses any more, and lists each version that holds the text: the region
@@ -65,30 +66,35 @@ file and chunk, or the file, where in it (NBT paths, the file's name, or its byt
 the snapshots that use that version. A UUID (with or without dashes) is also found in the
 other forms Minecraft and mods write it: an int array of four, a pair of longs (UUIDMost
 and UUIDLeast, or a long array of two), and in file names such as playerdata/<uuid>.dat.
+It also looks inside gzip files (old logs) and zip files, but not jars.
 
 Use it to see where a player's data is before removing it, or whether a store holds a
 secret such as a token. It reads every version, so it takes about as long as verify --deep.
 
 Options:
   --ignore-case    Match the text in any case (a UUID always is)
+  --regex          The text is a regular expression (Java syntax)
   --json           Print the matches as JSON
 
 Examples:
   PROG --store dragon_backups/MyWorld find 0f3b9c2e-1111-2222-3333-444455556666
   PROG --store dragon_backups/_environments/server find --ignore-case password
+  PROG --store dragon_backups/_environments/server find --regex '/(home|Users)/[^/]+/'
 
 @@ remove
 Usage: PROG --store STORE remove --path PATTERN [--path PATTERN ...]
-       [--snapshots all|latest|N|A-B|A,B] [--note TEXT] [--dry-run] [--compact] [--json]
+       [--snapshots all|latest|N|A-B|A,B] [--note TEXT] [--dry-run] [--no-compact]
+       [--json]
 
 Takes the files and folders the patterns select (as in a rules file: "logs/",
 "playerdata/<uuid>.dat", "DIM-1/" for a whole dimension's region files, "!" to keep one)
 out of the chosen snapshots, all of them by default. Then it deletes every stored version
-of those paths that no snapshot names any more. A version that another one was built on
-(a diff of it, or a copy with the same content) is first stored whole in that other one,
-so every snapshot still restores exactly. What is deleted is overwritten in the database
-and its log, not just marked free. Each changed snapshot records that paths were removed,
-how many, and the note, but not their names.
+of those paths that no snapshot names any more. A version that a kept one was built on
+stays as an empty placeholder, and what was built on it is computed again, so every
+snapshot still restores exactly and stays small. What is deleted is overwritten in the
+database and its log, not just marked free, and the store is then compacted if its disk
+has room. Each changed snapshot records that paths were removed, how many, and the note,
+but not their names.
 
 A version a snapshot you did not choose still names is kept. Back up the store first if
 you might want the data back, and run "find" afterwards to check that nothing is left.
@@ -101,8 +107,9 @@ Options:
                    comma-separated list of those
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only show what would be removed and deleted
-  --compact        Rebuild the database afterwards to give back all the space (slower;
-                   needs free space about the store's size)
+  --no-compact     Do not rebuild the database afterwards (which gives the freed space
+                   back to the disk; it needs free space about the store's size, and is
+                   skipped with a warning without it)
   --json           Print the result as JSON
 
 Examples:
@@ -111,31 +118,61 @@ Examples:
   PROG --store dragon_backups/_environments/server remove --path config/secrets.toml
 
 @@ rewrite
-Usage: PROG --store STORE rewrite OLD NEW [--note TEXT] [--dry-run] [--compact] [--json]
+Usage: PROG --store STORE rewrite OLD (NEW | --random) [--regex] [--ignore-case]
+       [--note TEXT] [--dry-run] [--no-compact] [--json]
 
 Replaces OLD by NEW in every chunk and file version the store holds, also versions no
 snapshot uses. OLD is a player's UUID (with or without dashes) and NEW another UUID, or
 "random" for a new one: it is replaced in every form find finds it (text in either form
 and case, which is kept; an int array of four; a pair of longs) and in file names, so
-playerdata/<old>.dat becomes playerdata/<new>.dat. Otherwise OLD and NEW are texts, such
-as a player's name, replaced as they are in NBT strings and in other files' bytes (also
-inside gzip files such as old logs).
+playerdata/<old>.dat becomes playerdata/<new>.dat. Otherwise OLD is a text, or with
+--regex a regular expression (NEW may name its groups: $1), replaced in NBT strings and
+keys, in file names, and in other files' text, also inside gzip and zip files (not jars).
+With --random each distinct match gets a random text of its shape (letters by letters of
+the same case, digits by digits, the rest kept), the same one everywhere.
 
 Rewritten versions keep their numbers, so snapshots keep pointing at them, and are stored
 as diffs where one is exact. Each snapshot naming a rewritten version records which files
 and chunks changed, so validating it against its world leaves those out. The old bytes are
-overwritten in the database and its log. The store's logs (in private/logs) still name
-OLD. Run "find OLD" afterwards: it should find nothing.
+overwritten in the database and its log, and the store is compacted if its disk has room.
+The store's logs (in private/logs) still name OLD. Run "find OLD" afterwards: it should
+find nothing.
 
 Options:
+  --random         Replace each match by a random text of its shape (or a random UUID)
+  --regex          OLD is a regular expression (Java syntax)
+  --ignore-case    Match OLD in any case (a UUID always is)
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only count what would be rewritten
-  --compact        Rebuild the database afterwards to give back the space
+  --no-compact     Do not rebuild the database afterwards (see remove)
   --json           Print the result as JSON (with the UUID chosen for "random")
 
 Examples:
   PROG --store dragon_backups/MyWorld rewrite 0f3b9c2e-1111-2222-3333-444455556666 random
-  PROG --store dragon_backups/_environments/server rewrite Alex Player1 --dry-run
+  PROG --store dragon_backups/_environments/server rewrite Alex --random --ignore-case
+  PROG --store dragon_backups/_environments/server rewrite --regex '(/home/)[^/]+/' '$1someone/'
+
+@@ delete
+Usage: PROG --store STORE delete SNAPSHOTS [--force] [--dry-run] [--no-compact] [--json]
+
+Deletes the snapshots (latest, a number, a range A-B, a comma-separated list of those, or
+all) and every stored version only they held. A version a remaining snapshot is built on
+stays as an empty placeholder and what was built on it is computed again, so every
+remaining snapshot restores exactly. Deleted data is overwritten, and the store is then
+compacted if its disk has room. Snapshot numbers are not used again.
+
+An environment snapshot that a world snapshot links to is kept unless --force: delete the
+world snapshot first.
+
+Options:
+  --force          Delete environment snapshots that world snapshots link to
+  --dry-run        Only show what would be deleted
+  --no-compact     Do not rebuild the database afterwards (see remove)
+  --json           Print the result as JSON
+
+Examples:
+  PROG --store dragon_backups/MyWorld delete 0-19 --dry-run
+  PROG --store dragon_backups/MyWorld delete 3,7
 
 @@ info
 Usage: PROG --store STORE info SNAPSHOT

@@ -582,29 +582,46 @@ adds `"files": [path, ...]` and `"chunks": {region: ["x,z", ...]}`, the changed 
 the snapshot names (renamed files under their new names); validating such a snapshot
 against the world it came from leaves those out and counts them as edited.
 
-### Removing files
+### Removing files and deleting snapshots
 
-`remove` (`StoreEditor`) works in an order that leaves a consistent store at every step,
-so an interrupted run is finished by running it again:
+`remove` (`StoreEditor`) and `delete` (`SnapshotDeleter`) work in an order that leaves a
+consistent store at every step, so an interrupted run is finished by running it again:
 
-1. It reads every snapshot's payload: the selected paths the chosen snapshots lose, and
-   the versions of them the other snapshots name (including the removed-chunk markers of
-   chunk range backups). Every stored version of a selected path that no snapshot names
-   is to be deleted, with the region files' timestamp tables and re-saved values no
-   snapshot names.
-2. A version built directly on one of those is stored whole first: a diff of it (chunks
-   too), an append diff of it, a version with the same content (`SAME_AS`) or another
-   file's append diff of it (found with one query over the rows that name another
-   file's version). A large file is stored in parts again. A version further along a
-   chain is untouched: it is now built on the version stored whole.
-3. New payloads are written for the changed snapshots and for every snapshot whose
-   payload is, or is based on, a changed one's, under new names; then each manifest is
-   rewritten to name its new payload, with the edit note. Only then are the old payloads
-   deleted.
-4. The rows are deleted with SQLite's `secure_delete` on (also for the rows step 2
-   replaced), then the parts no large file names, then the region entries with nothing
-   left. Free pages are given back (stores made with incremental auto-vacuum, or all of
-   them with `--compact`, which runs `VACUUM`), and the write-ahead log is truncated.
+1. They read every snapshot that stays, as it will be: what each names of the paths in
+   question (for `delete`, everything), including the removed-chunk markers of chunk
+   range backups, the region files' timestamp tables and re-saved values. `Collector`
+   holds this compactly: per region a set of longs (chunk and version), per file a set of
+   versions.
+2. The manifests change first. `remove` writes new payloads for the changed snapshots and
+   for every snapshot whose payload is, or is based on, a changed one's, under new names,
+   rewrites each manifest to name its new payload (with the edit note), and only then
+   deletes the old payloads (`PayloadEdits`). `delete` deletes the snapshots' manifests and
+   private files, then does the same for the snapshots that named their payloads. From
+   here on no snapshot names a version about to go.
+3. `Collector` goes through every stored file and region file in question, one at a time.
+   For each chunk (and each file, with the rows of other files built on it), in one
+   transaction: every version no snapshot names is deleted, except one that a kept
+   version is built on (a diff or append diff of it, a version with the same content,
+   another file's append diff of it). That one becomes a placeholder: an empty diff (for a
+   file, an empty append diff) of the nearest earlier kept version, holding no data, and
+   each kept version built on it is computed again against it, verified as on backup (a
+   chunk diff, an NBT diff, an append diff if it still only grew; else stored whole). Its
+   number and the diff tree stay, so later backups keep their short chains (the jump
+   bases of `Chains.jumpBase`). Without an earlier kept version (or when that one's chain
+   is already 40 versions long), the first version built on it is stored whole and the
+   others are computed against that one; versions with the same content name one of
+   them, which holds the content. A large version built on a deleted one is stored whole
+   in parts. Deleted rows are overwritten (`secure_delete`), then the parts no large file
+   names and the region entries with nothing left are deleted.
+4. Free pages are given back (stores made with incremental auto-vacuum) and the
+   write-ahead log is truncated. Then the store is compacted unless `--no-compact`: `VACUUM
+   INTO` a new file beside it, which replaces it (the old file stays intact until then);
+   that needs free space about the size of what the store holds, and is skipped with a
+   warning without it.
+
+`delete` records the next snapshot number in `store_meta` (`next_version`) when it
+deletes the latest snapshots, so numbers are not used again; a backup's previous snapshot
+is the latest one there is.
 
 Keys are compared as stored. In a store with manifests from before `keys_exact`, a
 backslash in a stored key also matches as `/`, and a version is kept if a snapshot names
