@@ -22,8 +22,12 @@ A store is the folder holding one world's backups: `store.db` (the stored data) 
 - `dragon_backups/<world>`: each world's store, in the game folder or server folder;
 - `dragon_backups/_environments/<game folder>`: the environment backups (mods, configs).
 
-Every command takes the store with `--store`. A command that reads a store refuses a
-folder that is not one, and names the stores inside it:
+Every command takes the store with `--store`. Commands that only look at a store or
+restore from it (`list`, `info`, `stats`, `verify`, `validate`, `find`, the restores) never
+change it: a store from an older version is read as it is, not upgraded, and one on
+read-only media can be read. Only a restore writes a line into the store's log, if the
+store has a log folder. A command that reads a store refuses a folder that is not one, and
+names the stores inside it:
 
 ```text
 $ dragonbackup --store dragon_backups list

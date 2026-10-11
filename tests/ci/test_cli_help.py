@@ -1,6 +1,9 @@
 """The command-line tool's help, usage errors, and its refusal to create stores when reading."""
+import os
 import re
 from pathlib import Path
+
+import pytest
 
 
 from conftest import cli
@@ -67,3 +70,65 @@ def test_restore_accepts_latest(tmp_path):
     assert (tmp_path / 'files' / 'notes.txt').read_text() == 'two'
     proc = cli('--store', str(store), 'restore', 'newest', str(tmp_path / 'x'))
     assert proc.returncode == 2 and 'invalid snapshot newest' in proc.stderr
+
+
+def _all_bytes(store):
+    """Every file's bytes, but SQLite's write-ahead log and its index, which a reader opens
+    (empty, holding nothing of the store) so it can read while a backup writes."""
+    return {p.relative_to(store): p.read_bytes() for p in store.rglob('*')
+            if p.is_file() and not p.name.endswith(('-wal', '-shm'))}
+
+
+def _read_commands(store, tmp_path):
+    out = tmp_path / 'out'
+    for args in (['list'], ['list', '--json'], ['info', '0'], ['stats'], ['verify', 'all', '--deep'],
+                 ['find', 'level'], ['snapshot-counts', '0'], ['restore', '0', str(out / 'r')],
+                 ['restore-files', '0', str(out / 'f'), '--path', 'level.dat']):
+        proc = cli('--store', str(store), *args)
+        assert proc.returncode == 0, (args, proc.stdout + proc.stderr)
+    assert (out / 'r' / 'level.dat').exists() and (out / 'f' / 'level.dat').exists()
+
+
+def _small_store(tmp_path):
+    import gzip
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'level.dat').write_bytes(gzip.compress(b'\x0a\x00\x00\x00', mtime=0))
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    return store
+
+
+def test_reading_an_older_store_changes_nothing(tmp_path):
+    """Looking at or restoring from a store from an older format neither upgrades it nor
+    writes logs into it."""
+    import shutil
+    import sqlite3
+    store = _small_store(tmp_path)
+    shutil.rmtree(store / 'private')
+    conn = sqlite3.connect(store / 'store.db')
+    conn.execute('ALTER TABLE chunks DROP COLUMN compression')
+    conn.execute("UPDATE store_meta SET value = '8' WHERE key = 'format_version'")
+    conn.commit()
+    conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    conn.close()
+    before = _all_bytes(store)
+    _read_commands(store, tmp_path)
+    assert _all_bytes(store) == before
+
+
+@pytest.mark.skipif(os.name == 'nt' or hasattr(os, 'geteuid') and os.geteuid() == 0, reason='POSIX permissions')
+def test_a_store_on_read_only_media_can_be_read(tmp_path):
+    import sqlite3
+    store = _small_store(tmp_path)
+    conn = sqlite3.connect(store / 'store.db')
+    conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    conn.close()
+    paths = [store, *store.rglob('*')]
+    for p in paths:
+        p.chmod(0o555 if p.is_dir() else 0o444)
+    try:
+        _read_commands(store, tmp_path)
+    finally:
+        for p in paths:
+            p.chmod(0o755 if p.is_dir() else 0o644)

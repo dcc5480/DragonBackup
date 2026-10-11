@@ -568,7 +568,7 @@ public final class Main {
     }
 
     private int restoreChunks(Args a) throws IOException {
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             int version = snapshotArg(a, 0, store);
             if (a.positional.size() < 2) {
                 throw new UsageException("restore-chunks needs a world directory");
@@ -611,8 +611,7 @@ public final class Main {
 
     private int verify(Args a) throws IOException {
         boolean deep = a.flag("--deep");
-        Log.setup(storePath, "verify");
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             List<Integer> versions;
             if (a.positional.isEmpty() || a.positional.get(0).equals("all")) {
                 versions = store.snapshotVersions();
@@ -651,7 +650,7 @@ public final class Main {
         if (!Files.isDirectory(world)) {
             throw new UsageException("world not found: " + world);
         }
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             int version = snapshotArg(a, 0, store);
             Validator.Result r = new Validator(store, threads, a.flag("--full-validate")).validate(version, world, 10);
             if (!quiet || !r.valid.get()) {
@@ -673,7 +672,7 @@ public final class Main {
 
     @SuppressWarnings("unchecked")
     private int list() throws IOException {
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             for (int v : store.snapshotVersions()) {
                 try {
                     Map<String, Object> m = Manifests.loadMain(store, v);
@@ -692,7 +691,7 @@ public final class Main {
     }
 
     private int listJson() throws IOException {
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(ModCommands.listSnapshots(store), true));
             return 0;
         }
@@ -717,7 +716,7 @@ public final class Main {
     }
 
     private int info(Args a) throws IOException {
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             int version = snapshotArg(a, 0, store);
             out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(Manifests.loadMain(store, version), true));
             return 0;
@@ -730,7 +729,7 @@ public final class Main {
             throw new UsageException("usage: find TEXT_OR_UUID [--ignore-case] [--json]");
         }
         String query = String.join(" ", a.positional());
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r =
                     new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, a.flag("--ignore-case"), threads).run();
             if (a.flag("--json")) {
@@ -908,7 +907,7 @@ public final class Main {
     }
 
     private int stats() throws IOException {
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             long[] chunks = store.countAndSize("chunks");
             long[] files = store.countAndSize("files");
             long dbSize = Files.size(store.root.resolve(BackupStore.DB_FILENAME));

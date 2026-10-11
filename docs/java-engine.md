@@ -536,7 +536,9 @@ of the store.
 ## Store format 9
 
 The store format to be kept from the first release on. Format 8 stores are upgraded in
-place the first time a backup or restore writes to them.
+place the first time a backup or an editing command writes to them. Commands that only
+read a store (`BackupStore.openReadOnly`) never upgrade it: they open it read-only, and
+temporary tables and views stand in for the tables and columns an older store lacks.
 
 ### Private data out of the manifests
 

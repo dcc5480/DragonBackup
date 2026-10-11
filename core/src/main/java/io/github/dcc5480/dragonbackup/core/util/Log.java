@@ -43,6 +43,20 @@ public final class Log {
     private Log() {
     }
 
+    /**
+     * As setup, but only into a store that already has its logs folder: commands that only
+     * read a store (a restore) leave a store that has none, such as one from an older
+     * version or on read-only media, unchanged.
+     */
+    public static synchronized void setupIfPresent(Path storePath, String command) {
+        Path dir = PrivateData.logsDir(storePath);
+        if (Files.isDirectory(dir) && Files.isWritable(dir)) {
+            setup(storePath, command);
+        } else {
+            file = null;
+        }
+    }
+
     public static synchronized void setup(Path storePath, String command) {
         try {
             Path dir = PrivateData.logsDir(storePath);

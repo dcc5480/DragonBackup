@@ -948,13 +948,13 @@ final class ModCommands {
         ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
         List<String> regions = new ArrayList<>(a.all("--region"));
         regions.addAll(a.all("-r"));
-        Log.setup(storePath, "restore");
+        Log.setupIfPresent(storePath, "restore");
         Map<String, Object> startArgs = new LinkedHashMap<>();
         startArgs.put("snapshot", version);
         startArgs.put("output", output);
         startArgs.put("store", storePath);
         Log.commandStart("restore", startArgs);
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.loadMain(store, version);
             Map<String, Object> linked = linkedEnvironment(manifest, environmentSource);
             if (progress != null) {
@@ -962,7 +962,7 @@ final class ModCommands {
                 long nonRegion = counts[1];
                 long region = counts[0];
                 if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world")) && linked != null) {
-                    try (BackupStore env = BackupStore.open((Path) linked.get("store_path"))) {
+                    try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
                         long[] envCounts = fileCounts(Manifests.load(env, (Integer) linked.get("version")));
                         nonRegion += envCounts[1];
                         region += envCounts[0];
@@ -1005,7 +1005,7 @@ final class ModCommands {
                     }
                     envOutput = output.getParent().resolve(FileOps.sanitizeStoreName(envName));
                 }
-                try (BackupStore env = BackupStore.open((Path) linked.get("store_path"))) {
+                try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
                     Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
                     if (progress != null) {
                         envRestorer.onRegionProcessed = () -> progress.advance("restore_region_completed");
@@ -1033,7 +1033,7 @@ final class ModCommands {
     /** A snapshot number, or "latest" for the store's newest snapshot. */
     static int snapshotNumber(String text, Path storePath) throws IOException {
         if (text.equals("latest")) {
-            try (BackupStore store = BackupStore.open(storePath)) {
+            try (BackupStore store = BackupStore.openReadOnly(storePath)) {
                 List<Integer> versions = store.snapshotVersions();
                 if (versions.isEmpty()) {
                     throw new Main.UsageException("the store has no snapshots");
@@ -1077,7 +1077,7 @@ final class ModCommands {
             return 1;
         }
         Map<String, Object> counts = new LinkedHashMap<>();
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.load(store, version);
             long[] c = fileCounts(manifest);
             counts.put("snapshot_kind", String.valueOf(manifest.getOrDefault("snapshot_kind", "world")));
@@ -1147,7 +1147,7 @@ final class ModCommands {
                     Object envVersion = ((Map<?, ?>) meta).get("linked_environment_snapshot_version");
                     if (envStore instanceof String && !((String) envStore).isEmpty() && envVersion instanceof Number
                             && Files.exists(Paths.get((String) envStore).resolve(BackupStore.DB_FILENAME))) {
-                        try (BackupStore env = BackupStore.open(Paths.get((String) envStore))) {
+                        try (BackupStore env = BackupStore.openReadOnly(Paths.get((String) envStore))) {
                             Map<String, Object> em = Manifests.loadMain(env, ((Number) envVersion).intValue());
                             Map<String, Object> es = em.get("stats") instanceof Map ? (Map<String, Object>) em.get("stats") : new LinkedHashMap<>();
                             info.put("environment_files", num(es, "total_files"));
@@ -1187,7 +1187,7 @@ final class ModCommands {
         }
         List<String> regions;
         List<String> files;
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.load(store, version);
             regions = matchingKeys((Map<String, Object>) manifest.get("regions"), patterns);
             files = matchingKeys((Map<String, Object>) manifest.get("other_files"), patterns);
@@ -1199,7 +1199,7 @@ final class ModCommands {
             return 1;
         }
         // Region files (chunk-level storage) are rebuilt whole, like any other matched file.
-        try (BackupStore store = BackupStore.open(storePath)) {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Restorer.Result r = new Restorer(store, threads, null).restoreSelected(version, output, regions, files);
             reportProblems("Restore error", r.errors);
             long failed = r.filesFailed.get() + (r.chunksFailed.get() > 0 ? 1 : 0);
@@ -1572,7 +1572,7 @@ final class ModCommands {
         int version = ((Number) state.get("snapshot_version")).intValue();
         List<Object> from = (List<Object>) state.get("chunks_from");
         List<Object> to = (List<Object>) state.get("chunks_to");
-        try (BackupStore s = BackupStore.open(store)) {
+        try (BackupStore s = BackupStore.openReadOnly(store)) {
             Map<String, Object> regions = (Map<String, Object>) Manifests.load(s, version).get("regions");
             String regionDir = ChunkRestorer.resolveRegionDir(regions, target, String.valueOf(state.get("dimension")));
             ChunkRestorer.Report report = ChunkRestorer.restore(s, version, target, ((Number) from.get(0)).intValue(),

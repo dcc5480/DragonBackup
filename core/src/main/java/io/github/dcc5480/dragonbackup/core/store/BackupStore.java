@@ -65,6 +65,8 @@ public final class BackupStore implements AutoCloseable {
     public final Path payloadsDir;
     private final Connection conn;
     private final boolean readOnly;
+    /** Opened with openReadOnly: a read-only connection, nothing written. */
+    private final boolean strictlyReadOnly;
     private final Map<String, Integer> regionIds = new HashMap<>();
     private final Map<Integer, String> regionPaths = new HashMap<>();
     private int pendingWrites;
@@ -108,8 +110,13 @@ public final class BackupStore implements AutoCloseable {
     }
 
     private BackupStore(Path root, boolean readOnly) throws IOException {
+        this(root, readOnly, false);
+    }
+
+    private BackupStore(Path root, boolean readOnly, boolean strictlyReadOnly) throws IOException {
         this.root = root.toAbsolutePath().normalize();
         this.readOnly = readOnly;
+        this.strictlyReadOnly = strictlyReadOnly;
         this.snapshotsDir = this.root.resolve("snapshots");
         this.payloadsDir = snapshotsDir.resolve("payloads");
         Path db = this.root.resolve(DB_FILENAME);
@@ -118,6 +125,24 @@ public final class BackupStore implements AutoCloseable {
         }
         boolean isNew = !Files.exists(db);
         try {
+            if (strictlyReadOnly) {
+                if (isNew) {
+                    throw new IOException("No store database at " + db);
+                }
+                java.util.Properties props = new java.util.Properties();
+                props.setProperty("open_mode", "1");  // SQLITE_OPEN_READONLY
+                // On read-only media SQLite cannot create the write-ahead log's shared memory file.
+                String url = "jdbc:sqlite:file:" + db.toUri().getRawPath() + (Files.isWritable(this.root) ? "" : "?immutable=1");
+                conn = DriverManager.getConnection(url, props);
+                try (Statement st = conn.createStatement()) {
+                    st.execute("PRAGMA busy_timeout=60000");
+                }
+                checkReadableFormat();
+                shadowMissingSchema();
+                loadRegions();
+                conn.setAutoCommit(true);
+                return;
+            }
             conn = DriverManager.getConnection("jdbc:sqlite:" + db.toString());
             try (Statement st = conn.createStatement()) {
                 if (isNew && !readOnly) {
@@ -174,7 +199,15 @@ public final class BackupStore implements AutoCloseable {
 
     /** An additional connection to the same store for reads from another thread. */
     public BackupStore openReader() throws IOException {
-        return new BackupStore(root, true);
+        return new BackupStore(root, true, strictlyReadOnly);
+    }
+
+    /**
+     * Opens a store only to read it: nothing in it changes, not even an upgrade to the
+     * current format (an older store is read as it is), and a store on read-only media opens.
+     */
+    public static BackupStore openReadOnly(Path root) throws IOException {
+        return new BackupStore(root, true, true);
     }
 
     private void createSchema() throws SQLException {
@@ -228,6 +261,66 @@ public final class BackupStore implements AutoCloseable {
                 formatBefore = hasData ? 1 : 0;
             }
             st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
+        }
+    }
+
+    /** Refuses (read-only) a store written by a newer version, as createSchema does. */
+    private void checkReadableFormat() throws SQLException {
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'format_version'")) {
+            if (rs.next() && parseFormat(rs.getString(1)) > STORE_FORMAT_VERSION) {
+                throw new SQLException("The store was written by a newer version of dragonbackup (store format " + rs.getString(1)
+                        + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update dragonbackup to use it.");
+            }
+        } catch (SQLException e) {
+            if (e.getMessage() != null && e.getMessage().contains("newer version")) {
+                throw e;
+            }
+            // no store_meta: a store from before formats were recorded
+        }
+    }
+
+    /**
+     * For a store from an older format opened read-only: temporary tables and views (which
+     * SQLite looks up before the store's own) stand in for the tables and columns added
+     * since, so every query reads it as createSchema would have upgraded it, without
+     * changing it.
+     */
+    private void shadowMissingSchema() throws SQLException {
+        String[][] tables = {
+            {"regions", "region_id INTEGER", null, "path TEXT", null},
+            {"chunks", "region_id INTEGER", null, "cx INTEGER", null, "cz INTEGER", null, "version INTEGER", null,
+                "is_diff INTEGER", "0", "data BLOB", null, "content_hash BLOB", "NULL", "blob_hash BLOB", "NULL", "compression INTEGER", "NULL"},
+            {"files", "path TEXT", null, "version INTEGER", null, "is_diff INTEGER", "0", "data BLOB", null, "content_hash BLOB", "NULL",
+                "parts INTEGER", "0", "encoding INTEGER", "0", "size INTEGER", "NULL"},
+            {"file_parts", "key BLOB", null, "data BLOB", null, "encoding INTEGER", "0"},
+            {"region_timestamps", "region_id INTEGER", null, "version INTEGER", null, "data BLOB", null},
+            {"chunk_volatile", "region_id INTEGER", null, "version INTEGER", null, "data BLOB", null},
+            {"store_meta", "key TEXT", null, "value TEXT", null},
+        };
+        try (Statement st = conn.createStatement()) {
+            for (String[] t : tables) {
+                java.util.Set<String> present = new java.util.HashSet<>();
+                try (ResultSet rs = st.executeQuery("PRAGMA main.table_info(" + t[0] + ")")) {
+                    while (rs.next()) {
+                        present.add(rs.getString(2));
+                    }
+                }
+                StringBuilder columns = new StringBuilder();
+                StringBuilder select = new StringBuilder();
+                boolean missing = false;
+                for (int i = 1; i < t.length; i += 2) {
+                    String name = t[i].substring(0, t[i].indexOf(' '));
+                    columns.append(columns.length() > 0 ? ", " : "").append(t[i]);
+                    boolean has = present.contains(name);
+                    missing |= !has;
+                    select.append(select.length() > 0 ? ", " : "").append(has ? name : (t[i + 1] != null ? t[i + 1] : "NULL") + " AS " + name);
+                }
+                if (present.isEmpty()) {
+                    st.execute("CREATE TEMP TABLE " + t[0] + " (" + columns + ")");
+                } else if (missing) {
+                    st.execute("CREATE TEMP VIEW " + t[0] + " AS SELECT " + select + " FROM main." + t[0]);
+                }
+            }
         }
     }
 
