@@ -20,7 +20,7 @@ A restored chunk that was stored as a diff, or kept as its stored version with r
 - **zlib** (the default): Java's zlib at level 6. On sample worlds from Minecraft 1.2 to 1.21, including a Linux server world, 100% of about 22,000 recompressed chunks matched byte for byte. A game running on a differently built zlib (for example zlib-ng) can write other, equally valid bytes.
 - **LZ4** (`region-file-compression=lz4`, 1.20.5+): the engine reproduces lz4-java's pure-Java compressor, which Minecraft servers use. It matched every sample chunk and 3,000 fuzzed inputs. Clients that load lz4-java's native library produced different bytes for 2 of 12 sample chunks.
 
-The NBT is exact either way, and Minecraft reads either form. Backups make sure of the compressed bytes too. Which compressor wrote the chunks is the server's doing, not each chunk's, so a backup recompresses its first 64 changed chunks and one in 64 after that. A chunk that does not give its own bytes back is stored whole, and from then on the backup checks every changed chunk (recompressing every one would double the time an incremental backup takes). A chunk saved again with another compression type than its stored version (after switching `region-file-compression`) is stored whole too.
+The NBT is exact either way, and Minecraft reads either form. Which compressor wrote the chunks is the server's doing, not each chunk's, so a backup recompresses its first 64 changed chunks and one in 64 after that (recompressing every one would double the time an incremental backup takes). If one does not give its own bytes back, the chunks are still stored as diffs, the backup's log gets one warning, and the snapshot's `stats.diff_verify.compressed_differently` is `true`: restoring gives back the same chunk data, compressed by Java's zlib, which the game reads as before. A chunk saved with another compression type than its previous version (after switching `region-file-compression`) is a diff too: each diff row records the compression type the restore writes.
 
 Region files are not byte-identical as whole files: a restore writes chunks into fresh sectors, so sector layout and leftover bytes in unused sectors differ. Minecraft only reads chunks through the location table, so this has no effect on the world.
 
@@ -34,7 +34,7 @@ Files the backup deliberately skips (such as `session.lock`, `.DS_Store`, and an
    - `mismatch`: diffs rejected because they did not (the full version was stored)
    - `unsupported`: chunks whose compression cannot be rebuilt (custom compression types), always stored in full
    - `error`: diffs that raised an error (the full version was stored)
-   - `compressed_differently`: changed chunks stored whole because compressing them again gave other bytes (see above)
+   - `compressed_differently`: `true` when a changed chunk did not compress again to its own bytes (see above)
 
    A non-zero `mismatch` count is not data loss, but it points at a case the diff engine does not handle yet and is worth reporting.
 3. **Hashes.** Each stored version records one 64-bit hash, once per stored version rather than per snapshot (8 bytes per changed chunk or file):

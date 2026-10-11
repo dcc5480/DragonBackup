@@ -91,9 +91,9 @@ public final class SnapshotCreator {
 
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
-    /** Changed chunks so far, and whether one did not compress again to its own bytes (see rebuildable). */
+    /** Changed chunks so far, and whether one did not compress again to its own bytes (see checkCompression). */
     private final java.util.concurrent.atomic.AtomicLong changedChunks = new java.util.concurrent.atomic.AtomicLong();
-    private volatile boolean checkEveryChunk;
+    private volatile boolean compressedDifferently;
     static final int REBUILD_CHECK_FIRST = 64;
     static final int REBUILD_CHECK_EVERY = 64;
 
@@ -446,10 +446,14 @@ public final class SnapshotCreator {
         final boolean isDiff;
         final byte[] contentHash;
         final byte[] blobHash;
+        /** A diff's compression type: what a restore compresses the chunk with. */
+        Integer compression;
 
         /** A diff version, identified by the hash of the chunk's uncompressed NBT. */
-        static ChunkRow diff(int x, int z, byte[] data, byte[] contentHash) {
-            return new ChunkRow(x, z, data, true, contentHash, null);
+        static ChunkRow diff(int x, int z, byte[] data, byte[] contentHash, int compression) {
+            ChunkRow row = new ChunkRow(x, z, data, true, contentHash, null);
+            row.compression = compression;
+            return row;
         }
 
         /** A full version (the region file's bytes), identified by the hash of those bytes. */
@@ -509,7 +513,7 @@ public final class SnapshotCreator {
         stats.resavedChunks += rr.resaved;
         consumedMcc.addAll(rr.consumedMcc);
         for (ChunkRow row : rr.rows) {
-            store.putChunk(rr.key, row.x, row.z, version, row.data, row.isDiff, row.contentHash, row.blobHash);
+            store.putChunk(rr.key, row.x, row.z, version, row.data, row.isDiff, row.contentHash, row.blobHash, row.compression);
         }
         stats.totalChunks += rr.total;
         stats.addedChunks += rr.added;
@@ -721,9 +725,12 @@ public final class SnapshotCreator {
                             || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
                 }
             }
-            boolean rebuildable = !identical && raw != null && rebuildable(rr, raw, blob);
+            if (!identical && raw != null) {
+                checkCompression(rr, raw, blob);
+            }
             Map<String, Long> resaved = null;
-            if (rebuildable && !prev.removed && storedType(reader, rr.key, x, z, versions, prev.version) == (blob[4] & 0x7F)) {
+            if (!identical && raw != null && !prev.removed
+                    && storedType(reader, rr.key, x, z, versions, prev.version) == (blob[4] & 0x7F)) {
                 resaved = resavedValues(reader, rr.key, x, z, prev.version, raw);
             }
             if (identical) {
@@ -758,7 +765,7 @@ public final class SnapshotCreator {
             } else {
                 Diff diff = null;
                 int base = prev.version;
-                if (opt.enableDiffs && rebuildable) {
+                if (opt.enableDiffs && raw != null) {
                     List<BackupStore.VersionInfo> upToPrev = new ArrayList<>();
                     if (versions != null) {
                         for (BackupStore.VersionInfo v : versions) {
@@ -784,7 +791,7 @@ public final class SnapshotCreator {
                     }
                 }
                 if (diff != null && diff.serialized.length < blob.length * opt.diffThreshold) {
-                    rr.rows.add(ChunkRow.diff(x, z, diff.serialized, rawHash != null ? rawHash : XXHash.xxh3Digest(raw)));
+                    rr.rows.add(ChunkRow.diff(x, z, diff.serialized, rawHash != null ? rawHash : XXHash.xxh3Digest(raw), blob[4] & 0x7F));
                     rr.entry.put(coord, "D:" + version + ":" + base);
                     rr.diff++;
                     rr.diffSize += diff.serialized.length;
@@ -817,35 +824,37 @@ public final class SnapshotCreator {
     }
 
     /**
-     * Whether a changed chunk may be stored as a diff or as re-saved values: a restore then
-     * compresses it again, which gives its own bytes only if the server compresses as Java's
-     * zlib does (not zlib-ng or libdeflate, which give other, equally valid bytes). That is
-     * the server's doing, not the chunk's, so it is checked on a backup's first changed
-     * chunks and then on a sample (recompressing every one would double a backup's time);
-     * once a chunk does not reproduce, on every chunk, storing such chunks whole.
+     * Notes whether a changed chunk compresses again to its own bytes. A restore rebuilds a
+     * chunk stored as a diff or as re-saved values and compresses it with Java's zlib, as
+     * Minecraft does; a world written with another library (zlib-ng, libdeflate) gets the
+     * same data back in other, equally valid bytes. That is the server's doing, not each
+     * chunk's, so it is checked on a backup's first changed chunks and then on a sample
+     * (recompressing every one would double a backup's time), until one does not; the backup
+     * then warns once.
      */
-    private boolean rebuildable(RegionResult rr, byte[] raw, byte[] blob) {
+    private void checkCompression(RegionResult rr, byte[] raw, byte[] blob) {
         long n = changedChunks.getAndIncrement();
-        if (!checkEveryChunk && n >= REBUILD_CHECK_FIRST && n % REBUILD_CHECK_EVERY != 0) {
-            return true;
+        if (compressedDifferently || (n >= REBUILD_CHECK_FIRST && n % REBUILD_CHECK_EVERY != 0)) {
+            return;
         }
-        if (Compression.reproducesChunk(raw, blob)) {
-            return true;
+        if (!Compression.reproducesChunk(raw, blob)) {
+            compressedDifferently = true;
+            rr.verify.compressedDifferently++;
         }
-        checkEveryChunk = true;
-        rr.verify.compressedDifferently++;
-        return false;
     }
 
     /**
-     * The compression type a stored chunk version is restored with: that of the full version
-     * its diffs start from, the latest full one up to it (a diff never reaches past one); -1
-     * if unknown.
+     * The compression type a stored chunk version is restored with: its diff row's, or for
+     * diffs from before store format 9 that of the full version they start from, the latest
+     * full one up to it (a diff never reaches past one); -1 if unknown.
      */
     private static int storedType(BackupStore reader, String region, int x, int z, List<BackupStore.VersionInfo> versions, int version) {
         if (versions != null) {
             for (int i = versions.size() - 1; i >= 0; i--) {
                 BackupStore.VersionInfo v = versions.get(i);
+                if (v.version == version && v.isDiff && v.compression != null) {
+                    return v.compression;
+                }
                 if (v.version <= version && !v.isDiff) {
                     return reader.chunkType(region, x, z, v.version);
                 }
@@ -1521,12 +1530,15 @@ public final class SnapshotCreator {
             verify.put("mismatch", (long) verifyStats.mismatch);
             verify.put("error", (long) verifyStats.error);
             verify.put("unsupported", (long) verifyStats.unsupported);
-            verify.put("compressed_differently", (long) verifyStats.compressedDifferently);
+            if (verifyStats.compressedDifferently > 0) {
+                verify.put("compressed_differently", Boolean.TRUE);
+            }
         }
         m.put("diff_verify", verify);
         if (verifyStats.compressedDifferently > 0) {
-            Log.info(verifyStats.compressedDifferently + " changed chunk(s) stored whole: they were compressed by another"
-                    + " library than Java's, so a rebuilt copy would not have the same bytes");
+            Log.warning("This world's chunks are compressed differently from Java's zlib (another library, such as"
+                    + " zlib-ng or libdeflate). Restores give back the same chunk data, compressed by Java's zlib as"
+                    + " Minecraft does; the compressed bytes differ from the original.");
         }
         if (!verifyStats.mismatchSamples.isEmpty()) {
             Log.warning("Verify-on-write: " + verifyStats.mismatch + " chunk(s) or file(s) stored whole because their diff"

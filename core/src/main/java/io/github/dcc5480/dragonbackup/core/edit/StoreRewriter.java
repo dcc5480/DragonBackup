@@ -288,7 +288,7 @@ public final class StoreRewriter {
             }
             oldRaw.put(info.version, raw);
             newRaw.put(info.version, holding.contains(info.version) ? replaceNbt(raw, region + ":" + x + "," + z) : raw);
-            type.put(info.version, chain.baseBlob[4] & 0x7F);
+            type.put(info.version, chain.compression);
             if (info.isDiff) {
                 base.put(info.version, diffBase(store.getChunk(region, x, z, info.version).data, versions, info.version));
             }
@@ -318,7 +318,7 @@ public final class StoreRewriter {
                 }
             }
             if (diff != null) {
-                store.putChunk(region, x, z, v, diff.serialized, true, XXHash.xxh3Digest(raw), null);
+                store.putChunk(region, x, z, v, diff.serialized, true, XXHash.xxh3Digest(raw), null, type.get(v));
             } else {
                 if (b != null) {
                     storedWhole++;

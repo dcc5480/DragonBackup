@@ -185,6 +185,7 @@ public final class BackupStore implements AutoCloseable {
                     + "PRIMARY KEY (region_id, cx, cz, version))");
             ensureColumn(st, "chunks", "content_hash", "BLOB");
             ensureColumn(st, "chunks", "blob_hash", "BLOB");
+            ensureColumn(st, "chunks", "compression", "INTEGER");
             st.execute("CREATE TABLE IF NOT EXISTS files (path TEXT NOT NULL, version INTEGER NOT NULL, "
                     + "is_diff INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, PRIMARY KEY (path, version))");
             ensureColumn(st, "files", "is_diff", "INTEGER NOT NULL DEFAULT 0");
@@ -363,6 +364,8 @@ public final class BackupStore implements AutoCloseable {
         public final byte[] blobHash;
         /** A file stored in parts: data holds the parts' keys (see LargeFiles). */
         public final boolean parts;
+        /** A chunk diff's compression type (see putChunk), or null. */
+        public Integer compression;
 
         Row(byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash) {
             this(data, isDiff, contentHash, blobHash, false);
@@ -383,6 +386,8 @@ public final class BackupStore implements AutoCloseable {
         public final boolean isDiff;
         public final byte[] contentHash;
         public final byte[] blobHash;
+        /** A chunk diff's compression type (see putChunk), or null. */
+        public Integer compression;
 
         VersionInfo(int version, boolean isDiff, byte[] contentHash, byte[] blobHash) {
             this.version = version;
@@ -393,11 +398,20 @@ public final class BackupStore implements AutoCloseable {
     }
 
     public void putChunk(String region, int cx, int cz, int version, byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash) {
+        putChunk(region, cx, cz, version, data, isDiff, contentHash, blobHash, null);
+    }
+
+    /**
+     * compression: for a diff, the compression type a restore writes the chunk with (store
+     * format 9; null for diffs written before, which take their full version's type).
+     */
+    public void putChunk(String region, int cx, int cz, int version, byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash,
+                         Integer compression) {
         try {
             int id = regionId(region, true);
             if (insertChunk == null) {
-                insertChunk = conn.prepareStatement("INSERT OR REPLACE INTO chunks (region_id, cx, cz, version, is_diff, data, content_hash, blob_hash) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                insertChunk = conn.prepareStatement("INSERT OR REPLACE INTO chunks (region_id, cx, cz, version, is_diff, data, content_hash, "
+                        + "blob_hash, compression) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
             }
             insertChunk.setInt(1, id);
             insertChunk.setInt(2, cx);
@@ -407,6 +421,11 @@ public final class BackupStore implements AutoCloseable {
             insertChunk.setBytes(6, data);
             insertChunk.setBytes(7, contentHash);
             insertChunk.setBytes(8, blobHash);
+            if (compression == null) {
+                insertChunk.setNull(9, java.sql.Types.INTEGER);
+            } else {
+                insertChunk.setInt(9, compression);
+            }
             insertChunk.executeUpdate();
             afterWrite();
         } catch (SQLException e) {
@@ -421,7 +440,8 @@ public final class BackupStore implements AutoCloseable {
                 return null;
             }
             if (selectChunk == null) {
-                selectChunk = conn.prepareStatement("SELECT data, is_diff, content_hash, blob_hash FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?");
+                selectChunk = conn.prepareStatement("SELECT data, is_diff, content_hash, blob_hash, compression FROM chunks "
+                        + "WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?");
             }
             selectChunk.setInt(1, id);
             selectChunk.setInt(2, cx);
@@ -431,7 +451,10 @@ public final class BackupStore implements AutoCloseable {
                 if (!rs.next()) {
                     return null;
                 }
-                return new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3), rs.getBytes(4));
+                Row row = new Row(rs.getBytes(1), rs.getInt(2) != 0, rs.getBytes(3), rs.getBytes(4));
+                int compression = rs.getInt(5);
+                row.compression = rs.wasNull() ? null : compression;
+                return row;
             }
         } catch (SQLException e) {
             throw new StoreException("Cannot read chunk " + region + ":" + cx + "," + cz, e);
@@ -474,13 +497,17 @@ public final class BackupStore implements AutoCloseable {
                 return out;
             }
             if (selectRegionIndex == null) {
-                selectRegionIndex = conn.prepareStatement("SELECT cx, cz, version, is_diff, content_hash, blob_hash FROM chunks WHERE region_id = ? ORDER BY version");
+                selectRegionIndex = conn.prepareStatement("SELECT cx, cz, version, is_diff, content_hash, blob_hash, compression FROM chunks "
+                        + "WHERE region_id = ? ORDER BY version");
             }
             selectRegionIndex.setInt(1, id);
             try (ResultSet rs = selectRegionIndex.executeQuery()) {
                 while (rs.next()) {
                     int key = (rs.getInt(1) << 5) | rs.getInt(2);
-                    out.computeIfAbsent(key, k -> new ArrayList<>()).add(new VersionInfo(rs.getInt(3), rs.getInt(4) != 0, rs.getBytes(5), rs.getBytes(6)));
+                    VersionInfo info = new VersionInfo(rs.getInt(3), rs.getInt(4) != 0, rs.getBytes(5), rs.getBytes(6));
+                    int compression = rs.getInt(7);
+                    info.compression = rs.wasNull() ? null : compression;
+                    out.computeIfAbsent(key, k -> new ArrayList<>()).add(info);
                 }
             }
             return out;

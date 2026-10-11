@@ -562,6 +562,14 @@ computer, and still restores, linked environment included. It still holds the wo
 itself: player files and UUIDs, and whatever players wrote (see the
 [guide](guide.md#sharing-backups)).
 
+### Compression type of chunk diffs
+
+`chunks.compression` holds, for each diff row, the compression type (1 gzip, 2 zlib, 3
+none, 4 LZ4) a restore writes that chunk version with, so a chunk saved with another
+compression than its previous version (the server switched `region-file-compression`)
+is still a diff. Diff rows from before have none and take their full version's type, as
+every chain did then.
+
 ### Edits
 
 A manifest may list changes made to its snapshot after it was taken, by the store editing

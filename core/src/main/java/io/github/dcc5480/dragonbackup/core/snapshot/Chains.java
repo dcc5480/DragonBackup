@@ -29,12 +29,15 @@ public final class Chains {
         public final byte[] contentHash;
         /** Stored versions read: the full base first, then each diff in order. */
         public final List<Integer> versions;
+        /** The compression type the version is restored with: its diff's, or the full base's. */
+        public final int compression;
 
-        Chain(byte[] baseBlob, List<Diff> diffs, byte[] contentHash, List<Integer> versions) {
+        Chain(byte[] baseBlob, List<Diff> diffs, byte[] contentHash, List<Integer> versions, Integer compression) {
             this.baseBlob = baseBlob;
             this.diffs = diffs;
             this.contentHash = contentHash;
             this.versions = versions;
+            this.compression = compression != null ? compression : baseBlob[4] & 0x7F;
         }
 
         /** "full v3 + diffs v5, v7": which stored versions a rebuild used (for error messages). */
@@ -53,6 +56,7 @@ public final class Chains {
         Set<Integer> visited = new HashSet<>();
         int current = version;
         byte[] contentHash = null;
+        Integer compression = null;
         List<Integer> versions = new ArrayList<>();
         while (true) {
             if (!visited.add(current)) {
@@ -65,11 +69,12 @@ public final class Chains {
             versions.add(current);
             if (current == version && row.isDiff) {
                 contentHash = row.contentHash;
+                compression = row.compression;
             }
             if (!row.isDiff) {
                 Collections.reverse(diffs);
                 Collections.reverse(versions);
-                return new Chain(row.data, diffs, contentHash, versions);
+                return new Chain(row.data, diffs, contentHash, versions, compression);
             }
             Diff diff;
             try {
@@ -122,7 +127,7 @@ public final class Chains {
             throw new IOException("rebuilt from " + chain.describe() + " does not match the hash recorded for v" + version
                     + " (one of these stored versions is damaged)");
         }
-        int type = chain.baseBlob[4] & 0xFF;
+        int type = chain.compression;
         byte[] blob = Compression.compressChunk(raw, type);
         if (blob == null) {
             throw new IOException("Unsupported chunk compression type " + type);

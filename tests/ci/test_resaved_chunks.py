@@ -181,13 +181,7 @@ def _restores_exactly(store, tmp_path, worlds):
         assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
 
 
-def test_chunks_another_library_compressed_are_stored_whole(tmp_path):
-    """Neither a diff nor re-saved values could restore them byte for byte: compressing
-    them again (with Java's zlib) gives other bytes."""
-    a, b = _pair()
-    store = tmp_path / 'store'
-    series = [(a, _old_chunk()), (resave(a, 100, compression=other_library), _old_chunk()),
-              (resave(b, 0, compression=other_library), _old_chunk())]
+def _backups(store, tmp_path, series):
     worlds = []
     for index, (modern, old) in enumerate(series):
         world = tmp_path / f'world-{index}'
@@ -195,26 +189,52 @@ def test_chunks_another_library_compressed_are_stored_whole(tmp_path):
         worlds.append(world)
         proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
         assert proc.returncode == 0, proc.stdout + proc.stderr
-    for index in (1, 2):
-        stats = manifest(store, index)['stats']
-        assert stats.get('resaved_chunks', 0) == 0 and stats.get('diff_chunks', 0) == 0, stats
-        assert stats['diff_verify']['compressed_differently'] == 1, stats
-        assert payload(store, index)['regions'][MODERN]['0,0'] == index, 'a full version of its own'
-    _restores_exactly(store, tmp_path, worlds)
+    return worlds, proc
 
 
-def test_a_chunk_saved_again_with_another_compression_is_stored_whole(tmp_path):
-    """A server switched to LZ4 (region-file-compression) saves a chunk again with only
-    LastUpdate changed: the stored version would restore it with its old compression."""
-    a, _ = _pair()
+def test_chunks_another_library_compressed_are_still_diffed(tmp_path):
+    """Compressing them again (with Java's zlib) gives other bytes: they are stored as diffs
+    and re-saved values all the same, restore with the same data, and the backup warns once."""
+    a, b = _pair()
     store = tmp_path / 'store'
-    worlds = []
-    for index, modern in enumerate([a, resave(a, 100, compression=4)]):
-        world = tmp_path / f'world-{index}'
-        _write(world, modern, _old_chunk())
-        worlds.append(world)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert manifest(store, 1)['stats'].get('resaved_chunks', 0) == 0
-    assert payload(store, 1)['regions'][MODERN]['0,0'] == 1
-    _restores_exactly(store, tmp_path, worlds)
+    series = [(a, _old_chunk()), (resave(a, 100, compression=other_library), _old_chunk()),
+              (resave(b, 0, compression=other_library), _old_chunk())]
+    worlds, _ = _backups(store, tmp_path, series)
+    log = ''.join(f.read_text() for f in (store / 'private' / 'logs').glob('*.log'))
+    assert log.count('compressed differently') == 2, 'one warning from each backup that found such chunks'
+    stats = manifest(store, 1)['stats']
+    assert stats.get('resaved_chunks', 0) + stats.get('diff_chunks', 0) == 1, stats
+    stats = manifest(store, 2)['stats']
+    assert stats['diff_chunks'] == 1 and stats['diff_verify']['compressed_differently'] is True, stats
+    for index, world in enumerate(worlds):
+        out = tmp_path / f'restored-{index}'
+        assert cli('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        problems, summary = compare(world, out)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
+
+
+def test_a_chunk_saved_with_another_compression_is_diffed(tmp_path):
+    """A server switched to LZ4 (region-file-compression) and back: each change is a diff
+    whose row says which compression the restore writes."""
+    a, b = _pair()
+    store = tmp_path / 'store'
+    series = [(a, _old_chunk()), (resave(a, 100, compression=4), _old_chunk()),
+              (resave(b, 0, compression=4), _old_chunk()), (resave(b, 50), _old_chunk())]
+    worlds, _ = _backups(store, tmp_path, series)
+    for index in (1, 2, 3):
+        assert manifest(store, index)['stats'].get('diff_chunks', 0) == 1, index
+    conn = sqlite3.connect(store / 'store.db')
+    types = [t for t, in conn.execute('SELECT c.compression FROM chunks c JOIN regions r ON r.region_id = c.region_id '
+                                      "WHERE r.path = ? AND c.is_diff = 1 ORDER BY c.version", (MODERN,))]
+    conn.close()
+    assert types == [4, 4, a[4]]
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    # The test library's LZ4 is not lz4-java's byte for byte: the same data comes back, with
+    # the compression the world had.
+    for index, world in enumerate(worlds):
+        out = tmp_path / f'restored-{index}'
+        assert cli('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+        problems, summary = compare(world, out)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
+        blob, = RegionFile(out / MODERN).get_chunk_raw(0, 0)[:1]
+        assert blob[4] == series[index][0][4], index

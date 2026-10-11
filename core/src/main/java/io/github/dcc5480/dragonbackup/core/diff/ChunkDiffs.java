@@ -25,7 +25,7 @@ public final class ChunkDiffs {
         public int mismatch;
         public int error;
         public int unsupported;
-        /** Changed chunks stored whole because compressing them again gives other bytes. */
+        /** Changed chunks found not to compress again to their own bytes (sampled; see SnapshotCreator.checkCompression). */
         public int compressedDifferently;
         /** Some of the chunks or files whose diff did not rebuild them exactly. */
         public final List<String> mismatchSamples = new ArrayList<>();
@@ -163,7 +163,9 @@ public final class ChunkDiffs {
      */
     public static Diff computeChunkDiff(ChainState chain, byte[] baseBlob, byte[] newBlob, byte[] newRaw, String baseRef, VerifyStats stats,
                                         long maxSize) {
-        if (baseBlob.length < 5 || newBlob.length < 5 || newBlob[4] != baseBlob[4] || !rebuildable(newBlob[4] & 0xFF)) {
+        // The new version may use another compression type than its base (the diff row
+        // records it): the server switched region-file-compression.
+        if (baseBlob.length < 5 || newBlob.length < 5 || !rebuildable(newBlob[4] & 0xFF)) {
             stats.unsupported++;
             return null;
         }
