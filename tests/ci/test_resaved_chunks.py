@@ -10,21 +10,16 @@ import zlib
 from conftest import CORPUS, cli, manifest, payload
 
 from compare_worlds import compare
-from mcdata.chunks import compress_chunk_payload, decompress_chunk_blob
+from mcdata.chunks import compress_chunk_payload, decompress_chunk_blob, engine_reproducible_chunk
 from mcdata.nbt import Long, parse_nbt, serialize_nbt
 from mcdata.region import RegionFile, RegionFileWriter
 
 MODERN = 'region/r.0.0.mca'   # a 26.3 chunk: the fields are at the top level
 OLD = 'region/r.1.0.mca'      # a 1.7.10 chunk: the fields are in its Level compound
 
-# A re-saved chunk keeps its stored version only if compressing it again gives its bytes, as
-# Java's zlib does for Minecraft's. Where Python's zlib is zlib-ng (3.14 on Windows), which
-# deflates to other bytes, the series uses uncompressed chunks instead.
-ZLIB_NG = 'ng' in zlib.ZLIB_RUNTIME_VERSION
-
-
 def _java_compatible(blob):
-    return compress_chunk_payload(decompress_chunk_blob(blob), 3) if ZLIB_NG else blob
+    """A re-saved chunk keeps its stored version only if compressing it again gives its bytes."""
+    return engine_reproducible_chunk(decompress_chunk_blob(blob), blob[4])
 
 
 def _fields(root):

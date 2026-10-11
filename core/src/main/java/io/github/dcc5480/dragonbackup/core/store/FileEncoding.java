@@ -177,6 +177,23 @@ public final class FileEncoding {
         return new String(diff, pos, (int) length[0], StandardCharsets.UTF_8);
     }
 
+    /** An append diff of another file with that file renamed (newPath). */
+    public static byte[] withAppendBasePath(byte[] diff, String newPath) throws IOException {
+        if ((diff[0] & 0xFF) != APPEND_OTHER_TAG) {
+            return diff;
+        }
+        int afterVersion = (int) readLeb128(diff, 1)[1];
+        long[] length = readLeb128(diff, afterVersion);
+        int rest = (int) (length[1] + length[0]);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(diff.length + 64);
+        out.write(diff, 0, afterVersion);
+        byte[] name = newPath.getBytes(StandardCharsets.UTF_8);
+        writeLeb128(out, name.length);
+        out.write(name, 0, name.length);
+        out.write(diff, rest, diff.length - rest);
+        return out.toByteArray();
+    }
+
     /** An append diff's appended bytes. */
     public static byte[] appended(byte[] diff) throws IOException {
         int pos = (int) readLeb128(diff, 1)[1];

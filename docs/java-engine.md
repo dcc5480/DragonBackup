@@ -567,10 +567,10 @@ itself: player files and UUIDs, and whatever players wrote (see the
 A manifest may list changes made to its snapshot after it was taken, by the store editing
 tools: `"edits": [{"at": time, "action": ..., "note": text}]`. `"removed"` (the `remove`
 command) adds `"paths_removed"`, how many files and region files the snapshot lost, but
-not their names, which may be what was private. `"rewritten"` (planned: replacing a
-player's UUID, or removing part of a file) will add `"files": [path, ...]` and
-`"chunks": {region: ["x,z", ...]}`; validating such a snapshot against the world it came
-from leaves those out and counts them as edited.
+not their names, which may be what was private. `"rewritten"` (the `rewrite` command)
+adds `"files": [path, ...]` and `"chunks": {region: ["x,z", ...]}`, the changed versions
+the snapshot names (renamed files under their new names); validating such a snapshot
+against the world it came from leaves those out and counts them as edited.
 
 ### Removing files
 
@@ -599,6 +599,23 @@ so an interrupted run is finished by running it again:
 Keys are compared as stored. In a store with manifests from before `keys_exact`, a
 backslash in a stored key also matches as `/`, and a version is kept if a snapshot names
 it under either spelling: keeping one version too many is safe, deleting one is not.
+
+### Rewriting
+
+`rewrite` (`StoreRewriter`) finds the versions holding OLD with `find`'s search (which
+refuses to go on if a version cannot be read: it could not be sure to find them all).
+For each chunk and file that holds it, it reads every version from the first one holding
+it, then stores again, under the same numbers, each one that changed and each diff whose
+base was stored again: as a diff of the same base where an exact one is found (chunk
+diffs and NBT file diffs verified as on backup; append diffs if the file still only
+grew), else whole. NBT must write back exactly as read, or the rewrite stops before
+changing that chunk or file. Files over 64 MiB are rewritten whole, in parts, as they
+stream, newest version first so each is read through its old chain. `SAME_AS` rows follow
+the version they name. Then renamed files: the rows naming them (`SAME_AS`, another file's
+append diff) get the new name, then their rows. Last, the payloads: renamed keys, and the
+whole-file hashes dropped from region entries with rewritten chunks (so the next backup
+reads them again rather than taking the entry over), with the edit notes. Deleted and
+replaced bytes are overwritten as with `remove`.
 
 A backup and an edit never run at once: both take the store's write lock (`write.lock` in
 the store folder, an OS file lock). A backup waits for an edit to finish; an edit refuses

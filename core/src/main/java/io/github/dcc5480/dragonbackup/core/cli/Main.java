@@ -272,6 +272,8 @@ public final class Main {
                 return find(a);
             case "remove":
                 return remove(a);
+            case "rewrite":
+                return rewrite(a);
             default:
                 throw new UsageException("unknown command " + command);
         }
@@ -279,7 +281,7 @@ public final class Main {
 
     /** Commands that read or edit an existing store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
-            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove");
+            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "rewrite");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -797,6 +799,43 @@ public final class Main {
                     if (!dryRun) {
                         out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
                     }
+                }
+            }
+            return 0;
+        }
+    }
+
+    /** Replaces a player's UUID or a text in every stored version (edit.StoreRewriter). */
+    private int rewrite(Args a) throws IOException {
+        if (a.positional().size() != 2) {
+            throw new UsageException("usage: rewrite OLD NEW [--note TEXT] [--dry-run] [--compact] [--json]"
+                    + " (OLD a UUID and NEW another or \"random\", or two texts)");
+        }
+        boolean dryRun = a.flag("--dry-run");
+        Log.setup(storePath, "rewrite");
+        try (BackupStore store = BackupStore.open(storePath)) {
+            io.github.dcc5480.dragonbackup.core.edit.StoreRewriter rewriter;
+            try {
+                rewriter = new io.github.dcc5480.dragonbackup.core.edit.StoreRewriter(store, a.positional().get(0), a.positional().get(1),
+                        a.one("--note"), a.flag("--compact"), threads);
+            } catch (IllegalArgumentException e) {
+                throw new UsageException(e.getMessage());
+            }
+            io.github.dcc5480.dragonbackup.core.edit.StoreRewriter.Result r = rewriter.rewrite(dryRun);
+            Log.info((dryRun ? "Would replace " : "Replaced ") + a.positional().get(0) + " by " + r.replacement);
+            if (a.flag("--json")) {
+                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
+            } else {
+                String verb = dryRun ? "Would rewrite " : "Rewrote ";
+                out.println(verb + r.chunkVersionsRewritten + " chunk and " + r.fileVersionsRewritten + " file version(s)"
+                        + (r.filesRenamed > 0 ? ", renamed " + r.filesRenamed + " file(s)" : "")
+                        + (r.storedWhole > 0 ? "; " + r.storedWhole + " stored whole" : "")
+                        + (dryRun ? "" : ", with " + r.replacement) + ".");
+                if (!dryRun && !quiet) {
+                    for (Map.Entry<Integer, Integer> e : r.changedBySnapshot.entrySet()) {
+                        out.println("Snapshot " + e.getKey() + ": " + e.getValue() + " file(s) and chunk(s) changed");
+                    }
+                    out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
                 }
             }
             return 0;

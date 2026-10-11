@@ -49,6 +49,18 @@ def compress_chunk_payload(raw: bytes, compression_type: int) -> Optional[bytes]
     return struct.pack('>I', len(data) + 1) + bytes((compression_type,)) + data
 
 
+# Python's zlib is zlib-ng on some systems (3.14 on Windows): it deflates to other bytes than
+# Java's zlib, so the engine stores such chunks whole instead of as diffs (it restores them
+# by compressing again).
+ZLIB_NG = 'ng' in zlib.ZLIB_RUNTIME_VERSION
+
+
+def engine_reproducible_chunk(raw: bytes, compression_type: int = 2) -> Optional[bytes]:
+    """A chunk blob the engine can rebuild byte for byte: compression_type, or uncompressed
+    (type 3) where zlib types would come out of zlib-ng."""
+    return compress_chunk_payload(raw, 3 if ZLIB_NG and compression_type in (1, 2) else compression_type)
+
+
 def uses_padded_packing(chunk) -> bool:
     """Whether section-level BlockStates use padded packing (1.16-1.17). The 1.18+
     block_states and biomes compounds are always padded."""

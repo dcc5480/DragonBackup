@@ -315,14 +315,21 @@ public final class StoreSearch {
 
     private void searchFileData(String path, byte[] data, List<String> where) {
         if (ChunkDiffs.isNbtFile(path) || ChunkDiffs.isNbtData(data)) {
+            Compression.Container c = null;
             try {
-                Compression.Container c = Compression.decompressNbtContainer(data);
+                c = Compression.decompressNbtContainer(data);
                 List<String> found = new ArrayList<>();
                 search(Nbt.parse(c.raw).value, "", found);
                 where.addAll(found);
                 return;
             } catch (IOException | RuntimeException notNbt) {
-                // not NBT after all: searched as bytes
+                // not NBT after all: searched as bytes, those inside a gzip file (an old log) too
+            }
+            if (c != null && !c.container.equals("raw")) {
+                if (bytesMatch(c.raw, c.raw.length)) {
+                    where.add("(bytes)");
+                }
+                return;
             }
         }
         if (bytesMatch(data, data.length)) {

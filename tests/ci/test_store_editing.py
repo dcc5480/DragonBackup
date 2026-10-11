@@ -43,19 +43,22 @@ def chunk_with_owner(owner, stamp):
     return compress_chunk_payload(serialize_nbt(name, root, compress=False), source[4])
 
 
-def write_world(root, step):
+def write_world(root, step, player=PLAYER, name='Alex'):
     region = RegionFileWriter(root / 'region' / 'r.0.0.mca')
-    region.add_chunk(0, 0, chunk_with_owner(PLAYER, 100 + step), timestamp=1700000000 + step)
+    region.add_chunk(0, 0, chunk_with_owner(player, 100 + step), timestamp=1700000000 + step)
     region.add_chunk(1, 0, chunk_with_owner(OTHER, 100), timestamp=1700000000)
     region.finalize()
-    most, least = longs(PLAYER)
+    most, least = longs(player)
     level = {'Data': {'LevelName': 'test', 'Time': Long(step), 'Player': {'UUIDMost': most, 'UUIDLeast': least}}}
-    (root / 'level.dat').write_bytes(gzip.compress(serialize_nbt('', level, compress=False)))
+    (root / 'level.dat').write_bytes(gzip.compress(serialize_nbt('', level, compress=False), mtime=0))
     (root / 'playerdata').mkdir(exist_ok=True)
-    (root / 'playerdata' / f'{PLAYER}.dat').write_bytes(
-        gzip.compress(serialize_nbt('', {'UUID': IntArray(ints(PLAYER)), 'XpLevel': Int(step)}, compress=False)))
+    for old in (root / 'playerdata').glob('*.dat'):
+        old.unlink()
+    (root / 'playerdata' / f'{player}.dat').write_bytes(
+        gzip.compress(serialize_nbt('', {'UUID': IntArray(ints(player)), 'XpLevel': Int(step)}, compress=False), mtime=0))
     (root / 'logs').mkdir(exist_ok=True)
-    (root / 'logs' / 'latest.log').write_text(''.join(f'[12:00:0{i}] UUID of player Alex is {PLAYER}\n' for i in range(step + 1)))
+    (root / 'logs' / 'latest.log').write_text(''.join(f'[12:00:0{i}] UUID of player {name} is {player}\n' for i in range(step + 1)))
+    (root / 'logs' / '2026-10-01-1.log.gz').write_bytes(gzip.compress(f'[11:00:00] {name} joined ({player})\n'.encode(), mtime=0))
     (root / 'notes.txt').write_text('nothing here\n')
 
 
@@ -141,14 +144,14 @@ def test_removing_a_players_files_erases_them(tmp_path):
     player_file = f'playerdata/{PLAYER}.dat'
     assert player_file.encode() in stored_bytes(store)
     result = remove(store, '--path', player_file, '--path', 'logs/', '--note', 'player asked')
-    assert result['removed'] == {str(i): ['logs/latest.log', player_file] for i in range(3)}
-    assert result['file_versions_deleted'] == 6 and result['stored_whole'] == 0
+    assert result['removed'] == {str(i): ['logs/2026-10-01-1.log.gz', 'logs/latest.log', player_file] for i in range(3)}
+    assert result['file_versions_deleted'] == 7 and result['stored_whole'] == 0
     for index in range(3):
         files = payload(store, index)['other_files']
         assert player_file not in files and 'logs/latest.log' not in files and 'level.dat' in files
         assert manifest(store, index)['edits'][-1]['action'] == 'removed'
         edit = manifest(store, index)['edits'][-1]
-        assert edit['paths_removed'] == 2 and edit['note'] == 'player asked'
+        assert edit['paths_removed'] == 3 and edit['note'] == 'player asked'
     # Gone from the database, its write-ahead log and every payload, by name and content.
     assert player_file.encode() not in stored_bytes(store)
     assert not any(m['kind'] == 'file' and m['path'] != 'level.dat' for m in find(store, PLAYER)['matches'])
@@ -243,12 +246,22 @@ def test_a_large_file_built_on_a_removed_version_is_stored_in_parts(tmp_path):
     restores_as(store, tmp_path, copies, lambda i, rel: i == 0 and rel == 'big.bin')
 
 
+def store_state(store):
+    """The rows and the snapshot files (opening the store may checkpoint its log, changing
+    store.db's bytes but not what it holds)."""
+    conn = sqlite3.connect(store / 'store.db')
+    rows = list(conn.iterdump())
+    conn.close()
+    files = {p: p.read_bytes() for p in (store / 'snapshots').rglob('*') if p.is_file()}
+    return rows, files
+
+
 def test_a_dry_run_changes_nothing(tmp_path):
     store, _ = backed_up(tmp_path)
-    before = {p: p.read_bytes() for p in store.rglob('*') if p.is_file() and 'private' not in p.parts}
+    before = store_state(store)
     result = remove(store, '--path', 'logs/', '--dry-run')
-    assert result['dry_run'] and result['file_versions_deleted'] == 2
-    assert {p: p.read_bytes() for p in store.rglob('*') if p.is_file() and 'private' not in p.parts} == before
+    assert result['dry_run'] and result['file_versions_deleted'] == 3
+    assert store_state(store) == before
 
 
 def test_removing_nothing_and_bad_snapshots(tmp_path):
@@ -267,3 +280,117 @@ def test_remove_waits_for_no_backup(tmp_path):
         fcntl.lockf(lock, fcntl.LOCK_EX)
         proc = remove(store, '--path', 'logs/', ok=False)
     assert proc.returncode != 0 and 'backup is writing' in proc.stdout + proc.stderr
+
+
+# ---------------------------------------------------------------------------------------
+# rewrite
+
+NEW = uuidlib.UUID('12345678-aaaa-bbbb-cccc-1234567890ab')
+
+
+def rewrite(store, *args, ok=True):
+    proc = cli('--store', str(store), 'rewrite', *map(str, args), '--json')
+    if ok:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return json.loads(proc.stdout)
+    return proc
+
+
+def same_contents(expected, restored):
+    """The worlds hold the same files with the same contents: chunks and gzip files compared
+    uncompressed (the rewritten ones are compressed again)."""
+    problems, summary = compare(expected, restored, skip=lambda p: p.suffix == '.dat')
+    problems = [p for p in problems if not (p.startswith('extra: ') and p.endswith('.dat'))]
+    assert not problems, f'{summary}: {problems[:3]}'
+    names = sorted(p.relative_to(expected) for p in expected.rglob('*.dat'))
+    assert names == sorted(p.relative_to(restored) for p in restored.rglob('*.dat'))
+    for rel in names:
+        assert gzip.decompress((expected / rel).read_bytes()) == gzip.decompress((restored / rel).read_bytes()), rel
+
+
+def restore(store, tmp_path, index):
+    out = Path(tempfile.mkdtemp(dir=tmp_path)) / 'restored'
+    proc = cli('--store', str(store), 'restore', str(index), str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return out
+
+
+def test_rewriting_a_players_uuid(tmp_path):
+    store, copies = backed_up(tmp_path, steps=3)
+    result = rewrite(store, PLAYER, NEW, '--note', 'player asked')
+    assert result['replacement'] == str(NEW) and result['files_renamed'] == 1
+    assert result['chunk_versions_rewritten'] == 3
+    assert find(store, PLAYER)['matches'] == []
+    found = {(m['kind'], m.get('path', m.get('region'))) for m in find(store, NEW)['matches']}
+    assert found == {('chunk', 'region/r.0.0.mca'), ('file', 'level.dat'), ('file', f'playerdata/{NEW}.dat'),
+                     ('file', 'logs/latest.log'), ('file', 'logs/2026-10-01-1.log.gz')}
+    assert f'playerdata/{PLAYER}.dat'.encode() not in stored_bytes(store)
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in range(3):
+        expected = tmp_path / f'expected-{index}'
+        expected.mkdir()
+        write_world(expected, index, player=NEW)
+        same_contents(expected, restore(store, tmp_path, index))
+        edit = manifest(store, index)['edits'][-1]
+        assert edit['action'] == 'rewritten' and edit['note'] == 'player asked'
+        assert set(edit['files']) == {'level.dat', f'playerdata/{NEW}.dat', 'logs/latest.log', 'logs/2026-10-01-1.log.gz'}
+        assert edit['chunks'] == {'region/r.0.0.mca': ['0,0']}
+        assert str(PLAYER) not in json.dumps(manifest(store, index))
+        # Validating against the world it came from leaves out what was rewritten.
+        proc = cli('--store', str(store), 'validate', str(index), str(copies[index]))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    # The world still has the player: the next backup stores it as it is.
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    problems, summary = compare(copies[2], restore(store, tmp_path, 3), exact=True)
+    assert not problems, f'{summary}: {problems[:3]}'
+
+
+def test_rewriting_a_text(tmp_path):
+    store, _ = backed_up(tmp_path, steps=3)
+    result = rewrite(store, 'Alex', 'Player One')
+    assert result['file_versions_rewritten'] == 4 and result['stored_whole'] == 0, 'append diffs again'
+    assert find(store, 'Alex')['matches'] == []
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in range(3):
+        expected = tmp_path / f'expected-{index}'
+        expected.mkdir()
+        write_world(expected, index, name='Player One')
+        same_contents(expected, restore(store, tmp_path, index))
+
+
+def test_rewriting_a_large_file_and_a_renamed_one_others_name(tmp_path):
+    """A file over 64 MiB is rewritten as it streams (here with the UUID across a read
+    boundary); a file renamed is renamed in the version that has its content."""
+    filler = b'x' * ((1 << 20) - 10)
+    big = filler + str(PLAYER).encode() + b'y' * (65 << 20)
+    content = os.urandom(8192)
+
+    def write(world, step):
+        write_world(world, step)
+        (world / 'big.log').write_bytes(big + b'more' * step)
+        (world / 'maps').mkdir(exist_ok=True)
+        (world / 'maps' / (f'{PLAYER}.bin' if step == 0 else 'copy.bin')).write_bytes(content)
+        if step == 1:
+            (world / 'maps' / f'{PLAYER}.bin').unlink()
+
+    store, copies = backed_up(tmp_path, steps=2, write=write)
+    result = rewrite(store, PLAYER, NEW)
+    assert result['files_renamed'] == 2
+    assert find(store, PLAYER)['matches'] == []
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in range(2):
+        out = restore(store, tmp_path, index)
+        assert (out / 'big.log').read_bytes() == big.replace(str(PLAYER).encode(), str(NEW).encode()) + b'more' * index
+        assert (out / 'maps' / (f'{NEW}.bin' if index == 0 else 'copy.bin')).read_bytes() == content
+
+
+def test_rewrite_dry_run_and_bad_arguments(tmp_path):
+    store, _ = backed_up(tmp_path)
+    before = store_state(store)
+    result = rewrite(store, PLAYER, 'random', '--dry-run')
+    assert result['dry_run'] and result['files_renamed'] == 1 and result['chunk_versions_rewritten'] == 2
+    assert store_state(store) == before
+    assert rewrite(store, PLAYER, 'not-a-uuid', ok=False).returncode != 0
+    assert rewrite(store, PLAYER, ok=False).returncode != 0

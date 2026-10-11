@@ -3,12 +3,11 @@ chunks writes them). Hashes cannot say which of the two
 entries a cell used, so store format 4 keeps such sections' packed data: their diffs must
 verify instead of falling back to full chunks, and restore exactly."""
 import json
-import zlib
 
 from conftest import CORPUS, cli
 
 from compare_worlds import compare
-from mcdata.chunks import decompress_chunk_blob
+from mcdata.chunks import decompress_chunk_blob, engine_reproducible_chunk
 from mcdata.nbt import LongArray, parse_nbt, serialize_nbt
 from mcdata.region import RegionFileWriter
 
@@ -39,9 +38,7 @@ def _chunk_blob(name, root, last_update, pattern):
     section['biomes'] = {'palette': ['minecraft:plains', 'minecraft:forest', 'minecraft:forest'],
                          'data': _pack(indices, 2)}
     root['LastUpdate'] = type(root['LastUpdate'])(last_update)
-    raw = serialize_nbt(name, root, compress=False)
-    data = zlib.compress(raw, 6)
-    return (len(data) + 1).to_bytes(4, 'big') + b'\x02' + data
+    return engine_reproducible_chunk(serialize_nbt(name, root, compress=False))
 
 
 def _write_world(world, blob):

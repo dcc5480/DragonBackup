@@ -22,6 +22,7 @@ Look at a store:
 
 Edit a store:
   remove           Remove files or folders from snapshots and erase them from the store
+  rewrite          Replace a player's UUID or a text in every stored version
 
 Restore:
   restore          Restore a snapshot into a folder
@@ -108,6 +109,33 @@ Examples:
   PROG --store dragon_backups/MyWorld remove --path 'playerdata/0f3b9c2e-*.dat'
   PROG --store dragon_backups/MyWorld remove --path DIM-1/ --snapshots 0-20 --dry-run
   PROG --store dragon_backups/_environments/server remove --path config/secrets.toml
+
+@@ rewrite
+Usage: PROG --store STORE rewrite OLD NEW [--note TEXT] [--dry-run] [--compact] [--json]
+
+Replaces OLD by NEW in every chunk and file version the store holds, also versions no
+snapshot uses. OLD is a player's UUID (with or without dashes) and NEW another UUID, or
+"random" for a new one: it is replaced in every form find finds it (text in either form
+and case, which is kept; an int array of four; a pair of longs) and in file names, so
+playerdata/<old>.dat becomes playerdata/<new>.dat. Otherwise OLD and NEW are texts, such
+as a player's name, replaced as they are in NBT strings and in other files' bytes (also
+inside gzip files such as old logs).
+
+Rewritten versions keep their numbers, so snapshots keep pointing at them, and are stored
+as diffs where one is exact. Each snapshot naming a rewritten version records which files
+and chunks changed, so validating it against its world leaves those out. The old bytes are
+overwritten in the database and its log. The store's logs (in private/logs) still name
+OLD. Run "find OLD" afterwards: it should find nothing.
+
+Options:
+  --note TEXT      Why, recorded with each changed snapshot
+  --dry-run        Only count what would be rewritten
+  --compact        Rebuild the database afterwards to give back the space
+  --json           Print the result as JSON (with the UUID chosen for "random")
+
+Examples:
+  PROG --store dragon_backups/MyWorld rewrite 0f3b9c2e-1111-2222-3333-444455556666 random
+  PROG --store dragon_backups/_environments/server rewrite Alex Player1 --dry-run
 
 @@ info
 Usage: PROG --store STORE info SNAPSHOT

@@ -635,6 +635,44 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** A file row as stored (key exactly as stored): {data, encoding, is a diff, in parts}, or null. */
+    public Object[] rawFileRow(String storedKey, int version) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT data, encoding, is_diff, parts FROM files WHERE path = ? AND version = ?")) {
+            ps.setString(1, storedKey);
+            ps.setInt(2, version);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? new Object[]{rs.getBytes(1), rs.getInt(2), rs.getInt(3) != 0, rs.getInt(4) != 0} : null;
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + storedKey, e);
+        }
+    }
+
+    /** Replaces a stored row's data as it is (a SAME_AS reference or a diff naming a renamed file). */
+    public void setRawFileData(String storedKey, int version, byte[] data) {
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE files SET data = ? WHERE path = ? AND version = ?")) {
+            ps.setBytes(1, data);
+            ps.setString(2, storedKey);
+            ps.setInt(3, version);
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot update file " + storedKey, e);
+        }
+    }
+
+    /** Renames every stored version of a file (key exactly as stored). */
+    public void renameFile(String storedKey, String newKey) {
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE files SET path = ? WHERE path = ?")) {
+            ps.setString(1, newKey);
+            ps.setString(2, storedKey);
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot rename file " + storedKey, e);
+        }
+    }
+
     /** Deletes a file version under its key exactly as stored (see storedFileKey). */
     public void deleteFile(String storedKey, int version) {
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM files WHERE path = ? AND version = ?")) {

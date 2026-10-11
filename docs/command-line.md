@@ -97,6 +97,28 @@ copy the store if you might want the data back, and run `find` afterwards to che
 store's own logs (`private/logs/`) still name the removed paths. A backup that starts
 meanwhile waits until removing is done, and `remove` refuses to start during a backup.
 
+## Replacing a player's UUID or a name
+
+```bash
+dragonbackup --store dragon_backups/world rewrite 0f3b9c2e-1111-2222-3333-444455556666 random
+dragonbackup --store dragon_backups/_environments/server rewrite Alex Player1 --dry-run
+```
+
+`rewrite OLD NEW` replaces OLD in every chunk and file version the store holds, also
+versions no snapshot uses. A UUID is replaced by another (`random` picks one, and `--json`
+prints it) in every form `find` finds it, keeping the form it was written in, and in file
+names: `playerdata/<old>.dat` becomes `playerdata/<new>.dat`. Anything else is a text,
+replaced as it is in NBT strings and in other files' bytes, also inside gzip files such as
+old logs. Unlike `remove`, the player's pets, items and other data stay in the world, no
+longer tied to them.
+
+The rewritten versions keep their numbers and are stored as diffs where one is exact, so
+snapshots stay small and keep pointing at them. Each snapshot that names a rewritten
+version records which files and chunks changed, so validating it against its world leaves
+those out, and the next backup reads those region files again, so a world that still holds
+OLD is backed up as it is. The old bytes are overwritten, as with `remove`. `find OLD`
+should find nothing afterwards; the store's own logs still name OLD.
+
 ## Restoring
 
 ### A whole world
