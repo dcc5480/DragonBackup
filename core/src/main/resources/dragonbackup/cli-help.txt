@@ -66,7 +66,8 @@ file and chunk, or the file, where in it (NBT paths, the file's name, or its byt
 the snapshots that use that version. A UUID (with or without dashes) is also found in the
 other forms Minecraft and mods write it: an int array of four, a pair of longs (UUIDMost
 and UUIDLeast, or a long array of two), and in file names such as playerdata/<uuid>.dat.
-It also looks inside gzip files (old logs) and zip files, but not jars.
+It also looks inside gzip files (old logs) and zip files of any size (a zipped world, its
+region files chunk by chunk), but not jars.
 
 Use it to see where a player's data is before removing it, or whether a store holds a
 secret such as a token. It reads every version, so it takes about as long as verify --deep.

@@ -17,7 +17,7 @@ import pytest
 from conftest import CORPUS, cli, manifest, payload
 
 from compare_worlds import compare
-from mcdata.chunks import compress_chunk_payload, decompress_chunk_blob
+from mcdata.chunks import decompress_chunk_blob, engine_reproducible_chunk
 from mcdata.nbt import Int, IntArray, Long, parse_nbt, serialize_nbt
 from mcdata.region import RegionFileWriter
 
@@ -41,7 +41,7 @@ def chunk_with_owner(owner, stamp):
     name, root = parse_nbt(decompress_chunk_blob(source), compressed=False)
     root['LastUpdate'] = Long(stamp)
     root['dragonbackup_test_pet'] = {'id': 'minecraft:wolf', 'Owner': IntArray(ints(owner)), 'Age': Int(stamp)}
-    return compress_chunk_payload(serialize_nbt(name, root, compress=False), source[4])
+    return engine_reproducible_chunk(serialize_nbt(name, root, compress=False), source[4])
 
 
 def write_world(root, step, player=PLAYER, name='Alex'):
@@ -402,21 +402,21 @@ def test_rewrite_dry_run_and_bad_arguments(tmp_path):
 
 
 def test_rewrite_holds_only_the_rows_later_versions_need(tmp_path):
-    """Ten versions of a 4 MB log (append diffs) rewritten with a 48 MB heap: holding every
-    version, old and new, would need over 80 MB."""
-    lines = b''.join(b'[%06d] some long log line about nothing in particular, padding\n' % i for i in range(60000))
+    """Twelve versions of a 6 MB log (append diffs) rewritten with a 64 MB heap: holding
+    every version, old and new, would need over 140 MB."""
+    lines = b''.join(b'[%06d] some long log line about nothing in particular, padding\n' % i for i in range(90000))
 
     def write(world, step):
         write_world(world, step)
         (world / 'logs' / 'big.log').write_bytes(str(PLAYER).encode() + b'\n' + lines + lines[:8000 * step])
 
-    store, _ = backed_up(tmp_path, steps=10, write=write)
-    proc = cli('--store', str(store), 'rewrite', str(PLAYER), str(NEW), jvm_args=('-Xmx48m',))
+    store, _ = backed_up(tmp_path, steps=12, write=write)
+    proc = cli('--store', str(store), 'rewrite', str(PLAYER), str(NEW), jvm_args=('-Xmx64m',))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert find(store, PLAYER)['matches'] == []
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
-    out = restore(store, tmp_path, 9)
-    assert (out / 'logs' / 'big.log').read_bytes() == str(NEW).encode() + b'\n' + lines + lines[:8000 * 9]
+    out = restore(store, tmp_path, 11)
+    assert (out / 'logs' / 'big.log').read_bytes() == str(NEW).encode() + b'\n' + lines + lines[:8000 * 11]
 
 
 # ---------------------------------------------------------------------------------------
@@ -564,3 +564,86 @@ def test_find_and_rewrite_inside_a_zip(tmp_path):
         assert z.namelist() == [f'playerdata/{NEW}.dat', 'notes.txt', 'stored.txt']
         assert z.read('notes.txt') == f'owner {NEW}\n'.encode() and z.read('stored.txt') == b'nothing'
         assert z.getinfo('stored.txt').compress_type == zipfile.ZIP_STORED
+
+
+def test_find_and_rewrite_a_large_zipped_world(tmp_path):
+    """A world zipped into the game folder (over 64 MiB, so read as it streams): the UUID in
+    entry names, in a region file's chunks, in level.dat, and in an entry too large to hold."""
+    import io
+    import zipfile
+    from mcdata.region import RegionFile
+
+    def zipped_world():
+        region_dir = tmp_path / 'zipsrc'
+        region_dir.mkdir(exist_ok=True)
+        writer = RegionFileWriter(region_dir / 'r.0.0.mca')
+        writer.add_chunk(0, 0, chunk_with_owner(PLAYER, 5), timestamp=1700000000)
+        writer.finalize()
+        most, least = longs(PLAYER)
+        level = gzip.compress(serialize_nbt('', {'Data': {'Player': {'UUIDMost': most, 'UUIDLeast': least}}}, compress=False), mtime=0)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('world/level.dat', level)
+            z.writestr('world/region/r.0.0.mca', (region_dir / 'r.0.0.mca').read_bytes())
+            z.writestr(f'world/playerdata/{PLAYER}.dat', b'binary')
+            z.writestr('world/huge.bin', str(PLAYER).encode() + os.urandom(65 << 20), compress_type=zipfile.ZIP_STORED)
+        return buf.getvalue()
+
+    data = zipped_world()
+
+    def write(world, step):
+        write_world(world, step)
+        (world / 'old-world.zip').write_bytes(data)
+
+    store, _ = backed_up(tmp_path, steps=1, write=write)
+    where = {m['path']: m['where'] for m in find(store, PLAYER)['matches'] if m['kind'] == 'file'}
+    assert set(where['old-world.zip']) == {'zip:world/level.dat Data.Player.UUIDMost/Least',
+                                           'zip:world/region/r.0.0.mca chunk 0,0: dragonbackup_test_pet.Owner',
+                                           f'zip:world/playerdata/{PLAYER}.dat (name)', 'zip:world/huge.bin (bytes)'}
+    rewrite(store, PLAYER, NEW)
+    assert find(store, PLAYER)['matches'] == []
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    out = restore(store, tmp_path, 0)
+    with zipfile.ZipFile(out / 'old-world.zip') as z:
+        assert f'world/playerdata/{NEW}.dat' in z.namelist()
+        assert z.read('world/huge.bin')[:36] == str(NEW).encode()
+        (tmp_path / 'r.0.0.mca').write_bytes(z.read('world/region/r.0.0.mca'))
+        level = parse_nbt(gzip.decompress(z.read('world/level.dat')), compressed=False)[1]
+    _, chunk = parse_nbt(decompress_chunk_blob(RegionFile(tmp_path / 'r.0.0.mca').get_chunk_raw(0, 0)[0]), compressed=False)
+    assert chunk['dragonbackup_test_pet']['Owner'].data == ints(NEW)
+    assert [level['Data']['Player'][k] for k in ('UUIDMost', 'UUIDLeast')] == longs(NEW)
+
+
+def test_deleting_a_middle_snapshot_rewrites_only_what_changed_in_it(tmp_path):
+    """Snapshot 2 of 5 goes. Of each chunk and file, only a version saved in snapshot 2 that
+    no later snapshot names goes, and only what was built on it is computed again: the
+    unchanged chunk and file are untouched. The store gets smaller."""
+    def write(world, step):
+        write_world(world, step)
+        (world / 'data').mkdir(exist_ok=True)
+        (world / 'data' / 'big.dat').write_bytes(os.urandom(1 << 20))  # changes every time
+
+    store, copies = backed_up(tmp_path, steps=5, write=write)
+
+    def rows():
+        conn = sqlite3.connect(store / 'store.db')
+        chunks = set(conn.execute('SELECT cx, cz, version, is_diff, length(data) FROM chunks'))
+        files = set(conn.execute('SELECT path, version, is_diff, length(data) FROM files'))
+        conn.close()
+        return chunks, files
+
+    chunks_before, files_before = rows()
+    size = sum((store / n).stat().st_size for n in ('store.db', 'store.db-wal') if (store / n).exists())
+    result = json.loads(cli('--store', str(store), 'delete', '2', '--json').stdout)
+    assert result['stored_whole'] == 0 and result['placeholders'] >= 1, result
+    chunks_after, files_after = rows()
+    assert (1, 0, 0, 0) in {c[:4] for c in chunks_after}, "the other player's pet chunk never changed"
+    assert {f for f in files_before if f[0] == 'notes.txt'} == {f for f in files_after if f[0] == 'notes.txt'}
+    assert not any(f[0] == 'data/big.dat' and f[1] == 2 for f in files_after), 'only snapshot 2 had it'
+    changed = {c[:3] for c in chunks_after} ^ {c[:3] for c in chunks_before} | {c[:3] for c in chunks_after - chunks_before}
+    assert all(c[2] >= 2 for c in changed), f'only versions from snapshot 2 on change: {changed}'
+    assert sum((store / n).stat().st_size for n in ('store.db', 'store.db-wal') if (store / n).exists()) < size
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in (0, 1, 3, 4):
+        problems, summary = compare(copies[index], restore(store, tmp_path, index), exact=True)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'

@@ -567,6 +567,10 @@ public final class StoreRewriter {
      * in the bytes inside a gzip file that is not NBT (a compressed log), or in its bytes.
      */
     private byte[] replaceFileData(String path, byte[] data) throws IOException {
+        byte[] region = replaceRegion(path, data);
+        if (region != null) {
+            return region;
+        }
         if (ZipEntries.searched(path, data)) {
             try {
                 return ZipEntries.rewrite(data, replacement::text, this::replaceFileData);
@@ -600,57 +604,97 @@ public final class StoreRewriter {
         return replacement.bytes(data);
     }
 
+    /**
+     * A region file stored as a file (in a zipped world, say) with the replacement made in
+     * its chunks' NBT, written again (fresh sectors, the same timestamps); null if it is not
+     * a region file.
+     */
+    private byte[] replaceRegion(String path, byte[] data) throws IOException {
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.endsWith(".mca") && !lower.endsWith(".mcr")) {
+            return null;
+        }
+        io.github.dcc5480.dragonbackup.core.io.RegionFile region;
+        List<io.github.dcc5480.dragonbackup.core.io.RegionFile.Chunk> chunks;
+        try {
+            region = new io.github.dcc5480.dragonbackup.core.io.RegionFile(java.nio.file.Paths.get(path), data);
+            chunks = region.chunks();
+        } catch (IOException | RuntimeException notRegion) {
+            return null;
+        }
+        if (chunks.isEmpty()) {
+            return null;
+        }
+        io.github.dcc5480.dragonbackup.core.io.RegionWriter writer = new io.github.dcc5480.dragonbackup.core.io.RegionWriter();
+        boolean changed = false;
+        for (io.github.dcc5480.dragonbackup.core.io.RegionFile.Chunk chunk : chunks) {
+            byte[] blob = chunk.blob;
+            byte[] raw = (blob[4] & 0x80) != 0 ? null : Compression.decompressChunk(blob);
+            if (raw != null) {
+                byte[] replaced = replaceNbt(raw, path + " chunk " + chunk.x + "," + chunk.z);
+                if (!Arrays.equals(raw, replaced)) {
+                    blob = Compression.compressChunk(replaced, blob[4] & 0x7F);
+                    changed = true;
+                }
+            }
+            writer.addChunk(chunk.x, chunk.z, blob, region.timestamp(chunk.x, chunk.z));
+        }
+        if (!changed) {
+            return data;
+        }
+        byte[] table = region.timestampTable();
+        if (table != null) {
+            writer.setTimestampTable(table);
+        }
+        return writer.toBytes();
+    }
+
     /** Stores a large file's version again whole, in parts, with the replacement made as it streams. */
     private void storeLargeReplaced(String path, int version) throws IOException {
-        LargeFiles.PartWriter parts = new LargeFiles.PartWriter(store);
-        ByteArrayOutputStream keys = new ByteArrayOutputStream();
-        byte[] part = new byte[LargeFiles.PART_SIZE];
-        int[] filled = {0};
-        java.util.function.Consumer<byte[]> emit = bytes -> {
-            int off = 0;
-            while (off < bytes.length) {
-                int n = Math.min(bytes.length - off, part.length - filled[0]);
-                System.arraycopy(bytes, off, part, filled[0], n);
-                filled[0] += n;
-                off += n;
-                if (filled[0] == part.length) {
-                    byte[] key = LargeFiles.partKey(part, part.length);
-                    keys.write(key, 0, key.length);
-                    parts.accept(key, part, part.length);
-                    filled[0] = 0;
-                }
+        LargeFiles.PartOutputStream out = new LargeFiles.PartOutputStream(store);
+        try (java.io.BufferedInputStream in = new java.io.BufferedInputStream(LargeFiles.openVersion(store, path, version, true), 1 << 16)) {
+            in.mark(4);
+            byte[] head = new byte[4];
+            int n = 0;
+            int r;
+            while (n < 4 && (r = in.read(head, n, 4 - n)) > 0) {
+                n += r;
             }
-        };
-        try (InputStream in = LargeFiles.openVersion(store, path, version, true)) {
-            int keep = replacement.overlap();
-            byte[] buf = new byte[1 << 20];
-            String carry = "";
-            int n;
-            while (true) {
-                n = in.read(buf);
-                boolean last = n < 0;
-                String s = carry + (last ? "" : new String(buf, 0, n, StandardCharsets.ISO_8859_1));
-                int safeEnd = last ? s.length() : Math.max(0, s.length() - keep);
-                StringBuilder out = new StringBuilder();
-                int emitted = replacement.replaceLatin1(s, safeEnd, out);
-                emit.accept(out.toString().getBytes(StandardCharsets.ISO_8859_1));
-                carry = s.substring(emitted);
-                if (last) {
-                    break;
-                }
+            in.reset();
+            if (n == 4 && ZipEntries.searched(path, head)) {
+                ZipEntries.rewrite(in, out, replacement::text, this::replaceFileData, this::replaceStream);
+            } else {
+                replaceStream(in, out);
             }
         }
-        if (filled[0] > 0) {
-            byte[] key = LargeFiles.partKey(part, filled[0]);
-            keys.write(key, 0, key.length);
-            parts.accept(key, part, filled[0]);
-        }
-        byte[] k = keys.toByteArray();
+        out.close();
+        byte[] k = out.keys();
         byte[] old = store.partKeysOf(path, version);
         for (int i = 0; old != null && i + LargeFiles.KEY_SIZE <= old.length; i += LargeFiles.KEY_SIZE) {
             replacedParts.add(java.nio.ByteBuffer.wrap(Arrays.copyOfRange(old, i, i + LargeFiles.KEY_SIZE)));
         }
-        store.putFile(path, version, k, false, LargeFiles.contentHash(k), true, FileEncoding.RAW, parts.size);
+        store.putFile(path, version, k, false, LargeFiles.contentHash(k), true, FileEncoding.RAW, out.size());
+    }
+
+    /** Copies in to out with the replacement made in its bytes as they stream. */
+    private void replaceStream(InputStream in, java.io.OutputStream out) throws IOException {
+        int keep = replacement.overlap();
+        byte[] buf = new byte[1 << 20];
+        String carry = "";
+        while (true) {
+            int n = in.read(buf);
+            boolean last = n < 0;
+            String s = carry + (last ? "" : new String(buf, 0, n, StandardCharsets.ISO_8859_1));
+            int safeEnd = last ? s.length() : Math.max(0, s.length() - keep);
+            StringBuilder replaced = new StringBuilder();
+            int emitted = replacement.replaceLatin1(s, safeEnd, replaced);
+            byte[] bytes = replaced.toString().getBytes(StandardCharsets.ISO_8859_1);
+            out.write(bytes, 0, bytes.length);
+            carry = s.substring(emitted);
+            if (last) {
+                break;
+            }
+        }
     }
 
     /** Parts of large versions stored again: deleted at the end unless something else names them. */

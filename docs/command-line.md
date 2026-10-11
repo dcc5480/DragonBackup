@@ -77,7 +77,8 @@ file, where in it (NBT paths, the file's name, or its bytes), and which snapshot
 A UUID is also found as Minecraft and mods store it in NBT (an int array, a pair of longs)
 and in file names such as `playerdata/<uuid>.dat`. `--regex` takes a regular expression
 instead (Java syntax), and `--ignore-case` works for both. It looks inside gzip files (old
-logs) and zip files, but not jars. `--json` prints the matches for scripts. It reads every
+logs) and zip files of any size (a zipped world, its region files chunk by chunk), but
+not jars. `--json` prints the matches for scripts. It reads every
 version, so it takes about as long as `verify --deep`.
 
 ## Removing files from backups
@@ -135,7 +136,8 @@ versions no snapshot uses. A UUID is replaced by another (`random` picks one, an
 prints it) in every form `find` finds it, keeping the form it was written in, and in file
 names: `playerdata/<old>.dat` becomes `playerdata/<new>.dat`. Anything else is a text (or
 with `--regex` a regular expression, whose groups NEW may name as `$1`), replaced in NBT
-strings and keys, file names, and other files' text, also inside gzip and zip files.
+strings and keys, file names, and other files' text, also inside gzip and zip files (a
+zipped world, its region files' chunks included).
 `--random` puts a random text of the same shape in place of each distinct match (letters
 by letters of the same case, digits by digits), the same one everywhere, so a name or a
 path made anonymous stays one name or path. Unlike `remove`, the player's pets, items and

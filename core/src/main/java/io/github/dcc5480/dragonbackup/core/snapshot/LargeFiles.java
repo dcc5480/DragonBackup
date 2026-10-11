@@ -110,6 +110,64 @@ public final class LargeFiles {
         }
     }
 
+    /**
+     * Stores what is written to it as a large file's parts, cut as LargeFiles.read cuts a
+     * file; after close, keys() gives the parts' keys and size() the length.
+     */
+    public static final class PartOutputStream extends java.io.OutputStream {
+        private final PartWriter parts;
+        private final byte[] part = new byte[PART_SIZE];
+        private int filled;
+        private final ByteArrayOutputStream keys = new ByteArrayOutputStream();
+        private boolean closed;
+
+        public PartOutputStream(BackupStore store) {
+            this.parts = new PartWriter(store);
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            write(new byte[]{(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            while (len > 0) {
+                int n = Math.min(len, part.length - filled);
+                System.arraycopy(b, off, part, filled, n);
+                filled += n;
+                off += n;
+                len -= n;
+                if (filled == part.length) {
+                    emit();
+                }
+            }
+        }
+
+        private void emit() throws IOException {
+            byte[] key = partKey(part, filled);
+            keys.write(key, 0, key.length);
+            parts.accept(key, part, filled);
+            filled = 0;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!closed && filled > 0) {
+                emit();
+            }
+            closed = true;
+        }
+
+        public byte[] keys() {
+            return keys.toByteArray();
+        }
+
+        public long size() {
+            return parts.size;
+        }
+    }
+
     /** A large file read for a backup: its parts' keys, and for a possible append diff the
      * content hash of its first base-size bytes and the bytes after them. */
     public static final class Scan {

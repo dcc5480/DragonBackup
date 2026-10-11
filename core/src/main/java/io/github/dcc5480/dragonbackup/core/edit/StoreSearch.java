@@ -330,9 +330,7 @@ public final class StoreSearch {
                 try {
                     BackupStore.Row row = reader.getFile(path, version);
                     if (LargeFiles.isLargeVersion(reader, path, version, row)) {
-                        if (streamMatches(LargeFiles.openVersion(reader, path, version, false))) {
-                            where.add("(bytes)");
-                        }
+                        searchLarge(path, LargeFiles.openVersion(reader, path, version, false), where);
                     } else {
                         byte[] data = Chains.fileData(reader, path, version);
                         if (data == null) {
@@ -355,7 +353,78 @@ public final class StoreSearch {
         return out;
     }
 
+    /** A large file, as it streams: a zip entry by entry (a zipped world), else its bytes. */
+    private void searchLarge(String path, InputStream stream, List<String> where) throws IOException {
+        try (java.io.BufferedInputStream in = new java.io.BufferedInputStream(stream, 1 << 16)) {
+            in.mark(4);
+            byte[] head = new byte[4];
+            int n = 0;
+            int r;
+            while (n < 4 && (r = in.read(head, n, 4 - n)) > 0) {
+                n += r;
+            }
+            in.reset();
+            if (n == 4 && ZipEntries.searched(path, head)) {
+                ZipEntries.forEach(in, (name, entry) -> {
+                    if (textMatches(name)) {
+                        where.add("zip:" + name + " (name)");
+                    }
+                    if (entry != null) {
+                        List<String> inner = new ArrayList<>();
+                        searchFileData(name, entry, inner);
+                        for (String w : inner) {
+                            where.add("zip:" + name + " " + w);
+                        }
+                    }
+                }, (name, rest) -> {
+                    if (textMatches(name)) {
+                        where.add("zip:" + name + " (name)");
+                    }
+                    if (streamMatches(rest)) {
+                        where.add("zip:" + name + " (bytes)");
+                    }
+                });
+            } else if (streamMatches(in)) {
+                where.add("(bytes)");
+            }
+        }
+    }
+
+    /** A region file stored as a file (in a zipped world, say): each chunk's NBT. Null if it is none. */
+    private List<String> searchRegion(String path, byte[] data) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".mca") && !lower.endsWith(".mcr")) {
+            return null;
+        }
+        try {
+            io.github.dcc5480.dragonbackup.core.io.RegionFile region =
+                    new io.github.dcc5480.dragonbackup.core.io.RegionFile(java.nio.file.Paths.get(path), data);
+            List<String> found = new ArrayList<>();
+            boolean any = false;
+            for (io.github.dcc5480.dragonbackup.core.io.RegionFile.Chunk chunk : region.chunks()) {
+                byte[] raw = (chunk.blob[4] & 0x80) != 0 ? null : Compression.decompressChunk(chunk.blob);
+                if (raw == null) {
+                    continue;
+                }
+                any = true;
+                List<String> inChunk = new ArrayList<>();
+                search(Nbt.parse(raw).value, "", inChunk);
+                for (String w : inChunk) {
+                    found.add("chunk " + chunk.x + "," + chunk.z + ": " + w);
+                }
+            }
+            return any ? found : null;
+        } catch (IOException | RuntimeException notRegion) {
+            return null;
+        }
+    }
+
     private void searchFileData(String path, byte[] data, List<String> where) {
+        List<String> inRegion = searchRegion(path, data);
+        if (inRegion != null) {
+            where.addAll(inRegion);
+            return;
+        }
         if (ZipEntries.searched(path, data)) {
             List<String> found = new ArrayList<>();
             try {

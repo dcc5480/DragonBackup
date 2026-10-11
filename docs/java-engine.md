@@ -648,6 +648,14 @@ whole-file hashes dropped from region entries with rewritten chunks (so the next
 reads them again rather than taking the entry over), with the edit notes. Deleted and
 replaced bytes are overwritten as with `remove`.
 
+`find` and `rewrite` look into files: NBT (also inside gzip), gzip files that are not NBT
+(old logs), region files stored as files (each chunk's NBT), and zip files (not jars), each
+entry as a file of its own. A zip over 64 MiB (a zipped world) is read as it streams: its
+entries up to 64 MiB are held one at a time, larger ones are searched, and rewritten, as
+they stream (byte for byte; a stored entry rewritten that way becomes deflated, since a
+stored entry needs its checksum before its bytes). A rewritten zip or region file keeps
+its entries, their order, times and methods (a region file gets fresh sectors).
+
 A backup and an edit never run at once: both take the store's write lock (`write.lock` in
 the store folder, an OS file lock). A backup waits for an edit to finish; an edit refuses
 to start while a backup runs, since it may delete a version the backup is diffing against.
