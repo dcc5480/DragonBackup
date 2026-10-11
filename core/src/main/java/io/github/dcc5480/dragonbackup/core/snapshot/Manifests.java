@@ -53,10 +53,11 @@ public final class Manifests {
 
     /**
      * Store format 9. Changes made to a snapshot after it was taken (by the store editing
-     * tools: removing or rewriting data such as a player's): a list of
-     * {@code {"at": time, "action": "removed" | "rewritten", "files": [path, ...],
-     * "chunks": {region: ["x,z", ...]}, "note": text}}. Validating the snapshot against the
-     * world it came from leaves these paths and chunks out.
+     * tools: removing or rewriting data such as a player's): a list of {@code {"at": time,
+     * "action": ..., "note": text}}. "removed" (edit.StoreEditor) adds "paths_removed": the
+     * number of files and region files the snapshot lost, not their names, which may be what
+     * was private. "rewritten" adds "files": [path, ...] and "chunks": {region: ["x,z", ...]}:
+     * validating the snapshot against the world it came from leaves these out.
      */
     public static final String EDITS_KEY = "edits";
 

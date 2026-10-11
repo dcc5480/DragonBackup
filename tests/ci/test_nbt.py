@@ -3,6 +3,7 @@ and change chunks with it, so a difference would show up as an engine bug. (The 
 own NBT is tested in DiffTest.java.)"""
 import math
 import struct
+import zlib
 
 import pytest
 from conftest import corpus_chunks, corpus_files, ids
@@ -27,7 +28,13 @@ def test_nbt_file_roundtrip_including_compression(path):
     data = path.read_bytes()
     raw, container = decompress_nbt_container(data)
     name, value = parse_nbt(raw, compressed=False)
-    assert compress_nbt_container(serialize_nbt(name, value, compress=False), container) == data
+    written = compress_nbt_container(serialize_nbt(name, value, compress=False), container)
+    if 'ng' in zlib.ZLIB_RUNTIME_VERSION:
+        # zlib-ng (Python 3.14 on Windows) deflates to other, equally valid bytes than the zlib
+        # Minecraft's files were written with.
+        assert decompress_nbt_container(written) == (raw, container)
+    else:
+        assert written == data
 
 
 def test_scalar_types_are_preserved():

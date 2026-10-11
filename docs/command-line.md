@@ -71,8 +71,31 @@ versions no snapshot uses any more), and lists each one that holds the text: the
 file, where in it (NBT paths, the file's name, or its bytes), and which snapshots use it.
 A UUID is also found as Minecraft and mods store it in NBT (an int array, a pair of longs)
 and in file names such as `playerdata/<uuid>.dat`. `--json` prints the matches for scripts.
-It reads every version, so it takes about as long as `verify --deep`. Removing or
-rewriting what it finds is planned.
+It reads every version, so it takes about as long as `verify --deep`.
+
+## Removing files from backups
+
+```bash
+dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.dat' --dry-run
+dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.dat' --note "player asked"
+dragonbackup --store dragon_backups/world remove --path DIM-1/ --snapshots 0-20
+```
+
+`remove` takes the files and folders its patterns select (written as in a rules file:
+`logs/`, `DIM-1/` for a dimension's region files, `!` to keep one) out of the chosen
+snapshots, all of them unless `--snapshots` says otherwise (`latest`, `5`, `0-20`,
+`3,7`). It then deletes every stored version of those paths that no snapshot names any
+more. A version another one was built on (a diff of it, a copy with the same content, a
+renamed log that grew) is first stored whole in that other one, so every snapshot still
+restores exactly. What is deleted is overwritten in the database and its log, not just
+marked free; `--compact` also rebuilds the database to give all the space back. Each
+changed snapshot records when paths were removed, how many, and `--note`, but not their
+names, which may be what was private.
+
+A version that a snapshot you did not choose still names stays. Try `--dry-run` first,
+copy the store if you might want the data back, and run `find` afterwards to check. The
+store's own logs (`private/logs/`) still name the removed paths. A backup that starts
+meanwhile waits until removing is done, and `remove` refuses to start during a backup.
 
 ## Restoring
 

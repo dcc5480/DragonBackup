@@ -20,6 +20,9 @@ Look at a store:
   verify           Check that snapshots are complete and undamaged
   find             Find a text or a player's UUID in every stored version
 
+Edit a store:
+  remove           Remove files or folders from snapshots and erase them from the store
+
 Restore:
   restore          Restore a snapshot into a folder
   restore-files    Restore chosen files or folders from a snapshot
@@ -72,6 +75,39 @@ Options:
 Examples:
   PROG --store dragon_backups/MyWorld find 0f3b9c2e-1111-2222-3333-444455556666
   PROG --store dragon_backups/_environments/server find --ignore-case password
+
+@@ remove
+Usage: PROG --store STORE remove --path PATTERN [--path PATTERN ...]
+       [--snapshots all|latest|N|A-B|A,B] [--note TEXT] [--dry-run] [--compact] [--json]
+
+Takes the files and folders the patterns select (as in a rules file: "logs/",
+"playerdata/<uuid>.dat", "DIM-1/" for a whole dimension's region files, "!" to keep one)
+out of the chosen snapshots, all of them by default. Then it deletes every stored version
+of those paths that no snapshot names any more. A version that another one was built on
+(a diff of it, or a copy with the same content) is first stored whole in that other one,
+so every snapshot still restores exactly. What is deleted is overwritten in the database
+and its log, not just marked free. Each changed snapshot records that paths were removed,
+how many, and the note, but not their names.
+
+A version a snapshot you did not choose still names is kept. Back up the store first if
+you might want the data back, and run "find" afterwards to check that nothing is left.
+The store's logs (in private/logs) still name the removed paths. Backups of the store
+wait until removing is done.
+
+Options:
+  --path PATTERN   What to remove (repeat for more)
+  --snapshots S    Which snapshots: all (the default), latest, a number, a range A-B, or a
+                   comma-separated list of those
+  --note TEXT      Why, recorded with each changed snapshot
+  --dry-run        Only show what would be removed and deleted
+  --compact        Rebuild the database afterwards to give back all the space (slower;
+                   needs free space about the store's size)
+  --json           Print the result as JSON
+
+Examples:
+  PROG --store dragon_backups/MyWorld remove --path 'playerdata/0f3b9c2e-*.dat'
+  PROG --store dragon_backups/MyWorld remove --path DIM-1/ --snapshots 0-20 --dry-run
+  PROG --store dragon_backups/_environments/server remove --path config/secrets.toml
 
 @@ info
 Usage: PROG --store STORE info SNAPSHOT

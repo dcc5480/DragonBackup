@@ -25,6 +25,8 @@ public final class ChunkDiffs {
         public int mismatch;
         public int error;
         public int unsupported;
+        /** Changed chunks stored whole because compressing them again gives other bytes. */
+        public int compressedDifferently;
         /** Some of the chunks or files whose diff did not rebuild them exactly. */
         public final List<String> mismatchSamples = new ArrayList<>();
 
@@ -33,6 +35,7 @@ public final class ChunkDiffs {
             mismatch += other.mismatch;
             error += other.error;
             unsupported += other.unsupported;
+            compressedDifferently += other.compressedDifferently;
             for (String s : other.mismatchSamples) {
                 if (mismatchSamples.size() < MAX_SAMPLES) {
                     mismatchSamples.add(s);

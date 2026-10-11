@@ -22,7 +22,7 @@ import java.util.Set;
 /**
  * The orphaned-data manifest ({@code <backup root>/orphaned-data.json}): temp copies and
  * snapshot temp files left behind by interrupted backups, queued for deletion at the next
- * backup start (same format and rules as the Python engine).
+ * backup start.
  */
 final class Orphans {
     static final String MANIFEST_FILENAME = "orphaned-data.json";

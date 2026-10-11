@@ -341,11 +341,17 @@ What a backup holds is still yours to judge before sharing:
   in their configs, such as tokens or passwords. Saved logins are left out by default
   ([what is backed up](#what-is-backed-up)), but no rule can recognise every secret.
 
+The command-line tool's `find` lists every stored version that holds a text or a player's
+UUID, and `remove` takes files or folders out of backups and erases them from the store,
+for example a player's files when they ask, or a config that held a password
+([command line](command-line.md#removing-files-from-backups)).
+
 ### Deleting backups
 
 Dragon Backup keeps every backup; there is no automatic deletion. Deleting a world's
-folder in `dragon_backups/` deletes all of that world's backups. Removing chosen backups
-from a store is planned.
+folder in `dragon_backups/` deletes all of that world's backups. Removing chosen files
+from backups is done with the command-line tool's `remove`; removing whole backups from a
+store is planned.
 
 ## When something goes wrong
 

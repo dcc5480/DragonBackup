@@ -4,6 +4,8 @@ and every snapshot still restores exactly. (The row format and finding the field
 tested in VolatileFieldsTest.java.)"""
 import shutil
 import sqlite3
+import struct
+import zlib
 
 from conftest import CORPUS, cli, manifest, payload
 
@@ -14,6 +16,15 @@ from mcdata.region import RegionFile, RegionFileWriter
 
 MODERN = 'region/r.0.0.mca'   # a 26.3 chunk: the fields are at the top level
 OLD = 'region/r.1.0.mca'      # a 1.7.10 chunk: the fields are in its Level compound
+
+# A re-saved chunk keeps its stored version only if compressing it again gives its bytes, as
+# Java's zlib does for Minecraft's. Where Python's zlib is zlib-ng (3.14 on Windows), which
+# deflates to other bytes, the series uses uncompressed chunks instead.
+ZLIB_NG = 'ng' in zlib.ZLIB_RUNTIME_VERSION
+
+
+def _java_compatible(blob):
+    return compress_chunk_payload(decompress_chunk_blob(blob), 3) if ZLIB_NG else blob
 
 
 def _fields(root):
@@ -29,23 +40,33 @@ def _pair():
     """A 26.3 terrain chunk and a later version of it (entity chunks have neither field)."""
     for a in sorted((CORPUS / '26.3' / 'pairs').glob('*.a.bin')):
         if _fields(parse_nbt(decompress_chunk_blob(a.read_bytes()), compressed=False)[1]) is not None:
-            return a.read_bytes(), a.with_name(a.name.replace('.a.bin', '.b.bin')).read_bytes()
+            return _java_compatible(a.read_bytes()), _java_compatible(a.with_name(a.name.replace('.a.bin', '.b.bin')).read_bytes())
     raise AssertionError('no 26.3 terrain chunk pair in the corpus')
 
 
 def _old_chunk():
-    return sorted((CORPUS / '1.7.10' / 'chunks').glob('*.bin'))[0].read_bytes()
+    return _java_compatible(sorted((CORPUS / '1.7.10' / 'chunks').glob('*.bin'))[0].read_bytes())
 
 
-def resave(blob, last_update=0, inhabited_time=0):
+def resave(blob, last_update=0, inhabited_time=0, compression=None):
     """The chunk as Minecraft saves it again later: only the two fields changed (the NBT
-    round trip is byte-exact, so nothing else moves)."""
+    round trip is byte-exact, so nothing else moves). compression: another type, or a
+    function compressing the uncompressed NBT to a whole blob."""
     name, root = parse_nbt(decompress_chunk_blob(blob), compressed=False)
     fields = _fields(root)
     fields['LastUpdate'] = Long(fields['LastUpdate'] + last_update)
     if 'InhabitedTime' in fields:
         fields['InhabitedTime'] = Long(fields['InhabitedTime'] + inhabited_time)
-    return compress_chunk_payload(serialize_nbt(name, root, compress=False), blob[4])
+    raw = serialize_nbt(name, root, compress=False)
+    if callable(compression):
+        return compression(raw)
+    return compress_chunk_payload(raw, compression or blob[4])
+
+
+def other_library(raw):
+    """Zlib as another deflate library writes it (zlib-ng, libdeflate): other, equally valid bytes."""
+    data = zlib.compress(raw, 1)
+    return struct.pack('>I', len(data) + 1) + b'\x02' + data
 
 
 def _write(world, modern, old):
@@ -154,3 +175,51 @@ def test_restoring_a_resaved_chunk_into_a_world_writes_its_values(tmp_path):
     restored = decompress_chunk_blob(RegionFile(world / MODERN).get_chunk_raw(0, 0)[0])
     wanted = decompress_chunk_blob(RegionFile(expected[3] / MODERN).get_chunk_raw(0, 0)[0])
     assert restored == wanted
+
+
+def _restores_exactly(store, tmp_path, worlds):
+    for index, world in enumerate(worlds):
+        out = tmp_path / f'restored-{index}'
+        proc = cli('--store', str(store), 'restore', str(index), str(out))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        problems, summary = compare(world, out, exact=True)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
+
+
+def test_chunks_another_library_compressed_are_stored_whole(tmp_path):
+    """Neither a diff nor re-saved values could restore them byte for byte: compressing
+    them again (with Java's zlib) gives other bytes."""
+    a, b = _pair()
+    store = tmp_path / 'store'
+    series = [(a, _old_chunk()), (resave(a, 100, compression=other_library), _old_chunk()),
+              (resave(b, 0, compression=other_library), _old_chunk())]
+    worlds = []
+    for index, (modern, old) in enumerate(series):
+        world = tmp_path / f'world-{index}'
+        _write(world, modern, old)
+        worlds.append(world)
+        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    for index in (1, 2):
+        stats = manifest(store, index)['stats']
+        assert stats.get('resaved_chunks', 0) == 0 and stats.get('diff_chunks', 0) == 0, stats
+        assert stats['diff_verify']['compressed_differently'] == 1, stats
+        assert payload(store, index)['regions'][MODERN]['0,0'] == index, 'a full version of its own'
+    _restores_exactly(store, tmp_path, worlds)
+
+
+def test_a_chunk_saved_again_with_another_compression_is_stored_whole(tmp_path):
+    """A server switched to LZ4 (region-file-compression) saves a chunk again with only
+    LastUpdate changed: the stored version would restore it with its old compression."""
+    a, _ = _pair()
+    store = tmp_path / 'store'
+    worlds = []
+    for index, modern in enumerate([a, resave(a, 100, compression=4)]):
+        world = tmp_path / f'world-{index}'
+        _write(world, modern, _old_chunk())
+        worlds.append(world)
+        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert manifest(store, 1)['stats'].get('resaved_chunks', 0) == 0
+    assert payload(store, 1)['regions'][MODERN]['0,0'] == 1
+    _restores_exactly(store, tmp_path, worlds)

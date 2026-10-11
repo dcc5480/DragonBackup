@@ -154,3 +154,71 @@ def test_stores_from_early_windows_versions_restore_and_validate(tmp_path):
     assert not problems, f'{summary}: {problems[:5]}'
     proc = cli('--store', str(store), 'validate', '0', str(world))
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def _as_early_windows_store(store):
+    """Turns a store's keys into those of the earliest Windows versions (see above)."""
+    import gzip
+    import json
+    import sqlite3
+    conn = sqlite3.connect(store / 'store.db')
+    conn.execute("UPDATE files SET path = replace(path, '/', '\\')")
+    conn.execute("UPDATE regions SET path = replace(path, '/', '\\')")
+    conn.commit()
+    conn.close()
+    for main_path in (store / 'snapshots').glob('*_*.json'):
+        main = json.loads(main_path.read_text())
+        main.pop('keys_exact')
+        main_path.write_text(json.dumps(main))
+    for payload_path in (store / 'snapshots' / 'payloads').glob('*.gz'):
+        data = json.loads(gzip.decompress(payload_path.read_bytes()))
+        for section in ('regions', 'other_files'):
+            data[section] = {k.replace('/', '\\'): v for k, v in data[section].items()}
+        payload_path.write_bytes(gzip.compress(json.dumps(data).encode()))
+
+
+def _restores(store, tmp_path, index, world, gone=lambda rel: False):
+    out = tmp_path / f'restored-{index}-{len(list(tmp_path.iterdir()))}'
+    proc = cli('--store', str(store), 'restore', str(index), str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    problems, summary = compare(world, out, exact=True, skip=lambda p: gone(p.relative_to(world).as_posix()))
+    assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
+
+
+def test_removing_from_a_store_from_early_windows_versions(tmp_path):
+    """Removing reads the backslash keys as folders, and keeps a version another snapshot
+    still names under them."""
+    import sqlite3
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    write_world(world, VERSION, 'a')
+    (world / 'config').mkdir()
+    (world / 'config' / 'settings.txt').write_bytes(b'settings')
+    for _ in range(2):
+        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    _as_early_windows_store(store)
+    proc = cli('--store', str(store), 'remove', '--path', 'config/', '--snapshots', '0')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    _restores(store, tmp_path, 0, world, lambda rel: rel.startswith('config/'))
+    _restores(store, tmp_path, 1, world)
+    proc = cli('--store', str(store), 'remove', '--path', 'config/', '--path', 'region/')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    conn = sqlite3.connect(store / 'store.db')
+    assert conn.execute("SELECT count(*) FROM files WHERE path LIKE 'config%'").fetchone() == (0,)
+    assert conn.execute("SELECT count(*) FROM regions WHERE path LIKE 'region%'").fetchone() == (0,)
+    conn.close()
+    for index in range(2):
+        _restores(store, tmp_path, index, world, lambda rel: rel.startswith(('config/', 'region/')))
+
+
+@posix_only
+def test_removing_a_folder_keeps_a_name_with_a_backslash(tmp_path):
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    _world_with_backslash_names(world)
+    (world / 'notes').mkdir()
+    (world / 'notes' / 'today.txt').write_bytes(b'folder')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = cli('--store', str(store), 'remove', '--path', 'notes/')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    _restores(store, tmp_path, 0, world, lambda rel: rel == 'notes/today.txt')

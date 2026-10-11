@@ -91,6 +91,11 @@ public final class SnapshotCreator {
 
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
+    /** Changed chunks so far, and whether one did not compress again to its own bytes (see rebuildable). */
+    private final java.util.concurrent.atomic.AtomicLong changedChunks = new java.util.concurrent.atomic.AtomicLong();
+    private volatile boolean checkEveryChunk;
+    static final int REBUILD_CHECK_FIRST = 64;
+    static final int REBUILD_CHECK_EVERY = 64;
 
     public SnapshotCreator(BackupStore store, Options options) {
         this.store = store;
@@ -124,8 +129,15 @@ public final class SnapshotCreator {
     // Entry point
     // ------------------------------------------------------------------------------
 
-    @SuppressWarnings("unchecked")
+    /** Takes a snapshot of source (waiting while the store is being edited); returns its version. */
     public int create(Path source) throws IOException {
+        try (java.io.Closeable lock = store.writeLock(true)) {
+            return createLocked(source);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private int createLocked(Path source) throws IOException {
         long start = System.nanoTime();
         source = source.toAbsolutePath().normalize();
         if (!Files.exists(source)) {
@@ -709,8 +721,9 @@ public final class SnapshotCreator {
                             || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
                 }
             }
+            boolean rebuildable = !identical && raw != null && rebuildable(rr, raw, blob);
             Map<String, Long> resaved = null;
-            if (!identical && raw != null && !prev.removed) {
+            if (rebuildable && !prev.removed && storedType(reader, rr.key, x, z, versions, prev.version) == (blob[4] & 0x7F)) {
                 resaved = resavedValues(reader, rr.key, x, z, prev.version, raw);
             }
             if (identical) {
@@ -745,7 +758,7 @@ public final class SnapshotCreator {
             } else {
                 Diff diff = null;
                 int base = prev.version;
-                if (opt.enableDiffs && raw != null) {
+                if (opt.enableDiffs && rebuildable) {
                     List<BackupStore.VersionInfo> upToPrev = new ArrayList<>();
                     if (versions != null) {
                         for (BackupStore.VersionInfo v : versions) {
@@ -801,6 +814,44 @@ public final class SnapshotCreator {
             default:
                 rr.unchangedTime += t;
         }
+    }
+
+    /**
+     * Whether a changed chunk may be stored as a diff or as re-saved values: a restore then
+     * compresses it again, which gives its own bytes only if the server compresses as Java's
+     * zlib does (not zlib-ng or libdeflate, which give other, equally valid bytes). That is
+     * the server's doing, not the chunk's, so it is checked on a backup's first changed
+     * chunks and then on a sample (recompressing every one would double a backup's time);
+     * once a chunk does not reproduce, on every chunk, storing such chunks whole.
+     */
+    private boolean rebuildable(RegionResult rr, byte[] raw, byte[] blob) {
+        long n = changedChunks.getAndIncrement();
+        if (!checkEveryChunk && n >= REBUILD_CHECK_FIRST && n % REBUILD_CHECK_EVERY != 0) {
+            return true;
+        }
+        if (Compression.reproducesChunk(raw, blob)) {
+            return true;
+        }
+        checkEveryChunk = true;
+        rr.verify.compressedDifferently++;
+        return false;
+    }
+
+    /**
+     * The compression type a stored chunk version is restored with: that of the full version
+     * its diffs start from, the latest full one up to it (a diff never reaches past one); -1
+     * if unknown.
+     */
+    private static int storedType(BackupStore reader, String region, int x, int z, List<BackupStore.VersionInfo> versions, int version) {
+        if (versions != null) {
+            for (int i = versions.size() - 1; i >= 0; i--) {
+                BackupStore.VersionInfo v = versions.get(i);
+                if (v.version <= version && !v.isDiff) {
+                    return reader.chunkType(region, x, z, v.version);
+                }
+            }
+        }
+        return -1;
     }
 
     /**
@@ -1470,8 +1521,13 @@ public final class SnapshotCreator {
             verify.put("mismatch", (long) verifyStats.mismatch);
             verify.put("error", (long) verifyStats.error);
             verify.put("unsupported", (long) verifyStats.unsupported);
+            verify.put("compressed_differently", (long) verifyStats.compressedDifferently);
         }
         m.put("diff_verify", verify);
+        if (verifyStats.compressedDifferently > 0) {
+            Log.info(verifyStats.compressedDifferently + " changed chunk(s) stored whole: they were compressed by another"
+                    + " library than Java's, so a rebuilt copy would not have the same bytes");
+        }
         if (!verifyStats.mismatchSamples.isEmpty()) {
             Log.warning("Verify-on-write: " + verifyStats.mismatch + " chunk(s) or file(s) stored whole because their diff"
                     + " did not rebuild them exactly, for example " + String.join(", ", verifyStats.mismatchSamples));

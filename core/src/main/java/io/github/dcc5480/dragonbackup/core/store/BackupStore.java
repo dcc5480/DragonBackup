@@ -78,6 +78,7 @@ public final class BackupStore implements AutoCloseable {
     private PreparedStatement selectFileIsDiff;
     private PreparedStatement selectPart;
     private PreparedStatement selectChunk;
+    private PreparedStatement selectChunkType;
     private PreparedStatement selectFile;
     private PreparedStatement selectFileChain;
     private PreparedStatement selectFileHash;
@@ -437,6 +438,30 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** The compression type (byte 4) of a stored full chunk version, or -1 if none is stored. */
+    public int chunkType(String region, int cx, int cz, int version) {
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return -1;
+            }
+            if (selectChunkType == null) {
+                selectChunkType = conn.prepareStatement("SELECT substr(data, 5, 1) FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? "
+                        + "AND version = ? AND is_diff = 0");
+            }
+            selectChunkType.setInt(1, id);
+            selectChunkType.setInt(2, cx);
+            selectChunkType.setInt(3, cz);
+            selectChunkType.setInt(4, version);
+            try (ResultSet rs = selectChunkType.executeQuery()) {
+                byte[] b = rs.next() ? rs.getBytes(1) : null;
+                return b != null && b.length == 1 ? b[0] & 0x7F : -1;
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read chunk " + region + ":" + cx + "," + cz, e);
+        }
+    }
+
     /**
      * All stored versions of every chunk in a region, ascending by version:
      * {(cx << 5 | cz): [versions...]}. One query per region.
@@ -484,6 +509,290 @@ public final class BackupStore implements AutoCloseable {
             return out;
         } catch (SQLException e) {
             throw new StoreException("Cannot list stored files", e);
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // Store editing (edit.StoreEditor)
+    // ------------------------------------------------------------------------------
+
+    public static final String WRITE_LOCK = "write.lock";
+
+    /**
+     * The store's write lock (write.lock in its folder), held until closed: by a backup while
+     * it writes, and by store editing while it changes or deletes what backups build on. With
+     * wait it blocks until the lock is free; without, it returns null if the lock is held.
+     */
+    public java.io.Closeable writeLock(boolean wait) throws IOException {
+        java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(root.resolve(WRITE_LOCK),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+        try {
+            while (true) {
+                java.nio.channels.FileLock lock;
+                try {
+                    lock = wait ? ch.lock() : ch.tryLock();
+                } catch (java.nio.channels.OverlappingFileLockException e) {
+                    lock = null;  // held in this JVM (the mod's backup and an edit)
+                    if (wait) {
+                        try {
+                            Thread.sleep(200);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException("Interrupted waiting for the store's write lock", ie);
+                        }
+                        continue;
+                    }
+                }
+                if (lock == null) {
+                    ch.close();
+                    return null;
+                }
+                java.nio.channels.FileLock held = lock;
+                return () -> {
+                    try {
+                        held.release();
+                    } finally {
+                        ch.close();
+                    }
+                };
+            }
+        } catch (IOException | RuntimeException e) {
+            ch.close();
+            throw e;
+        }
+    }
+
+    /** Overwrites what is deleted from now on with zeros (SQLite secure_delete). */
+    public void secureDelete() {
+        try (Statement st = conn.createStatement()) {
+            st.execute("PRAGMA secure_delete = ON");
+        } catch (SQLException e) {
+            throw new StoreException("Cannot turn on secure_delete", e);
+        }
+    }
+
+    public void deleteChunk(String region, int cx, int cz, int version) {
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return;
+            }
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?")) {
+                ps.setInt(1, id);
+                ps.setInt(2, cx);
+                ps.setInt(3, cz);
+                ps.setInt(4, version);
+                ps.executeUpdate();
+            }
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot delete chunk " + region + ":" + cx + "," + cz, e);
+        }
+    }
+
+    /** The key a file version is stored under (the key, or its backslash form, as getFile reads), or null. */
+    public String storedFileKey(String path, int version) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM files WHERE path = ? AND version = ?")) {
+            for (String variant : keyVariants(path)) {
+                ps.setString(1, variant);
+                ps.setInt(2, version);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return variant;
+                    }
+                }
+            }
+            return null;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + path, e);
+        }
+    }
+
+    /** Every stored file version as {path as stored, version, is a diff}, by path then version. */
+    public List<Object[]> fileRowList() {
+        List<Object[]> out = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT path, version, is_diff FROM files ORDER BY path, version")) {
+            while (rs.next()) {
+                out.add(new Object[]{rs.getString(1), rs.getInt(2), rs.getInt(3) != 0});
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored files", e);
+        }
+    }
+
+    /** The parts' keys of a large file's version stored in parts (key exactly as stored), else null. */
+    public byte[] partKeysOf(String storedKey, int version) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT data FROM files WHERE path = ? AND version = ? AND parts = 1")) {
+            ps.setString(1, storedKey);
+            ps.setInt(2, version);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getBytes(1) : null;
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + storedKey, e);
+        }
+    }
+
+    /** Deletes a file version under its key exactly as stored (see storedFileKey). */
+    public void deleteFile(String storedKey, int version) {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM files WHERE path = ? AND version = ?")) {
+            ps.setString(1, storedKey);
+            ps.setInt(2, version);
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot delete file " + storedKey, e);
+        }
+    }
+
+    /** The versions stored for a region in table region_timestamps or chunk_volatile. */
+    public List<Integer> regionRowVersions(String region, String table) {
+        List<Integer> out = new ArrayList<>();
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return out;
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT version FROM " + regionTable(table) + " WHERE region_id = ? ORDER BY version")) {
+                ps.setInt(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(rs.getInt(1));
+                    }
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read " + table + " of " + region, e);
+        }
+    }
+
+    public void deleteRegionRow(String region, String table, int version) {
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return;
+            }
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + regionTable(table) + " WHERE region_id = ? AND version = ?")) {
+                ps.setInt(1, id);
+                ps.setInt(2, version);
+                ps.executeUpdate();
+            }
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot delete " + table + " of " + region, e);
+        }
+    }
+
+    private static String regionTable(String table) {
+        if (!table.equals("region_timestamps") && !table.equals("chunk_volatile")) {
+            throw new IllegalArgumentException(table);
+        }
+        return table;
+    }
+
+    /** Deletes a region's entry (its path) once nothing is stored for it; true if it did. */
+    public boolean deleteRegionIfUnused(String region) {
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return false;
+            }
+            int deleted;
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM regions WHERE region_id = ?1 "
+                    + "AND NOT EXISTS (SELECT 1 FROM chunks WHERE region_id = ?1) "
+                    + "AND NOT EXISTS (SELECT 1 FROM region_timestamps WHERE region_id = ?1) "
+                    + "AND NOT EXISTS (SELECT 1 FROM chunk_volatile WHERE region_id = ?1)")) {
+                ps.setInt(1, id);
+                deleted = ps.executeUpdate();
+            }
+            afterWrite();
+            if (deleted > 0) {
+                synchronized (regionIds) {
+                    regionIds.remove(regionPaths.remove(id));
+                }
+            }
+            return deleted > 0;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot delete region " + region, e);
+        }
+    }
+
+    /**
+     * Full versions with the same content as another file's version, and append diffs of
+     * another file's version: {path as stored, version, base path, base version} each.
+     */
+    public List<Object[]> crossFileReferences() {
+        List<Object[]> out = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT path, version, is_diff, substr(data, 1, 16384) FROM files "
+                     + "WHERE (is_diff = 0 AND encoding = " + FileEncoding.SAME_AS + ") "
+                     + "OR (is_diff = 1 AND substr(data, 1, 1) = x'0" + FileEncoding.APPEND_OTHER_TAG + "')")) {
+            while (rs.next()) {
+                String path = rs.getString(1);
+                byte[] head = rs.getBytes(4);
+                try {
+                    if (rs.getInt(3) == 0) {
+                        FileEncoding.SameAs same = FileEncoding.decodeSameAs(head);
+                        out.add(new Object[]{path, rs.getInt(2), same.path, same.version});
+                    } else {
+                        out.add(new Object[]{path, rs.getInt(2), FileEncoding.appendBasePath(head, path), FileEncoding.appendBase(head)});
+                    }
+                } catch (IOException e) {
+                    // damaged: verify reports it; nothing can be built on what it names
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored file references", e);
+        }
+    }
+
+    /** The keys of every part a stored large-file version names (LargeFiles.KEY_SIZE bytes each). */
+    public java.util.Set<java.nio.ByteBuffer> partKeysInUse() {
+        java.util.Set<java.nio.ByteBuffer> out = new java.util.HashSet<>();
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT data FROM files WHERE parts = 1")) {
+            while (rs.next()) {
+                byte[] keys = rs.getBytes(1);
+                for (int i = 0; i + 16 <= keys.length; i += 16) {
+                    out.add(java.nio.ByteBuffer.wrap(Arrays.copyOfRange(keys, i, i + 16)));
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored file parts", e);
+        }
+    }
+
+    public void deletePart(byte[] key) {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM file_parts WHERE key = ?")) {
+            ps.setBytes(1, key);
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot delete a file part", e);
+        }
+    }
+
+    /**
+     * After deleting: commits, gives free pages back (stores made with incremental
+     * auto_vacuum; with compact, rebuilds the whole database instead) and empties the
+     * write-ahead log, so deleted data is left in neither file.
+     */
+    public void finishErasure(boolean compact) {
+        try {
+            flush();
+            conn.setAutoCommit(true);
+            try (Statement st = conn.createStatement()) {
+                st.execute(compact ? "VACUUM" : "PRAGMA incremental_vacuum");
+                st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+            } finally {
+                conn.setAutoCommit(false);
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot compact the store", e);
         }
     }
 

@@ -61,19 +61,24 @@ public final class LargeFiles {
 
     /** Reads a file part by part (to consumer, if given) and returns the parts' keys. */
     public static byte[] read(Path file, PartConsumer consumer) throws IOException {
+        try (InputStream in = Files.newInputStream(file)) {
+            return read(in, consumer);
+        }
+    }
+
+    /** Reads a stream part by part (to consumer, if given) and returns the parts' keys. */
+    public static byte[] read(InputStream in, PartConsumer consumer) throws IOException {
         ByteArrayOutputStream keys = new ByteArrayOutputStream();
         byte[] buf = new byte[PART_SIZE];
-        try (InputStream in = Files.newInputStream(file)) {
-            int n;
-            while ((n = fill(in, buf)) > 0) {
-                byte[] key = partKey(buf, n);
-                keys.write(key, 0, key.length);
-                if (consumer != null) {
-                    consumer.accept(key, buf, n);
-                }
-                if (n < buf.length) {
-                    break;
-                }
+        int n;
+        while ((n = fill(in, buf)) > 0) {
+            byte[] key = partKey(buf, n);
+            keys.write(key, 0, key.length);
+            if (consumer != null) {
+                consumer.accept(key, buf, n);
+            }
+            if (n < buf.length) {
+                break;
             }
         }
         return keys.toByteArray();

@@ -565,10 +565,44 @@ itself: player files and UUIDs, and whatever players wrote (see the
 ### Edits
 
 A manifest may list changes made to its snapshot after it was taken, by the store editing
-tools (planned; for example removing a player's data on request):
-`"edits": [{"at": time, "action": "removed" | "rewritten", "files": [path, ...],
-"chunks": {region: ["x,z", ...]}, "note": text}]`. Validating such a snapshot against the
-world it came from leaves those files and chunks out and counts them as edited.
+tools: `"edits": [{"at": time, "action": ..., "note": text}]`. `"removed"` (the `remove`
+command) adds `"paths_removed"`, how many files and region files the snapshot lost, but
+not their names, which may be what was private. `"rewritten"` (planned: replacing a
+player's UUID, or removing part of a file) will add `"files": [path, ...]` and
+`"chunks": {region: ["x,z", ...]}`; validating such a snapshot against the world it came
+from leaves those out and counts them as edited.
+
+### Removing files
+
+`remove` (`StoreEditor`) works in an order that leaves a consistent store at every step,
+so an interrupted run is finished by running it again:
+
+1. It reads every snapshot's payload: the selected paths the chosen snapshots lose, and
+   the versions of them the other snapshots name (including the removed-chunk markers of
+   chunk range backups). Every stored version of a selected path that no snapshot names
+   is to be deleted, with the region files' timestamp tables and re-saved values no
+   snapshot names.
+2. A version built directly on one of those is stored whole first: a diff of it (chunks
+   too), an append diff of it, a version with the same content (`SAME_AS`) or another
+   file's append diff of it (found with one query over the rows that name another
+   file's version). A large file is stored in parts again. A version further along a
+   chain is untouched: it is now built on the version stored whole.
+3. New payloads are written for the changed snapshots and for every snapshot whose
+   payload is, or is based on, a changed one's, under new names; then each manifest is
+   rewritten to name its new payload, with the edit note. Only then are the old payloads
+   deleted.
+4. The rows are deleted with SQLite's `secure_delete` on (also for the rows step 2
+   replaced), then the parts no large file names, then the region entries with nothing
+   left. Free pages are given back (stores made with incremental auto-vacuum, or all of
+   them with `--compact`, which runs `VACUUM`), and the write-ahead log is truncated.
+
+Keys are compared as stored. In a store with manifests from before `keys_exact`, a
+backslash in a stored key also matches as `/`, and a version is kept if a snapshot names
+it under either spelling: keeping one version too many is safe, deleting one is not.
+
+A backup and an edit never run at once: both take the store's write lock (`write.lock` in
+the store folder, an OS file lock). A backup waits for an edit to finish; an edit refuses
+to start while a backup runs, since it may delete a version the backup is diffing against.
 
 ## Chunk range backups
 

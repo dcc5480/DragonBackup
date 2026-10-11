@@ -8,6 +8,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
 import java.io.IOException;
@@ -125,7 +126,7 @@ public final class Main {
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
-            "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid");
+            "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots");
     /** Options taking every following value up to the next option ("-" and "" are values). */
     private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 
@@ -269,14 +270,16 @@ public final class Main {
                 return stats();
             case "find":
                 return find(a);
+            case "remove":
+                return remove(a);
             default:
                 throw new UsageException("unknown command " + command);
         }
     }
 
-    /** Commands that only read a store: they must not create one where there is none. */
+    /** Commands that read or edit an existing store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
-            "restore-files", "restore-chunks", "snapshot-counts", "find");
+            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -757,6 +760,87 @@ public final class Main {
             }
             return r.errors.isEmpty() ? 0 : 1;
         }
+    }
+
+    /**
+     * Removes files and folders (gitignore patterns) from snapshots and erases what no
+     * snapshot needs any more (edit.StoreEditor).
+     */
+    private int remove(Args a) throws IOException {
+        List<String> patterns = a.all("--path");
+        if (patterns.isEmpty() || !a.positional().isEmpty()) {
+            throw new UsageException("usage: remove --path PATTERN [--path PATTERN ...] [--snapshots all|N|A-B|A,B] [--note TEXT]"
+                    + " [--dry-run] [--compact] [--json]");
+        }
+        boolean dryRun = a.flag("--dry-run");
+        Log.setup(storePath, "remove");
+        try (BackupStore store = BackupStore.open(storePath)) {
+            java.util.Set<Integer> selected = snapshotSelection(a.one("--snapshots"), store.snapshotVersions());
+            io.github.dcc5480.dragonbackup.core.edit.StoreEditor.Result r = new io.github.dcc5480.dragonbackup.core.edit.StoreEditor(
+                    store, patterns, selected, a.one("--note"), a.flag("--compact")).remove(dryRun);
+            for (Map.Entry<Integer, List<String>> e : r.removed.entrySet()) {
+                Log.info((dryRun ? "Would remove from snapshot " : "Removed from snapshot ") + e.getKey() + ": " + String.join(", ", e.getValue()));
+            }
+            if (a.flag("--json")) {
+                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
+            } else {
+                for (Map.Entry<Integer, List<String>> e : r.removed.entrySet()) {
+                    out.println("Snapshot " + e.getKey() + ": " + (dryRun ? "would remove " : "removed ") + e.getValue().size() + " path(s)"
+                            + (e.getValue().size() <= 5 ? ": " + String.join(", ", e.getValue()) : ""));
+                }
+                if (!quiet) {
+                    String verb = dryRun ? "Would delete " : "Deleted ";
+                    out.println(verb + r.fileVersionsDeleted + " file and " + r.chunkVersionsDeleted + " chunk version(s) no snapshot names"
+                            + (r.partsDeleted > 0 ? ", " + r.partsDeleted + " large-file part(s)" : "")
+                            + (r.storedWhole > 0 ? "; " + r.storedWhole + " version(s) built on them " + (dryRun ? "would be" : "were") + " stored whole" : "")
+                            + ".");
+                    if (!dryRun) {
+                        out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
+                    }
+                }
+            }
+            return 0;
+        }
+    }
+
+    /**
+     * Snapshot versions from "all" (or null), "latest", "N", "A-B", or a comma-separated list
+     * of those; each must exist.
+     */
+    static java.util.Set<Integer> snapshotSelection(String spec, List<Integer> versions) {
+        java.util.Set<Integer> out = new java.util.TreeSet<>();
+        if (spec == null || spec.trim().equals("all")) {
+            out.addAll(versions);
+            return out;
+        }
+        for (String part : spec.split(",")) {
+            String p = part.trim();
+            try {
+                if (p.equals("latest")) {
+                    if (versions.isEmpty()) {
+                        throw new UsageException("the store has no snapshots");
+                    }
+                    out.add(versions.get(versions.size() - 1));
+                } else if (p.indexOf('-', 1) > 0) {
+                    int from = Integer.parseInt(p.substring(0, p.indexOf('-', 1)).trim());
+                    int to = Integer.parseInt(p.substring(p.indexOf('-', 1) + 1).trim());
+                    for (int v : versions) {
+                        if (v >= from && v <= to) {
+                            out.add(v);
+                        }
+                    }
+                } else {
+                    int v = Integer.parseInt(p);
+                    if (!versions.contains(v)) {
+                        throw new UsageException("no snapshot " + v);
+                    }
+                    out.add(v);
+                }
+            } catch (NumberFormatException e) {
+                throw new UsageException("invalid snapshots " + spec + " (all, latest, N, A-B, or a list of those)");
+            }
+        }
+        return out;
     }
 
     /** Sets (or, without text, removes) a snapshot's note: metadata "note". */

@@ -277,6 +277,20 @@ public final class Compression {
         }
     }
 
+    /**
+     * Whether compressing raw again gives blob's bytes: what a restore that rebuilds the chunk
+     * (from a diff, or with re-saved LastUpdate/InhabitedTime) writes. Not when the chunk was
+     * written by another deflate library than Java's (zlib-ng, libdeflate), which gives other,
+     * equally valid bytes.
+     */
+    public static boolean reproducesChunk(byte[] raw, byte[] blob) {
+        if (blob.length < 5) {
+            return false;
+        }
+        byte[] rebuilt = compressChunk(raw, blob[4] & 0x7F);
+        return rebuilt != null && java.util.Arrays.equals(rebuilt, blob);
+    }
+
     /** Builds a chunk blob (length + type + data) the way Minecraft writes it, or null. */
     public static byte[] compressChunk(byte[] raw, int type) {
         byte[] body;

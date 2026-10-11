@@ -48,9 +48,10 @@ def test_manifests_hold_no_absolute_paths_or_initiator(tmp_path):
     mod_backup(root, backups)
     for store in (backups / 'World', backups / '_environments' / 'game'):
         text = shared_text(store)
-        assert str(tmp_path) not in text and 'Alex' not in text and UUID not in text, store
+        escaped = json.dumps(str(tmp_path))[1:-1]  # as JSON writes it (Windows' backslashes doubled)
+        assert escaped not in text and 'Alex' not in text and UUID not in text, store
         private = json.loads(next((store / 'private' / 'snapshots').glob('*_0.json')).read_text())
-        assert str(tmp_path) in json.dumps(private)
+        assert escaped in json.dumps(private)
         assert not (store / 'logs').exists()
     assert (backups / 'World' / 'private' / 'logs').is_dir()
     world_metadata = json.loads(next((backups / 'World' / 'snapshots').glob('*_0.json')).read_text())['metadata']
