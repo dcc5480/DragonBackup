@@ -20,31 +20,43 @@ dropping rarely visited chunks).
 
 ## Removing backups (pruning)
 
-Never on by default. Two operations, both in the command-line tool first:
+Never on by default. Removing chosen files from snapshots is done: the command-line tool's
+`remove` ([command line](command-line.md#removing-files-from-backups),
+[how](java-engine.md#removing-files)). Still to do:
 
-1. **Forget paths**: remove files matching a pattern from every snapshot (or chosen ones),
-   for the case that matters most: something backed up by mistake, such as a world zip
-   left in the server folder. The manifests' entries for those paths are removed, then
-   their rows (and their parts, once no file uses them) are deleted.
-2. **Delete snapshots**: remove chosen snapshots, then delete every stored version that no
-   remaining snapshot needs. A version still needed as the base of a kept diff stays,
-   so deleting snapshots between kept ones frees little unless the kept diffs are rebuilt
-   against kept bases (rebased), which costs a restore and a backup of each.
+- **Delete snapshots**: remove chosen snapshots, then delete every stored version no
+  remaining snapshot names, with the same machinery as `remove` (payloads rewritten under
+  new names before the manifests change, what is built on a deleted version stored whole
+  first, secure delete). A version that is the base of a kept diff is stored whole in that
+  diff's place, so deleting snapshots between kept ones frees space only where the kept
+  versions are not themselves diffs of the deleted ones; rebuilding the kept diffs against
+  kept bases (rebasing) would free more.
+- **A mod command** for `remove`, `rewrite` and deleting snapshots, run like a restore
+  (with a confirmation, and the store's write lock against a backup).
+- **Retention schedules** (keep hourly backups for a day, daily for a month, ...), opt-in.
 
-A file version may also hold the content that versions of other paths or snapshots refer
-to (store format 8, [shared content](java-engine.md#store-format-8)): before deleting it,
-the versions referring to it are found through the content-hash index, and it is kept or
-its data moved to one of them. A version can also be the base of an append diff of another
-file in its folder (a renamed log, tag `0x04`): those are found among that folder's diffs,
-and are rebuilt as full versions (or rebased) before the base goes. If that lookup needs to
-be fast, a column naming the base's path, indexed for such rows, would do it.
+## Live chunk restores
 
-Both write the new manifests first (a delta payload whose base goes is rewritten as a
-full one) and delete rows after, so an interruption leaves only unreferenced rows, which
-the next run removes. A dry run reports what would be freed. SQLite reuses the freed pages;
-shrinking the file needs `VACUUM`, which rewrites the whole store and needs as much free
-space, so it would be a separate, explicit step. Retention schedules (keep hourly backups
-for a day, daily for a month, ...) could follow, also opt-in.
+A chunk restore closes the world (singleplayer: to the title screen and back; a server
+stops), puts the chunks into its region files and opens it again. Restoring them while the
+world stays open was looked at before the first release and left for later, because:
+
+- **Region files cannot be written from outside.** The game keeps them open and caches each
+  one's table of where chunks are; what is written behind its back is lost or corrupts the
+  file. The chunks would have to go through the game's own storage: from 1.14 the chunk
+  map's I/O worker, on 1.12.2 and older the chunk loader and its region file cache, and
+  from 1.17 also the separate entity storage, and the points-of-interest storage.
+- **Loaded chunks.** A chunk in the range that is loaded (near a player, the spawn area,
+  force-loaded, kept by a mod's chunk loader) must be dropped from memory without being
+  saved, its entities removed, and read back; players near it only see it once it is sent
+  to them again, and the neighbouring chunks' light must be recomputed.
+- **Per-version code for every jar.** All of this is in the game's internals, which change
+  between versions: about 40 jars over Fabric, NeoForge, Forge, legacy Forge and the
+  Bukkit family (server internals, not the API), each needing its own in-game tests.
+
+A first step could restore only ranges with no loaded chunk, through the game's storage,
+on the Fabric and NeoForge jars from 1.18 on, and use the closed-world way everywhere
+else. The closed-world way stays as the fallback in any case.
 
 ## Backup speed
 
