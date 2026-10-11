@@ -50,8 +50,37 @@ public final class Chains {
         }
     }
 
+    /**
+     * Where chains read their rows: the store, or (store editing) the store with some rows as
+     * they were before they were stored again.
+     */
+    public interface Rows {
+        BackupStore.Row chunk(String region, int x, int z, int version);
+
+        BackupStore.Row file(String path, int version);
+    }
+
+    public static Rows rows(BackupStore store) {
+        return new Rows() {
+            @Override
+            public BackupStore.Row chunk(String region, int x, int z, int version) {
+                return store.getChunk(region, x, z, version);
+            }
+
+            @Override
+            public BackupStore.Row file(String path, int version) {
+                return store.getFile(path, version);
+            }
+        };
+    }
+
     /** The chain for a chunk version, or null if it is broken. */
     public static Chain chunkChain(BackupStore store, String region, int x, int z, int version) throws IOException {
+        return chunkChain(store, rows(store), region, x, z, version);
+    }
+
+    /** As above, reading rows from rows (the store answers which versions there are). */
+    public static Chain chunkChain(BackupStore store, Rows rows, String region, int x, int z, int version) throws IOException {
         List<Diff> diffs = new ArrayList<>();
         Set<Integer> visited = new HashSet<>();
         int current = version;
@@ -62,7 +91,7 @@ public final class Chains {
             if (!visited.add(current)) {
                 return null;
             }
-            BackupStore.Row row = store.getChunk(region, x, z, current);
+            BackupStore.Row row = rows.chunk(region, x, z, current);
             if (row == null) {
                 return null;
             }
@@ -140,7 +169,11 @@ public final class Chains {
      * recompressing it; null if the chain is broken.
      */
     public static byte[] chunkRaw(BackupStore store, String region, int x, int z, int version) throws IOException {
-        Chain chain = chunkChain(store, region, x, z, version);
+        return chunkRaw(store, rows(store), region, x, z, version);
+    }
+
+    public static byte[] chunkRaw(BackupStore store, Rows rows, String region, int x, int z, int version) throws IOException {
+        Chain chain = chunkChain(store, rows, region, x, z, version);
         if (chain == null) {
             return null;
         }
@@ -149,7 +182,12 @@ public final class Chains {
 
     /** A file version, rebuilt through its diff chain; null if broken. */
     public static byte[] fileData(BackupStore store, String path, int version) throws IOException {
-        BackupStore.Row row = store.getFile(path, version);
+        return fileData(rows(store), path, version);
+    }
+
+    /** As above, reading rows from rows. */
+    public static byte[] fileData(Rows rows, String path, int version) throws IOException {
+        BackupStore.Row row = rows.file(path, version);
         if (row == null) {
             return null;
         }
@@ -169,7 +207,7 @@ public final class Chains {
             if (!visited.add(currentPath + "\0" + current)) {
                 return null;
             }
-            BackupStore.Row r = current == version && currentPath.equals(path) ? row : store.getFile(currentPath, current);
+            BackupStore.Row r = current == version && currentPath.equals(path) ? row : rows.file(currentPath, current);
             if (r == null) {
                 return null;
             }

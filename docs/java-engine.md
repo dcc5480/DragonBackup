@@ -614,13 +614,17 @@ it under either spelling: keeping one version too many is safe, deleting one is 
 
 `rewrite` (`StoreRewriter`) finds the versions holding OLD with `find`'s search (which
 refuses to go on if a version cannot be read: it could not be sure to find them all).
-For each chunk and file that holds it, it reads every version from the first one holding
-it, then stores again, under the same numbers, each one that changed and each diff whose
-base was stored again: as a diff of the same base where an exact one is found (chunk
-diffs and NBT file diffs verified as on backup; append diffs if the file still only
-grew), else whole. NBT must write back exactly as read, or the rewrite stops before
+For each chunk and file that holds it, it goes through the versions from the first one
+holding it, oldest first, and stores again, under the same numbers, each one that changed
+and each diff whose base was stored again: as a diff of the same base where an exact one
+is found (chunk diffs verified against the base's new chain, as on backup; NBT file diffs;
+append diffs if the file still only grew), else whole. A version's old content is rebuilt
+through its chain as it was: a row that a later version is built on is kept in memory, as
+stored, just before it is replaced, so memory holds those rows (mostly small diffs), not
+every version. NBT must write back exactly as read, or the rewrite stops before
 changing that chunk or file. Files over 64 MiB are rewritten whole, in parts, as they
-stream, newest version first so each is read through its old chain. `SAME_AS` rows follow
+stream, newest version first so each is read through its old chain; the parts they no
+longer use are deleted. `SAME_AS` rows follow
 the version they name. Then renamed files: the rows naming them (`SAME_AS`, another file's
 append diff) get the new name, then their rows. Last, the payloads: renamed keys, and the
 whole-file hashes dropped from region entries with rewritten chunks (so the next backup

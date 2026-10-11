@@ -184,10 +184,12 @@ public final class StoreRewriter {
                 result.chunkVersionsRewritten += rewriteChunk(r.getKey(), c.getKey(), c.getValue());
             }
         }
+        findNeededFileRows(files, rowsByPath);
         for (Map.Entry<String, TreeSet<Integer>> f : files.entrySet()) {
             result.fileVersionsRewritten += rewriteFile(f.getKey(), rowsByPath.getOrDefault(f.getKey(), Collections.emptyList()),
                     f.getValue(), files.keySet());
         }
+        savedFiles.clear();
         // Versions with the same content as a changed one changed with it.
         for (Object[] ref : store.crossFileReferences()) {
             Object[] raw = store.rawFileRow((String) ref[0], (Integer) ref[1]);
@@ -211,6 +213,12 @@ public final class StoreRewriter {
                 store.renameFile(e.getKey(), e.getValue());
             }
             result.filesRenamed = newNames.size();
+        }
+        if (!replacedParts.isEmpty()) {
+            replacedParts.removeAll(store.partKeysInUse());
+            for (java.nio.ByteBuffer part : replacedParts) {
+                store.deletePart(part.array());
+            }
         }
         store.flush();
         result.storedWhole = storedWhole;
@@ -266,59 +274,73 @@ public final class StoreRewriter {
     // Chunks
     // ------------------------------------------------------------------------------
 
-    /** Stores again every version of a chunk from the first one holding it; returns how many. */
+    /**
+     * Stores again every version of a chunk from the first one holding it, oldest first;
+     * returns how many. A version's old content is rebuilt through its chain as it was: a
+     * row a later version is built on is kept (as stored) before it is replaced, so memory
+     * holds only those, not every version.
+     */
     private int rewriteChunk(String region, int key, TreeSet<Integer> holding) throws IOException {
         int x = key >> 5;
         int z = key & 31;
         List<BackupStore.VersionInfo> versions = store.regionIndex(region).getOrDefault(key, Collections.emptyList());
         int first = holding.first();
-        // Everything is read before anything is written: the chains change as rows do.
-        Map<Integer, byte[]> oldRaw = new HashMap<>();
-        Map<Integer, byte[]> newRaw = new HashMap<>();
-        Map<Integer, Integer> type = new HashMap<>();
-        Map<Integer, Integer> base = new HashMap<>();
+        Map<Integer, Integer> baseOf = new HashMap<>();
+        Set<Integer> bases = new HashSet<>();
         for (BackupStore.VersionInfo info : versions) {
-            if (info.version < first) {
-                continue;
-            }
-            Chains.Chain chain = Chains.chunkChain(store, region, x, z, info.version);
-            byte[] raw = Chains.chunkRaw(store, region, x, z, info.version);
-            if (chain == null || raw == null) {
-                throw new IOException("Cannot rebuild chunk " + region + ":" + x + "," + z + " v" + info.version);
-            }
-            oldRaw.put(info.version, raw);
-            newRaw.put(info.version, holding.contains(info.version) ? replaceNbt(raw, region + ":" + x + "," + z) : raw);
-            type.put(info.version, chain.compression);
-            if (info.isDiff) {
-                base.put(info.version, diffBase(store.getChunk(region, x, z, info.version).data, versions, info.version));
+            if (info.version >= first && info.isDiff) {
+                int b = diffBase(store.getChunk(region, x, z, info.version).data, versions, info.version);
+                baseOf.put(info.version, b);
+                bases.add(b);
             }
         }
+        Map<Integer, BackupStore.Row> saved = new HashMap<>();
+        Chains.Rows oldRows = new Chains.Rows() {
+            @Override
+            public BackupStore.Row chunk(String r, int cx, int cz, int version) {
+                BackupStore.Row row = saved.get(version);
+                return row != null ? row : store.getChunk(r, cx, cz, version);
+            }
+
+            @Override
+            public BackupStore.Row file(String path, int version) {
+                throw new UnsupportedOperationException();
+            }
+        };
         Set<Integer> rewritten = new HashSet<>();
         for (BackupStore.VersionInfo info : versions) {
             int v = info.version;
             if (v < first) {
                 continue;
             }
-            boolean changed = !Arrays.equals(oldRaw.get(v), newRaw.get(v));
-            Integer b = base.get(v);
-            if (!changed && (b == null || !rewritten.contains(b))) {
+            Chains.Chain oldChain = Chains.chunkChain(store, oldRows, region, x, z, v);
+            byte[] oldRaw = Chains.chunkRaw(store, oldRows, region, x, z, v);
+            if (oldChain == null || oldRaw == null) {
+                throw new IOException("Cannot rebuild chunk " + region + ":" + x + "," + z + " v" + v);
+            }
+            byte[] raw = holding.contains(v) ? replaceNbt(oldRaw, region + ":" + x + "," + z) : oldRaw;
+            Integer b = baseOf.get(v);
+            if (Arrays.equals(oldRaw, raw) && (b == null || !rewritten.contains(b))) {
                 continue;
             }
-            byte[] raw = newRaw.get(v);
-            byte[] blob = Compression.compressChunk(raw, type.get(v));
+            int type = oldChain.compression;
+            byte[] blob = Compression.compressChunk(raw, type);
             if (blob == null) {
                 throw new IOException("Chunk " + region + ":" + x + "," + z + " uses an unsupported compression type");
             }
             Diff diff = null;
             if (b != null) {
-                Chains.Chain chain = Chains.chunkChain(store, region, x, z, b);
+                Chains.Chain chain = Chains.chunkChain(store, region, x, z, b);  // the base as stored now
                 if (chain != null) {
                     ChunkDiffs.ChainState state = ChunkDiffs.replay(chain.baseBlob, chain.diffs);
                     diff = ChunkDiffs.computeChunkDiff(state, chain.baseBlob, blob, raw, ":" + b, verify);
                 }
             }
+            if (bases.contains(v)) {
+                saved.put(v, store.getChunk(region, x, z, v));
+            }
             if (diff != null) {
-                store.putChunk(region, x, z, v, diff.serialized, true, XXHash.xxh3Digest(raw), null, type.get(v));
+                store.putChunk(region, x, z, v, diff.serialized, true, XXHash.xxh3Digest(raw), null, type);
             } else {
                 if (b != null) {
                     storedWhole++;
@@ -362,13 +384,13 @@ public final class StoreRewriter {
     // ------------------------------------------------------------------------------
 
     /**
-     * Stores again every version of a file from the first one holding it; returns how many.
-     * rows: {path, version, is a diff} of the file, by version.
+     * Stores again every version of a file from the first one holding it, oldest first (as
+     * chunks: rows later versions are built on are kept as they were, and only those); large
+     * versions first, newest first. Returns how many. rows: {path, version, is a diff} of
+     * the file, by version.
      */
     private int rewriteFile(String path, List<Object[]> rows, TreeSet<Integer> holding, Set<String> affectedPaths) throws IOException {
         int first = holding.first();
-        Map<Integer, byte[]> oldData = new HashMap<>();
-        Map<Integer, byte[]> newData = new HashMap<>();
         Set<Integer> large = new HashSet<>();
         Set<Integer> sameAs = new HashSet<>();
         for (Object[] row : rows) {
@@ -379,18 +401,9 @@ public final class StoreRewriter {
             Object[] raw = store.rawFileRow(path, v);
             if (!(Boolean) row[2] && (Integer) raw[1] == FileEncoding.SAME_AS) {
                 sameAs.add(v);  // follows the version it has the content of
-                continue;
-            }
-            if (LargeFiles.isLargeVersion(store, path, v, store.getFile(path, v))) {
+            } else if (LargeFiles.isLargeVersion(store, path, v, store.getFile(path, v))) {
                 large.add(v);
-                continue;
             }
-            byte[] data = Chains.fileData(store, path, v);
-            if (data == null) {
-                throw new IOException("Cannot rebuild " + path + " v" + v);
-            }
-            oldData.put(v, data);
-            newData.put(v, holding.contains(v) ? replaceFileData(path, data) : data);
         }
         // Large versions, newest first: each is read through its chain of old rows as it is
         // rewritten whole. An append diff holds what its base holds, so every large version
@@ -413,36 +426,93 @@ public final class StoreRewriter {
             if (v < first || sameAs.contains(v) || large.contains(v)) {
                 continue;
             }
-            boolean isDiff = (Boolean) row[2];
-            String[] base = isDiff ? fileDiffBase(path, v) : null;
+            byte[] oldData = Chains.fileData(oldFileRows, path, v);
+            if (oldData == null) {
+                throw new IOException("Cannot rebuild " + path + " v" + v);
+            }
+            byte[] data = holding.contains(v) ? replaceFileData(path, oldData) : oldData;
+            String[] base = (Boolean) row[2] ? fileDiffBase(path, v) : null;
             boolean baseChanged = base != null && changedFiles.contains(base[0] + "\0" + base[1]);
-            {
-                byte[] data = newData.get(v);
-                boolean changed = !Arrays.equals(oldData.get(v), data);
-                boolean otherBase = base != null && !base[0].equals(path);
-                if (!changed && !baseChanged && !(otherBase && affectedPaths.contains(base[0]))) {
-                    continue;
+            boolean otherBase = base != null && !base[0].equals(path);
+            if (Arrays.equals(oldData, data) && !baseChanged && !(otherBase && affectedPaths.contains(base[0]))) {
+                continue;
+            }
+            byte[] diff = null;
+            if (base != null && !otherBase) {
+                int b = Integer.parseInt(base[1]);
+                byte[] baseData = Chains.fileData(store, path, b);  // the base as stored now
+                diff = baseData == null ? null : fileDiff(store.getFile(path, v).data, b, baseData, data);
+            }
+            saveIfNeeded(path, v);
+            if (diff != null) {
+                store.putFile(path, v, diff, true, XXHash.xxh3Digest(data), false, FileEncoding.RAW, (long) data.length);
+            } else {
+                if (base != null) {
+                    storedWhole++;
                 }
-                byte[] diff = null;
-                if (base != null && !otherBase) {
-                    int b = Integer.parseInt(base[1]);
-                    byte[] baseData = newData.containsKey(b) ? newData.get(b) : Chains.fileData(store, path, b);
-                    diff = baseData == null ? null : fileDiff(store.getFile(path, v).data, b, baseData, data);
-                }
-                if (diff != null) {
-                    store.putFile(path, v, diff, true, XXHash.xxh3Digest(data), false, FileEncoding.RAW, (long) data.length);
-                } else {
-                    if (base != null) {
-                        storedWhole++;
-                    }
-                    FileEncoding.Encoded encoded = FileEncoding.encodeFull(data);
-                    store.putFile(path, v, encoded.data, false, XXHash.xxh3Digest(data), false, encoded.encoding, (long) data.length);
-                }
+                FileEncoding.Encoded encoded = FileEncoding.encodeFull(data);
+                store.putFile(path, v, encoded.data, false, XXHash.xxh3Digest(data), false, encoded.encoding, (long) data.length);
             }
             changedFiles.add(path + "\0" + v);
             count++;
         }
         return count;
+    }
+
+    /** File rows ("path\0version") a version still to be rewritten is built on, directly. */
+    private final Set<String> neededFileRows = new HashSet<>();
+    /** Versions with the same content as another ("path\0version" of that other -> theirs). */
+    private final Map<String, List<String>> sameAsByTarget = new HashMap<>();
+    /** File rows as they were before being stored again, while a later version needs them. */
+    private final Map<String, BackupStore.Row> savedFiles = new HashMap<>();
+    private final Chains.Rows oldFileRows = new Chains.Rows() {
+        @Override
+        public BackupStore.Row chunk(String region, int x, int z, int version) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public BackupStore.Row file(String path, int version) {
+            BackupStore.Row row = savedFiles.get(path + "\0" + version);
+            return row != null ? row : store.getFile(path, version);
+        }
+    };
+
+    /** Finds the rows later versions are built on (before any is stored again). */
+    private void findNeededFileRows(Map<String, TreeSet<Integer>> files, Map<String, List<Object[]>> rowsByPath) throws IOException {
+        for (Object[] ref : store.crossFileReferences()) {
+            Object[] raw = store.rawFileRow((String) ref[0], (Integer) ref[1]);
+            if (raw != null && (Integer) raw[1] == FileEncoding.SAME_AS) {
+                sameAsByTarget.computeIfAbsent(ref[2] + "\0" + ref[3], k -> new ArrayList<>()).add(ref[0] + "\0" + ref[1]);
+            }
+        }
+        for (Map.Entry<String, TreeSet<Integer>> f : files.entrySet()) {
+            for (Object[] row : rowsByPath.getOrDefault(f.getKey(), Collections.emptyList())) {
+                if ((Integer) row[1] >= f.getValue().first() && (Boolean) row[2]) {
+                    String[] base = fileDiffBase(f.getKey(), (Integer) row[1]);
+                    if (base != null) {
+                        neededFileRows.add(base[0] + "\0" + base[1]);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Keeps a file row as it was before it is stored again, if a later version is built on
+     * it, and the versions with its content that one is built on (they follow it).
+     */
+    private void saveIfNeeded(String path, int version) {
+        String row = path + "\0" + version;
+        if (neededFileRows.contains(row) && !savedFiles.containsKey(row)) {
+            savedFiles.put(row, store.getFile(path, version));
+        }
+        for (String same : sameAsByTarget.getOrDefault(row, Collections.emptyList())) {
+            if (neededFileRows.contains(same) && !savedFiles.containsKey(same)) {
+                int nul = same.lastIndexOf('\0');
+                savedFiles.put(same, store.getFile(same.substring(0, nul), Integer.parseInt(same.substring(nul + 1))));
+            }
+        }
     }
 
     /** The diff of data against base version b (as the old diff was: an append or NBT diff), or null. */
@@ -556,8 +626,15 @@ public final class StoreRewriter {
             parts.accept(key, part, filled[0]);
         }
         byte[] k = keys.toByteArray();
+        byte[] old = store.partKeysOf(path, version);
+        for (int i = 0; old != null && i + LargeFiles.KEY_SIZE <= old.length; i += LargeFiles.KEY_SIZE) {
+            replacedParts.add(java.nio.ByteBuffer.wrap(Arrays.copyOfRange(old, i, i + LargeFiles.KEY_SIZE)));
+        }
         store.putFile(path, version, k, false, LargeFiles.contentHash(k), true, FileEncoding.RAW, parts.size);
     }
+
+    /** Parts of large versions stored again: deleted at the end unless something else names them. */
+    private final Set<java.nio.ByteBuffer> replacedParts = new HashSet<>();
 
     // ------------------------------------------------------------------------------
     // Snapshots

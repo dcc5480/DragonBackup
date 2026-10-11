@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import tempfile
 import uuid as uuidlib
+import zlib
 from pathlib import Path
 
 import pytest
@@ -379,6 +380,10 @@ def test_rewriting_a_large_file_and_a_renamed_one_others_name(tmp_path):
     result = rewrite(store, PLAYER, NEW)
     assert result['files_renamed'] == 2
     assert find(store, PLAYER)['matches'] == []
+    conn = sqlite3.connect(store / 'store.db')
+    parts = [zlib.decompress(d, -15) if e == 1 else d for d, e in conn.execute('SELECT data, encoding FROM file_parts')]
+    conn.close()
+    assert parts and not any(str(PLAYER).encode() in part for part in parts), 'the replaced parts are gone'
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     for index in range(2):
         out = restore(store, tmp_path, index)
@@ -394,3 +399,21 @@ def test_rewrite_dry_run_and_bad_arguments(tmp_path):
     assert store_state(store) == before
     assert rewrite(store, PLAYER, 'not-a-uuid', ok=False).returncode != 0
     assert rewrite(store, PLAYER, ok=False).returncode != 0
+
+
+def test_rewrite_holds_only_the_rows_later_versions_need(tmp_path):
+    """Ten versions of a 4 MB log (append diffs) rewritten with a 48 MB heap: holding every
+    version, old and new, would need over 80 MB."""
+    lines = b''.join(b'[%06d] some long log line about nothing in particular, padding\n' % i for i in range(60000))
+
+    def write(world, step):
+        write_world(world, step)
+        (world / 'logs' / 'big.log').write_bytes(str(PLAYER).encode() + b'\n' + lines + lines[:8000 * step])
+
+    store, _ = backed_up(tmp_path, steps=10, write=write)
+    proc = cli('--store', str(store), 'rewrite', str(PLAYER), str(NEW), jvm_args=('-Xmx48m',))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert find(store, PLAYER)['matches'] == []
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    out = restore(store, tmp_path, 9)
+    assert (out / 'logs' / 'big.log').read_bytes() == str(NEW).encode() + b'\n' + lines + lines[:8000 * 9]
