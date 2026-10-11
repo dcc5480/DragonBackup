@@ -244,10 +244,12 @@ public final class StoreSearch {
             for (String region : store.regionPathList()) {
                 futures.add(pool.submit(() -> searchRegion(region, result)));
             }
-            List<Object[]> files = store.fileVersionList();
-            int batch = 256;
-            for (int i = 0; i < files.size(); i += batch) {
-                List<Object[]> slice = files.subList(i, Math.min(files.size(), i + batch));
+            // Files in batches of paths, each worker reading their versions (the store may hold
+            // millions of file versions; their list is not held at once).
+            List<String> paths = store.filePathList();
+            int batch = 64;
+            for (int i = 0; i < paths.size(); i += batch) {
+                List<String> slice = paths.subList(i, Math.min(paths.size(), i + batch));
                 futures.add(pool.submit(() -> searchFiles(slice, result)));
             }
             for (Future<List<Match>> f : futures) {
@@ -306,9 +308,15 @@ public final class StoreSearch {
         return out;
     }
 
-    private List<Match> searchFiles(List<Object[]> files, Result result) throws IOException {
+    private List<Match> searchFiles(List<String> paths, Result result) throws IOException {
         List<Match> out = new ArrayList<>();
         try (BackupStore reader = store.openReader()) {
+            List<Object[]> files = new ArrayList<>();
+            for (String p : paths) {
+                for (int[] r : reader.fileRows(p)) {
+                    files.add(new Object[]{p, r[0]});
+                }
+            }
             for (Object[] f : files) {
                 String path = (String) f[0];
                 int version = (Integer) f[1];

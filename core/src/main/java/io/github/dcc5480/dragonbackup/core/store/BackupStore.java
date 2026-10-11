@@ -618,20 +618,6 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** Every stored file version as {path, version}, by path then version. */
-    public List<Object[]> fileVersionList() {
-        List<Object[]> out = new ArrayList<>();
-        try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT path, version FROM files ORDER BY path, version")) {
-            while (rs.next()) {
-                out.add(new Object[]{rs.getString(1), rs.getInt(2)});
-            }
-            return out;
-        } catch (SQLException e) {
-            throw new StoreException("Cannot list stored files", e);
-        }
-    }
-
     // ------------------------------------------------------------------------------
     // Store editing (edit.StoreEditor)
     // ------------------------------------------------------------------------------
@@ -789,20 +775,6 @@ public final class BackupStore implements AutoCloseable {
             return null;
         } catch (SQLException e) {
             throw new StoreException("Cannot read file " + path, e);
-        }
-    }
-
-    /** Every stored file version as {path as stored, version, is a diff}, by path then version. */
-    public List<Object[]> fileRowList() {
-        List<Object[]> out = new ArrayList<>();
-        try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT path, version, is_diff FROM files ORDER BY path, version")) {
-            while (rs.next()) {
-                out.add(new Object[]{rs.getString(1), rs.getInt(2), rs.getInt(3) != 0});
-            }
-            return out;
-        } catch (SQLException e) {
-            throw new StoreException("Cannot list stored files", e);
         }
     }
 

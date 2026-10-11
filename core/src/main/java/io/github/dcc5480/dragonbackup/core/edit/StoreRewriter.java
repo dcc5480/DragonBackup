@@ -160,13 +160,14 @@ public final class StoreRewriter {
             }
         }
         Map<String, String> newNames = new TreeMap<>();
-        Set<String> storedPaths = new HashSet<>();
+        Set<String> storedPaths = new HashSet<>(store.filePathList());
         Map<String, List<Object[]>> rowsByPath = new HashMap<>();
-        for (Object[] row : store.fileRowList()) {
-            storedPaths.add((String) row[0]);
-            if (files.containsKey(row[0])) {
-                rowsByPath.computeIfAbsent((String) row[0], k -> new ArrayList<>()).add(row);
+        for (String path : files.keySet()) {
+            List<Object[]> rows = new ArrayList<>();
+            for (int[] r : store.fileRows(path)) {
+                rows.add(new Object[]{path, r[0], r[1] != 0});
             }
+            rowsByPath.put(path, rows);
         }
         for (String path : renames) {
             String renamed = replacement.text(path);
