@@ -15,10 +15,17 @@ import java.util.zip.Inflater;
  * type (1 gzip, 2 zlib, 3 none, 4 LZ4), then the data. NBT file containers are named as
  * in the Python engine: {@code gzip:<os>}, {@code gziph:<header hex>}, {@code gzip},
  * {@code zlib} or {@code raw}.
+ *
+ * <p>A chunk's compression code (what a restore compresses it with) is its type, or
+ * {@link #LZ4_NATIVE} for LZ4 as lz4-java's native library writes it.
  */
 public final class Compression {
     private Compression() {
     }
+
+    public static final int LZ4 = 4;
+    /** LZ4 as lz4-java's native library compresses it (type byte 4). */
+    public static final int LZ4_NATIVE = 0x104;
 
     // ------------------------------------------------------------------------------
     // zlib / deflate
@@ -287,11 +294,29 @@ public final class Compression {
         if (blob.length < 5) {
             return false;
         }
-        byte[] rebuilt = compressChunk(raw, blob[4] & 0x7F);
-        return rebuilt != null && java.util.Arrays.equals(rebuilt, blob);
+        int type = blob[4] & 0x7F;
+        if (type == LZ4) {
+            return lz4Compressor(raw, blob) >= 0;
+        }
+        byte[] rebuilt = compressChunk(raw, type);
+        return rebuilt != null && Arrays.equals(rebuilt, blob);
     }
 
-    /** Builds a chunk blob (length + type + data) the way Minecraft writes it, or null. */
+    /**
+     * Which of lz4-java's compressors wrote an LZ4 chunk blob: LZ4 (its Java one, as servers
+     * use), LZ4_NATIVE (its native library, as a client may load), or -1 for neither.
+     */
+    public static int lz4Compressor(byte[] raw, byte[] blob) {
+        if (Arrays.equals(compressChunk(raw, LZ4), blob)) {
+            return LZ4;
+        }
+        return Arrays.equals(compressChunk(raw, LZ4_NATIVE), blob) ? LZ4_NATIVE : -1;
+    }
+
+    /**
+     * Builds a chunk blob (length + type + data) the way Minecraft writes it, or null. type
+     * is a compression code (see the class comment).
+     */
     public static byte[] compressChunk(byte[] raw, int type) {
         byte[] body;
         switch (type) {
@@ -304,8 +329,11 @@ public final class Compression {
             case 3:
                 body = raw;
                 break;
-            case 4:
+            case LZ4:
                 body = Lz4Block.compress(raw);
+                break;
+            case LZ4_NATIVE:
+                body = Lz4Block.compress(raw, true);
                 break;
             default:
                 return null;
@@ -316,7 +344,7 @@ public final class Compression {
         out[1] = (byte) (length >>> 16);
         out[2] = (byte) (length >>> 8);
         out[3] = (byte) length;
-        out[4] = (byte) type;
+        out[4] = (byte) type;  // LZ4_NATIVE's low byte is 4
         System.arraycopy(body, 0, out, 5, body.length);
         return out;
     }

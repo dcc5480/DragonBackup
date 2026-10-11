@@ -17,6 +17,7 @@ import pytest
 from conftest import CORPUS, cli, manifest, payload
 
 from compare_worlds import compare
+from java_cli import run_with_engine
 from mcdata.chunks import decompress_chunk_blob, engine_reproducible_chunk
 from mcdata.nbt import Int, IntArray, Long, parse_nbt, serialize_nbt
 from mcdata.region import RegionFileWriter
@@ -612,6 +613,46 @@ def test_find_and_rewrite_a_large_zipped_world(tmp_path):
     _, chunk = parse_nbt(decompress_chunk_blob(RegionFile(tmp_path / 'r.0.0.mca').get_chunk_raw(0, 0)[0]), compressed=False)
     assert chunk['dragonbackup_test_pet']['Owner'].data == ints(NEW)
     assert [level['Data']['Player'][k] for k in ('UUIDMost', 'UUIDLeast')] == longs(NEW)
+
+
+def test_a_placeholder_keeps_its_place_in_the_diff_tree(tmp_path):
+    """Chunk 0,0 changes in each of 9 snapshots: versions 1-8 are diffs whose bases form a
+    jump tree (k is built on k minus its lowest set bit: 4 on 0, 5 and 6 on 4, 7 on 6).
+    Deleting snapshot 4 leaves version 4 as an empty diff of version 0, its nearest kept
+    ancestor, not of version 3 (two diffs deep): no chain gets longer, and no row loses its
+    place."""
+    store, copies = backed_up(tmp_path, steps=9)
+
+    def bases():
+        conn = sqlite3.connect(store / 'store.db')
+        rows = conn.execute('SELECT version, data FROM chunks WHERE cx = 0 AND cz = 0 AND is_diff = 1 ORDER BY version').fetchall()
+        conn.close()
+        proc = run_with_engine(Path(__file__).parent / 'helpers' / 'ChunkDiffBases.java', *(bytes(d).hex() for _, d in rows))
+        assert proc.returncode == 0, proc.stderr
+        return dict(zip((v for v, _ in rows), map(int, proc.stdout.split())))
+
+    tree = {1: 0, 2: 0, 3: 2, 4: 0, 5: 4, 6: 4, 7: 6, 8: 0}
+    assert bases() == tree
+    result = json.loads(cli('--store', str(store), 'delete', '4', '--json').stdout)
+    assert result['placeholders'] >= 1 and result['stored_whole'] == 0, result
+    assert bases() == tree
+    # Versions 3 and 5, which nothing is built on, keep their places too (5 now on 4's
+    # base): the next backups' versions go where they would have, 10 on 8 (not on 0, as
+    # with two places lost).
+    result = json.loads(cli('--store', str(store), 'delete', '3,5', '--json').stdout)
+    assert result['stored_whole'] == 0, result
+    assert bases() == {**tree, 5: 0}
+    world = tmp_path / 'world'
+    for step in (9, 10):
+        write_world(world, step)
+        copies.append(tmp_path / f'step-{step}')
+        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        shutil.copytree(world, copies[-1])
+    assert bases() == {**tree, 5: 0, 9: 8, 10: 8}
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in (0, 6, 8, 9, 10):
+        problems, summary = compare(copies[index], restore(store, tmp_path, index), exact=True)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
 
 
 def test_deleting_a_middle_snapshot_rewrites_only_what_changed_in_it(tmp_path):

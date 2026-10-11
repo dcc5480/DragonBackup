@@ -56,3 +56,10 @@ def cli(*args, jvm_args=(), **kwargs):
     """Runs the CLI quietly (-q) and returns the finished process (stdout and stderr as text)."""
     return subprocess.run([*java_command(jvm_args), '-q', *map(str, args)], capture_output=True, text=True,
                           env=java_env(), **kwargs)
+
+
+def run_with_engine(source, *args):
+    """Runs a single-file Java program with the engine on its class path (same jar as cli)."""
+    java_command()
+    return subprocess.run([java_executable(), '-cp', str(_frozen_jar), str(source), *map(str, args)], capture_output=True,
+                          text=True, env=java_env())

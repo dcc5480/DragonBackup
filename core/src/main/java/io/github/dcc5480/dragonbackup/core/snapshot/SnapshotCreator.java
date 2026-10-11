@@ -727,12 +727,13 @@ public final class SnapshotCreator {
                             || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
                 }
             }
+            int compression = blob[4] & 0x7F;
             if (!identical && raw != null) {
-                checkCompression(rr, raw, blob);
+                compression = checkCompression(rr, raw, blob);
             }
             Map<String, Long> resaved = null;
             if (!identical && raw != null && !prev.removed
-                    && storedType(reader, rr.key, x, z, versions, prev.version) == (blob[4] & 0x7F)) {
+                    && (storedType(reader, rr.key, x, z, versions, prev.version) & 0xFF) == (blob[4] & 0x7F)) {
                 resaved = resavedValues(reader, rr.key, x, z, prev.version, raw);
             }
             if (identical) {
@@ -793,7 +794,7 @@ public final class SnapshotCreator {
                     }
                 }
                 if (diff != null && diff.serialized.length < blob.length * opt.diffThreshold) {
-                    rr.rows.add(ChunkRow.diff(x, z, diff.serialized, rawHash != null ? rawHash : XXHash.xxh3Digest(raw), blob[4] & 0x7F));
+                    rr.rows.add(ChunkRow.diff(x, z, diff.serialized, rawHash != null ? rawHash : XXHash.xxh3Digest(raw), compression));
                     rr.entry.put(coord, "D:" + version + ":" + base);
                     rr.diff++;
                     rr.diffSize += diff.serialized.length;
@@ -833,16 +834,34 @@ public final class SnapshotCreator {
      * chunk's, so it is checked on a backup's first changed chunks and then on a sample
      * (recompressing a chunk costs more than diffing it), until one does not; the backup
      * then warns once.
+     *
+     * <p>An LZ4 chunk is checked every time (LZ4 compresses quickly): lz4-java writes it with
+     * its Java compressor on a server and maybe its native library on a client, and the one
+     * that reproduces it is the compression code returned, which its diff records. Otherwise
+     * the code is the chunk's type.
      */
-    private void checkCompression(RegionResult rr, byte[] raw, byte[] blob) {
+    private int checkCompression(RegionResult rr, byte[] raw, byte[] blob) {
+        int type = blob[4] & 0x7F;
+        if (type == Compression.LZ4) {
+            int compressor = Compression.lz4Compressor(raw, blob);
+            if (compressor >= 0) {
+                return compressor;
+            }
+            if (!compressedDifferently) {
+                compressedDifferently = true;
+                rr.verify.compressedDifferently++;
+            }
+            return type;
+        }
         long n = changedChunks.getAndIncrement();
         if (compressedDifferently || (n >= REBUILD_CHECK_FIRST && n % REBUILD_CHECK_EVERY != 0)) {
-            return;
+            return type;
         }
         if (!Compression.reproducesChunk(raw, blob)) {
             compressedDifferently = true;
             rr.verify.compressedDifferently++;
         }
+        return type;
     }
 
     /**
@@ -1539,8 +1558,8 @@ public final class SnapshotCreator {
         m.put("diff_verify", verify);
         if (verifyStats.compressedDifferently > 0) {
             Log.warning("This world's chunks are compressed differently from Java's zlib (another library, such as"
-                    + " zlib-ng or libdeflate). Restores give back the same chunk data, compressed by Java's zlib as"
-                    + " Minecraft does; the compressed bytes differ from the original.");
+                    + " zlib-ng or libdeflate) or from lz4-java. Restores give back the same chunk data, compressed by"
+                    + " Java's zlib or lz4-java as Minecraft does; the compressed bytes differ from the original.");
         }
         if (!verifyStats.mismatchSamples.isEmpty()) {
             Log.warning("Verify-on-write: " + verifyStats.mismatch + " chunk(s) or file(s) stored whole because their diff"

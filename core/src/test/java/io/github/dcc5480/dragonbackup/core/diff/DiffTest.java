@@ -117,8 +117,8 @@ class DiffTest {
             Diff diff = chunkDiff(old, next, new ChunkDiffs.VerifyStats());
             assertNotNull(diff);
             byte[] rebuilt = ChunkDiffs.rebuildBlob(old, Collections.singletonList(DiffCodec.deserialize(diff.serialized)));
-            // lz4-java's compressor differs from the C library, so compare the NBT.
-            assertArrayEquals(Compression.decompressChunk(next), Compression.decompressChunk(rebuilt));
+            // The fixtures come from a server: lz4-java's Java compressor, which rebuilds use.
+            assertArrayEquals(next, rebuilt);
         }));
     }
 

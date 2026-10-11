@@ -12,9 +12,9 @@ import java.util.Arrays;
  * little-endian compressed length, original length and an XXH32 checksum (seed
  * 0x9747B28C, top 4 bits cleared), then the payload; an empty raw block ends the stream.
  *
- * <p>Compression reproduces lz4-java's Java compressor byte for byte, so chunks written by
- * Minecraft servers restore with their original compressed bytes. (Clients that load
- * lz4-java's native library can produce slightly different, equally valid bytes.)
+ * <p>Compression reproduces both of lz4-java's fast compressors byte for byte: its Java one,
+ * which Minecraft servers use, and its native library's (the LZ4 C library), which a client
+ * may load. They differ only in where a block's last match may start.
  *
  * The compressor is a port of lz4-java's LZ4JavaSafeCompressor.compress64k
  * (https://github.com/lz4/lz4-java), Copyright 2020 Adrien Grand and the lz4-java
@@ -101,12 +101,18 @@ public final class Lz4Block {
         return out.toByteArray();
     }
 
+    /** Compresses as lz4-java's Java compressor does. */
     public static byte[] compress(byte[] data) {
+        return compress(data, false);
+    }
+
+    /** Compresses as lz4-java's native library (nativeLibrary) or its Java compressor does. */
+    public static byte[] compress(byte[] data, boolean nativeLibrary) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(data.length / 2 + 64);
         byte[] scratch = new byte[BLOCK_SIZE + BLOCK_SIZE / 255 + 32];
         for (int start = 0; start < data.length; start += BLOCK_SIZE) {
             int n = Math.min(BLOCK_SIZE, data.length - start);
-            int packed = compressBlock(data, start, n, scratch);
+            int packed = compressBlock(data, start, n, scratch, nativeLibrary);
             int check = checksum(data, start, n);
             if (packed >= n) {
                 header(out, METHOD_RAW, n, n, check);
@@ -193,7 +199,10 @@ public final class Lz4Block {
     // lz4-java's pure-Java "fast" compressor (LZ4JavaSafeCompressor.compress64k, Apache
     // License 2.0), which Minecraft servers use: its libraries load outside the system
     // class loader, so LZ4Factory.fastestInstance() picks the Java implementation. Reading
-    // ints little-endian matches lz4-java on every little-endian machine.
+    // ints little-endian matches lz4-java on every little-endian machine. lz4-java's native
+    // library (LZ4 C 1.9 and 1.10, LZ4_compress_default; the same on arm64 and x86-64) gives
+    // the same bytes except that its search for a match may also try the position 12 bytes
+    // before a block's end, where the Java one stops at 13.
     private static final int MIN_MATCH = 4;
     private static final int LAST_LITERALS = 5;
     private static final int MF_LIMIT = 12;
@@ -212,10 +221,11 @@ public final class Lz4Block {
     }
 
     /** Compresses one block of at most 64 KiB; returns the compressed length written to dst. */
-    static int compressBlock(byte[] src, int srcOff, int srcLen, byte[] dst) {
+    static int compressBlock(byte[] src, int srcOff, int srcLen, byte[] dst, boolean nativeLibrary) {
         final int srcEnd = srcOff + srcLen;
         final int srcLimit = srcEnd - LAST_LITERALS;
         final int mflimit = srcEnd - MF_LIMIT;
+        final int searchLimit = nativeLibrary ? mflimit + 1 : mflimit;
         int sOff = srcOff;
         int dOff = 0;
         int anchor = sOff;
@@ -233,7 +243,7 @@ public final class Lz4Block {
                     sOff = forwardOff;
                     forwardOff += step;
                     step = searchMatchNb++ >>> SKIP_STRENGTH;
-                    if (forwardOff > mflimit) {
+                    if (forwardOff > searchLimit) {
                         break main;
                     }
                     int h = hash64k(src, sOff);

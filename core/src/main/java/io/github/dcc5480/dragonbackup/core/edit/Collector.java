@@ -33,13 +33,15 @@ import java.util.function.UnaryOperator;
  *
  * <p>A deleted version that a kept one is built on (a diff of it, an append diff of it, a
  * version with the same content, another file's append diff of it) is not stored whole in
- * that one's place: it becomes a placeholder, an empty diff of the nearest earlier kept
- * version of the same chunk or file (a few bytes, no data of its own), and each version
- * built on it is computed again against it (verified, as on backup). The version numbers
- * and diff tree stay as they were, so later backups keep their short chains. Only when
- * there is no earlier kept version (or its chain is already long) is the first version
- * built on it stored whole, and the others computed against that one; versions with the
- * same content name one of them, which holds the content.
+ * that one's place: it becomes a placeholder, an empty diff of its nearest kept ancestor
+ * in the chunk's or file's diff tree (a few bytes, no data of its own), and each version
+ * built on it is computed again against it (verified, as on backup). The placeholder keeps
+ * the deleted version's place in the tree, and is no deeper in it, so the chains of what
+ * is built on it, and of later backups' versions, stay as short. A deleted full version
+ * (a chain's start) has no ancestor: its placeholder is an empty diff of the nearest
+ * earlier kept version instead. Only when there is none (or its chain is already long)
+ * is the first version built on it stored whole, and the others computed against that
+ * one; versions with the same content name one of them, which holds the content.
  *
  * <p>Each chunk, and each file with the versions of other files built on it, is one
  * transaction: interrupted, nothing of it is half done. Which versions the snapshots name
@@ -224,6 +226,8 @@ public final class Collector {
             }
         }
         if (dryRun) {
+            Set<Integer> placeholders = new HashSet<>();
+            Set<Integer> whole = new HashSet<>();
             for (int d : dead) {
                 List<Object[]> list = deps.get(d);
                 boolean kept = false;
@@ -231,20 +235,29 @@ public final class Collector {
                     kept |= r[0] < d && !dead.contains(r[0]);
                 }
                 if (list == null) {
-                    stats.fileVersionsDeleted++;
+                    continue;
                 } else if (kept) {
-                    stats.placeholders++;
+                    placeholders.add(d);
                     stats.recomputed += list.size();
                 } else {
-                    stats.fileVersionsDeleted++;
+                    for (Object[] dep : list) {
+                        if (dep[0].equals(path)) {
+                            whole.add((Integer) dep[1]);
+                            break;
+                        }
+                    }
                     stats.storedWhole++;
                     stats.storedWholeFirst++;
                     stats.recomputed += list.size() - 1;
                 }
             }
+            placeholders.addAll(keepingPlace(fileRowStates(rows, dead, placeholders, whole)));
+            stats.placeholders += placeholders.size();
+            stats.fileVersionsDeleted += dead.size() - placeholders.size();
             return;
         }
         store.holdCommits(true);
+        Set<Integer> whole = new HashSet<>();
         try {
             // Their contents, before anything changes (a large one is stored whole at once,
             // streaming its old chain).
@@ -256,6 +269,9 @@ public final class Collector {
                     int v = (Integer) dep[1];
                     if (LargeFiles.isLargeVersion(store, p, v, store.getFile(p, v))) {
                         storeLargeWhole(p, v);
+                        if (p.equals(path)) {
+                            whole.add(v);
+                        }
                         stats.storedWhole++;
                         done.add(p + "\0" + v);
                     } else {
@@ -296,30 +312,16 @@ public final class Collector {
                 if (others.isEmpty()) {
                     continue;
                 }
-                // The placeholder: an empty append diff of the nearest earlier kept version.
-                Integer keep = null;
-                for (int[] r : rows) {
-                    if (r[0] < d && !dead.contains(r[0])) {
-                        keep = r[0];
-                    }
-                }
+                // The placeholder: an empty append diff of its nearest kept ancestor.
+                Integer keep = filePlaceholderBase(path, rows, dead, d);
                 byte[] baseData = null;
                 String basePath = null;
                 int baseVersion = -1;
-                if (keep != null && Chains.fileChainLength(store, path, keep) < Chains.MAX_FILE_CHAIN
-                        && !LargeFiles.isLargeVersion(store, path, keep, store.getFile(path, keep))) {
-                    byte[] keepData = Chains.fileData(store, path, keep);
-                    store.putFile(path, d, FileEncoding.encodeAppend(keep, new byte[0], 0), true, XXHash.xxh3Digest(keepData), false,
-                            FileEncoding.RAW, (long) keepData.length);
-                    if (Arrays.equals(Chains.fileData(store, path, d), keepData)) {
-                        placeholderFiles.add(path + "\0" + d);
-                        stats.placeholders++;
-                        baseData = keepData;
-                        basePath = path;
-                        baseVersion = d;
-                    } else {
-                        stats.placeholderFailed++;
-                    }
+                byte[] keepData = keep == null ? null : filePlaceholder(path, d, keep);
+                if (keepData != null) {
+                    baseData = keepData;
+                    basePath = path;
+                    baseVersion = d;
                 }
                 for (Object[] dep : others) {
                     String p = (String) dep[0];
@@ -332,6 +334,9 @@ public final class Collector {
                     } else {
                         FileEncoding.Encoded full = FileEncoding.encodeFull(data);
                         store.putFile(p, v, full.data, false, XXHash.xxh3Digest(data), false, full.encoding, (long) data.length);
+                        if (p.equals(path)) {
+                            whole.add(v);
+                        }
                         stats.storedWhole++;
                         if (baseData == null) {
                             // No placeholder: the others are computed against this one.
@@ -343,6 +348,18 @@ public final class Collector {
                             }
                         }
                     }
+                }
+            }
+            Set<Integer> placeholders = new HashSet<>();
+            for (int d : dead) {
+                if (placeholderFiles.contains(path + "\0" + d)) {
+                    placeholders.add(d);
+                }
+            }
+            for (int d : keepingPlace(fileRowStates(rows, dead, placeholders, whole))) {
+                Integer keep = filePlaceholderBase(path, rows, dead, d);
+                if (keep != null) {
+                    filePlaceholder(path, d, keep);
                 }
             }
             for (int d : dead) {
@@ -388,6 +405,69 @@ public final class Collector {
     }
 
     /** {base path, base version} of a file diff, or null. */
+    /**
+     * Writes version d as a placeholder, an empty append diff of keep, if keep is not a
+     * large file's and its chain not already long; keep's content if it then rebuilds that,
+     * else null.
+     */
+    private byte[] filePlaceholder(String path, int d, int keep) throws IOException {
+        if (Chains.fileChainLength(store, path, keep) >= Chains.MAX_FILE_CHAIN) {
+            stats.chainTooLong++;
+            return null;
+        }
+        if (LargeFiles.isLargeVersion(store, path, keep, store.getFile(path, keep))) {
+            return null;
+        }
+        byte[] keepData = Chains.fileData(store, path, keep);
+        byte[] keys = store.partKeysOf(path, d);  // a large version's parts go unless others name them
+        for (int i = 0; keys != null && i + LargeFiles.KEY_SIZE <= keys.length; i += LargeFiles.KEY_SIZE) {
+            partsOfDeleted.add(ByteBuffer.wrap(Arrays.copyOfRange(keys, i, i + LargeFiles.KEY_SIZE)));
+        }
+        store.putFile(path, d, FileEncoding.encodeAppend(keep, new byte[0], 0), true, XXHash.xxh3Digest(keepData), false,
+                FileEncoding.RAW, (long) keepData.length);
+        if (!Arrays.equals(Chains.fileData(store, path, d), keepData)) {
+            stats.placeholderFailed++;
+            return null;
+        }
+        placeholderFiles.add(path + "\0" + d);
+        stats.placeholders++;
+        return keepData;
+    }
+
+    /** A file's rows once collected, as keepingPlace takes them. */
+    private static TreeMap<Integer, Boolean> fileRowStates(List<int[]> rows, Set<Integer> dead, Set<Integer> placeholders,
+                                                           Set<Integer> whole) {
+        TreeMap<Integer, Boolean> out = new TreeMap<>();
+        for (int[] r : rows) {
+            out.put(r[0], placeholders.contains(r[0]) ? Boolean.TRUE : dead.contains(r[0]) ? null : whole.contains(r[0]) ? Boolean.FALSE
+                    : r[1] == 1);
+        }
+        return out;
+    }
+
+    /**
+     * What dead version d's placeholder is an empty diff of: its nearest kept ancestor in
+     * this file's diff tree, else the nearest earlier kept version (d is a full version,
+     * or built on another file's); null if none.
+     */
+    private Integer filePlaceholderBase(String path, List<int[]> rows, Set<Integer> dead, int d) throws IOException {
+        String[] base = fileDiffBase(path, d);
+        for (int steps = 0; base != null && base[0].equals(path) && steps <= rows.size(); steps++) {
+            int b = Integer.parseInt(base[1]);
+            if (!dead.contains(b)) {
+                return b;
+            }
+            base = fileDiffBase(path, b);
+        }
+        Integer keep = null;
+        for (int[] r : rows) {
+            if (r[0] < d && !dead.contains(r[0])) {
+                keep = r[0];
+            }
+        }
+        return keep;
+    }
+
     private String[] fileDiffBase(String path, int version) throws IOException {
         BackupStore.Row row = store.getFile(path, version);
         if (row == null || !row.isDiff) {
@@ -456,20 +536,25 @@ public final class Collector {
             }
         }
         if (dryRun) {
+            Set<Integer> placeholders = new HashSet<>();
+            Set<Integer> whole = new HashSet<>();
             for (int d : dead) {
                 List<Integer> list = deps.get(d);
                 if (list == null) {
-                    stats.chunkVersionsDeleted++;
+                    continue;
                 } else if (keptBefore(versions, dead, d) != null) {
-                    stats.placeholders++;
+                    placeholders.add(d);
                     stats.recomputed += list.size();
                 } else {
-                    stats.chunkVersionsDeleted++;
+                    whole.add(Collections.min(list));
                     stats.storedWhole++;
                     stats.storedWholeFirst++;
                     stats.recomputed += list.size() - 1;
                 }
             }
+            placeholders.addAll(keepingPlace(chunkRows(versions, dead, placeholders, whole)));
+            stats.placeholders += placeholders.size();
+            stats.chunkVersionsDeleted += dead.size() - placeholders.size();
             return;
         }
         store.holdCommits(true);
@@ -488,28 +573,15 @@ public final class Collector {
                 }
             }
             Set<Integer> placeholders = new HashSet<>();
+            Set<Integer> whole = new HashSet<>();
             for (Map.Entry<Integer, List<Integer>> e : deps.entrySet()) {
                 int d = e.getKey();
-                Integer keep = keptBefore(versions, dead, d);
+                Integer keep = chunkPlaceholderBase(region, x, z, versions, dead, d);
                 Integer base = null;
                 boolean first = keep == null;
-                if (keep != null) {
-                    Chains.Chain keepChain = Chains.chunkChain(store, region, x, z, keep);
-                    if (keepChain != null && keepChain.versions.size() >= MAX_CHUNK_CHAIN) {
-                        stats.chainTooLong++;
-                    }
-                    if (keepChain != null && keepChain.versions.size() < MAX_CHUNK_CHAIN) {
-                        byte[] keepRaw = Chains.chunkRaw(store, region, x, z, keep);
-                        store.putChunk(region, x, z, d, DiffCodec.serialize(new Diff(":" + keep, new ArrayList<>())), true,
-                                XXHash.xxh3Digest(keepRaw), null, keepChain.compression);
-                        if (Arrays.equals(Chains.chunkRaw(store, region, x, z, d), keepRaw)) {
-                            placeholders.add(d);
-                            stats.placeholders++;
-                            base = d;
-                        } else {
-                            stats.placeholderFailed++;
-                        }
-                    }
+                if (keep != null && chunkPlaceholder(region, x, z, d, keep)) {
+                    placeholders.add(d);
+                    base = d;
                 }
                 List<Integer> list = new ArrayList<>(e.getValue());
                 Collections.sort(list);
@@ -533,6 +605,7 @@ public final class Collector {
                         stats.recomputed++;
                     } else {
                         store.putChunk(region, x, z, v, blob, false, null, XXHash.xxh3Digest(blob));
+                        whole.add(v);
                         stats.storedWhole++;
                         if (base == null) {
                             base = v;  // no placeholder: the others are computed against this one
@@ -541,6 +614,12 @@ public final class Collector {
                             }
                         }
                     }
+                }
+            }
+            for (int d : keepingPlace(chunkRows(versions, dead, placeholders, whole))) {
+                Integer keep = chunkPlaceholderBase(region, x, z, versions, dead, d);
+                if (keep != null && chunkPlaceholder(region, x, z, d, keep)) {
+                    placeholders.add(d);
                 }
             }
             for (int d : dead) {
@@ -552,6 +631,94 @@ public final class Collector {
         } finally {
             store.holdCommits(false);
         }
+    }
+
+    /**
+     * Writes version d as a placeholder, an empty diff of keep, if keep's chain is not
+     * already long; whether it then rebuilds keep's content.
+     */
+    private boolean chunkPlaceholder(String region, int x, int z, int d, int keep) throws IOException {
+        Chains.Chain keepChain = Chains.chunkChain(store, region, x, z, keep);
+        if (keepChain == null) {
+            return false;
+        }
+        if (keepChain.versions.size() >= MAX_CHUNK_CHAIN) {
+            stats.chainTooLong++;
+            return false;
+        }
+        byte[] keepRaw = Chains.chunkRaw(store, region, x, z, keep);
+        store.putChunk(region, x, z, d, DiffCodec.serialize(new Diff(":" + keep, new ArrayList<>())), true,
+                XXHash.xxh3Digest(keepRaw), null, keepChain.compression);
+        if (!Arrays.equals(Chains.chunkRaw(store, region, x, z, d), keepRaw)) {
+            stats.placeholderFailed++;
+            return false;
+        }
+        stats.placeholders++;
+        return true;
+    }
+
+    /** A chunk's rows once collected (see keepingPlace): placeholders and diffs true, full versions false, deleted ones null. */
+    private static TreeMap<Integer, Boolean> chunkRows(List<BackupStore.VersionInfo> versions, Set<Integer> dead,
+                                                       Set<Integer> placeholders, Set<Integer> whole) {
+        TreeMap<Integer, Boolean> rows = new TreeMap<>();
+        for (BackupStore.VersionInfo info : versions) {
+            int v = info.version;
+            rows.put(v, placeholders.contains(v) ? Boolean.TRUE : dead.contains(v) ? null : whole.contains(v) ? Boolean.FALSE
+                    : info.isDiff);
+        }
+        return rows;
+    }
+
+    /**
+     * Deleted versions nothing is built on that still keep their place as placeholders:
+     * those in the latest run of rows (from the last full version left) with a row left
+     * after them. Chains.jumpBase numbers that run's rows, so leaving a gap would shift the
+     * bases of later backups' versions and, deletion after deletion, lengthen their chains.
+     * rows: each version once collected, true for a diff (or placeholder), false for a full
+     * version, null for one deleted.
+     */
+    static List<Integer> keepingPlace(TreeMap<Integer, Boolean> rows) {
+        Integer lastFull = null;
+        Integer lastLeft = null;
+        for (Map.Entry<Integer, Boolean> e : rows.entrySet()) {
+            if (e.getValue() != null) {
+                lastLeft = e.getKey();
+                if (!e.getValue()) {
+                    lastFull = e.getKey();
+                }
+            }
+        }
+        List<Integer> out = new ArrayList<>();
+        if (lastFull == null) {
+            return out;
+        }
+        for (Map.Entry<Integer, Boolean> e : rows.subMap(lastFull, false, lastLeft, false).entrySet()) {
+            if (e.getValue() == null) {
+                out.add(e.getKey());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * What dead version d's placeholder is an empty diff of: its nearest kept ancestor in
+     * the chunk's diff tree, else (d is a full version) the nearest earlier kept version;
+     * null if none.
+     */
+    private Integer chunkPlaceholderBase(String region, int x, int z, List<BackupStore.VersionInfo> versions, Set<Integer> dead,
+                                         int d) throws IOException {
+        int v = d;
+        for (int steps = 0; steps <= versions.size(); steps++) {
+            BackupStore.Row row = store.getChunk(region, x, z, v);
+            if (row == null || !row.isDiff) {
+                break;
+            }
+            v = diffBase(row.data, versions, v);
+            if (!dead.contains(v)) {
+                return v;
+            }
+        }
+        return keptBefore(versions, dead, d);
     }
 
     /** The nearest version before d that stays, or null. */

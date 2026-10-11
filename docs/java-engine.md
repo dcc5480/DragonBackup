@@ -43,9 +43,10 @@ then. Its stores differ only in what this engine reads anyway:
 - **Region-file hash.** Its manifests record the whole-file hash that skips unchanged
   region files as BLAKE3 (`_file_hash`); this engine records and reads XXH3 (`_file_xxh3`)
   and ignores the other key, so the first backup into such a store re-reads every region.
-- **LZ4 chunks.** It used the LZ4 C library, whose bytes differ from lz4-java's for some
-  chunks; a chunk is stored as it was read, and this engine rebuilds diffs with lz4-java's
-  compressor, as Minecraft servers do (see [validation.md](validation.md#compressed-bytes)).
+- **LZ4 chunks.** It used the Python lz4 package, whose bytes differ from lz4-java's for
+  some chunks; a chunk is stored as it was read, and this engine rebuilds diffs with
+  whichever of lz4-java's compressors wrote the chunk (see
+  [validation.md](validation.md#compressed-bytes)).
 - **Unknown chunk compression** (types outside 1–4): it recorded such a region as an
   error, which restores as before.
 
@@ -569,8 +570,10 @@ itself: player files and UUIDs, and whatever players wrote (see the
 `chunks.compression` holds, for each diff row, the compression type (1 gzip, 2 zlib, 3
 none, 4 LZ4) a restore writes that chunk version with, so a chunk saved with another
 compression than its previous version (the server switched `region-file-compression`)
-is still a diff. Diff rows from before have none and take their full version's type, as
-every chain did then.
+is still a diff. 260 (0x104) is LZ4 as lz4-java's native library writes it (type byte
+4), where 4 is its Java compressor's. Diff rows from before have none and take their
+full version's type, as every chain did then. A chunk restored with re-saved
+`LastUpdate`/`InhabitedTime` is compressed again like the version it is patched onto.
 
 ### Edits
 
@@ -603,12 +606,18 @@ consistent store at every step, so an interrupted run is finished by running it 
    transaction: every version no snapshot names is deleted, except one that a kept
    version is built on (a diff or append diff of it, a version with the same content,
    another file's append diff of it). That one becomes a placeholder: an empty diff (for a
-   file, an empty append diff) of the nearest earlier kept version, holding no data, and
-   each kept version built on it is computed again against it, verified as on backup (a
-   chunk diff, an NBT diff, an append diff if it still only grew; else stored whole). Its
-   number and the diff tree stay, so later backups keep their short chains (the jump
-   bases of `Chains.jumpBase`). Without an earlier kept version (or when that one's chain
-   is already 40 versions long), the first version built on it is stored whole and the
+   file, an empty append diff) of its nearest kept ancestor (following bases down the
+   diff tree), holding no data, and each kept version built on it is computed again
+   against it, verified as on backup (a chunk diff, an NBT diff, an append diff if it
+   still only grew; else stored whole). Its row keeps its place in the tree, at no greater
+   depth, so neither what is built on it nor later backups' versions get longer chains
+   (the jump bases of `Chains.jumpBase` number a chunk's or file's rows since its last full
+   version). A deleted version nothing is built on becomes a placeholder too when it lies
+   in that latest run with a row left after it, so no row there loses its place (a gap
+   would shift later backups' bases, and over many deletions lengthen their chains: by up
+   to 15 versions in a simulation of 200). A deleted full version has no ancestor: its placeholder is an empty diff of the nearest earlier
+   kept version. Without one (or when that one's chain is already 40 versions long), the
+   first version built on it is stored whole and the
    others are computed against that one; versions with the same content name one of
    them, which holds the content. A large version built on a deleted one is stored whole
    in parts. Deleted rows are overwritten (`secure_delete`), then the parts no large file

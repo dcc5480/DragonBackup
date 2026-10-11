@@ -215,29 +215,33 @@ public final class Chains {
                 if (r.parts) {
                     throw new IOException(path + " v" + version + " is a large file's: read it with LargeFiles.openVersion");
                 }
-                // Appended bytes are joined once per run of append diffs, not copied again
-                // for every step.
+                // Appended bytes are joined once per run of append diffs, into an array of
+                // the run's exact size, not copied again for every step.
                 byte[] data = r.data;
-                java.io.ByteArrayOutputStream grown = null;
                 for (int i = diffs.size() - 1; i >= 0; i--) {
                     Object step = diffs.get(i);
                     if (step instanceof byte[]) {
-                        if (grown == null) {
-                            grown = new java.io.ByteArrayOutputStream(data.length);
-                            grown.write(data, 0, data.length);
+                        int end = i;
+                        long size = data.length;
+                        while (end >= 0 && diffs.get(end) instanceof byte[]) {
+                            size += ((byte[]) diffs.get(end)).length;
+                            end--;
                         }
-                        byte[] appended = (byte[]) step;
-                        grown.write(appended, 0, appended.length);
+                        if (size > Integer.MAX_VALUE - 8) {
+                            throw new IOException(path + " v" + version + " is too large to read whole");
+                        }
+                        byte[] joined = Arrays.copyOf(data, (int) size);
+                        int at = data.length;
+                        for (int j = i; j > end; j--) {
+                            byte[] appended = (byte[]) diffs.get(j);
+                            System.arraycopy(appended, 0, joined, at, appended.length);
+                            at += appended.length;
+                        }
+                        data = joined;
+                        i = end + 1;
                     } else {
-                        if (grown != null) {
-                            data = grown.toByteArray();
-                            grown = null;
-                        }
                         data = ChunkDiffs.applyFileDiff(data, (Diff) step);
                     }
-                }
-                if (grown != null) {
-                    data = grown.toByteArray();
                 }
                 if (row.contentHash != null && !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
                     throw new IOException("rebuilt from full v" + current + " + " + diffs.size() + " diff(s) does not match the hash recorded for v"

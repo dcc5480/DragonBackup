@@ -85,6 +85,9 @@ public final class ChunkFinisher {
                 throw new IOException("chunk " + coord + " has no LastUpdate/InhabitedTime to restore");
             }
             int type = blob[4] & 0x7F;
+            if (type == Compression.LZ4 && Compression.lz4Compressor(raw, blob) == Compression.LZ4_NATIVE) {
+                type = Compression.LZ4_NATIVE;  // written by lz4-java's native library: so is the patched chunk
+            }
             byte[] rebuilt = Compression.compressChunk(VolatileFields.patch(raw, located, values), type);
             if (rebuilt == null) {
                 throw new IOException("chunk " + coord + " uses unsupported compression type " + type);

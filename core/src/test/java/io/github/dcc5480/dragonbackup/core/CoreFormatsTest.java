@@ -155,6 +155,68 @@ class CoreFormatsTest {
         assertTrue(pairs > 0);
     }
 
+    /** Inputs for lz4BlockMatchesBothLz4JavaCompressors: small alphabets, with copied runs. */
+    private static byte[] lz4Sample(Random rng) {
+        int size = rng.nextInt(3) == 0 ? 13 + rng.nextInt(200) : rng.nextInt(140000);
+        int alphabet = 1 << (1 + rng.nextInt(8));
+        byte[] b = new byte[size];
+        for (int i = 0; i < size; i++) {
+            b[i] = (byte) rng.nextInt(alphabet);
+        }
+        for (int copies = rng.nextInt(20); copies > 0 && size > 64; copies--) {
+            int len = 4 + rng.nextInt(Math.min(500, size / 4));
+            int from = rng.nextInt(size - len);
+            int to = rng.nextInt(size - len);
+            System.arraycopy(b, from, b, to, len);
+        }
+        return b;
+    }
+
+    /**
+     * Both compressors, against CRC-32s of what lz4-java's LZ4BlockOutputStream wrote for the
+     * same inputs (300 samples, then the LZ4 fixture chunks' NBT) with its Java compressor and
+     * with its native library: lz4-java 1.8.0 and 1.10.1, on arm64 and x86-64, all gave the
+     * same bytes. The two compressors differ on 6 of the inputs, 2 of them fixture chunks.
+     */
+    @Test
+    void lz4BlockMatchesBothLz4JavaCompressors() throws IOException {
+        List<byte[]> inputs = new ArrayList<>();
+        Random rng = new Random(20261011);
+        for (int i = 0; i < 300; i++) {
+            inputs.add(lz4Sample(rng));
+        }
+        List<Path> fixtures = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(Paths.get("..", "tests", "fixtures", "lz4"), "*.bin")) {
+            ds.forEach(fixtures::add);
+        }
+        Collections.sort(fixtures);
+        for (Path p : fixtures) {
+            byte[] blob = Files.readAllBytes(p);
+            inputs.add(Compression.decompressChunk(blob));
+        }
+        java.util.zip.CRC32 javaCrc = new java.util.zip.CRC32();
+        java.util.zip.CRC32 nativeCrc = new java.util.zip.CRC32();
+        int differ = 0;
+        for (byte[] in : inputs) {
+            byte[] j = Lz4Block.compress(in, false);
+            byte[] n = Lz4Block.compress(in, true);
+            javaCrc.update(j);
+            nativeCrc.update(n);
+            if (!java.util.Arrays.equals(j, n)) {
+                differ++;
+                byte[] blob = Compression.compressChunk(in, Compression.LZ4_NATIVE);
+                assertEquals(4, blob[4]);
+                assertEquals(Compression.LZ4_NATIVE, Compression.lz4Compressor(in, blob));
+                assertTrue(Compression.reproducesChunk(in, blob));
+            }
+            assertArrayEquals(in, Lz4Block.decompress(n, 0, n.length));
+        }
+        assertEquals(312, inputs.size());
+        assertEquals(0x68747e36L, javaCrc.getValue(), "lz4-java's Java compressor");
+        assertEquals(0x83434185L, nativeCrc.getValue(), "lz4-java's native library");
+        assertEquals(6, differ);
+    }
+
     @Test
     void javaGzipContainerRoundTrips() throws IOException {
         byte[] raw = "some nbt-ish payload".getBytes(StandardCharsets.UTF_8);
