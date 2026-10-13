@@ -187,3 +187,54 @@ def test_environment_swap_uses_the_rule_files_the_mod_names(tmp_path, rules_dir)
     assert result['logs/latest.log'] == 'old log'
     assert result[f'{rules_dir}/rules/environment-backup.txt'] == 'bluemap/\n'
     assert (tmp_path / 'outside').is_dir()
+
+
+@pytest.mark.parametrize('kind', ['world', 'environment'])
+def test_a_restore_leaves_out_what_the_swap_replaces(tmp_path, kind):
+    """restore --swap-into does not write what persists (the swap replaces it with the
+    current copy, or removes it if there is none), so the restored folder ends up exactly
+    as without it, whatever the current folder holds by then."""
+    import shutil
+    live, store = tmp_path / 'live', tmp_path / 'store'
+    rules = tmp_path / 'restore-rules.txt'
+    rules.write_text('kept.txt\nkeepdir/\n!keepdir/dropped/\n')
+    write(live, {'level.dat': 'level', 'data/a.dat': 'a0', 'kept.txt': 'kept0', 'keepdir/b.txt': 'b0',
+                 'keepdir/gone.txt': 'gone0', 'keepdir/dropped/d.txt': 'd0', 'keepme/k.txt': 'k0', 'other.txt': 'o0'})
+    if kind == 'world':
+        proc = cli('--store', str(store), 'backup', str(live), '--no-environment')
+    else:
+        world = tmp_path / 'w'
+        write(world, {'level.dat': 'w'})
+        proc = cli('--store', str(tmp_path / 'wstore'), 'backup', str(world), '--environment', str(live),
+                   '--environment-store', str(store))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    write(live, {'data/a.dat': 'a1', 'kept.txt': 'kept1', 'keepdir/new.txt': 'new1', 'keepme/k.txt': 'k1'})
+    (live / 'keepdir' / 'gone.txt').unlink()
+
+    swap_options = ['--swap-into', str(live), '--snapshot-kind', kind, '--restore-policy-file', str(rules)]
+    if kind == 'environment':
+        swap_options += ['--exclude-path', 'keepme']
+    outs = {}
+    for name, extra in (('plain', []), ('leaving', swap_options)):
+        out = tmp_path / name
+        proc = cli('--store', str(store), 'restore', '0', str(out), *extra)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        outs[name] = out
+    left = tree(outs['leaving'])
+    assert 'kept.txt' in tree(outs['plain']) and 'kept.txt' not in left
+    assert not any(k.startswith('keepdir/') and not k.startswith('keepdir/dropped/') for k in left), left
+    assert ('keepdir/dropped/d.txt' in left) == ('keepdir/dropped/d.txt' in tree(outs['plain'])), 'inside a dropped folder: written'
+    if kind == 'environment':
+        assert 'keepme/k.txt' not in left and 'keepme/k.txt' in tree(outs['plain'])
+
+    for out in outs.values():
+        source = tmp_path / ('live-for-' + out.name)
+        shutil.copytree(live, source)
+        args = ['restore-preserve-ignored', '--source-path', str(source), '--dest-path', str(out), '--snapshot-kind', kind,
+                '--restore-policy-file', str(rules)]
+        if kind == 'environment':
+            args += ['--exclude-path', str(source / 'keepme')]
+        proc = cli(*args)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert tree(outs['plain']) == tree(outs['leaving'])
+    assert tree(outs['leaving'])['kept.txt'] == 'kept1' and 'keepdir/gone.txt' not in tree(outs['leaving'])

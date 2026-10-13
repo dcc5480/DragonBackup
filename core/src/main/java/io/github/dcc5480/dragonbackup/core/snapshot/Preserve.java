@@ -147,6 +147,28 @@ public final class Preserve {
         }
     }
 
+    /**
+     * Which paths of a restore (relative, '/'-separated) the swap into live would replace
+     * with live's copy or remove, by the same rules movePreserved then applies (live becomes
+     * its source): those that persist, unless inside a dropped folder (whose contents
+     * movePreserved leaves as restored). A restore need not write them: the result is the
+     * same, whatever live holds by the time of the swap. The rules are read now, so a rule
+     * file edited between the restore and the swap applies only to what was written.
+     */
+    public static java.util.function.Predicate<String> replacedOnSwap(Path live, ScanPolicy backup, ScanPolicy restore, List<String> keep,
+                                                                      List<String> skip) throws IOException {
+        Rules rules = new Rules(restore.compile(live), backup.compile(live), keep, skip);
+        return key -> {
+            String k = key.replace('\\', '/');
+            for (int slash = k.indexOf('/'); slash > 0; slash = k.indexOf('/', slash + 1)) {
+                if (Boolean.FALSE.equals(rules.decision(k.substring(0, slash + 1)))) {
+                    return false;
+                }
+            }
+            return rules.persists(k);
+        };
+    }
+
     public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
                                                     List<String> skip) throws IOException {
         Rules sourceRules = new Rules(restore.compile(source), backup.compile(source), keep, skip);

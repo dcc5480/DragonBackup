@@ -34,6 +34,8 @@ public final class Restorer {
         public final List<String> errors = Collections.synchronizedList(new ArrayList<>());
         /** Region and file keys left out because they equal the earlier snapshot's (restoreTo). */
         public final List<String> skipped = Collections.synchronizedList(new ArrayList<>());
+        /** Regions and files not written because the swap replaces or removes them (see leaveOut). */
+        public final AtomicLong leftOut = new AtomicLong();
 
         public boolean ok() {
             return chunksFailed.get() == 0 && filesFailed.get() == 0;
@@ -58,6 +60,12 @@ public final class Restorer {
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
     public Runnable onRegionProcessed;
     public Runnable onFileProcessed;
+    /**
+     * Keys not to write to the output folder: what the swap that follows the restore will
+     * replace with the current copy or remove (Preserve.replacedOnSwap), so writing it would
+     * only cost time and space.
+     */
+    public java.util.function.Predicate<String> leaveOut;
 
     public Restorer(BackupStore store, int threads, Consumer<String> log) {
         this.store = store;
@@ -135,6 +143,21 @@ public final class Restorer {
                 }
                 return same;
             });
+        }
+        if (sink == null && leaveOut != null) {
+            for (Map<String, Object> entries : java.util.Arrays.asList(regions, files)) {
+                Runnable processed = entries == regions ? onRegionProcessed : onFileProcessed;
+                entries.keySet().removeIf(key -> {
+                    if (!leaveOut.test(key)) {
+                        return false;
+                    }
+                    result.leftOut.incrementAndGet();
+                    if (processed != null) {
+                        processed.run();
+                    }
+                    return true;
+                });
+            }
         }
         if (sink == null && PortableNames.WINDOWS) {
             refuseWindowsNames(regions, result, true);

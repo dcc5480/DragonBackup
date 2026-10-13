@@ -144,6 +144,12 @@ A restore never replaces files the running game has open:
    server start) are read from the folder and come after them.
    Each moves whole and replaces the restored copy, if the snapshot had one; restored
    copies of paths that persist but no longer exist are removed. Nothing is merged.
+   So the restore need not write them: with `--swap-into LIVE --snapshot-kind K
+   --backup-policy-file F --restore-policy-file F [--exclude-path REL ...]` (the rules the
+   swap will use, and for an environment the paths it keeps as they are) `restore` leaves
+   out every path that persists, except inside a dropped folder, and the result after the
+   swap is the same. Not for a snapshot of several world folders (Bukkit's), whose paths
+   are not the live folder's.
 3. The world is closed: singleplayer returns to the title screen, a dedicated server
    stops. The mod swaps the folders once the server has saved and closed its worlds
    (`BackupProcess.onServerShutdownComplete`), and keeps the old folder until the restored

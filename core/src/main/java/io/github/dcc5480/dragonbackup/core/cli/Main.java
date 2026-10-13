@@ -126,7 +126,8 @@ public final class Main {
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
-            "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots");
+            "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
+            "--swap-into");
     /** Options taking every following value up to the next option ("-" and "" are values). */
     private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 

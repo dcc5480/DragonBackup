@@ -976,6 +976,7 @@ final class ModCommands {
                 restorer.onRegionProcessed = () -> progress.advance("restore_region_completed");
                 restorer.onFileProcessed = () -> progress.advance("restore_non_region_completed");
             }
+            restorer.leaveOut = replacedOnSwap(a, Manifests.load(store, version));
             Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
             reportProblems("Restore error", r.errors);
             Map<String, Object> endStats = new LinkedHashMap<>();
@@ -984,7 +985,8 @@ final class ModCommands {
             Log.commandEnd("restore", r.ok(), endStats);
             if (!quiet) {
                 err.println("Restored snapshot " + version + ": " + r.chunksRestored.get() + " chunks, " + r.filesRestored.get() + " files; "
-                        + r.chunksFailed.get() + " chunks and " + r.filesFailed.get() + " files failed");
+                        + r.chunksFailed.get() + " chunks and " + r.filesFailed.get() + " files failed"
+                        + (r.leftOut.get() > 0 ? "; " + r.leftOut.get() + " region(s) and file(s) left for the swap to keep as they are" : ""));
             }
             if (!r.ok()) {
                 return 1;
@@ -1028,6 +1030,37 @@ final class ModCommands {
             err.println("Error: " + e.getMessage());
             return 1;
         }
+    }
+
+    /**
+     * With --swap-into LIVE (the folder the restore will replace, with --snapshot-kind and the
+     * rule files and --exclude-path the swap uses): what the swap will replace with live's
+     * copy or remove, so the restore leaves it out; else null. Not for a world snapshot
+     * holding several world folders (Bukkit's), whose paths are not live's.
+     */
+    @SuppressWarnings("unchecked")
+    private java.util.function.Predicate<String> replacedOnSwap(Main.ArgsView a, Map<String, Object> manifest) throws IOException {
+        Path live = path(a.one("--swap-into"));
+        if (live == null || !Files.isDirectory(live)) {
+            return null;
+        }
+        live = real(live);
+        String kind = a.one("--snapshot-kind") != null ? a.one("--snapshot-kind") : "world";
+        Object files = manifest.get("other_files");
+        if (kind.equals("world") && !(files instanceof Map && ((Map<String, Object>) files).containsKey("level.dat"))) {
+            return null;
+        }
+        List<Path> excludes = new ArrayList<>();
+        List<String> keep = new ArrayList<>();
+        for (String e : a.all("--exclude-path")) {
+            Path p = real(live.resolve(e).normalize());
+            if (p.startsWith(live) && !p.equals(live)) {
+                excludes.add(p);
+                keep.add(SourceScan.relative(live, p));
+            }
+        }
+        return Preserve.replacedOnSwap(live, Preserve.backupPolicy(live, kind, path(a.one("--backup-policy-file")), excludes),
+                Preserve.restorePolicy(live, kind, path(a.one("--restore-policy-file"))), keep, Collections.<String>emptyList());
     }
 
     /** A snapshot number, or "latest" for the store's newest snapshot. */

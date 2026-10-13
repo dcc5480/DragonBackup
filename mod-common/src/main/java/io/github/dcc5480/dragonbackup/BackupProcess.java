@@ -2440,6 +2440,10 @@ public class BackupProcess {
                 command.add(outputPath.toAbsolutePath().toString());
                 command.add("--progress-file");
                 command.add(progressFilePath.toAbsolutePath().toString());
+                // What the swap replaces with the current copy is not written at all.
+                Collections.addAll(command, "--swap-into", liveWorldRoot.toAbsolutePath().toString(), "--snapshot-kind", "world",
+                    "--backup-policy-file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString(),
+                    "--restore-policy-file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -2482,6 +2486,13 @@ public class BackupProcess {
                 command.add(outputPath.toAbsolutePath().toString());
                 command.add("--progress-file");
                 command.add(progressFilePath.toAbsolutePath().toString());
+                // What the swap replaces with the current copy (every world among it) is not written at all.
+                Collections.addAll(command, "--swap-into", liveEnvironmentRoot.toAbsolutePath().toString(), "--snapshot-kind",
+                    "environment", "--backup-policy-file", DragonBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString(),
+                    "--restore-policy-file", DragonBackupConfig.getEnvironmentRestorePolicyFile().toAbsolutePath().toString());
+                for (com.google.gson.JsonElement relative : environmentPreserveExcludes(liveWorldRoot, liveEnvironmentRoot)) {
+                    Collections.addAll(command, "--exclude-path", relative.getAsString());
+                }
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -2750,11 +2761,11 @@ public class BackupProcess {
                     return false;
                 }
 
+                // An environment restore may write nothing: all of it may be what the swap keeps
+                // as it is (left out of the restore). A world's level.dat is always written.
                 try (java.util.stream.Stream<Path> children = Files.list(outputPath)) {
-                    if (!children.findAny().isPresent()) {
-                        helper.notifyOps(environmentRestore
-                            ? "Environment restore failed: the restored files directory is empty."
-                            : "Restore failed: the restored world directory is empty.");
+                    if (!environmentRestore && !children.findAny().isPresent()) {
+                        helper.notifyOps("Restore failed: the restored world directory is empty.");
                         return false;
                     }
                 }
@@ -2948,25 +2959,36 @@ public class BackupProcess {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             }
 
-            JsonArray excludePaths = new JsonArray();
-            excludePaths.add(new com.google.gson.JsonPrimitive(worldRelativePath.toString().replace(File.separatorChar, '/')));
-
             String worldName = helper.resolveWorldName(liveWorldRoot);
             Path worldStoreDir = new File(DragonBackupConfig.getBackupStore(), worldName).toPath().toAbsolutePath().normalize();
             Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot)).toAbsolutePath().normalize();
             state.addProperty("store_path", worldStoreDir.toString());
             state.addProperty("environment_store_path", environmentStoreDir.toString());
+            state.add("environment_preserve_exclude_relpaths", environmentPreserveExcludes(liveWorldRoot, liveEnvironmentRoot));
+            writeRestoreState(server, state);
+        }
+
+        /**
+         * The game folder's paths (relative) an environment restore keeps as they are: the
+         * world, the stores, the temporary copies, and everything environment backups leave
+         * out, including the other folders of a split world (Bukkit's <level>_nether) and
+         * worlds the server has not loaded.
+         */
+        private JsonArray environmentPreserveExcludes(Path liveWorldRoot, Path liveEnvironmentRoot) {
+            JsonArray excludePaths = new JsonArray();
+            excludePaths.add(new com.google.gson.JsonPrimitive(
+                liveEnvironmentRoot.relativize(liveWorldRoot).toString().replace(File.separatorChar, '/')));
+            String worldName = helper.resolveWorldName(liveWorldRoot);
+            Path worldStoreDir = new File(DragonBackupConfig.getBackupStore(), worldName).toPath().toAbsolutePath().normalize();
+            Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot)).toAbsolutePath().normalize();
             Path tempBaseDir = new File(DragonBackupConfig.getTempCopyBase()).toPath().toAbsolutePath().normalize();
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, worldStoreDir);
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, environmentStoreDir);
             addRelativeExcludePath(excludePaths, liveEnvironmentRoot, tempBaseDir);
-            // Everything environment backups leave out stays as it is, including the other
-            // folders of a split world (Bukkit's <level>_nether) and worlds the server has not loaded.
             for (Path excluded : helper.environmentExcludePaths(liveWorldRoot)) {
                 addRelativeExcludePath(excludePaths, liveEnvironmentRoot, excluded);
             }
-            state.add("environment_preserve_exclude_relpaths", excludePaths);
-            writeRestoreState(server, state);
+            return excludePaths;
         }
 
         private static boolean containsString(JsonArray values, String value) {

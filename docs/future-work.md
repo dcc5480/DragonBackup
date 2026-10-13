@@ -24,12 +24,21 @@ Never on by default. Removing chosen files from snapshots and deleting whole sna
 done: the command-line tool's `remove` and `delete` ([command line](command-line.md#removing-files-from-backups),
 [how](java-engine.md#removing-files-and-deleting-snapshots)). Still to do:
 
-- **A mod command** for `remove`, `rewrite` and `delete`, run like a restore (with a
-  confirmation, and the store's write lock against a backup).
 - **Retention schedules** (keep hourly backups for a day, daily for a month, ...), opt-in,
   built on `delete`.
-- **Rebasing**: after deletions, the first version left of a chunk is stored whole; a
-  later pass could turn it back into a diff of a kept neighbour where that is smaller.
+- **Rebasing**: where a deleted full version keeps its place holding the first version
+  built on it, that version is stored whole; a later pass could turn it back into a diff
+  of a kept neighbour where that is smaller (rarely: the version was full because its
+  diff was large).
+- **Deleting in parallel**: `remove` and `delete` go through chunks one at a time on one
+  thread; rebuilding the versions built on deleted ones, diffing and verifying them is
+  nearly all of their time, and chunks are independent. Workers (as many as `--threads`,
+  the same setting backups and restores use, which the mods pass from `backupThreads`)
+  could each compute a chunk's new rows, with one thread writing them, since the store
+  has one writer; each chunk would stay one transaction. Same results, no extra space.
+
+`remove`, `rewrite` and `delete` stay command-line only (decided 2026-10-12): they are the
+most dangerous operations, so there is no mod command for them.
 
 ## Live chunk restores
 
