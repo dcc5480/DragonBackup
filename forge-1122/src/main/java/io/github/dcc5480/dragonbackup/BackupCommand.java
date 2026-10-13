@@ -55,6 +55,15 @@ public class BackupCommand extends CommandBase {
             }
 
             @Override
+            public boolean sendActionBar(String message) {
+                if (!(sender instanceof EntityPlayerMP)) {
+                    return false;
+                }
+                VersionCalls.actionBar((EntityPlayerMP) sender, DragonBackupMod.formatChatMessage(message));
+                return true;
+            }
+
+            @Override
             public boolean isPlayer() {
                 return sender instanceof EntityPlayerMP;
             }

@@ -501,8 +501,8 @@ final class ModCommands {
                         environmentSourceSize), verbose);
                 if (progress != null) {
                     progress.setPhase("backup");
-                    progress.addTotals("backup", worldScan.otherFiles.size() + environmentScan.otherFiles.size(),
-                            worldScan.regionFiles.size() + environmentScan.regionFiles.size());
+                    addTotals(progress, "backup", worldScan);
+                    addTotals(progress, "backup", environmentScan);
                 }
                 try {
                     Map<String, Object> meta = new LinkedHashMap<>();
@@ -528,7 +528,8 @@ final class ModCommands {
                     env.metadata = meta;
                     env.scan = environmentScan;
                     if (progress != null) {
-                        env.onFileProcessed = () -> progress.advance("backup_non_region_completed");
+                        env.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);
+                        env.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
                     }
                     SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
                     environmentVersion = envCreator.create(environmentBackupSource);
@@ -538,8 +539,7 @@ final class ModCommands {
                     }
                     environmentManifest = Manifests.load(environmentStore, environmentVersion);
                     if (progress != null && validate) {
-                        long[] counts = fileCounts(environmentManifest);
-                        progress.addTotals("validation", counts[1], counts[0]);
+                        addTotals(progress, "validation", environmentScan);
                     }
                     verbose(verbose, "[mod-backup] Environment snapshot version: " + environmentVersion);
                 } catch (IOException | RuntimeException e) {
@@ -560,7 +560,7 @@ final class ModCommands {
                 }
             } else if (progress != null) {
                 progress.setPhase("backup");
-                progress.addTotals("backup", worldScan.otherFiles.size(), worldScan.regionFiles.size());
+                addTotals(progress, "backup", worldScan);
             }
 
             long worldSourceSize = worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy);
@@ -596,8 +596,8 @@ final class ModCommands {
                     opt.privately = bundlePrivacy(backupSource, rootNames, storePath, policyFile);
                 }
                 if (progress != null) {
-                    opt.onRegionProcessed = () -> progress.advance("backup_region_completed");
-                    opt.onFileProcessed = () -> progress.advance("backup_non_region_completed");
+                    opt.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);
+                    opt.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
                 }
                 if (verbose) {
                     opt.log = err::println;
@@ -611,8 +611,7 @@ final class ModCommands {
                 }
                 manifest = Manifests.load(store, version);
                 if (progress != null && validate) {
-                    long[] counts = fileCounts(manifest);
-                    progress.addTotals("validation", counts[1], counts[0]);
+                    addTotals(progress, "validation", worldScan);
                 }
                 Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath, environmentStorePath,
                         version, environmentVersion, environmentCleanupRoot);
@@ -755,6 +754,9 @@ final class ModCommands {
             n.put("environment_store_total_size", envStoreTotal);
             writeNotification(notifyPath, n);
             verbose(verbose, "[mod-backup] Backup and validation completed successfully");
+            if (progress != null) {
+                progress.flush(true);
+            }
             return 0;
         } finally {
             if (environmentStore != null) {
@@ -773,10 +775,16 @@ final class ModCommands {
     private Validator validator(BackupStore store, boolean full, ProgressReporter progress) {
         Validator v = new Validator(store, threads, full);
         if (progress != null) {
-            v.onRegionProcessed = () -> progress.advance("validation_region_completed");
-            v.onFileProcessed = () -> progress.advance("validation_non_region_completed");
+            v.onRegionProcessed = bytes -> progress.advance("validation", true, bytes);
+            v.onFileProcessed = bytes -> progress.advance("validation", false, bytes);
         }
         return v;
+    }
+
+    /** Adds a scan's files to a phase's progress totals (a backup reads them all, and its check reads them again). */
+    private static void addTotals(ProgressReporter progress, String phase, SourceScan scan) {
+        progress.addTotals(phase, scan.otherFiles.size(), scan.regionFiles.size(),
+                ProgressReporter.work(scan.otherFiles.size() + scan.regionFiles.size(), scan.bytes()));
     }
 
     private void logValidation(String label, Validator.Result r) {
@@ -813,34 +821,6 @@ final class ModCommands {
         return out;
     }
 
-    /** [region files, other files] of a manifest, excluding error entries. */
-    @SuppressWarnings("unchecked")
-    static long[] fileCounts(Map<String, Object> manifest) {
-        long regions = 0;
-        long files = 0;
-        Object r = manifest.get("regions");
-        Object f = manifest.get("other_files");
-        if (r instanceof Map) {
-            for (Object e : ((Map<String, Object>) r).values()) {
-                if (!(e instanceof Map && ((Map<?, ?>) e).containsKey(Manifests.ERROR_KEY))) {
-                    regions++;
-                }
-            }
-        } else if (manifest.get("regions_count") instanceof Number) {
-            regions = ((Number) manifest.get("regions_count")).longValue();
-        }
-        if (f instanceof Map) {
-            for (Object e : ((Map<String, Object>) f).values()) {
-                if (!(e instanceof Map && ((Map<?, ?>) e).containsKey(Manifests.ERROR_KEY))) {
-                    files++;
-                }
-            }
-        } else if (manifest.get("other_files_count") instanceof Number) {
-            files = ((Number) manifest.get("other_files_count")).longValue();
-        }
-        return new long[]{regions, files};
-    }
-
     private static String require(Main.ArgsView a, String name) {
         String v = a.one(name);
         if (v == null) {
@@ -863,6 +843,8 @@ final class ModCommands {
         Path policyFile = path(a.one("--environment-policy-file"));
         String environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environmentPath.getFileName().toString();
         double threshold = a.one("--diff-threshold") != null ? Double.parseDouble(a.one("--diff-threshold")) : 0.5;
+        Path progressFile = path(a.one("--progress-file"));
+        ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
         Files.createDirectories(storePath);
         storePath = real(storePath);
         Path source = environmentRestorePath != null ? environmentRestorePath : environmentPath;
@@ -906,6 +888,13 @@ final class ModCommands {
             opt.worldName = environmentName;
             opt.policy = policy;
             opt.metadata = meta;
+            if (progress != null) {
+                opt.scan = SourceScan.scan(source, true, policy);
+                progress.setPhase("backup");
+                addTotals(progress, "backup", opt.scan);
+                opt.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);
+                opt.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
+            }
             SnapshotCreator creator = new SnapshotCreator(store, opt);
             int version = creator.create(source);
             for (String warning : creator.warnings) {  // also in the log; the mod shows these to operators
@@ -913,7 +902,11 @@ final class ModCommands {
             }
             Map<String, Object> manifest = Manifests.load(store, version);
             if (validate) {
-                Validator.Result r = new Validator(store, threads, a.flag("--full-validate")).validate(version, source, 100);
+                if (progress != null) {
+                    addTotals(progress, "validation", opt.scan);
+                    progress.setPhase("validation");
+                }
+                Validator.Result r = validator(store, a.flag("--full-validate"), progress).validate(version, source, 100);
                 logValidation("Environment", r);
                 if (!r.valid.get()) {
                     Map<String, Object> n = new LinkedHashMap<>();
@@ -943,6 +936,9 @@ final class ModCommands {
             Map<String, Object> endStats = new LinkedHashMap<>();
             endStats.put("version", version);
             Log.commandEnd("mod-backup-environment", true, endStats);
+            if (progress != null) {
+                progress.flush(true);
+            }
             return 0;
         } catch (IOException | RuntimeException e) {
             Log.exception("Environment-only backup failed: " + e.getMessage(), e);
@@ -996,30 +992,36 @@ final class ModCommands {
         startArgs.put("output", output);
         startArgs.put("store", storePath);
         Log.commandStart("restore", startArgs);
+        TerminalProgress meter = TerminalProgress.start(err, quiet, "Restoring");
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.loadMain(store, version);
             Map<String, Object> linked = linkedEnvironment(manifest, environmentSource);
-            if (progress != null) {
-                long[] counts = fileCounts(Manifests.load(store, version));
-                long nonRegion = counts[1];
-                long region = counts[0];
+            if (progress != null || meter != null) {
+                long[] size = Restorer.restoreSize(store, Manifests.load(store, version));
                 if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world")) && linked != null) {
                     try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
-                        long[] envCounts = fileCounts(Manifests.load(env, (Integer) linked.get("version")));
-                        nonRegion += envCounts[1];
-                        region += envCounts[0];
+                        long[] envSize = Restorer.restoreSize(env, Manifests.load(env, (Integer) linked.get("version")));
+                        for (int i = 0; i < size.length; i++) {
+                            size[i] += envSize[i];
+                        }
                     }
                 }
-                progress.setPhase("restore");
-                progress.ensureRestoreTotals(nonRegion, region);
+                if (progress != null) {
+                    progress.setPhase("restore");
+                    progress.ensureRestoreTotals(size[1], size[0], ProgressReporter.work(size[0] + size[1], size[2]));
+                }
+                if (meter != null) {
+                    meter.addTotal(size[0] + size[1], size[2]);
+                }
             }
             Restorer restorer = new Restorer(store, threads, quiet ? null : err::println);
-            if (progress != null) {
-                restorer.onRegionProcessed = () -> progress.advance("restore_region_completed");
-                restorer.onFileProcessed = () -> progress.advance("restore_non_region_completed");
-            }
+            restorer.onRegionProcessed = restoreProgress(progress, meter, true);
+            restorer.onFileProcessed = restoreProgress(progress, meter, false);
             restorer.leaveOut = replacedOnSwap(a, Manifests.load(store, version));
             Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
+            if (meter != null) {
+                meter.finish();
+            }
             reportProblems("Restore error", r.errors);
             reportWarnings(r.warnings);
             Map<String, Object> endStats = new LinkedHashMap<>();
@@ -1052,11 +1054,12 @@ final class ModCommands {
                 }
                 try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
                     Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
-                    if (progress != null) {
-                        envRestorer.onRegionProcessed = () -> progress.advance("restore_region_completed");
-                        envRestorer.onFileProcessed = () -> progress.advance("restore_non_region_completed");
-                    }
+                    envRestorer.onRegionProcessed = restoreProgress(progress, meter, true);
+                    envRestorer.onFileProcessed = restoreProgress(progress, meter, false);
                     Restorer.Result er = envRestorer.restore((Integer) linked.get("version"), envOutput, null);
+                    if (meter != null) {
+                        meter.finish();
+                    }
                     if (!er.ok()) {
                         return 1;
                     }
@@ -1069,10 +1072,28 @@ final class ModCommands {
             return 0;
         } catch (IOException | RuntimeException e) {
             Log.exception("Restore failed: " + e.getMessage(), e);
+            if (meter != null) {
+                meter.finish();
+            }
             // Errors are shown even with -q, which only silences progress.
             err.println("Error: " + e.getMessage());
             return 1;
         }
+    }
+
+    /** A restore's progress callback: into the progress file, the terminal meter, both or neither (null). */
+    private static java.util.function.LongConsumer restoreProgress(ProgressReporter progress, TerminalProgress meter, boolean region) {
+        if (progress == null && meter == null) {
+            return null;
+        }
+        return bytes -> {
+            if (progress != null) {
+                progress.advance("restore", region, bytes);
+            }
+            if (meter != null) {
+                meter.advance(bytes);
+            }
+        };
     }
 
     /**
@@ -1179,10 +1200,13 @@ final class ModCommands {
         Map<String, Object> counts = new LinkedHashMap<>();
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.load(store, version);
-            long[] c = fileCounts(manifest);
+            // What a restore of it writes, its private part's files included.
+            long[] c = Restorer.restoreSize(store, manifest);
             counts.put("snapshot_kind", String.valueOf(manifest.getOrDefault("snapshot_kind", "world")));
             counts.put("region_file_count", c[0]);
             counts.put("other_file_count", c[1]);
+            counts.put("total_bytes", c[2]);
+            counts.put("work", ProgressReporter.work(c[0] + c[1], c[2]));
         }
         if (a.flag("--json")) {
             out.println(Json.write(counts, true));

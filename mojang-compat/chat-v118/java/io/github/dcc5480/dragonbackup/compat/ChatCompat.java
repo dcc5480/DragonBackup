@@ -16,6 +16,11 @@ public final class ChatCompat {
         player.sendMessage(new TextComponent(message), Util.NIL_UUID);
     }
 
+    /** Shows a line above the player's hotbar (the action bar). */
+    public static void sendActionBar(ServerPlayer player, String message) {
+        player.displayClientMessage(new TextComponent(message), true);
+    }
+
     public static void sendToSource(CommandSourceStack source, String message) {
         source.sendSuccess(new TextComponent(message), false);
     }

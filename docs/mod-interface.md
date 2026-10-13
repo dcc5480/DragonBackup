@@ -112,10 +112,24 @@ Written to `--notify-failure-path` when the backup ends, whatever the outcome (t
 
 ### Progress file
 
-With `--progress-file`, the engine keeps a JSON file of its phase (`backup`,
-`validation`, `restore`, `complete`) and the region and other files done and in total
-per phase. Updates are merged under a lock file at most every 2 seconds, so the world and
-environment processes can share one file. The mod reads it to report progress.
+With `--progress-file` (`mod-backup`, `mod-backup-environment`, `restore`), the engine
+keeps a JSON file of its phase (`backup`, `validation`, `restore`) and, per phase, the
+region files and other files done and in total (`<phase>_region_completed`,
+`<phase>_region_total`, `<phase>_non_region_...`) and the work done and in total
+(`<phase>_work_completed`, `<phase>_work_total`): the files' lengths plus 64 KiB for each
+file, about what opening it costs, so that many small files count for their time. A total
+of -1 means the phase has not counted its files yet. Updates are merged under a lock file
+at most once a second, so several processes (the world and the environment, a pre-restore
+backup and the restore) can share one file; a restore keeps totals already in the file, so
+the mod can write the restore's totals (from `snapshot-counts --json`: `region_file_count`,
+`other_file_count`, `total_bytes`, `work`) before the pre-restore backup starts.
+
+The mod reads the file every second and estimates the time left from it
+(`ProgressEstimate`): each remaining phase's work over its rate, the rate measured as the
+phase runs blended with the rate this world's earlier operations measured (kept in
+`dragonbackup-worlds.json`). `/dragonbackup status` shows it, and so does a progress bar
+above the hotbar during restores (`/dragonbackup progress on|off` per player, kept in
+`dragonbackup-players.json`).
 
 ### Warnings
 

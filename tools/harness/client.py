@@ -357,6 +357,27 @@ class TestClient:
                 subprocess.run([str(jcmd), pid, 'Thread.print'], stdout=fh, stderr=subprocess.STDOUT, timeout=60)
         return out
 
+    def screenshot(self, path: Path, timeout: float = 10) -> Optional[Path]:
+        """Has the game save a screenshot, as F2 does (only the game's own picture), and moves it
+        to path; None if none appeared (the autopilot of this version cannot take one)."""
+        folder = self.root / 'screenshots'
+        before = set(folder.glob('*.png')) if folder.exists() else set()
+        try:
+            self.request('screenshot', timeout=timeout)
+        except Exception:
+            return None
+        deadline = time.time() + timeout
+        while time.time() < deadline:  # newer versions write it on another thread
+            new = set(folder.glob('*.png')) - before if folder.exists() else set()
+            if new:
+                shot = max(new, key=lambda f: f.stat().st_mtime)
+                time.sleep(0.3)  # let the writer finish
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(shot), str(path))
+                return Path(path)
+            time.sleep(0.2)
+        return None
+
     def wait_exit(self, timeout: float = 600) -> int:
         return self.process.wait(timeout=timeout)
 

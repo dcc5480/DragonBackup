@@ -227,6 +227,9 @@ public class DragonBackupConfig {
     public boolean verbose = true;
     // Notifications in chat only for players with Dragon Backup permission level 0 (false: everyone).
     public boolean notifyOpsOnly = true;
+    // Scheduled backups tell no one when they start and finish (problems are still shown);
+    // /dragonbackup quiet on|off changes it. Manual backups always say.
+    public boolean quietScheduledBackups = false;
     // Permissions: the lowest Minecraft op level for each Dragon Backup permission level, 0 to 4
     // (0 info and notifications, 1 chunk range backups, 2 backups, 3 chunk range restores,
     // 4 restores and pruning; -1 or 5: no op level reaches that level or those above it).

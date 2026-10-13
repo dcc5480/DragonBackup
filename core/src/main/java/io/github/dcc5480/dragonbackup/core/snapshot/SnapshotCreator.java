@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /**
  * Creates snapshots.
@@ -69,8 +70,9 @@ public final class SnapshotCreator {
         public Path minecraftInfoPath;
         public int threads = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
         public Consumer<String> log = s -> { };
-        public Runnable onRegionProcessed;
-        public Runnable onFileProcessed;
+        /** Told the source length of each region file and other file as it is done (progress). */
+        public LongConsumer onRegionProcessed;
+        public LongConsumer onFileProcessed;
         /** Precomputed scan (else the source is scanned with the policy). */
         public SourceScan scan;
         /**
@@ -380,7 +382,7 @@ public final class SnapshotCreator {
                     regions.put(rr.key, rr.entry);
                 }
                 if (opt.onRegionProcessed != null) {
-                    opt.onRegionProcessed.run();
+                    opt.onRegionProcessed.accept(rr.sourceBytes);
                 }
             });
             if (range != null) {
@@ -413,7 +415,7 @@ public final class SnapshotCreator {
                             + " with the environment");
                 }
                 if (opt.onFileProcessed != null) {
-                    opt.onFileProcessed.run();
+                    opt.onFileProcessed.accept(fr.sourceBytes);
                 }
             });
             if (range == null) {
@@ -612,6 +614,8 @@ public final class SnapshotCreator {
 
     static final class RegionResult {
         String key;
+        /** The source file's length. */
+        long sourceBytes;
         /** Set when the file could not be read as a region file: it is backed up as an ordinary file instead. */
         Path unreadable;
         String unreadableReason;
@@ -696,6 +700,7 @@ public final class SnapshotCreator {
         try {
             byte[] bytes = Files.readAllBytes(path);
             long size = bytes.length;
+            rr.sourceBytes = size;
             String fileHash = hex(XXHash.xxh3Digest(bytes));
             Object prevEntryObj = prevRegions.get(rr.key);
             Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
@@ -1197,6 +1202,8 @@ public final class SnapshotCreator {
 
     static final class FileResult {
         String key;
+        /** The source file's length. */
+        long sourceBytes;
         Object entry;
         byte[] data;
         /** A large file to store in parts (see LargeFiles), read again when it is written. */
@@ -1382,6 +1389,7 @@ public final class SnapshotCreator {
         try {
             Integer mode = fileMode(path);
             long size = Files.size(path);
+            fr.sourceBytes = size;
             if (LargeFiles.isLarge(size)) {
                 processLargeFile(fr, path, size, mode);
                 fr.time = (System.nanoTime() - t0) / 1e9;

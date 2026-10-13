@@ -32,6 +32,11 @@ public final class ClientCompat {
         CommandCompat.serverCommand(client, command);
     }
 
+    /** Saves a screenshot to screenshots/ (the harness picks it up from there). */
+    public static void screenshot(MinecraftClient client) {
+        ScreenshotCompat.take(client);
+    }
+
     public static void leaveWorld(MinecraftClient client) {
         SingleplayerCompat.leaveToTitle(client);
     }

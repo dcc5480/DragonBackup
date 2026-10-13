@@ -19,6 +19,11 @@ public final class ChatCompat {
         player.addChatMessage(styled(message), false);
     }
 
+    /** Shows a line above the player's hotbar (the action bar). */
+    public static void sendActionBar(ServerPlayerEntity player, String message) {
+        player.addChatMessage(styled(message), true);
+    }
+
     public static void sendToSource(ServerCommandSource source, String message) {
         source.sendFeedback(styled(message), false);
     }

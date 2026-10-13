@@ -13,7 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 
-/** Per-world settings (schedule, last backup) in dragonbackup/dragonbackup-worlds.json. */
+/** Per-world settings (schedule, last backup, progress history) in dragonbackup/dragonbackup-worlds.json. */
 final class DragonBackupWorldSettings {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String FILE_NAME = "dragonbackup-worlds.json";
@@ -41,6 +41,53 @@ final class DragonBackupWorldSettings {
         StoredWorldSettings settings = store.ensureWorldSettings(worldKey, defaults);
         updater.accept(settings);
         store.save();
+    }
+
+    /** What earlier operations in this world measured, for progress estimates. */
+    static final class ProgressHistory {
+        /** Work per second by phase. */
+        final Map<String, Double> rates;
+        /** The last backup's work (-1: none yet). */
+        final long backupWork;
+        /** How long copying the world took (0: unknown). */
+        final double copySeconds;
+
+        ProgressHistory(Map<String, Double> rates, long backupWork, double copySeconds) {
+            this.rates = rates;
+            this.backupWork = backupWork;
+            this.copySeconds = copySeconds;
+        }
+    }
+
+    static synchronized ProgressHistory progressHistory(ServerPlatform server) {
+        String worldKey = BackupProcess.getCurrentWorldKey(server);
+        StoredWorldSettings settings = worldKey == null ? null : loadStore().worlds.get(worldKey);
+        Map<String, Double> rates = new LinkedHashMap<String, Double>();
+        if (settings != null && settings.workRates != null) {
+            rates.putAll(settings.workRates);
+        }
+        long work = settings != null && settings.lastBackupWork != null ? settings.lastBackupWork.longValue() : -1L;
+        double copy = settings != null && settings.lastCopySeconds != null ? settings.lastCopySeconds.doubleValue() : 0;
+        return new ProgressHistory(rates, work, copy);
+    }
+
+    /** Records what an operation measured, averaged with what earlier ones did (see {@link #progressHistory}). */
+    static void recordProgress(ServerPlatform server, final Map<String, Double> rates, final long backupWork, final double copySeconds) {
+        update(server, settings -> {
+            if (settings.workRates == null) {
+                settings.workRates = new LinkedHashMap<String, Double>();
+            }
+            for (Map.Entry<String, Double> e : rates.entrySet()) {
+                Double old = settings.workRates.get(e.getKey());
+                settings.workRates.put(e.getKey(), old == null || old <= 0 ? e.getValue() : (old + e.getValue()) / 2);
+            }
+            if (backupWork >= 0) {
+                settings.lastBackupWork = Long.valueOf(backupWork);
+            }
+            if (copySeconds >= 0) {
+                settings.lastCopySeconds = Double.valueOf(copySeconds);
+            }
+        });
     }
 
     static boolean isSingleplayerServer(ServerPlatform server) {
@@ -184,6 +231,10 @@ final class DragonBackupWorldSettings {
         Long lastSuccessfulBackupCompletedAtMs;
         Long lastSuccessfulBackupWorldTick;
         Integer scheduledBackupConsecutiveFailures;
+        /** For progress estimates (see progressHistory). */
+        Map<String, Double> workRates;
+        Long lastBackupWork;
+        Double lastCopySeconds;
 
         static StoredWorldSettings fromDefaults(DragonBackupConfig defaults) {
             StoredWorldSettings settings = new StoredWorldSettings();

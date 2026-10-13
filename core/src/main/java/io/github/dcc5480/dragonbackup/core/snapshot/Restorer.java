@@ -72,8 +72,9 @@ public final class Restorer {
     private final Consumer<String> log;
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
-    public Runnable onRegionProcessed;
-    public Runnable onFileProcessed;
+    /** Told the stored length of each region file and other file as it is done (progress; see {@link #entryBytes}). */
+    public java.util.function.LongConsumer onRegionProcessed;
+    public java.util.function.LongConsumer onFileProcessed;
     /**
      * Keys not to write to the output folder: what the swap that follows the restore will
      * replace with the current copy or remove (Preserve.replacedOnSwap), so writing it would
@@ -160,14 +161,15 @@ public final class Restorer {
         }
         if (sink == null && leaveOut != null) {
             for (Map<String, Object> entries : java.util.Arrays.asList(regions, files)) {
-                Runnable processed = entries == regions ? onRegionProcessed : onFileProcessed;
-                entries.keySet().removeIf(key -> {
-                    if (!leaveOut.test(key)) {
+                boolean regionEntries = entries == regions;
+                java.util.function.LongConsumer processed = regionEntries ? onRegionProcessed : onFileProcessed;
+                entries.entrySet().removeIf(e -> {
+                    if (!leaveOut.test(e.getKey())) {
                         return false;
                     }
                     result.leftOut.incrementAndGet();
                     if (processed != null) {
-                        processed.run();
+                        processed.accept(entryBytes(store, e.getKey(), e.getValue(), regionEntries));
                     }
                     return true;
                 });
@@ -188,7 +190,7 @@ public final class Restorer {
                 futures.add(pool.submit(() -> {
                     restoreRegion(e.getKey(), e.getValue(), output, result);
                     if (onRegionProcessed != null) {
-                        onRegionProcessed.run();
+                        onRegionProcessed.accept(entryBytes(null, e.getKey(), e.getValue(), true));
                     }
                     return null;
                 }));
@@ -205,7 +207,7 @@ public final class Restorer {
                         }
                     }
                     if (onFileProcessed != null) {
-                        onFileProcessed.run();
+                        onFileProcessed.accept(entryBytes(reader(), e.getKey(), info, false));
                     }
                     return null;
                 }));
@@ -224,6 +226,63 @@ public final class Restorer {
         }
         restorePrivatePart(manifest, output, onlyRegions, onlyFiles, sink, result);
         return result;
+    }
+
+    /**
+     * The length an entry restores to, for progress: a region file's source length as its
+     * entry records it, an other file's stored length (0 when unknown, as for versions
+     * stored before format 8, or for a removed file).
+     */
+    public static long entryBytes(BackupStore store, String key, Object info, boolean region) {
+        if (region) {
+            Object size = info instanceof Map ? ((Map<?, ?>) info).get(Manifests.FILE_SIZE_KEY) : null;
+            return size instanceof Number ? ((Number) size).longValue() : 0;
+        }
+        Manifests.Ref ref = Manifests.parseFileRef(info);
+        if (store == null || ref.version == null || ref.removed) {
+            return 0;
+        }
+        Long size = store.getFileSize(key, ref.version);
+        return size != null ? size : 0;
+    }
+
+    /**
+     * What restoring a snapshot involves, for progress: {region files, other files, their
+     * lengths in all}, its private part's included (as {@link #restore} restores it).
+     */
+    @SuppressWarnings("unchecked")
+    public static long[] restoreSize(BackupStore store, Map<String, Object> manifest) throws IOException {
+        long[] size = new long[3];
+        addSize(store, manifest, size);
+        Object meta = manifest.get("metadata");
+        Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+        Path privateStore = PrivateData.store(store.root);
+        if (version instanceof Number && Files.isDirectory(privateStore)) {
+            try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+                addSize(priv, Manifests.load(priv, ((Number) version).intValue()), size);
+            }
+        }
+        return size;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void addSize(BackupStore store, Map<String, Object> manifest, long[] size) {
+        Object regions = manifest.get("regions");
+        Object files = manifest.get("other_files");
+        for (Map.Entry<String, Object> e : regions instanceof Map ? ((Map<String, Object>) regions).entrySet()
+                : Collections.<String, Object>emptyMap().entrySet()) {
+            if (!(e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY))) {
+                size[0]++;
+                size[2] += entryBytes(store, e.getKey(), e.getValue(), true);
+            }
+        }
+        for (Map.Entry<String, Object> e : files instanceof Map ? ((Map<String, Object>) files).entrySet()
+                : Collections.<String, Object>emptyMap().entrySet()) {
+            if (!(e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY))) {
+                size[1]++;
+                size[2] += entryBytes(store, e.getKey(), e.getValue(), false);
+            }
+        }
     }
 
     /**

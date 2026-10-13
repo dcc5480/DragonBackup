@@ -21,8 +21,9 @@ import java.util.List;
  * <ol start="0">
  *   <li>help, status, list, info, and backup notifications in chat;</li>
  *   <li>chunk range backups (of at most {@code chunkRangeBackupLimit} chunks a side);</li>
- *   <li>world and environment backups, the schedule and notes;</li>
- *   <li>chunk range restores (of at most {@code chunkRangeRestoreLimit} chunks a side);</li>
+ *   <li>world and environment backups and notes;</li>
+ *   <li>chunk range restores (of at most {@code chunkRangeRestoreLimit} chunks a side), the schedule
+ *   and quiet scheduled backups;</li>
  *   <li>world and environment restores, pruning and setup.</li>
  * </ol>
  * A player's level comes from their Minecraft permission (op) level through the config's
@@ -47,8 +48,8 @@ public final class DragonBackupPermissions {
     public static final int OWNER = 5;
     static final int[] DEFAULT_OP_LEVELS = {2, 3, 3, 4, 4};
     static final String OPS_FILE_NAME = "dragonbackup-ops.json";
-    private static final String[] LEVEL_NAMES = {"info and notifications", "chunk backups", "backups", "chunk restores",
-        "restores and pruning"};
+    private static final String[] LEVEL_NAMES = {"info and notifications", "chunk backups", "backups",
+        "chunk restores and the schedule", "restores and pruning"};
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static Entry[] cachedEntries = new Entry[0];

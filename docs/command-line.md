@@ -12,7 +12,9 @@ java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar help restore-files
 
 `help` lists the commands, and `help COMMAND` (or `COMMAND --help`) shows a command's
 options and examples. The examples below write `dragonbackup` for
-`java -jar <your Dragon Backup jar>`.
+`java -jar <your Dragon Backup jar>`. In a terminal, `backup`, `restore` and `validate` show a
+progress line (the share done and, after a few seconds, the time left); `-q` turns it off,
+and it is not written when the output goes to a file or another program.
 
 ## Stores
 

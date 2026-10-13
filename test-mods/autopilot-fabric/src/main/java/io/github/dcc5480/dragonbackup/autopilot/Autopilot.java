@@ -15,8 +15,9 @@ import java.nio.file.Paths;
  *
  * The harness writes one request at a time to autopilot/request.txt as
  * "<id> <op> <argument>"; ops are open_world, command, leave_world, quit, lan ("<port>" or
- * "<port> commands": open the world to LAN, with commands for those who join) and
- * server_command (run a command as the server). Each request
+ * "<port> commands": open the world to LAN, with commands for those who join),
+ * server_command (run a command as the server) and screenshot (save one to screenshots/, as
+ * F2 does). Each request
  * runs once on the client thread, and the result is printed to the log as
  * "[Autopilot] ack <id> ok|error <detail>". State changes are printed as
  * "[Autopilot] event title_screen|joined|left". Everything else (chat, backup results)
@@ -83,6 +84,9 @@ public final class Autopilot {
                 }
                 case "server_command":
                     ClientCompat.serverCommand(client, argument);
+                    break;
+                case "screenshot":
+                    ClientCompat.screenshot(client);
                     break;
                 case "quit":
                     client.scheduleStop();

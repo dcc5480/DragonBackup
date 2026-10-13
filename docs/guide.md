@@ -17,14 +17,17 @@ of a backup or restore command are a note kept with it.
 
 | Command | Level | What it does |
 |---|---|---|
-| `status` | 0 | What is running, the last backup, the schedule, your level |
+| `status` | 0 | What is running (how far along, and the time left), the last backup, the schedule, your level |
+| `progress [on\|off]` | 0 | Whether you see a progress bar above the hotbar ([Progress](#progress)) |
 | `list [environment] [page]` | 0 | World (or environment) backups, newest first ([Listing backups](#listing-backups)) |
 | `info [environment] <n\|latest>` | 0 | One backup's details: date, size, note, who made it |
 | `schedule` | 0 | The schedule and when the next backup runs |
+| `quiet` | 0 | Whether scheduled backups say when they start and finish |
 | `start chunks <x1> <z1> <x2> <z2> [dimension]` | 1 | Back up only those chunks ([Backing up part of a world](#backing-up-part-of-a-world)) |
 | `start [environment\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([Backing up](#backing-up)) |
 | `note [environment] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
-| `schedule off \| <hours> [minutes]` | 2 | Back up every so often while the world runs ([Scheduled backups](#scheduled-backups)) |
+| `schedule off \| <hours> [minutes]` | 3 | Back up every so often while the world runs ([Scheduled backups](#scheduled-backups)) |
+| `quiet on\|off` | 3 | Scheduled backups without messages, except problems ([Scheduled backups](#scheduled-backups)) |
 | `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]] [force]` | 3 | Put back chunks from a backup; without corners, the chunks a chunk backup holds ([Restoring part of a world](#restoring-part-of-a-world)) |
 | `restore <n> [environment n]`, `restore environment <n>` | 4 | Put back a whole world, and the game folder ([Restoring](#restoring)) |
 | `restore confirm`, `restore help [page]` | 3 | Confirm the restore just asked for; explain restores |
@@ -37,10 +40,10 @@ Commands need a Dragon Backup permission level:
 
 | Level | Commands | Minecraft op level needed (default) |
 |---|---|---|
-| 0 | `help`, `status`, `list`, `info`, and backup messages in chat | 2 |
+| 0 | `help`, `status`, `progress`, `list`, `info`, and backup messages in chat | 2 |
 | 1 | Backups of a range of chunks, of at most 32 chunks a side | 3 |
-| 2 | Backups of the world or the game folder, the schedule | 3 |
-| 3 | Restores of a range of chunks, of at most 32 chunks a side | 4 |
+| 2 | Backups of the world or the game folder, notes | 3 |
+| 3 | Restores of a range of chunks, of at most 32 chunks a side; the schedule and quiet scheduled backups | 4 |
 | 4 | Restores of the world or the game folder, pruning | 4 |
 
 - **Servers:** the console can use everything. Players get the levels their op level
@@ -107,7 +110,7 @@ world before it counts as done, so a backup that reports success restores exactl
 | `/dragonbackup start environment` | Backs up only the game folder |
 | `/dragonbackup start all` | Backs up the game folder, then every world in `saves/` (and a server's world), one after another; run it twice within 60 seconds to confirm |
 | `/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension]` | Backs up only the chunks between two corners (below) |
-| `/dragonbackup status` | Shows a backup or restore in progress, the last backup, the schedule and your permission level |
+| `/dragonbackup status` | Shows a backup or restore in progress (how far along, and the time left), the last backup, the schedule and your permission level |
 
 Words after a backup command are a note kept with the backup (`/dragonbackup start before
 the wither fight`); put the note in quotes if it starts with a word the command would read,
@@ -141,6 +144,35 @@ The schedule belongs to the world, and counts time only while the world is runni
 paused singleplayer game or a stopped server does not move it forward, so you never come
 back to a pile of identical backups. A scheduled backup that comes due while another
 backup is still running is skipped (chat says so), and the next one runs on time.
+Changing the schedule needs level 3, since it decides every backup to come.
+
+```text
+/dragonbackup quiet on            scheduled backups say nothing unless something goes wrong
+/dragonbackup quiet off
+```
+
+With `quiet on` (setting `quietScheduledBackups`), scheduled backups tell no one, operators
+and a singleplayer host included, when they start and finish; failures and warnings still
+show. Backups someone starts with `/dragonbackup start` always say when they finish.
+
+### Progress
+
+`/dragonbackup status` shows how far a backup or restore has got and about how long it has
+left. The estimate is the work left over the speed so far, and it learns this world's
+speeds from earlier backups, so it is rough for the first backup and close after that.
+
+During a restore, players who see backup messages also see a progress bar above the
+hotbar (anything done in the world meanwhile is about to be replaced anyway). Backups show
+none, since the world stays in use. Each player can change that for themselves:
+
+```text
+/dragonbackup progress on         a progress bar during backups and restores
+/dragonbackup progress off        no progress bars
+/dragonbackup progress            show your choice
+```
+
+Minecraft before 1.8 has no bar above the hotbar; there a restore's progress goes to chat
+once a minute instead.
 
 ## Listing backups
 

@@ -23,8 +23,8 @@ public final class DragonBackupCommands {
     private static volatile long startAllConfirmUntilMs = 0L;
     private static volatile PendingRestoreRequest pendingRestoreRequest = null;
 
-    private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "list", "info", "note", "restore", "schedule",
-        "prune", "op", "deop", "help");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "progress", "list", "info", "note", "restore",
+        "schedule", "quiet", "prune", "op", "deop", "help");
     private static final List<String> ENVIRONMENT_WORDS = Arrays.asList("environment", "env", "envs", "environments");
 
     private DragonBackupCommands() {
@@ -51,7 +51,9 @@ public final class DragonBackupCommands {
                 }
                 return second.equals("chunks") ? DragonBackupPermissions.CHUNK_RESTORE : DragonBackupPermissions.RESTORE;
             case "schedule":
-                return args.length == 1 ? DragonBackupPermissions.INFO : DragonBackupPermissions.BACKUP;
+            case "quiet":
+                // Changing them affects every backup to come, so they need more than one backup does.
+                return args.length == 1 ? DragonBackupPermissions.INFO : DragonBackupPermissions.CHUNK_RESTORE;
             case "note":
                 return DragonBackupPermissions.BACKUP;
             case "prune":
@@ -107,6 +109,16 @@ public final class DragonBackupCommands {
                 }
                 case "status":
                     return showStatus(server, source, level);
+                case "progress":
+                    if (args.length > 2) {
+                        return usage(source, PROGRESS_USAGE);
+                    }
+                    return progressBar(source, args.length == 2 ? args[1] : null);
+                case "quiet":
+                    if (args.length > 2) {
+                        return usage(source, QUIET_USAGE);
+                    }
+                    return quietSchedule(source, args.length == 2 ? args[1] : null);
                 case "list": {
                     boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
                     int pageIndex = environment ? 2 : 1;
@@ -207,6 +219,8 @@ public final class DragonBackupCommands {
                 options = Arrays.asList("overworld", "the_nether", "the_end", "force");
             } else if (args.length == 2 && sub.equals("schedule")) {
                 options = Collections.singletonList("off");
+            } else if (args.length == 2 && (sub.equals("progress") || sub.equals("quiet"))) {
+                options = Arrays.asList("on", "off");
             } else if (args.length == 2 && sub.equals("op")) {
                 options = Collections.singletonList("list");
             } else if (args.length == 2 && sub.equals("prune")) {
@@ -288,6 +302,7 @@ public final class DragonBackupCommands {
     private static int sendHelp(CommandSender source, int level) {
         source.sendMessage("§6[DragonBackup] Commands:");
         source.sendMessage("§e/dragonbackup status");
+        source.sendMessage("§e" + PROGRESS_USAGE);
         source.sendMessage("§e/dragonbackup list [environment] [page]");
         source.sendMessage("§e" + INFO_USAGE);
         if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
@@ -307,8 +322,9 @@ public final class DragonBackupCommands {
         if (level >= DragonBackupPermissions.CHUNK_RESTORE) {
             source.sendMessage("§e/dragonbackup restore confirm");
         }
-        source.sendMessage(level >= DragonBackupPermissions.BACKUP ? "§e/dragonbackup schedule [off | <hours> [minutes]]"
+        source.sendMessage(level >= DragonBackupPermissions.CHUNK_RESTORE ? "§e/dragonbackup schedule [off | <hours> [minutes]]"
             : "§e/dragonbackup schedule");
+        source.sendMessage(level >= DragonBackupPermissions.CHUNK_RESTORE ? "§e" + QUIET_USAGE : "§e/dragonbackup quiet");
         if (level >= DragonBackupPermissions.RESTORE) {
             source.sendMessage("§e/dragonbackup prune orphaned <tempcopies|all>");
         }
@@ -487,14 +503,11 @@ public final class DragonBackupCommands {
         }
         source.sendMessage(level >= DragonBackupPermissions.OWNER ? "§aYou can use every Dragon Backup command."
             : "§aYour Dragon Backup permission level: " + level + " (" + DragonBackupPermissions.describe(level) + ").");
-        if (BackupProcess.isBackupRunning()) {
-            source.sendMessage("§aBackup in progress...");
-            long runningFor = BackupProcess.getRunningOperationDurationMillis();
-            if (runningFor >= 0L) {
-                source.sendMessage("§aRunning for: " + formatDuration(runningFor));
-            }
-        } else if (BackupProcess.isRestoreRunning()) {
-            source.sendMessage("§aRestore in progress...");
+        if (BackupProcess.isBackupRunning() || BackupProcess.isRestoreRunning()) {
+            String what = BackupProcess.isRestoreRunning() ? "Restore" : "Backup";
+            ProgressTracker tracker = ProgressTracker.current();
+            source.sendMessage(tracker != null ? "§a" + what + " in progress (" + tracker.activity() + "): " + tracker.describe() + "."
+                : "§a" + what + " in progress...");
             long runningFor = BackupProcess.getRunningOperationDurationMillis();
             if (runningFor >= 0L) {
                 source.sendMessage("§aRunning for: " + formatDuration(runningFor));
@@ -716,6 +729,8 @@ public final class DragonBackupCommands {
     static final String CHUNK_BACKUP_USAGE = "/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [note]";
     static final String INFO_USAGE = "/dragonbackup info [environment] <snapshot|latest>";
     static final String NOTE_USAGE = "/dragonbackup note [environment] <snapshot> [note (none: remove it)]";
+    static final String PROGRESS_USAGE = "/dragonbackup progress [on|off]";
+    static final String QUIET_USAGE = "/dragonbackup quiet [on|off]";
 
     /**
      * A dimension word in a chunk command: overworld, the_nether, the_end (or nether, end),
@@ -1056,6 +1071,66 @@ public final class DragonBackupCommands {
             return String.format("%dm", minutes);
         }
         return String.format("%ds", seconds);
+    }
+
+    /**
+     * /dragonbackup progress [on|off]: whether this player sees a progress bar above the
+     * hotbar while a backup or restore runs (without a choice, only during restores).
+     */
+    private static int progressBar(CommandSender source, String word) {
+        if (!source.isPlayer()) {
+            source.sendMessage("§eOnly players see progress bars; /dragonbackup status shows the progress.");
+            return 0;
+        }
+        if (word == null) {
+            Boolean choice = DragonBackupPlayers.progress(source);
+            source.sendMessage(choice == null ? "§aYou see a progress bar during restores (/dragonbackup progress on: during backups too)."
+                : choice.booleanValue() ? "§aYou see a progress bar during backups and restores."
+                : "§aYou see no progress bars; /dragonbackup status shows the progress.");
+            return 1;
+        }
+        Boolean on = onOff(word);
+        if (on == null) {
+            return usage(source, PROGRESS_USAGE);
+        }
+        try {
+            DragonBackupPlayers.setProgress(source, on);
+        } catch (java.io.IOException e) {
+            source.sendMessage("§cCould not save your choice: " + e.getMessage());
+            return 0;
+        }
+        source.sendMessage(on.booleanValue() ? "§aYou now see a progress bar during backups and restores."
+            : "§aYou no longer see progress bars; /dragonbackup status shows the progress.");
+        return 1;
+    }
+
+    /**
+     * /dragonbackup quiet [on|off]: scheduled backups that tell no one when they start and
+     * finish (problems are still shown). Saved in the config, for every world.
+     */
+    private static int quietSchedule(CommandSender source, String word) {
+        DragonBackupConfig cfg = DragonBackupConfig.load();
+        if (word == null) {
+            source.sendMessage(cfg.quietScheduledBackups
+                ? "§aScheduled backups are quiet: no messages when they start or finish, only problems."
+                : "§aScheduled backups say when they start and finish (/dragonbackup quiet on: only problems).");
+            return 1;
+        }
+        Boolean on = onOff(word);
+        if (on == null) {
+            return usage(source, QUIET_USAGE);
+        }
+        cfg.quietScheduledBackups = on.booleanValue();
+        cfg.save();
+        source.sendMessage(on.booleanValue()
+            ? "§aScheduled backups are now quiet: no messages when they start or finish, only problems."
+            : "§aScheduled backups now say when they start and finish.");
+        return 1;
+    }
+
+    private static Boolean onOff(String word) {
+        String w = word.toLowerCase(Locale.ROOT);
+        return w.equals("on") ? Boolean.TRUE : w.equals("off") ? Boolean.FALSE : null;
     }
 
     private static int showSchedule(ServerPlatform server, CommandSender source) {

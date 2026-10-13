@@ -100,7 +100,44 @@ class DragonBackupPermissionsTest {
         assertEquals(0, DragonBackupCommands.execute(server, none, new String[] {"status"}));
         assertEquals(3, DragonBackupCommands.requiredLevel(new String[] {"restore", "chunks", "1"}));
         assertEquals(0, DragonBackupCommands.requiredLevel(new String[] {"schedule"}));
-        assertEquals(2, DragonBackupCommands.requiredLevel(new String[] {"schedule", "off"}));
+        assertEquals(3, DragonBackupCommands.requiredLevel(new String[] {"schedule", "off"}));
+        assertEquals(3, DragonBackupCommands.requiredLevel(new String[] {"schedule", "6"}));
+        assertEquals(0, DragonBackupCommands.requiredLevel(new String[] {"quiet"}));
+        assertEquals(3, DragonBackupCommands.requiredLevel(new String[] {"quiet", "on"}));
+        assertEquals(0, DragonBackupCommands.requiredLevel(new String[] {"progress", "on"}));
+    }
+
+    @Test
+    void quietScheduledBackupsNeedLevelThree() {
+        DragonBackupConfig.load().quietScheduledBackups = false;
+        FakeSender helper = FakeSender.player("Helper", 3);  // level 2: backups, not the schedule
+        assertEquals(0, DragonBackupCommands.execute(server, helper, new String[] {"quiet", "on"}));
+        assertTrue(helper.last().contains("level 3"), helper.messages.toString());
+        assertFalse(DragonBackupConfig.load().quietScheduledBackups);
+        assertEquals(0, DragonBackupCommands.execute(server, helper, new String[] {"schedule", "6"}));
+        FakeSender admin = FakeSender.player("Admin", 4);  // level 4
+        assertEquals(1, DragonBackupCommands.execute(server, admin, new String[] {"quiet", "on"}));
+        assertTrue(DragonBackupConfig.load().quietScheduledBackups);
+        assertEquals(1, DragonBackupCommands.execute(server, helper, new String[] {"quiet"}));
+        assertTrue(helper.last().contains("quiet"), helper.messages.toString());
+        assertEquals(1, DragonBackupCommands.execute(server, admin, new String[] {"quiet", "off"}));
+        assertFalse(DragonBackupConfig.load().quietScheduledBackups);
+    }
+
+    @Test
+    void eachPlayerChoosesTheirProgressBar() {
+        FakeSender viewer = FakeSender.player("Viewer", 2);  // level 0
+        assertTrue(DragonBackupPlayers.showsProgress(viewer, true), "restores show a bar by default");
+        assertFalse(DragonBackupPlayers.showsProgress(viewer, false), "backups do not");
+        assertEquals(1, DragonBackupCommands.execute(server, viewer, new String[] {"progress", "on"}));
+        assertTrue(DragonBackupPlayers.showsProgress(viewer, false));
+        assertEquals(1, DragonBackupCommands.execute(server, viewer, new String[] {"progress", "off"}));
+        assertFalse(DragonBackupPlayers.showsProgress(viewer, true));
+        assertTrue(Files.isRegularFile(DragonBackupPlayers.file()));
+        FakeSender other = FakeSender.player("Other", 2);
+        assertTrue(DragonBackupPlayers.showsProgress(other, true), "a choice is the player's own");
+        assertEquals(0, DragonBackupCommands.execute(server, FakeSender.console(), new String[] {"progress", "on"}));
+        assertEquals(0, DragonBackupCommands.execute(server, viewer, new String[] {"progress", "maybe"}));
     }
 
     @Test

@@ -1,0 +1,266 @@
+package io.github.dcc5480.dragonbackup;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * How far a backup or restore has got and how long it has left, from the engine's progress
+ * file (work done and to do in each phase, as bytes plus a cost for each file) sampled over
+ * time.
+ *
+ * <p>The time left is each remaining phase's work over its rate: the rate measured while
+ * the phase runs (smoothed), blended with the rate this world's earlier operations measured
+ * until the phase has run long enough to say. The share shown is the time spent over the
+ * time spent plus the time left, so the percentage and the estimate agree; it never goes
+ * back, and the estimate counts down smoothly instead of jumping with each large file.
+ */
+final class ProgressEstimate {
+    static final String COPY = "copy";
+    static final String BACKUP = "backup";
+    static final String VALIDATION = "validation";
+    static final String RESTORE = "restore";
+    static final String[] WORK_PHASES = {BACKUP, VALIDATION, RESTORE};
+    /** Work per second before anything was measured here (about what a laptop's SSD manages). */
+    static final Map<String, Double> DEFAULT_RATES;
+    /** No estimate before this long: the first files say little about the rest. */
+    static final long SETTLE_MS = 5000;
+    /** A phase's own rate counts fully once it has run this long. */
+    private static final double TRUST_SECONDS = 20;
+    private static final double RATE_SMOOTHING = 0.25;
+    private static final double LEFT_SMOOTHING = 0.3;
+
+    static {
+        Map<String, Double> rates = new HashMap<String, Double>();
+        rates.put(BACKUP, 60e6);
+        rates.put(VALIDATION, 120e6);
+        rates.put(RESTORE, 60e6);
+        DEFAULT_RATES = Collections.unmodifiableMap(rates);
+    }
+
+    private static final class Phase {
+        long total = -1;
+        long done;
+        /** Seconds the phase moved (or was the engine's current phase) and the work it did then. */
+        double active;
+        long moved;
+        double rate;
+    }
+
+    private final List<String> plan;
+    private final Map<String, Double> priorRates;
+    private final long expectedBackupWork;
+    private final double expectedCopySeconds;
+    private final long startMs;
+    private final Map<String, Phase> phases = new LinkedHashMap<String, Phase>();
+    private String stage;
+    private long stageStartMs;
+    private String enginePhase;
+    private long lastMs = -1;
+    private double shown;
+    private double left = -1;
+    private boolean known;
+    private boolean finished;
+
+    /**
+     * @param plan the phases in order ({@link #COPY} and the work phases this operation runs)
+     * @param priorRates work per second by phase that earlier operations here measured (may be empty)
+     * @param expectedBackupWork the last backup's work, for a backup phase whose files are not counted yet (-1: unknown)
+     * @param expectedCopySeconds how long copying the world took last time (0: unknown)
+     */
+    ProgressEstimate(List<String> plan, Map<String, Double> priorRates, long expectedBackupWork, double expectedCopySeconds,
+                     long startMs) {
+        this.plan = new ArrayList<String>(plan);
+        this.priorRates = priorRates != null ? priorRates : Collections.<String, Double>emptyMap();
+        this.expectedBackupWork = expectedBackupWork;
+        this.expectedCopySeconds = Math.max(0, expectedCopySeconds);
+        this.startMs = startMs;
+        for (String phase : WORK_PHASES) {
+            phases.put(phase, new Phase());
+        }
+        stageStartMs = startMs;
+    }
+
+    /** What the mod is doing itself: {@link #COPY}, or null while the engine runs. */
+    synchronized void stage(String stage, long nowMs) {
+        this.stage = stage;
+        this.stageStartMs = nowMs;
+    }
+
+    /** Copying took this long (for the next operation's estimate). */
+    synchronized double copySeconds(long nowMs) {
+        return COPY.equals(stage) ? (nowMs - stageStartMs) / 1000.0 : -1;
+    }
+
+    /**
+     * A reading of the progress file: the engine's phase (may be null) and each work
+     * phase's total (-1: not counted yet) and done, in {@link #WORK_PHASES} order.
+     */
+    synchronized void sample(long nowMs, String enginePhase, long[] totals, long[] done) {
+        double dt = lastMs < 0 ? 0 : Math.max(0, (nowMs - lastMs) / 1000.0);
+        if (enginePhase != null) {
+            this.enginePhase = enginePhase;
+        }
+        for (int i = 0; i < WORK_PHASES.length; i++) {
+            Phase p = phases.get(WORK_PHASES[i]);
+            long delta = Math.max(0, done[i] - p.done);
+            boolean current = WORK_PHASES[i].equals(this.enginePhase) && stage == null && totals[i] > 0;
+            if (dt > 0 && (delta > 0 || current)) {
+                p.active += dt;
+                p.moved += delta;
+                double instant = delta / dt;
+                p.rate = p.rate == 0 ? instant : p.rate + RATE_SMOOTHING * (instant - p.rate);
+            }
+            p.total = totals[i];
+            p.done = Math.max(p.done, done[i]);
+        }
+        lastMs = nowMs;
+        update(nowMs, dt);
+    }
+
+    /** Recomputes the estimate without a new reading (the copy, before the engine starts). */
+    synchronized void tick(long nowMs) {
+        double dt = lastMs < 0 ? 0 : Math.max(0, (nowMs - lastMs) / 1000.0);
+        lastMs = nowMs;
+        update(nowMs, dt);
+    }
+
+    private void update(long nowMs, double dt) {
+        if (finished) {
+            return;
+        }
+        double remaining = remainingSeconds(nowMs);
+        double elapsed = Math.max(0, (nowMs - startMs) / 1000.0);
+        if (remaining < 0) {
+            known = false;
+            return;
+        }
+        if (left < 0) {
+            left = remaining;
+        } else {
+            left = Math.max(0, left - dt);
+            left += LEFT_SMOOTHING * (remaining - left);
+        }
+        known = nowMs - startMs >= SETTLE_MS;
+        double share = elapsed + left > 0 ? elapsed / (elapsed + left) : 0;
+        shown = Math.max(shown, Math.min(0.99, share));
+    }
+
+    /** Seconds the remaining phases need, or -1 if some phase's work cannot be guessed. */
+    private double remainingSeconds(long nowMs) {
+        double seconds = 0;
+        if (COPY.equals(stage) && plan.contains(COPY)) {
+            seconds += Math.max(0, expectedCopySeconds - (nowMs - stageStartMs) / 1000.0);
+        }
+        for (String name : WORK_PHASES) {
+            if (!plan.contains(name)) {
+                continue;
+            }
+            Phase p = phases.get(name);
+            long total = p.total >= 0 ? p.total : expectedTotal(name);
+            if (total < 0) {
+                return -1;
+            }
+            seconds += Math.max(0, total - p.done) / rate(name);
+        }
+        return seconds;
+    }
+
+    /** A phase's work before the engine has counted it: a check reads what the backup read. */
+    private long expectedTotal(String name) {
+        Phase backup = phases.get(BACKUP);
+        if (VALIDATION.equals(name) && backup.total >= 0) {
+            return backup.total;
+        }
+        return BACKUP.equals(name) || VALIDATION.equals(name) ? expectedBackupWork : -1;
+    }
+
+    /** The work per second to expect from a phase from now on. */
+    private double rate(String name) {
+        Phase p = phases.get(name);
+        double prior = prior(name);
+        if (p.active >= 3 && p.rate > 0 && p.total > 0 && p.moved >= 0.01 * p.total) {
+            double trust = Math.min(1, p.active / TRUST_SECONDS);
+            return Math.max(1e5, trust * p.rate + (1 - trust) * prior);
+        }
+        return prior;
+    }
+
+    /**
+     * The rate earlier operations measured for a phase, else the default scaled by how fast
+     * this machine has been in a phase that ran long enough to say.
+     */
+    private double prior(String name) {
+        Double measured = priorRates.get(name);
+        if (measured != null && measured > 0) {
+            return measured;
+        }
+        double factor = 1;
+        double longest = 3;
+        for (String other : WORK_PHASES) {
+            Phase p = phases.get(other);
+            if (p.active >= longest && p.moved > 0) {
+                longest = p.active;
+                factor = (p.moved / p.active) / DEFAULT_RATES.get(other);
+            }
+        }
+        return Math.max(1e5, DEFAULT_RATES.get(name) * factor);
+    }
+
+    synchronized void finish() {
+        finished = true;
+        shown = 1;
+        left = 0;
+    }
+
+    /** The share done, 0 to 1; it never goes back. */
+    synchronized double fraction() {
+        return shown;
+    }
+
+    /** Seconds left, or -1 while there is no estimate yet. */
+    synchronized long secondsLeft() {
+        return known && left >= 0 ? Math.round(left) : -1;
+    }
+
+    /** What is running now: {@link #COPY}, a work phase, or null before the engine reports. */
+    synchronized String currentPhase() {
+        return stage != null ? stage : enginePhase;
+    }
+
+    /** Work per second each phase managed while it ran (for the next operation's estimate). */
+    synchronized Map<String, Double> measuredRates() {
+        Map<String, Double> rates = new LinkedHashMap<String, Double>();
+        for (Map.Entry<String, Phase> e : phases.entrySet()) {
+            Phase p = e.getValue();
+            if (p.active >= 2 && p.moved > 0) {
+                rates.put(e.getKey(), p.moved / p.active);
+            }
+        }
+        return rates;
+    }
+
+    /** The backup phase's work in all, or -1 if it did not run. */
+    synchronized long backupWork() {
+        return phases.get(BACKUP).total;
+    }
+
+    /** "about 3 min left", rounded the way people say it. */
+    static String describeLeft(long seconds) {
+        if (seconds < 10) {
+            return "a few seconds left";
+        }
+        if (seconds < 50) {
+            return "about " + Math.round(seconds / 5.0) * 5 + " s left";
+        }
+        long minutes = Math.round(seconds / 60.0);
+        if (minutes < 60) {
+            return "about " + minutes + " min left";
+        }
+        long rest = minutes % 60 / 5 * 5;
+        return "about " + minutes / 60 + " h" + (rest > 0 ? " " + rest + " min" : "") + " left";
+    }
+}

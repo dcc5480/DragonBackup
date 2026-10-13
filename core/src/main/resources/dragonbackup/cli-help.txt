@@ -37,7 +37,8 @@ Back up:
 
 Options for every command:
   --store STORE    The store to use (default: ./dragon_backups)
-  -q, --quiet      Print only results, warnings and errors
+  -q, --quiet      Print only results, warnings and errors (no progress line while
+                   backup, restore or validate runs in a terminal)
   --threads N      Worker threads (default: the number of CPU cores, at most 8)
 
 Run "PROG help COMMAND" or "PROG COMMAND --help" for a command's options and examples.

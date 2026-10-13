@@ -55,6 +55,15 @@ public final class NeoForgeCommands {
             }
 
             @Override
+            public boolean sendActionBar(String message) {
+                if (!(source.getEntity() instanceof ServerPlayer)) {
+                    return false;
+                }
+                ChatCompat.sendActionBar((ServerPlayer) source.getEntity(), message);
+                return true;
+            }
+
+            @Override
             public boolean isPlayer() {
                 return source.getEntity() instanceof ServerPlayer;
             }

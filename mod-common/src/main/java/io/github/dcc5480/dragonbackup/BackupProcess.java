@@ -58,9 +58,7 @@ public class BackupProcess {
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
     private static final List<String> pendingStartupNotifications = new ArrayList<String>();
-    private static final long RESTORE_PROGRESS_POLL_INTERVAL_MS = 5000L;
-    private static final long RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS = 60000L;
-    private static final String RESTORE_PROGRESS_FILE_PREFIX = "dragonbackup_progress_";
+    private static final String PROGRESS_FILE_PREFIX = "dragonbackup_progress_";
     private static final int SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD = 3;
     private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "§e[DragonBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
     private static final String SCHEDULED_BACKUP_FAILURE_WARNING = "The last three scheduled backups have failed. Stopping the game or server during a backup will cancel it.";
@@ -141,7 +139,9 @@ public class BackupProcess {
     }
 
     private static void broadcastScheduledBackupSkip(ServerPlatform server) {
-        queueBroadcastMessage(server, SCHEDULED_BACKUP_SKIP_MESSAGE);
+        if (!DragonBackupConfig.load().quietScheduledBackups) {
+            queueBroadcastMessage(server, SCHEDULED_BACKUP_SKIP_MESSAGE);
+        }
         Log.warn("Scheduled backup skipped because another backup is already running.");
     }
 
@@ -367,14 +367,6 @@ public class BackupProcess {
         currentRestoreTask.helper.request = initiator;
         currentRestoreTask.start();
         return true;
-    }
-
-    public static void announceBackupStart(ServerPlatform server) {
-        AbstractBackupTask task = currentBackupTask;
-        if (task == null || !task.isRunning()) {
-            return;
-        }
-        task.announceStart();
     }
 
     /**
@@ -2047,6 +2039,9 @@ public class BackupProcess {
         private Path restoredWorldRoot;
         private Path restoredEnvironmentRoot;
         private Path progressFilePath;
+        private ProgressTracker tracker;
+        /** The restore is prepared and the world closes for the swap. */
+        private boolean prepared;
         /** Set for a chunk restore: the rest of the prepared world is the world as it is now. */
         ChunkRestoreRequest chunks;
 
@@ -2078,6 +2073,11 @@ public class BackupProcess {
                 Files.deleteIfExists(progressFilePath);
                 Path liveEnvironmentRoot = helper.resolveGameRoot();
                 seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
+                List<String> plan = ProgressTracker.backupPlan(true, true);
+                if (chunks == null) {
+                    plan.add(ProgressEstimate.RESTORE);  // a chunk restore's own part runs while the world is closed
+                }
+                tracker = ProgressTracker.begin(server, true, progressFilePath, plan);
 
                 if (chunks != null) {
                     runChunkRestoreInPlace(liveWorldRoot);
@@ -2100,6 +2100,7 @@ public class BackupProcess {
                     }
                 }
 
+                tracker.copying(true);
                 helper.pauseSavingAndWait("restore");
 
                 if (!helper.createTempWorldCopy()) {
@@ -2107,6 +2108,7 @@ public class BackupProcess {
                     helper.notifyOps("Restore aborted: failed to create pre-restore world copy.");
                     return;
                 }
+                tracker.copying(false);
 
                 Process preRestoreBackup = helper.spawnBackupProcess(
                     buildCurrentWorldPreRestoreBackupName(),
@@ -2121,7 +2123,7 @@ public class BackupProcess {
                 }
 
                 helper.activeBackupProcess = preRestoreBackup;
-                int backupExitCode = waitForRestoreProcess(preRestoreBackup, progressFilePath);
+                int backupExitCode = waitForRestoreProcess(preRestoreBackup);
                 helper.activeBackupProcess = null;
                 if (backupExitCode != 0) {
                     helper.enableWorldSaving();
@@ -2225,6 +2227,10 @@ public class BackupProcess {
                     Path rollbackWorldRoot = restoreSessionRoot.resolve("rollback").resolve(liveWorldRoot.getFileName().toString() + "__dragonbackup_old_" + startTime);
                     recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
                 }
+                prepared = true;
+                if (tracker != null) {
+                    tracker.end(true);
+                }
                 notifyRestorePrepared();
                 requestServerShutdown();
             } catch (Exception e) {
@@ -2233,6 +2239,9 @@ public class BackupProcess {
                 helper.notifyOps("Restore failed: " + e.getMessage());
                 cleanupRestoreArtifacts();
             } finally {
+                if (tracker != null && !prepared) {
+                    tracker.end(false);
+                }
                 helper.activeBackupProcess = null;
                 currentRestoreTask = null;
                 running = false;
@@ -2256,9 +2265,11 @@ public class BackupProcess {
          */
         private void runChunkRestoreInPlace(Path liveWorldRoot) throws Exception {
             helper.chunkRange = chunks;
+            tracker.copying(true);
             helper.pauseSavingAndWait("restore");
             boolean copied = helper.createTempWorldCopy();
             helper.enableWorldSaving();
+            tracker.copying(false);
             if (!copied) {
                 helper.notifyOps("Restore aborted: could not copy the chunks for the pre-restore backup.");
                 return;
@@ -2270,7 +2281,7 @@ public class BackupProcess {
                 return;
             }
             helper.activeBackupProcess = preRestoreBackup;
-            int backupExitCode = waitForRestoreProcess(preRestoreBackup, progressFilePath);
+            int backupExitCode = waitForRestoreProcess(preRestoreBackup);
             helper.activeBackupProcess = null;
             if (backupExitCode != 0) {
                 notifyPreRestoreBackupFailure(backupExitCode);
@@ -2282,6 +2293,8 @@ public class BackupProcess {
             recordPreparedChunkRestoreState(liveWorldRoot);
             boolean reopen = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient()
                 && DragonBackupConfig.load().reopenWorldAfterRestore;
+            prepared = true;
+            tracker.end(true);
             announceRestorePhase("Pre-restore backup #" + preRestoreVersion + " of the chunks is done. The world closes now, and "
                 + chunks.describe() + " are put back from snapshot #" + snapshotVersion + " while it is closed"
                 + (reopen ? "; then it opens again." : "."));
@@ -2379,7 +2392,7 @@ public class BackupProcess {
                 }
 
                 trackedHelper.activeBackupProcess = backupProcess;
-                int exitCode = waitForRestoreProcess(backupProcess, progressFilePath);
+                int exitCode = waitForRestoreProcess(backupProcess);
                 trackedHelper.activeBackupProcess = null;
                 if (exitCode == 0) {
                     return StandaloneBackupResult.succeeded(target.worldName);
@@ -2450,7 +2463,7 @@ public class BackupProcess {
 
                 Log.info("Spawning restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
-                int exitCode = waitForRestoreProcess(restoreProcess, progressFilePath);
+                int exitCode = waitForRestoreProcess(restoreProcess);
                 if (exitCode != 0) {
                     helper.notifyOps("Restore failed while rebuilding snapshot #" + version + " (exit code " + exitCode + ").");
                     return false;
@@ -2499,7 +2512,7 @@ public class BackupProcess {
 
                 Log.info("Spawning environment restore process: {}", String.join(" ", command));
                 Process restoreProcess = pb.start();
-                int exitCode = waitForRestoreProcess(restoreProcess, progressFilePath);
+                int exitCode = waitForRestoreProcess(restoreProcess);
                 if (exitCode != 0) {
                     helper.notifyOps("Environment restore failed while rebuilding snapshot #" + environmentSnapshotVersion + " (exit code " + exitCode + ").");
                     return false;
@@ -2517,7 +2530,7 @@ public class BackupProcess {
             }
         }
 
-        private int waitForRestoreProcess(Process process, Path progressPath) {
+        private int waitForRestoreProcess(Process process) {
             try {
                 new Thread(() -> {
                     try (Scanner scanner = new Scanner(process.getInputStream())) {
@@ -2530,18 +2543,8 @@ public class BackupProcess {
                     }
                 }, "DragonBackup-RestoreOutputReader").start();
 
-                long nextAnnouncementAt = System.currentTimeMillis() + RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS;
-                while (true) {
-                    if (process.waitFor(RESTORE_PROGRESS_POLL_INTERVAL_MS, TimeUnit.MILLISECONDS)) {
-                        return process.exitValue();
-                    }
-
-                    long now = System.currentTimeMillis();
-                    if (now >= nextAnnouncementAt) {
-                        announceProgress(progressPath);
-                        nextAnnouncementAt = now + RESTORE_PROGRESS_ANNOUNCE_INTERVAL_MS;
-                    }
-                }
+                // The progress tracker reads the progress file and shows it.
+                return process.waitFor();
             } catch (InterruptedException e) {
                 Log.error("Restore process interrupted", e);
                 process.destroyForcibly();
@@ -2549,47 +2552,44 @@ public class BackupProcess {
             }
         }
 
-        private void announceProgress(Path progressPath) {
-            Double progressPercent = readOverallProgressPercent(progressPath);
-            if (progressPercent == null) {
-                return;
-            }
-            announceRestorePhase(String.format("Restore progress: %.2f%% complete.", progressPercent.doubleValue()));
-        }
-
         private void seedRestoreProgressTotals(Path liveWorldRoot, Path liveEnvironmentRoot) throws IOException, InterruptedException {
             DragonBackupConfig cfg = DragonBackupConfig.load();
             String worldName = helper.resolveWorldName(liveWorldRoot);
             Path worldStoreDir = new File(DragonBackupConfig.getBackupStore(), worldName).toPath();
 
-            int restoreRegionTotal = 0;
-            int restoreNonRegionTotal = 0;
+            long[] total = new long[3];
             if (environmentSnapshotVersion != null) {
                 Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot));
-                int[] environmentCounts = querySnapshotCounts(cfg, environmentStoreDir, environmentSnapshotVersion.intValue());
-                restoreRegionTotal += environmentCounts[0];
-                restoreNonRegionTotal += environmentCounts[1];
+                long[] environmentCounts = querySnapshotCounts(cfg, environmentStoreDir, environmentSnapshotVersion.intValue());
+                for (int i = 0; i < total.length; i++) {
+                    total[i] += environmentCounts[i];
+                }
             }
-            if (snapshotVersion != null) {
-                int[] worldCounts = querySnapshotCounts(cfg, worldStoreDir, snapshotVersion.intValue());
-                restoreRegionTotal += worldCounts[0];
-                restoreNonRegionTotal += worldCounts[1];
+            if (snapshotVersion != null && chunks == null) {
+                long[] worldCounts = querySnapshotCounts(cfg, worldStoreDir, snapshotVersion.intValue());
+                for (int i = 0; i < total.length; i++) {
+                    total[i] += worldCounts[i];
+                }
             }
 
+            // The restore's totals, before the pre-restore backup runs, so that the estimate
+            // counts the whole operation from the start.
             JsonObject progress = readProgressFile(progressFilePath);
             if (progress == null) {
                 progress = new JsonObject();
             }
-            progress.addProperty("phase", "restore");
-            progress.addProperty("restore_region_total", restoreRegionTotal);
+            progress.addProperty("restore_region_total", total[0]);
             progress.addProperty("restore_region_completed", 0);
-            progress.addProperty("restore_non_region_total", restoreNonRegionTotal);
+            progress.addProperty("restore_non_region_total", total[1]);
             progress.addProperty("restore_non_region_completed", 0);
+            progress.addProperty("restore_work_total", total[2]);
+            progress.addProperty("restore_work_completed", 0);
             progress.addProperty("updated_at", Instant.now().toString());
             writeProgressFile(progressFilePath, progress);
         }
 
-        private int[] querySnapshotCounts(DragonBackupConfig cfg, Path storeDir, int version) throws IOException, InterruptedException {
+        /** {region files, other files, work} a restore of the snapshot involves (the engine's snapshot-counts). */
+        private long[] querySnapshotCounts(DragonBackupConfig cfg, Path storeDir, int version) throws IOException, InterruptedException {
             List<String> enginePrefix = helper.engineCommand(cfg);
             if (enginePrefix == null || enginePrefix.isEmpty()) {
                 throw new IOException("The backup engine is unavailable.");
@@ -2628,96 +2628,11 @@ public class BackupProcess {
             } catch (Exception ignored) {
                 counts = new JsonParser().parse(output.toString()).getAsJsonObject();
             }
-            return new int[] {
-                jsonInt(counts, "region_file_count", 0),
-                jsonInt(counts, "other_file_count", 0)
+            return new long[] {
+                helper.jsonLong(counts, "region_file_count"),
+                helper.jsonLong(counts, "other_file_count"),
+                helper.jsonLong(counts, "work")
             };
-        }
-
-        private Double readOverallProgressPercent(Path progressPath) {
-            JsonObject progress = readProgressFile(progressPath);
-            if (progress == null) {
-                return null;
-            }
-
-            double backupCompletion = phaseCompletion(
-                progress,
-                "backup_non_region_total",
-                "backup_non_region_completed",
-                "backup_region_total",
-                "backup_region_completed"
-            );
-            double validationCompletion = phaseCompletion(
-                progress,
-                "validation_non_region_total",
-                "validation_non_region_completed",
-                "validation_region_total",
-                "validation_region_completed"
-            );
-            double restoreCompletion = phaseCompletion(
-                progress,
-                "restore_non_region_total",
-                "restore_non_region_completed",
-                "restore_region_total",
-                "restore_region_completed"
-            );
-            double total = ((backupCompletion + validationCompletion + restoreCompletion) / 3.0d) * 100.0d;
-            return Double.valueOf(Math.round(total * 100.0d) / 100.0d);
-        }
-
-        private double phaseCompletion(
-            JsonObject progress,
-            String nonRegionTotalKey,
-            String nonRegionCompletedKey,
-            String regionTotalKey,
-            String regionCompletedKey
-        ) {
-            double nonRegionWeight = 0.2d;
-            double regionWeight = 0.8d;
-            double weightedCompletion = 0.0d;
-            double weightSum = 0.0d;
-
-            double nonRegionCompletion = categoryCompletion(progress, nonRegionTotalKey, nonRegionCompletedKey);
-            if (nonRegionCompletion >= 0.0d) {
-                weightedCompletion += nonRegionWeight * nonRegionCompletion;
-                weightSum += nonRegionWeight;
-            }
-
-            double regionCompletion = categoryCompletion(progress, regionTotalKey, regionCompletedKey);
-            if (regionCompletion >= 0.0d) {
-                weightedCompletion += regionWeight * regionCompletion;
-                weightSum += regionWeight;
-            }
-
-            if (weightSum <= 0.0d) {
-                return 0.0d;
-            }
-
-            return weightedCompletion / weightSum;
-        }
-
-        private double categoryCompletion(JsonObject progress, String totalKey, String completedKey) {
-            int total = jsonInt(progress, totalKey, -1);
-            int completed = jsonInt(progress, completedKey, 0);
-            if (total < 0) {
-                return -1.0d;
-            }
-            if (total == 0) {
-                return 1.0d;
-            }
-            double fraction = completed / (double) total;
-            return Math.max(0.0d, Math.min(1.0d, fraction));
-        }
-
-        private int jsonInt(JsonObject object, String key, int defaultValue) {
-            if (object == null || !object.has(key) || object.get(key).isJsonNull()) {
-                return defaultValue;
-            }
-            try {
-                return object.get(key).getAsInt();
-            } catch (Exception ignored) {
-                return defaultValue;
-            }
         }
 
         private JsonObject readProgressFile(Path progressPath) {
@@ -2748,7 +2663,7 @@ public class BackupProcess {
             String worldName = helper.resolveWorldName(liveWorldRoot);
             return new File(
                 DragonBackupConfig.load().getNotifyDirectory(worldName),
-                RESTORE_PROGRESS_FILE_PREFIX + startTime + ".json"
+                PROGRESS_FILE_PREFIX + startTime + ".json"
             ).toPath();
         }
 
@@ -3226,6 +3141,8 @@ public class BackupProcess {
             helper.request = request;
             int successCount = 0;
             List<String> failures = new ArrayList<String>();
+            helper.tracker = ProgressTracker.begin(server, false, helper.progressFile(helper.resolveWorldRoot()),
+                ProgressTracker.backupPlan(false, DragonBackupConfig.load().validate));
 
             try {
                 List<WorldBackupTarget> targets = collectWorldBackupTargets(server);
@@ -3304,6 +3221,7 @@ public class BackupProcess {
                 Log.error("All-world backup task failed", e);
                 helper.notifyOps("§cAll-world backup failed: " + e.getMessage());
             } finally {
+                helper.tracker.end(false);  // several worlds' speeds are not one world's
                 running = false;
                 currentAllWorldBackupTask = null;
             }
@@ -3369,6 +3287,8 @@ public class BackupProcess {
             running = true;
             AbstractBackupTask helper = new AbstractBackupTask(server);
             helper.request = request;
+            helper.tracker = ProgressTracker.begin(server, false, helper.progressFile(helper.resolveWorldRoot()),
+                ProgressTracker.backupPlan(false, DragonBackupConfig.load().validate));
             try {
                 helper.startTime = System.currentTimeMillis();
                 helper.notifyOps("§aStarting environment backup...");
@@ -3397,6 +3317,7 @@ public class BackupProcess {
                 Log.error("Environment backup task failed", e);
                 helper.notifyOps("§cEnvironment backup failed: " + e.getMessage());
             } finally {
+                helper.tracker.end(false);  // the game folder's speeds are not the world's
                 running = false;
                 currentEnvironmentBackupTask = null;
             }
@@ -3503,6 +3424,8 @@ public class BackupProcess {
         ChunkRestoreRequest chunkRange;
         /** The range's region folder in the live world, found when the chunks are copied. */
         private ChunkCopier.Location chunkLocation;
+        /** Follows this operation's progress (its engine processes report into the tracker's file); may be null. */
+        ProgressTracker tracker;
 
         public AbstractBackupTask(ServerPlatform server) {
             this(server, null);
@@ -3524,9 +3447,12 @@ public class BackupProcess {
         public void run() {
             running = true;
             startTime = System.currentTimeMillis();
+            boolean succeeded = false;
 
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
+                tracker = ProgressTracker.begin(server, false, progressFile(resolveWorldRoot()), ProgressTracker.backupPlan(true, cfg.validate));
+                tracker.copying(true);
                 TempCopyQueueSummary tempCopyQueueSummary = advanceTempCopyQueue(this, cfg);
                 announceTempCopyQueueSummary(tempCopyQueueSummary);
                 announceStart();
@@ -3544,6 +3470,7 @@ public class BackupProcess {
 
                 // Step 3: Save-on (resume writes) - world is live again
                 enableWorldSaving();
+                tracker.copying(false);
 
                 // Step 4: Run the backup engine on the temp copy
                 Process backupProcess = spawnBackupProcess(defaultSnapshotName);
@@ -3555,6 +3482,7 @@ public class BackupProcess {
 
                 // Step 5: Wait for completion
                 int exitCode = waitForBackupProcess(backupProcess);
+                succeeded = exitCode == 0;
 
                 // Step 6: Handle result
                 handleBackupResult(exitCode);
@@ -3565,10 +3493,20 @@ public class BackupProcess {
                 enableWorldSaving();
                 notifyFailure("Backup error: " + e.getMessage());
             } finally {
+                if (tracker != null) {
+                    tracker.end(succeeded);
+                }
                 activeBackupProcess = null;
                 running = false;
                 completed = true;
             }
+        }
+
+        /** A new progress file for an operation on this world (in its notification folder). */
+        Path progressFile(Path worldRoot) {
+            String worldName = backupWorldName != null ? backupWorldName : resolveWorldName(worldRoot);
+            return new File(DragonBackupConfig.load().getNotifyDirectory(worldName),
+                PROGRESS_FILE_PREFIX + System.currentTimeMillis() + ".json").toPath();
         }
 
         public void abortForShutdown() {
@@ -3866,6 +3804,10 @@ public class BackupProcess {
                 command.add(String.valueOf(DragonBackupConfig.load().diffThreshold));
                 command.add("--notify-failure-path");
                 command.add(notifyPath);
+                if (tracker != null) {
+                    command.add("--progress-file");
+                    command.add(tracker.file().toAbsolutePath().toString());
+                }
                 if (DragonBackupConfig.isVerbose()) {
                     command.add("--verbose");
                 }
@@ -3994,6 +3936,9 @@ public class BackupProcess {
                 command.add(String.valueOf(DragonBackupConfig.load().diffThreshold));
                 command.add("--notify-failure-path");
                 command.add(notifyPath);
+                if (progressPath == null && tracker != null) {
+                    progressPath = tracker.file().toAbsolutePath().toString();
+                }
                 if (progressPath != null && !progressPath.isEmpty()) {
                     command.add("--progress-file");
                     command.add(progressPath);
@@ -4124,11 +4069,21 @@ public class BackupProcess {
             JsonObject notify = readNotificationFile();
             String message = buildSuccessMessage(notify, durationSeconds);
 
-            runServerTaskSafely(() -> {
-                broadcastMultilineMessage("§a[DragonBackup] ✓ ", message, DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
-            }, "broadcast backup success");
+            if (!isQuiet()) {
+                runServerTaskSafely(() -> {
+                    broadcastMultilineMessage("§a[DragonBackup] ✓ ", message, DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
+                }, "broadcast backup success");
+            }
 
-            Log.info("Backup succeeded in {} seconds", durationSeconds);
+            Log.info("Backup succeeded in {} seconds: {}", durationSeconds, message.replace('\n', ' '));
+        }
+
+        /**
+         * A scheduled backup while the config's quietScheduledBackups is on: it tells no one
+         * that it starts or finishes. Problems (failures, warnings) are shown as always.
+         */
+        private boolean isQuiet() {
+            return scheduledBackup && DragonBackupConfig.load().quietScheduledBackups;
         }
 
         private void recordSuccessfulBackup() {
@@ -4299,7 +4254,7 @@ public class BackupProcess {
         }
 
         private void announceTempCopyQueueSummary(TempCopyQueueSummary summary) {
-            if (summary == null || !summary.hasChanges()) {
+            if (summary == null || !summary.hasChanges() || isQuiet()) {
                 return;
             }
             runServerTaskSafely(() -> {
@@ -4311,6 +4266,9 @@ public class BackupProcess {
         }
 
         private void announceStart() {
+            if (isQuiet()) {
+                return;
+            }
             runServerTaskSafely(() -> {
                 broadcastMessage("§a[DragonBackup] Starting backup...", DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup start");

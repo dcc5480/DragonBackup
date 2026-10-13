@@ -3,8 +3,10 @@ package io.github.dcc5480.dragonbackup.core.cli;
 import io.github.dcc5480.dragonbackup.core.snapshot.ChunkRange;
 import io.github.dcc5480.dragonbackup.core.snapshot.ChunkRestorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
+import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
+import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
@@ -434,6 +436,7 @@ public final class Main {
         Path environmentStorePath = null;
         String environmentName = null;
         BackupStore environmentStore = null;
+        TerminalProgress meter = TerminalProgress.start(err, quiet, "Backing up");
         try (BackupStore store = BackupStore.open(storeReal)) {
             if (environment != null) {
                 environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environment.getFileName().toString();
@@ -465,6 +468,12 @@ public final class Main {
                 meta.put("linked_world_root", world.toString());
                 meta.putAll(ModCommands.requestMetadata(a));
                 env.metadata = meta;
+                if (meter != null) {
+                    env.scan = SourceScan.scan(environment, true, envPolicy);
+                    meter.addTotal(env.scan.regionFiles.size() + env.scan.otherFiles.size(), env.scan.bytes());
+                    env.onRegionProcessed = meter.item();
+                    env.onFileProcessed = meter.item();
+                }
                 SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
                 environmentVersion = envCreator.create(environment);
                 log("Environment snapshot version " + environmentVersion + " (" + environmentStorePath + ")");
@@ -491,8 +500,17 @@ public final class Main {
             meta.putAll(ModCommands.requestMetadata(a));
             opt.metadata = meta;
             opt.log = this::log;
+            if (meter != null) {
+                opt.scan = SourceScan.scan(world, true, worldPolicy);
+                meter.addTotal(opt.scan.regionFiles.size() + opt.scan.otherFiles.size(), opt.scan.bytes());
+                opt.onRegionProcessed = meter.item();
+                opt.onFileProcessed = meter.item();
+            }
             SnapshotCreator creator = new SnapshotCreator(store, opt);
             int version = creator.create(world);
+            if (meter != null) {
+                meter.finish();
+            }
             for (String warning : creator.warnings) {
                 err.println("Warning: " + warning);
             }
@@ -509,6 +527,9 @@ public final class Main {
             Log.commandEnd("backup", true, Collections.singletonMap("version", version));
             return 0;
         } finally {
+            if (meter != null) {
+                meter.finish();
+            }
             if (environmentStore != null) {
                 environmentStore.close();
             }
@@ -656,7 +677,22 @@ public final class Main {
         }
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             int version = snapshotArg(a, 0, store);
-            Validator.Result r = new Validator(store, threads, a.flag("--full-validate")).validate(version, world, 10);
+            Validator validator = new Validator(store, threads, a.flag("--full-validate"));
+            TerminalProgress meter = TerminalProgress.start(err, quiet, "Checking");
+            if (meter != null) {
+                long[] size = Restorer.restoreSize(store, Manifests.load(store, version));
+                meter.addTotal(size[0] + size[1], size[2]);
+                validator.onRegionProcessed = meter.item();
+                validator.onFileProcessed = meter.item();
+            }
+            Validator.Result r;
+            try {
+                r = validator.validate(version, world, 10);
+            } finally {
+                if (meter != null) {
+                    meter.finish();
+                }
+            }
             if (!quiet || !r.valid.get()) {
                 long edited = r.chunksEdited.get() + r.filesEdited.get();
                 out.println(String.format("Snapshot %d: chunks %d/%d, files %d/%d%s: %s", version, r.chunksValid.get(), r.chunksTotal.get(),

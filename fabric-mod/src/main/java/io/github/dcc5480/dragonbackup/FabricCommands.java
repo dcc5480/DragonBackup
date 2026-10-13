@@ -57,6 +57,15 @@ public final class FabricCommands {
             }
 
             @Override
+            public boolean sendActionBar(String message) {
+                if (!(source.getEntity() instanceof ServerPlayerEntity)) {
+                    return false;
+                }
+                ChatCompat.sendActionBar((ServerPlayerEntity) source.getEntity(), message);
+                return true;
+            }
+
+            @Override
             public boolean isPlayer() {
                 return source.getEntity() instanceof ServerPlayerEntity;
             }

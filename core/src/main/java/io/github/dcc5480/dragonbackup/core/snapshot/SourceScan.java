@@ -12,8 +12,10 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Lists the files a snapshot includes: region files and other files. */
@@ -25,9 +27,24 @@ public final class SourceScan {
     public final List<Path> regionFiles = new ArrayList<>();
     public final List<Path> otherFiles = new ArrayList<>();
     public final Path root;
+    /** The files' lengths as the scan found them (for progress). */
+    private final Map<Path, Long> sizes;
 
-    private SourceScan(Path root) {
+    private SourceScan(Path root, Map<Path, Long> sizes) {
         this.root = root;
+        this.sizes = sizes;
+    }
+
+    /** The lengths of the scan's files in all, as the scan found them. */
+    public long bytes() {
+        long total = 0;
+        for (List<Path> list : Arrays.asList(regionFiles, otherFiles)) {
+            for (Path p : list) {
+                Long size = sizes.get(p);
+                total += size != null ? size : 0;
+            }
+        }
+        return total;
     }
 
     public static boolean isRegionFile(Path p) {
@@ -50,6 +67,14 @@ public final class SourceScan {
         }
     }
 
+    private static long sizeOf(Path file) {
+        try {
+            return Files.size(file);
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
     /** '/'-separated path of p relative to root. */
     public static String relative(Path root, Path p) {
         return BackupStore.normalizeKey(root.relativize(p).toString());
@@ -62,8 +87,8 @@ public final class SourceScan {
 
     /** {what goes to the main store, what goes to the private store}, by path (as the rules' "?" marks). */
     public SourceScan[] split(java.util.function.Predicate<String> privately) {
-        SourceScan main = new SourceScan(root);
-        SourceScan priv = new SourceScan(root);
+        SourceScan main = new SourceScan(root, sizes);
+        SourceScan priv = new SourceScan(root, sizes);
         for (Path p : regionFiles) {
             (privately.test(relative(root, p)) ? priv : main).regionFiles.add(p);
         }
@@ -74,7 +99,7 @@ public final class SourceScan {
     }
 
     public static SourceScan scan(Path root, boolean classifyRegions, ScanPolicy policy) throws IOException {
-        SourceScan scan = new SourceScan(root);
+        SourceScan scan = new SourceScan(root, new HashMap<>());
         ScanPolicy.Compiled compiled = policy == null ? null : policy.compile(root);
         boolean canPrune = compiled == null || compiled.canPrune();
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
@@ -101,6 +126,7 @@ public final class SourceScan {
                 if (EXCLUDED_NAMES.contains(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
                 }
+                scan.sizes.put(file, attrs.isSymbolicLink() ? sizeOf(file) : attrs.size());
                 if (classifyRegions && isRegionFile(file) && holdsChunks(file, attrs)) {
                     scan.regionFiles.add(file);
                 } else {

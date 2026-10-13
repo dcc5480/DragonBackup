@@ -9,6 +9,15 @@ public interface CommandSender {
     /** Sends a chat line (legacy § formatting). */
     void sendMessage(String message);
 
+    /**
+     * Shows a line above the player's hotbar (the action bar, legacy § formatting), which
+     * fades after a few seconds unless sent again. Returns false where there is none: the
+     * console, and Minecraft before 1.8.
+     */
+    default boolean sendActionBar(String message) {
+        return false;
+    }
+
     /** A player (as opposed to the console). */
     boolean isPlayer();
 

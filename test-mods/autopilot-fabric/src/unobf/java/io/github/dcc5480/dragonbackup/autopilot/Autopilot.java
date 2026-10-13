@@ -70,6 +70,9 @@ public final class Autopilot {
                 case "leave_world":
                     SingleplayerCompat.leaveToTitle(client);
                     break;
+                case "screenshot":  // saved to screenshots/, as F2 does
+                    net.minecraft.client.Screenshot.grab(client.gameDirectory, mainRenderTarget(client), message -> { });
+                    break;
                 case "quit":
                     client.stop();
                     break;
@@ -80,6 +83,19 @@ public final class Autopilot {
             log("ack " + id + " ok " + op);
         } catch (Throwable t) {
             log("ack " + id + " error " + t);
+        }
+    }
+
+    /**
+     * The game's picture: Minecraft.getMainRenderTarget() on 26.1, GameRenderer.mainRenderTarget()
+     * since 26.2 (by name: these versions are not obfuscated).
+     */
+    private static com.mojang.blaze3d.pipeline.RenderTarget mainRenderTarget(Minecraft client) throws ReflectiveOperationException {
+        try {
+            return (com.mojang.blaze3d.pipeline.RenderTarget) Minecraft.class.getMethod("getMainRenderTarget").invoke(client);
+        } catch (NoSuchMethodException e) {
+            Object renderer = Minecraft.class.getField("gameRenderer").get(client);
+            return (com.mojang.blaze3d.pipeline.RenderTarget) renderer.getClass().getMethod("mainRenderTarget").invoke(renderer);
         }
     }
 

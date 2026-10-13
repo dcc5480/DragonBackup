@@ -145,8 +145,9 @@ public final class Validator {
     private final boolean full;
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
-    public Runnable onRegionProcessed;
-    public Runnable onFileProcessed;
+    /** Told the source length of each region file and other file as it is checked (progress). */
+    public java.util.function.LongConsumer onRegionProcessed;
+    public java.util.function.LongConsumer onFileProcessed;
     /**
      * Check only a chunk range backup's range, against a source that may hold only those
      * chunks (mod-backup checks the copy it backed up). Otherwise a chunk range backup is
@@ -203,7 +204,7 @@ public final class Validator {
                                 editedChunks.getOrDefault(e.getKey(), Collections.<String>emptySet()));
                     } finally {
                         if (onRegionProcessed != null) {
-                            onRegionProcessed.run();
+                            onRegionProcessed.accept(sourceLength(source, e.getKey()));
                         }
                     }
                     return null;
@@ -220,7 +221,7 @@ public final class Validator {
                         validateFile(version, e.getKey(), e.getValue(), source, result);
                     } finally {
                         if (onFileProcessed != null) {
-                            onFileProcessed.run();
+                            onFileProcessed.accept(sourceLength(source, e.getKey()));
                         }
                     }
                     return null;
@@ -270,6 +271,15 @@ public final class Validator {
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;
             result.add(part.validate(((Number) version).intValue(), source, maxErrors));
+        }
+    }
+
+    /** A source file's length, 0 if it has none (for progress). */
+    private static long sourceLength(Path source, String key) {
+        try {
+            return Files.size(source.resolve(key));
+        } catch (IOException | RuntimeException e) {
+            return 0;
         }
     }
 
