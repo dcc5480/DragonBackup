@@ -680,7 +680,14 @@ def test_a_deleted_full_version_keeps_its_place(tmp_path):
     each version 0 stays a full version, now holding version 1 (then an empty diff of it),
     so every row keeps its place and base, and the next backup's versions go where they
     would have."""
-    store, copies = backed_up(tmp_path, steps=9)
+    def write(world, step):
+        write_world(world, step)
+        # A longer log, so that each step's line is an append diff far below the size limit
+        # (one line of two is close to it, where zlib builds can differ).
+        log = world / 'logs' / 'latest.log'
+        log.write_text(''.join(f'[11:59:{i % 60:02d}] Preparing spawn area: {i}%\n' for i in range(100)) + log.read_text())
+
+    store, copies = backed_up(tmp_path, steps=9, write=write)
 
     def files():
         conn = sqlite3.connect(store / 'store.db')
@@ -696,13 +703,14 @@ def test_a_deleted_full_version_keeps_its_place(tmp_path):
     assert [plan[k] for k in counts] == [result[k] for k in counts], (plan, result)
     assert result['placeholders'] == result['stored_whole'] == result['stored_whole_first'] >= 2, result
     # The player file is too small for diffs: each version is full, so its version 0 just goes.
-    assert result['chunk_versions_deleted'] == 0 and result['file_versions_deleted'] == 1, result
     assert files() == {f for f in before if not (f[0].startswith('playerdata/') and f[1] == 0)}, sorted(files() ^ before)
+    assert result['chunk_versions_deleted'] == 0 and result['file_versions_deleted'] == 1, result
     assert chunk_bases(store) == JUMP_TREE
     world = tmp_path / 'world'
-    write_world(world, 9)
+    write(world, 9)
     copies.append(tmp_path / 'step-9')
-    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment',
+               '--policy-file', str(tmp_path / 'public.txt')).returncode == 0
     shutil.copytree(world, copies[-1])
     assert chunk_bases(store) == {**JUMP_TREE, 9: 8}
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
