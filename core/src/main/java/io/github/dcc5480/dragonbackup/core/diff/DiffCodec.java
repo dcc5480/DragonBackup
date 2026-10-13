@@ -374,6 +374,30 @@ public final class DiffCodec {
     // ------------------------------------------------------------------------------
 
     /** A stored diff, in any format. */
+    /**
+     * The base version a stored diff names ({@link Diff#baseVersion}), inflating only the
+     * start of a compact diff when its base is a plain number.
+     */
+    public static Integer baseVersion(byte[] stored) throws IOException {
+        if (DiffDictionaries.isCompact(stored)) {
+            byte[] h = DiffDictionaries.decode(stored, 6);
+            int top = h.length > 0 ? h[0] & 0xFF : 0;
+            if ((top == 0x92 || top == 0x93) && h.length > 1) {  // [base, ops(, file)]
+                int b = h[1] & 0xFF;
+                if (b <= 0x7f) {
+                    return b;
+                } else if (b == 0xcc && h.length > 2) {
+                    return h[2] & 0xFF;
+                } else if (b == 0xcd && h.length > 3) {
+                    return (h[2] & 0xFF) << 8 | h[3] & 0xFF;
+                } else if (b == 0xce && h.length > 5 && h[2] >= 0) {
+                    return (h[2] & 0xFF) << 24 | (h[3] & 0xFF) << 16 | (h[4] & 0xFF) << 8 | h[5] & 0xFF;
+                }
+            }
+        }
+        return deserialize(stored).baseVersion();
+    }
+
     public static Diff deserialize(byte[] stored) throws IOException {
         byte[] msg = DiffDictionaries.decode(stored);
         Diff diff = DiffDictionaries.isCompact(stored) ? unpackCompact(msg) : unpackMsg(msg);

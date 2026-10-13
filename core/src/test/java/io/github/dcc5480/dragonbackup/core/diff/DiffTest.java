@@ -94,6 +94,24 @@ class DiffTest {
         return ChunkDiffs.computeChunkDiff(ChunkDiffs.replay(a, Collections.emptyList()), a, b, null, "region:0,0:0", stats);
     }
 
+    @Test
+    void baseVersionReadsOnlyTheStartOfACompactDiff() throws IOException {
+        Map<String, Object> a = new LinkedHashMap<>();
+        a.put("x", 1);
+        a.put("s", "text");
+        Map<String, Object> b = new LinkedHashMap<>(a);
+        b.put("x", 2);
+        List<Op> ops = DiffEngine.diff(a, b);
+        assertTrue(!ops.isEmpty());
+        for (String base : new String[]{":0", ":5", ":127", ":128", ":255", ":256", ":65535", ":65536", ":" + Integer.MAX_VALUE,
+                ":" + (Integer.MAX_VALUE + 1L), ":-1", null, "r:0,0:7"}) {
+            for (List<Op> o : Arrays.asList(ops, new ArrayList<Op>())) {
+                byte[] stored = DiffCodec.serialize(new Diff(base, o));
+                assertEquals(DiffCodec.deserialize(stored).baseVersion(), DiffCodec.baseVersion(stored), base);
+            }
+        }
+    }
+
     @TestFactory
     Stream<DynamicTest> realChunkPairsDiffExactly() throws IOException {
         return corpus("pairs", ".a.bin").stream().map(a -> DynamicTest.dynamicTest(name(a), () -> {

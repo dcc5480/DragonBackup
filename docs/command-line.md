@@ -95,8 +95,9 @@ snapshots, all of them unless `--snapshots` says otherwise (`latest`, `5`, `0-20
 `3,7`). It then deletes every stored version of those paths that no snapshot names any
 more. Where a version that stays was built on a deleted one (a diff of it), the deleted one
 stays as an empty placeholder of its nearest kept ancestor in the diff tree and the one
-built on it is computed again (no chain gets longer), so every snapshot still restores exactly and the store stays small. Only the first
-version left of a chunk or file whose earlier versions all went is stored whole. What is
+built on it is computed again (no chain gets longer), so every snapshot still restores
+exactly and the store stays small. Where no earlier version of a chunk or file is left,
+its deleted first version keeps its place holding the first version left, stored whole. What is
 deleted is overwritten in the database and its log, not just marked free. Each changed
 snapshot records when paths were removed, how many, and `--note`, but not their names,
 which may be what was private.

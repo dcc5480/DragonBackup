@@ -101,15 +101,22 @@ public final class Compression {
 
     /** Inflates a zlib (nowrap=false) or raw deflate stream; returns [data, bytes consumed]. */
     private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed) throws IOException {
-        return inflate(data, off, len, nowrap, consumed, null);
+        return inflate(data, off, len, nowrap, consumed, null, Integer.MAX_VALUE);
     }
 
     /** Inflates a raw deflate stream made with a preset dictionary. */
     public static byte[] inflateRaw(byte[] data, int off, int len, byte[] dictionary) throws IOException {
-        return inflate(data, off, len, true, null, dictionary);
+        return inflate(data, off, len, true, null, dictionary, Integer.MAX_VALUE);
     }
 
-    private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed, byte[] dictionary) throws IOException {
+    /** As inflateRaw, but only the first limit bytes (fewer if the stream is shorter). */
+    public static byte[] inflateRawHead(byte[] data, int off, int len, byte[] dictionary, int limit) throws IOException {
+        byte[] head = inflate(data, off, len, true, null, dictionary, limit);
+        return head.length > limit ? Arrays.copyOf(head, limit) : head;
+    }
+
+    private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed, byte[] dictionary, int limit)
+            throws IOException {
         Inflater inflater = inflater(nowrap);
         if (dictionary != null) {
             inflater.setDictionary(dictionary);
@@ -122,7 +129,7 @@ public final class Compression {
         try {
             inflater.setInput(data, off, len);
             int n = 0;
-            while (!inflater.finished()) {
+            while (!inflater.finished() && n < limit) {
                 if (n == buf.length) {
                     buf = Arrays.copyOf(buf, buf.length * 2);
                 }

@@ -99,6 +99,11 @@ public final class DiffDictionaries {
 
     /** The msgpack of a stored diff in any format (the compact layout for 0x02 diffs). */
     public static byte[] decode(byte[] stored) throws IOException {
+        return decode(stored, Integer.MAX_VALUE);
+    }
+
+    /** As decode, but only the first limit bytes of a diff that uses a dictionary (all of others). */
+    public static byte[] decode(byte[] stored, int limit) throws IOException {
         if (!usesDictionary(stored)) {
             return Compression.zlibDecompress(stored, 0, stored.length);
         }
@@ -116,7 +121,8 @@ public final class DiffDictionaries {
             }
             shift += 7;
         }
-        return Compression.inflateRaw(stored, p, stored.length - p, dictionary(id));
+        return limit == Integer.MAX_VALUE ? Compression.inflateRaw(stored, p, stored.length - p, dictionary(id))
+                : Compression.inflateRawHead(stored, p, stored.length - p, dictionary(id), limit);
     }
 
     /** Whether a stored diff uses a dictionary. */

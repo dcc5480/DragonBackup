@@ -169,6 +169,22 @@ public final class ChunkDiffs {
             stats.unsupported++;
             return null;
         }
+        return diffOf(chain, newBlob, newRaw, baseRef, stats, maxSize);
+    }
+
+    /**
+     * As above, for a new version given by its NBT and the compression type it is restored
+     * with (not compressed, which only storing it whole needs).
+     */
+    public static Diff computeChunkDiff(ChainState chain, int newType, byte[] newRaw, String baseRef, VerifyStats stats, long maxSize) {
+        if (!rebuildable(newType & 0xFF)) {
+            stats.unsupported++;
+            return null;
+        }
+        return diffOf(chain, null, newRaw, baseRef, stats, maxSize);
+    }
+
+    private static Diff diffOf(ChainState chain, byte[] newBlob, byte[] newRaw, String baseRef, VerifyStats stats, long maxSize) {
         try {
             byte[] oldRaw = chain.raw();
             if (newRaw == null) {
@@ -202,6 +218,26 @@ public final class ChunkDiffs {
                 stats.mismatch++;
                 return null;
             }
+            stats.verified++;
+            return diff;
+        } catch (Exception | StackOverflowError e) {
+            stats.error++;
+            return null;
+        }
+    }
+
+    /**
+     * An empty diff of chain, whose content is newRaw's (as computeChunkDiff would find,
+     * without comparing the two): verified, or null if the chain does not rebuild to newRaw.
+     */
+    public static Diff emptyChunkDiff(ChainState chain, byte[] newRaw, String baseRef, VerifyStats stats) {
+        try {
+            if (!Arrays.equals(Nbt.write(chain.rootName, Level2.reencode(NbtCopy.deepCopyMap(chain.state))), newRaw)) {
+                stats.mismatch++;
+                return null;
+            }
+            Diff diff = new Diff(baseRef, new ArrayList<>());
+            diff.serialized = DiffCodec.serialize(diff);
             stats.verified++;
             return diff;
         } catch (Exception | StackOverflowError e) {

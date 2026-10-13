@@ -609,18 +609,27 @@ consistent store at every step, so an interrupted run is finished by running it 
    file, an empty append diff) of its nearest kept ancestor (following bases down the
    diff tree), holding no data, and each kept version built on it is computed again
    against it, verified as on backup (a chunk diff, an NBT diff, an append diff if it
-   still only grew; else stored whole). Its row keeps its place in the tree, at no greater
-   depth, so neither what is built on it nor later backups' versions get longer chains
-   (the jump bases of `Chains.jumpBase` number a chunk's or file's rows since its last full
-   version). A deleted version nothing is built on becomes a placeholder too when it lies
-   in that latest run with a row left after it, so no row there loses its place (a gap
-   would shift later backups' bases, and over many deletions lengthen their chains: by up
-   to 15 versions in a simulation of 200). A deleted full version has no ancestor: its placeholder is an empty diff of the nearest earlier
-   kept version. Without one (or when that one's chain is already 40 versions long), the
-   first version built on it is stored whole and the
-   others are computed against that one; versions with the same content name one of
-   them, which holds the content. A large version built on a deleted one is stored whole
-   in parts. Deleted rows are overwritten (`secure_delete`), then the parts no large file
+   still only grew), and kept if smaller than the whole version, else stored whole. Its
+   row keeps its place in the tree, at no greater depth, so neither what is built on it
+   nor later backups' versions get longer chains (the jump bases of `Chains.jumpBase`
+   number a chunk's or file's rows since its last full version). Where a chain starts at
+   a deleted full version (no kept ancestor), that version stays a full version holding
+   the first version built on it (or on its deleted descendants), which becomes an empty
+   diff of it, and the others are computed against it. That costs what storing that
+   version whole would, and little more than diffs against the nearest earlier kept
+   version (a version is stored full when its diff was too large, so such diffs are
+   large too), and keeps the place. A deleted version nothing is
+   built on becomes a placeholder too when it lies in that latest run with a row left
+   after it, so no row there loses its place (a gap would shift later backups' bases,
+   and over many deletions lengthen their chains: by up to 15 versions in a simulation of
+   200). A chunk placeholder records no content hash: nothing names it, and each version
+   built on it records its own and is verified against it as rebuilt (here, or by the
+   backup that builds on it), so hashing it would mean rebuilding it for no check a
+   restore relies on. Only when a chain is broken, cannot be rebuilt exactly, or a
+   placeholder's base already has 40 versions to read, is the first version built on it
+   stored whole and the others computed against that one; versions with the same content
+   name one of them, which holds the content. A large version built on a deleted one is
+   stored whole in parts. Deleted rows are overwritten (`secure_delete`), then the parts no large file
    names and the region entries with nothing left are deleted.
 4. Free pages are given back (stores made with incremental auto-vacuum) and the
    write-ahead log is truncated. Then the store is compacted unless `--no-compact`: `VACUUM

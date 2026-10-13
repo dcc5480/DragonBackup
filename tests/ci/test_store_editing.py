@@ -162,15 +162,18 @@ def test_removing_a_players_files_erases_them(tmp_path):
 
 
 def test_removing_from_some_snapshots_keeps_what_the_others_name(tmp_path):
-    """The log only grew, so each version is an append diff of the one before: removing the
-    first two stores the third whole."""
+    """The log only grew, so versions 1 and 2 are append diffs of version 0: removing the
+    first two leaves version 0 holding the third whole (which is then an empty diff of it),
+    and version 1 an empty diff of version 0, so all keep their places."""
     store, copies = backed_up(tmp_path, steps=3)
     result = remove(store, '--path', 'logs/', '--snapshots', '0-1')
     assert sorted(result['removed']) == ['0', '1']
-    assert result['file_versions_deleted'] == 2 and result['stored_whole'] == 1
+    assert result['file_versions_deleted'] == 0 and result['placeholders'] == 2 and result['stored_whole'] == 1, result
     assert 'logs/latest.log' in payload(store, 2)['other_files']
     restores_as(store, tmp_path, copies, lambda i, rel: i < 2 and rel.startswith('logs/'))
-    assert len(find(store, 'UUID of player')['matches']) == 1, 'the version snapshot 2 names'
+    matches = find(store, 'UUID of player')['matches']
+    assert sorted((m['version'], m['snapshots']) for m in matches) == [(0, None), (1, None), (2, [2, 2])], \
+        'all three hold what snapshot 2 names'
 
 
 def test_a_version_with_the_same_content_is_stored_whole(tmp_path):
@@ -223,12 +226,12 @@ def test_removing_region_files(tmp_path):
     store, copies = backed_up(tmp_path, steps=2, write=write_nether)
     assert payload(store, 1)['regions']['DIM-1/region/r.0.0.mca']['0,0'] == 'D:1:0', 'a diff of version 0'
     result = remove(store, '--path', 'DIM-1/', '--snapshots', '0')
-    assert result['chunk_versions_deleted'] == 1 and result['stored_whole'] == 1
+    assert result['chunk_versions_deleted'] == 0 and result['placeholders'] == 1 and result['stored_whole'] == 1, result
     assert 'DIM-1/region/r.0.0.mca' not in payload(store, 0)['regions']
     restores_as(store, tmp_path, copies, lambda i, rel: i == 0 and rel.startswith('DIM-1/'))
 
     result = remove(store, '--path', 'DIM-1/')
-    assert result['chunk_versions_deleted'] == 1 and result['region_rows_deleted'] >= 1
+    assert result['chunk_versions_deleted'] == 2 and result['region_rows_deleted'] >= 1, result
     conn = sqlite3.connect(store / 'store.db')
     assert conn.execute("SELECT count(*) FROM regions WHERE path LIKE 'DIM-1/%'").fetchone() == (0,)
     conn.close()
@@ -615,6 +618,19 @@ def test_find_and_rewrite_a_large_zipped_world(tmp_path):
     assert [level['Data']['Player'][k] for k in ('UUIDMost', 'UUIDLeast')] == longs(NEW)
 
 
+def chunk_bases(store):
+    """{version: base version} of chunk 0,0's diffs."""
+    conn = sqlite3.connect(store / 'store.db')
+    rows = conn.execute('SELECT version, data FROM chunks WHERE cx = 0 AND cz = 0 AND is_diff = 1 ORDER BY version').fetchall()
+    conn.close()
+    proc = run_with_engine(Path(__file__).parent / 'helpers' / 'ChunkDiffBases.java', *(bytes(d).hex() for _, d in rows))
+    assert proc.returncode == 0, proc.stderr
+    return dict(zip((v for v, _ in rows), map(int, proc.stdout.split())))
+
+
+JUMP_TREE = {1: 0, 2: 0, 3: 2, 4: 0, 5: 4, 6: 4, 7: 6, 8: 0}
+
+
 def test_a_placeholder_keeps_its_place_in_the_diff_tree(tmp_path):
     """Chunk 0,0 changes in each of 9 snapshots: versions 1-8 are diffs whose bases form a
     jump tree (k is built on k minus its lowest set bit: 4 on 0, 5 and 6 on 4, 7 on 6).
@@ -624,14 +640,9 @@ def test_a_placeholder_keeps_its_place_in_the_diff_tree(tmp_path):
     store, copies = backed_up(tmp_path, steps=9)
 
     def bases():
-        conn = sqlite3.connect(store / 'store.db')
-        rows = conn.execute('SELECT version, data FROM chunks WHERE cx = 0 AND cz = 0 AND is_diff = 1 ORDER BY version').fetchall()
-        conn.close()
-        proc = run_with_engine(Path(__file__).parent / 'helpers' / 'ChunkDiffBases.java', *(bytes(d).hex() for _, d in rows))
-        assert proc.returncode == 0, proc.stderr
-        return dict(zip((v for v, _ in rows), map(int, proc.stdout.split())))
+        return chunk_bases(store)
 
-    tree = {1: 0, 2: 0, 3: 2, 4: 0, 5: 4, 6: 4, 7: 6, 8: 0}
+    tree = JUMP_TREE
     assert bases() == tree
     result = json.loads(cli('--store', str(store), 'delete', '4', '--json').stdout)
     assert result['placeholders'] >= 1 and result['stored_whole'] == 0, result
@@ -651,6 +662,42 @@ def test_a_placeholder_keeps_its_place_in_the_diff_tree(tmp_path):
     assert bases() == {**tree, 5: 0, 9: 8, 10: 8}
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     for index in (0, 6, 8, 9, 10):
+        problems, summary = compare(copies[index], restore(store, tmp_path, index), exact=True)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
+
+
+def test_a_deleted_full_version_keeps_its_place(tmp_path):
+    """Deleting snapshot 0, where the chains of chunk 0,0 and of the files that change start:
+    each version 0 stays a full version, now holding version 1 (then an empty diff of it),
+    so every row keeps its place and base, and the next backup's versions go where they
+    would have."""
+    store, copies = backed_up(tmp_path, steps=9)
+
+    def files():
+        conn = sqlite3.connect(store / 'store.db')
+        rows = set(conn.execute('SELECT path, version, is_diff FROM files'))
+        conn.close()
+        return rows
+
+    before = files()
+    assert chunk_bases(store) == JUMP_TREE
+    plan = json.loads(cli('--store', str(store), 'delete', '0', '--dry-run', '--json').stdout)
+    result = json.loads(cli('--store', str(store), 'delete', '0', '--json').stdout)
+    counts = ('placeholders', 'recomputed', 'stored_whole', 'stored_whole_first', 'file_versions_deleted', 'chunk_versions_deleted')
+    assert [plan[k] for k in counts] == [result[k] for k in counts], (plan, result)
+    assert result['placeholders'] == result['stored_whole'] == result['stored_whole_first'] >= 2, result
+    # The player file is too small for diffs: each version is full, so its version 0 just goes.
+    assert result['chunk_versions_deleted'] == 0 and result['file_versions_deleted'] == 1, result
+    assert files() == {f for f in before if not (f[0].startswith('playerdata/') and f[1] == 0)}, sorted(files() ^ before)
+    assert chunk_bases(store) == JUMP_TREE
+    world = tmp_path / 'world'
+    write_world(world, 9)
+    copies.append(tmp_path / 'step-9')
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    shutil.copytree(world, copies[-1])
+    assert chunk_bases(store) == {**JUMP_TREE, 9: 8}
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    for index in (1, 2, 5, 8, 9):
         problems, summary = compare(copies[index], restore(store, tmp_path, index), exact=True)
         assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
 
