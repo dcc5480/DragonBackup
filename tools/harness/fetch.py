@@ -397,7 +397,7 @@ def glfw_mac_library() -> Path:
     return out
 
 
-def portablemc_start_options(mc_version: str) -> list:
+def portablemc_start_options(mc_version: str, loader: str = 'fabric') -> list:
     """Extra 'portablemc start' options a client needs on this machine.
 
     Profiles that pin LWJGL 2.9.1 (e.g. Forge 1.7.10) only ship liblwjgl.jnilib for macOS,
@@ -409,12 +409,15 @@ def portablemc_start_options(mc_version: str) -> list:
         # Java 17 runs natively on Apple Silicon, but these versions' LWJGL 3.2 has no
         # arm64 natives; portablemc swaps in LWJGL 3.3.1 (the version 1.19 ships).
         return ['--lwjgl', '3.3.1']
-    if platform.system() == 'Darwin' and 13 <= minor <= 17:
+    if platform.system() == 'Darwin' and 13 <= minor <= 17 and (
+            mc_version == '1.16.1' or minor == 17 or (loader in ('forge', 'neoforge') and minor <= 16)):
         # Their GLFW (in LWJGL 3.2) looks up display names in a way recent macOS fails
         # ("Failed to find service port for display"), and 1.16.1, 1.17.x and Forge's early
         # loading window (1.14-1.16) turn that GLFW error into a crash. GLFW 3.3.3+ asks
         # NSScreen instead, so LWJGL loads GLFW 3.3.8 (Java 8 and 16 run here as Intel, which
-        # matches these versions' Intel-only LWJGL natives).
+        # matches these versions' Intel-only LWJGL natives). Only there: under Rosetta it
+        # draws some of 1.14.1's blocks with the missing-model stand-in (clay, snowy grass,
+        # leaves), and the others only log the error and go on.
         return [f'--jvm-args=-Dorg.lwjgl.glfw.libname={glfw_mac_library()}']
     if platform.system() != 'Darwin' or minor > 12:
         return []

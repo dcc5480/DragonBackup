@@ -223,7 +223,7 @@ class TestClient:
         cmd = fetch.portablemc_command(self.mc_version) + ['--main-dir', str(fetch.CACHE / 'portablemc'),
                '--work-dir', str(self.root), 'start', version, '-u', self.username,
                '--jvm', str(java), '--resolution', '854x480']
-        cmd += fetch.portablemc_start_options(self.mc_version)
+        cmd += fetch.portablemc_start_options(self.mc_version, self.loader)
         if self.loader == 'forge' and self.mc_version in ('1.5.2', '1.6.4'):
             # portablemc's copy of the client jar has no Mojang signature, which FML's
             # tamper check for these versions rejects; FML's own flag skips that check.
