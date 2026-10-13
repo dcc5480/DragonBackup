@@ -54,6 +54,13 @@ public final class PrivateData {
         return dir(storeRoot).resolve("store");
     }
 
+    /** Whether a store's root is a private part (as store(storeRoot) names it). */
+    static boolean isPrivateStore(Path root) {
+        Path parent = root.toAbsolutePath().normalize().getParent();
+        return root.getFileName() != null && root.getFileName().toString().equals("store") && parent != null
+                && parent.getFileName() != null && parent.getFileName().toString().equals(DIR);
+    }
+
     public static Path logsDir(Path storeRoot) {
         return dir(storeRoot).resolve("logs");
     }

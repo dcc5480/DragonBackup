@@ -551,9 +551,13 @@ Restores (`Restorer`), verify (`Verifier`), the check after each backup (`Valida
 `delete` (which also deletes private snapshots no snapshot names), `remove` and `rewrite`
 (with the same replacement, so each random one is the same in both) cover both stores;
 `find` marks what it finds in the private part. Without `private/store` a restore restores
-the rest and warns, and `verify` notes that private files were not checked. On the 1.7.10
-sample game folder (446 logs) the rows are the same bytes as before, split between the two
-databases; the second database costs 0.23% more space, and backups take as long.
+the rest and warns, and `verify` notes that private files were not checked. The private
+store uses 4 KiB pages instead of 64 KiB (`BackupStore.PRIVATE_PAGE_SIZE`): it holds files,
+and with 64 KiB pages its empty tables alone took 1.2 MB. Measured against the version
+without the new defaults: a 45-snapshot game folder series (logs private in both) 0.4%
+smaller; vanilla 1.14.1 and 1.21.11 series 0.2% larger (the private database, about 80 KB)
+with the main database the same size; a 5.4 GB modded 1.7.10 world 30 KB larger; backups,
+validation and restores as fast.
 
 A world snapshot of several folders (Bukkit's `<level>_nether` and so on) splits each
 folder's paths by that folder's rules. Imports split like backups. A chunk range backup

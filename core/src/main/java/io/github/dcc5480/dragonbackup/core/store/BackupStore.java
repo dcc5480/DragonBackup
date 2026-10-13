@@ -149,7 +149,7 @@ public final class BackupStore implements AutoCloseable {
             try (Statement st = conn.createStatement()) {
                 if (isNew && !readOnly) {
                     // Page size can only be chosen before the first table is created.
-                    st.execute("PRAGMA page_size = " + newStorePageSize());
+                    st.execute("PRAGMA page_size = " + (PrivateData.isPrivateStore(this.root) ? PRIVATE_PAGE_SIZE : newStorePageSize()));
                     st.execute("PRAGMA auto_vacuum = INCREMENTAL");
                 }
                 st.execute("PRAGMA journal_mode=WAL");
@@ -188,6 +188,11 @@ public final class BackupStore implements AutoCloseable {
      * Existing stores keep the page size they were created with.
      */
     public static final int DEFAULT_PAGE_SIZE = 65536;
+    /**
+     * The private part's page size (see PrivateData.store): it holds files (logs, player
+     * files), seldom chunks, and with 64 KiB pages its empty tables alone took 1.2 MB.
+     */
+    static final int PRIVATE_PAGE_SIZE = 4096;
 
     static int newStorePageSize() {
         int size = Integer.getInteger("dragonbackup.pageSize", DEFAULT_PAGE_SIZE);
