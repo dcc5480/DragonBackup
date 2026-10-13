@@ -12,11 +12,10 @@ public interface CommandSender {
     /**
      * Shows a line above the player's hotbar (the action bar, legacy § formatting), which
      * fades after a few seconds unless sent again. Returns false where there is none: the
-     * console, and Minecraft before 1.8.
+     * console, and Minecraft before 1.8. (Not a default method: the Forge 1.5.2-1.6.4 build
+     * turns classes into Java 7 class files, which cannot hold one.)
      */
-    default boolean sendActionBar(String message) {
-        return false;
-    }
+    boolean sendActionBar(String message);
 
     /** A player (as opposed to the console). */
     boolean isPlayer();

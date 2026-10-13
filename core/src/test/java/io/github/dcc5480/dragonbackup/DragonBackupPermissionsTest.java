@@ -278,6 +278,11 @@ class DragonBackupPermissionsTest {
         }
 
         @Override
+        public boolean sendActionBar(String message) {
+            return false;
+        }
+
+        @Override
         public boolean isPlayer() {
             return !console;
         }

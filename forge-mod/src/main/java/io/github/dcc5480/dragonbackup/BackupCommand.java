@@ -55,6 +55,11 @@ public class BackupCommand extends CommandBase {
             }
 
             @Override
+            public boolean sendActionBar(String message) {
+                return false;  // Minecraft before 1.8 has no action bar
+            }
+
+            @Override
             public boolean isPlayer() {
                 return sender instanceof EntityPlayerMP;
             }
