@@ -702,9 +702,13 @@ def test_a_deleted_full_version_keeps_its_place(tmp_path):
     counts = ('placeholders', 'recomputed', 'stored_whole', 'stored_whole_first', 'file_versions_deleted', 'chunk_versions_deleted')
     assert [plan[k] for k in counts] == [result[k] for k in counts], (plan, result)
     assert result['placeholders'] == result['stored_whole'] == result['stored_whole_first'] >= 2, result
-    # The player file is too small for diffs: each version is full, so its version 0 just goes.
-    assert files() == {f for f in before if not (f[0].startswith('playerdata/') and f[1] == 0)}, sorted(files() ^ before)
-    assert result['chunk_versions_deleted'] == 0 and result['file_versions_deleted'] == 1, result
+    # A file that changed with every version full has nothing built on its version 0, which goes:
+    # the player file (too small for diffs), and level.dat where the engine cannot recompress
+    # it byte for byte (Python's gzip uses zlib-ng on Windows), so it stores no diffs of it.
+    whole = {p for p, version, _ in before if version == 1} - {p for p, _, diff in before if diff}
+    assert f'playerdata/{PLAYER}.dat' in whole
+    assert files() == {f for f in before if not (f[0] in whole and f[1] == 0)}, sorted(files() ^ before)
+    assert result['chunk_versions_deleted'] == 0 and result['file_versions_deleted'] == len(whole), result
     assert chunk_bases(store) == JUMP_TREE
     world = tmp_path / 'world'
     write(world, 9)
