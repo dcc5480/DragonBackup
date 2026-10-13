@@ -55,6 +55,24 @@ public final class SourceScan {
         return BackupStore.normalizeKey(root.relativize(p).toString());
     }
 
+    /** Whether the scan found nothing to back up. */
+    public boolean isEmpty() {
+        return regionFiles.isEmpty() && otherFiles.isEmpty();
+    }
+
+    /** {what goes to the main store, what goes to the private store} by the rules' "?" marks. */
+    public SourceScan[] splitPrivate(ScanPolicy.Compiled rules) {
+        SourceScan main = new SourceScan(root);
+        SourceScan priv = new SourceScan(root);
+        for (Path p : regionFiles) {
+            (rules.isPrivate(relative(root, p)) ? priv : main).regionFiles.add(p);
+        }
+        for (Path p : otherFiles) {
+            (rules.isPrivate(relative(root, p)) ? priv : main).otherFiles.add(p);
+        }
+        return new SourceScan[]{main, priv};
+    }
+
     public static SourceScan scan(Path root, boolean classifyRegions, ScanPolicy policy) throws IOException {
         SourceScan scan = new SourceScan(root);
         ScanPolicy.Compiled compiled = policy == null ? null : policy.compile(root);

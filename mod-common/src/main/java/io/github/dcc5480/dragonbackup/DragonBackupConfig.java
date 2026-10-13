@@ -52,6 +52,8 @@ public class DragonBackupConfig {
         "*do_not_share*"
     };
     private static final String[] DEFAULT_ENVIRONMENT_PATTERNS = {
+        "?logs/",
+        "?crash-reports/",
         "dragon_backups/",
         ".temp-copies/",
         "_environments/",
@@ -117,9 +119,14 @@ public class DragonBackupConfig {
         + "# \"/logs/\" only at the top, \"*.zip\" files by name. A line starting with \"!\" makes an\n"
         + "# exception: it takes back what an earlier pattern (or a built-in default) said. Lines\n"
         + "# starting with # are comments.\n";
+    private static final String PRIVATE_SYNTAX =
+        "# A line starting with \"?\" backs a path up in the store's private part instead\n"
+        + "# (private/store, beside the store's other private data): a copy of the store without\n"
+        + "# private/ restores everything else. \"!?\" backs it up in the store itself again; a\n"
+        + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n";
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# What Dragon Backup leaves out of world backups, in every world.",
-        SYNTAX
+        SYNTAX + PRIVATE_SYNTAX
             + "#\n"
             + "# Each world also has its own rules, which come after these and can override them:\n"
             + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Game folder backups use\n"
@@ -131,7 +138,7 @@ public class DragonBackupConfig {
         "# What Dragon Backup leaves out of game folder (environment) backups: the folder holding\n"
             + "# mods/ and config/, or the server folder. World folders are always left out (worlds\n"
             + "# have their own backups).",
-        SYNTAX
+        SYNTAX + PRIVATE_SYNTAX
             + "#\n"
             + "# World backups use world-backup.txt; what a restore keeps is in environment-restore.txt.",
         DEFAULT_ENVIRONMENT_PATTERNS,
@@ -162,7 +169,7 @@ public class DragonBackupConfig {
         + "# world (world-backup.txt in Dragon Backup's config folder, config/dragonbackup/rules/ or\n"
         + "# plugins/DragonBackup/rules/), which come first: a rule here can override them. This\n"
         + "# file is backed up with the world, so the rules travel with it.\n"
-        + SYNTAX
+        + SYNTAX + PRIVATE_SYNTAX
         + "#\n"
         + "# Example:\n"
         + "# data/somemod_cache/\n";

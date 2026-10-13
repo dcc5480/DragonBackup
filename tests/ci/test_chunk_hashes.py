@@ -63,7 +63,7 @@ def test_full_versions_carry_blob_hash_and_diffs_content_hash(tmp_path):
         assert content_hash is not None and len(content_hash) == 8
         assert blob_hash is None
     conn = sqlite3.connect(store / 'store.db')
-    assert conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()[0] == '9'
+    assert conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()[0] == '10'
     conn.close()
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 

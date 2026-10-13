@@ -35,6 +35,8 @@ public final class Verifier {
         public final AtomicLong hashUnhashed = new AtomicLong();
         public final List<String> missing = Collections.synchronizedList(new ArrayList<>());
         public final List<String> mismatches = Collections.synchronizedList(new ArrayList<>());
+        /** Not problems with the snapshot: its private files could not be checked (no private part). */
+        public final List<String> notes = Collections.synchronizedList(new ArrayList<>());
 
         Result(int version) {
             this.version = version;
@@ -51,6 +53,9 @@ public final class Verifier {
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
     /** Versions already rebuilt (shared across snapshots so each is checked once). */
     private final Set<String> checked = ConcurrentHashMap.newKeySet();
+    /** The private store and its verifier, once a snapshot names a private snapshot. */
+    private BackupStore privateStore;
+    private Verifier privatePart;
 
     public Verifier(BackupStore store, int threads) {
         this.store = store;
@@ -68,6 +73,11 @@ public final class Verifier {
     }
 
     public void close() {
+        if (privatePart != null) {
+            privatePart.close();
+            privateStore.close();
+            privatePart = null;
+        }
         synchronized (readers) {
             for (BackupStore r : readers) {
                 try {
@@ -117,7 +127,45 @@ public final class Verifier {
         } finally {
             pool.shutdownNow();
         }
+        verifyPrivatePart(manifest, deep, result);
         return result;
+    }
+
+    /** The snapshot's private files, in the private store's snapshot it names, counted in with its own. */
+    private void verifyPrivatePart(Map<String, Object> manifest, boolean deep, Result result) throws IOException {
+        Object meta = manifest.get("metadata");
+        Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+        if (!(version instanceof Number)) {
+            return;
+        }
+        if (privatePart == null) {
+            java.nio.file.Path path = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
+            if (!java.nio.file.Files.isDirectory(path)) {
+                result.notes.add("private files not checked: the store has no private part");
+                return;
+            }
+            privateStore = BackupStore.openReadOnly(path);
+            privatePart = new Verifier(privateStore, threads);
+        }
+        Result r;
+        try {
+            r = privatePart.verify(((Number) version).intValue(), deep);
+        } catch (IOException e) {
+            result.missing.add("private snapshot " + version + ": " + e.getMessage());
+            return;
+        }
+        result.chunksTotal.addAndGet(r.chunksTotal.get());
+        result.chunksFound.addAndGet(r.chunksFound.get());
+        result.filesTotal.addAndGet(r.filesTotal.get());
+        result.filesFound.addAndGet(r.filesFound.get());
+        result.hashChecked.addAndGet(r.hashChecked.get());
+        result.hashUnhashed.addAndGet(r.hashUnhashed.get());
+        for (String m : new ArrayList<>(r.missing)) {
+            result.missing.add("private: " + m);
+        }
+        for (String m : new ArrayList<>(r.mismatches)) {
+            result.mismatches.add("private: " + m);
+        }
     }
 
     private void verifyRegion(String key, Map<String, Object> entry, boolean deep, Result result) throws IOException {

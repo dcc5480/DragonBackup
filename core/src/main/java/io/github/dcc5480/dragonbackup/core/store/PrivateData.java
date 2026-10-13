@@ -46,6 +46,14 @@ public final class PrivateData {
         return storeRoot.resolve(DIR);
     }
 
+    /**
+     * The private store: a store of its own (store format 10) holding the files rules mark
+     * private ("?"), which snapshots name by "private_snapshot" in their metadata.
+     */
+    public static Path store(Path storeRoot) {
+        return dir(storeRoot).resolve("store");
+    }
+
     public static Path logsDir(Path storeRoot) {
         return dir(storeRoot).resolve("logs");
     }

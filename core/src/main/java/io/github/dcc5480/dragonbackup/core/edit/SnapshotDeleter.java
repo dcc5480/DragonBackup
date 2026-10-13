@@ -31,6 +31,10 @@ import java.util.TreeMap;
  *
  * <p>An environment snapshot that a remaining world snapshot links to is not deleted unless
  * forced: that world snapshot would restore without its game folder.
+ *
+ * <p>The private store's snapshots that no remaining snapshot names (the deleted ones'
+ * private parts, and any left by a backup that failed after taking its private part) are
+ * deleted the same way, in the private store.
  */
 public final class SnapshotDeleter {
     public static final class Result {
@@ -107,8 +111,18 @@ public final class SnapshotDeleter {
             Map<String, Object> m = Manifests.load(store, v);
             collector.name(PayloadEdits.section(m, "regions"), PayloadEdits.section(m, "other_files"), key -> true);
         }
+        Set<Integer> privateNamed = new HashSet<>();
+        for (int v : remaining.keySet()) {
+            Object meta = Manifests.loadMain(store, v).get("metadata");
+            Object pv = meta instanceof Map ? ((Map<?, ?>) meta).get(io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator.PRIVATE_SNAPSHOT_KEY)
+                    : null;
+            if (pv instanceof Number) {
+                privateNamed.add(((Number) pv).intValue());
+            }
+        }
         if (dryRun) {
             result.collected = collector.plan();
+            deletePrivatePart(privateNamed, true, result);
             result.sizeAfter = result.sizeBefore;
             return result;
         }
@@ -126,7 +140,31 @@ public final class SnapshotDeleter {
         result.collected = collector.run();
         EditFinish.finish(store, compact, result.warnings);
         result.sizeAfter = EditFinish.storeSize(store);
+        deletePrivatePart(privateNamed, false, result);
         return result;
+    }
+
+    /** Deletes the private store's snapshots not in named, adding its counts and sizes to result's. */
+    private void deletePrivatePart(Set<Integer> named, boolean dryRun, Result result) throws IOException {
+        Path path = PrivateData.store(store.root);
+        if (!Files.isDirectory(path)) {
+            return;
+        }
+        try (BackupStore priv = BackupStore.open(path)) {
+            Set<Integer> unnamed = new java.util.TreeSet<>(priv.manifestFiles().keySet());
+            unnamed.removeAll(named);
+            if (unnamed.isEmpty()) {
+                return;
+            }
+            Result r = new SnapshotDeleter(priv, unnamed, true, compact).delete(dryRun);
+            result.collected.add(r.collected);
+            result.payloadsWritten += r.payloadsWritten;
+            result.sizeBefore += r.sizeBefore;
+            result.sizeAfter += r.sizeAfter;
+            for (String w : r.warnings) {
+                result.warnings.add("private part: " + w);
+            }
+        }
     }
 
     /**

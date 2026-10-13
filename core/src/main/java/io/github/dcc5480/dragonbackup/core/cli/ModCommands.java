@@ -148,6 +148,12 @@ final class ModCommands {
         return total;
     }
 
+    /** What a snapshot's private part added (0 if it has none). */
+    private static long privatePartNewSize(BackupStore store, Map<String, Object> manifest) throws IOException {
+        Map<String, Object> privateManifest = Restorer.privateManifest(store, manifest);
+        return privateManifest == null ? 0 : snapshotTotalNewSize(privateManifest);
+    }
+
     private static long storeTotalSize(BackupStore store) throws IOException {
         store.flush();
         long total = store.countAndSize("chunks")[1] + store.countAndSize("files")[1] + Log.storeLogsSize(store.root);
@@ -159,6 +165,12 @@ final class ModCommands {
                 }
             } catch (IOException ignored) {
                 // skip unreadable manifests
+            }
+        }
+        Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
+        if (Files.isDirectory(privateStore)) {
+            try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+                total += storeTotalSize(priv);
             }
         }
         return total;
@@ -673,10 +685,11 @@ final class ModCommands {
             }
 
             long srcSize = worldSourceSize;
-            long added = snapshotTotalNewSize(manifest);
+            long added = snapshotTotalNewSize(manifest) + privatePartNewSize(store, manifest);
             long storeTotal = storeTotalSize(store);
             Long envSourceSize = environmentSourceSize;
-            Long envAdded = environmentManifest != null ? snapshotTotalNewSize(environmentManifest) : null;
+            Long envAdded = environmentManifest != null
+                    ? snapshotTotalNewSize(environmentManifest) + privatePartNewSize(environmentStore, environmentManifest) : null;
             Long envStoreTotal = environmentStore != null ? storeTotalSize(environmentStore) : null;
 
             Path cleanup = tempCopyRoot != null ? tempCopyRoot : restorePath;
@@ -979,6 +992,7 @@ final class ModCommands {
             restorer.leaveOut = replacedOnSwap(a, Manifests.load(store, version));
             Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
             reportProblems("Restore error", r.errors);
+            reportWarnings(r.warnings);
             Map<String, Object> endStats = new LinkedHashMap<>();
             endStats.put("version", version);
             endStats.put("output", output);
@@ -1248,6 +1262,11 @@ final class ModCommands {
             Map<String, Object> manifest = Manifests.load(store, version);
             regions = matchingKeys((Map<String, Object>) manifest.get("regions"), patterns);
             files = matchingKeys((Map<String, Object>) manifest.get("other_files"), patterns);
+            Map<String, Object> privateManifest = Restorer.privateManifest(store, manifest);
+            if (privateManifest != null) {
+                regions.addAll(matchingKeys((Map<String, Object>) privateManifest.get("regions"), patterns));
+                files.addAll(matchingKeys((Map<String, Object>) privateManifest.get("other_files"), patterns));
+            }
         }
         if (regions.isEmpty() && files.isEmpty()) {
             if (!quiet) {
@@ -1259,6 +1278,7 @@ final class ModCommands {
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Restorer.Result r = new Restorer(store, threads, null).restoreSelected(version, output, regions, files);
             reportProblems("Restore error", r.errors);
+            reportWarnings(r.warnings);
             long failed = r.filesFailed.get() + (r.chunksFailed.get() > 0 ? 1 : 0);
             if (!quiet) {
                 err.println("Restored selected files: " + (regions.size() + files.size() - failed) + " restored, " + failed + " failed");
@@ -1498,6 +1518,13 @@ final class ModCommands {
      * Logs every problem (up to {@link #MAX_LOGGED_PROBLEMS}) and prints the first few, so
      * damaged chunks can be found from the log.
      */
+    private void reportWarnings(List<String> warnings) {
+        for (String w : new ArrayList<>(warnings)) {
+            Log.warning(w);
+            err.println("Warning: " + w);
+        }
+    }
+
     static void reportProblems(String label, List<String> problems) {
         List<String> all;
         synchronized (problems) {

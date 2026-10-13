@@ -46,6 +46,8 @@ public final class StoreSearch {
         public Integer firstSnapshot;
         public Integer lastSnapshot;
         public int snapshotCount;
+        /** Found in the store's private part (the snapshots' numbers are the same). */
+        public boolean privatePart;
 
         Match(String kind, String key, String chunk, int version) {
             this.kind = kind;
@@ -62,6 +64,9 @@ public final class StoreSearch {
                 m.put("chunk", chunk);
             }
             m.put("version", (long) version);
+            if (privatePart) {
+                m.put("private", true);
+            }
             m.put("where", new ArrayList<Object>(where));
             if (firstSnapshot != null) {
                 m.put("snapshots", new ArrayList<Object>(java.util.Arrays.asList((long) firstSnapshot, (long) lastSnapshot)));

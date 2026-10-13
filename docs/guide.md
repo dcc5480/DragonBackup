@@ -266,8 +266,12 @@ recognize: leave those out with a rule (below) if the backups may be shared.
 
 Rules use the same syntax as `.gitignore` files: one pattern per line, `cache/` a folder
 of that name anywhere, `/logs/` only at the top, `*.zip` files by name, and a line starting
-with `!` takes back what an earlier rule (or a default) says. They are in plain text files,
-which Dragon Backup creates with explanations and the defaults listed:
+with `!` takes back what an earlier rule (or a default) says. A line starting with `?`
+backs a path up in the store's private part instead ([sharing backups](#sharing-backups)),
+and `!?` back in the store itself; a `!` rule after a `?` rule un-ignores without changing
+which part a path goes to, and a name that really starts with `?` is written `\?`. Later
+rules win. They are in plain text files, which Dragon Backup creates with explanations and
+the defaults listed:
 
 | File | Applies to |
 |---|---|
@@ -289,6 +293,9 @@ config/somemod/cache/
 
 # Keep this file even though another rule leaves its folder out
 !backups/keep-me.txt
+
+# Back up a mod's chat history, but in the private part
+?config/chatmod/history/
 ```
 
 Paths left out of a backup are left as they are by a restore of it: the current ones are
@@ -327,18 +334,22 @@ between Windows, macOS and Linux keeps working.
 Each store (`dragon_backups/<world>`, `dragon_backups/_environments/<game folder>`) has a
 `private` folder: the folders on this computer that each backup came from (which name your
 account on it), who asked for each backup, where imported backups were downloaded from,
-and the logs. To give someone a world's history, copy its store without `private`: it
-restores the same, and its links between a world's backups and its game folder's backups
-still work if you share both stores in the same layout.
+the store's logs, and the private part of the backups (`private/store`): the files `?`
+rules choose, by default the game folder's `logs/` and `crash-reports/` (player names, IP
+addresses, chat, this computer's paths). They are backed up and restored like the rest. To
+give someone a world's history, copy its store without `private`: it restores the same,
+without the private files (a restore says they are missing), and its links between a
+world's backups and its game folder's backups still work if you share both stores in the
+same layout.
 
 What a backup holds is still yours to judge before sharing:
 
 - **A world's backups** hold every player's UUID (their player files, statistics and
   advancements, the owners of pets), from which their current names can be looked up, and
   anything players wrote: signs, books, item names.
-- **A game folder's backups are not for sharing.** Besides mods and configs, they hold logs
-  (player names, IP addresses, chat), the server's list of players, and whatever mods keep
-  in their configs, such as tokens or passwords. Saved logins are left out by default
+- **A game folder's backups are not for sharing.** Besides mods and configs, they hold the
+  server's list of players, whatever mods keep in their configs, such as tokens or
+  passwords, and logs that mods write elsewhere than `logs/`. Saved logins are left out by default
   ([what is backed up](#what-is-backed-up)), but no rule can recognise every secret.
 
 The command-line tool's `find` lists every stored version that holds a text or a player's

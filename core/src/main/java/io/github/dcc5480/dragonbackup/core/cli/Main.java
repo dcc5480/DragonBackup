@@ -127,7 +127,7 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into");
+            "--swap-into", "--private", "--environment-private");
     /** Options taking every following value up to the next option ("-" and "" are values). */
     private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 
@@ -450,7 +450,7 @@ public final class Main {
                 excludes.add(storeReal);
                 ScanPolicy envPolicy = ScanPolicy.build(environment, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS,
                         environmentStorePath, a.all("--environment-exclude"), a.all("--environment-include"),
-                        a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")), excludes);
+                        a.all("--environment-private"), a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")), excludes);
                 SnapshotCreator.Options env = copy(base);
                 env.snapshotKind = "environment";
                 env.name = name;
@@ -474,7 +474,7 @@ public final class Main {
                 }
             }
             ScanPolicy worldPolicy = ScanPolicy.build(world, ScanPolicy.DEFAULT_WORLD_PATTERNS, storeReal,
-                    a.all("--exclude"), a.all("--include"),
+                    a.all("--exclude"), a.all("--include"), a.all("--private"),
                     a.one("--policy-file") == null ? null : Paths.get(a.one("--policy-file")), null);
             SnapshotCreator.Options opt = copy(base);
             opt.name = name;
@@ -636,6 +636,9 @@ public final class Main {
                         ModCommands.reportProblems("  missing", r.missing);
                         ModCommands.reportProblems("  damaged", r.mismatches);
                     }
+                    for (String note : r.notes) {
+                        out.println("Snapshot " + v + ": " + note);
+                    }
                 }
             } finally {
                 verifier.close();
@@ -732,21 +735,32 @@ public final class Main {
             throw new UsageException("usage: find TEXT_OR_UUID [--ignore-case] [--regex] [--json]");
         }
         String query = String.join(" ", a.positional());
-        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
-            io.github.dcc5480.dragonbackup.core.edit.StoreSearch search;
-            if (a.flag("--regex")) {
-                java.util.regex.Pattern pattern;
-                try {
-                    pattern = java.util.regex.Pattern.compile(query, a.flag("--ignore-case")
-                            ? java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE : 0);
-                } catch (java.util.regex.PatternSyntaxException e) {
-                    throw new UsageException("not a regular expression: " + e.getDescription());
-                }
-                search = new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, pattern, threads);
-            } else {
-                search = new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, a.flag("--ignore-case"), threads);
+        java.util.regex.Pattern pattern = null;
+        if (a.flag("--regex")) {
+            try {
+                pattern = java.util.regex.Pattern.compile(query, a.flag("--ignore-case")
+                        ? java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE : 0);
+            } catch (java.util.regex.PatternSyntaxException e) {
+                throw new UsageException("not a regular expression: " + e.getDescription());
             }
-            io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r = search.run();
+        }
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
+            io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r = search(store, query, pattern, a.flag("--ignore-case"));
+            Path privatePath = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(storePath);
+            if (Files.isDirectory(privatePath)) {
+                try (BackupStore priv = BackupStore.openReadOnly(privatePath)) {
+                    io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result p = search(priv, query, pattern, a.flag("--ignore-case"));
+                    for (io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Match match : p.matches) {
+                        match.privatePart = true;
+                        r.matches.add(match);
+                    }
+                    r.chunkVersions += p.chunkVersions;
+                    r.fileVersions += p.fileVersions;
+                    for (String e : p.errors) {
+                        r.errors.add("private part: " + e);
+                    }
+                }
+            }
             if (a.flag("--json")) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 List<Object> matches = new ArrayList<>();
@@ -764,7 +778,8 @@ public final class Main {
                     String used = match.firstSnapshot == null ? "in no snapshot"
                             : match.firstSnapshot.equals(match.lastSnapshot) ? "snapshot " + match.firstSnapshot
                             : "snapshots " + match.firstSnapshot + "-" + match.lastSnapshot + " (" + match.snapshotCount + ")";
-                    out.println(what + " v" + match.version + " (" + used + "): " + String.join(", ", match.where));
+                    out.println(what + " v" + match.version + (match.privatePart ? " [private]" : "") + " (" + used + "): "
+                            + String.join(", ", match.where));
                 }
                 for (String e : r.errors) {
                     err.println("Could not search " + e);
@@ -776,6 +791,12 @@ public final class Main {
             }
             return r.errors.isEmpty() ? 0 : 1;
         }
+    }
+
+    private io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result search(BackupStore store, String query,
+            java.util.regex.Pattern pattern, boolean ignoreCase) throws IOException {
+        return (pattern != null ? new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, pattern, threads)
+                : new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, ignoreCase, threads)).run();
     }
 
     /**

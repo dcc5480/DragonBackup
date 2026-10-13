@@ -3,6 +3,7 @@ package io.github.dcc5480.dragonbackup.core.snapshot;
 import io.github.dcc5480.dragonbackup.core.io.RegionWriter;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PortableNames;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -36,6 +37,19 @@ public final class Restorer {
         public final List<String> skipped = Collections.synchronizedList(new ArrayList<>());
         /** Regions and files not written because the swap replaces or removes them (see leaveOut). */
         public final AtomicLong leftOut = new AtomicLong();
+        /** Problems that do not fail the restore (the private store missing). */
+        public final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
+
+        void add(Result other) {
+            chunksRestored.addAndGet(other.chunksRestored.get());
+            chunksFailed.addAndGet(other.chunksFailed.get());
+            filesRestored.addAndGet(other.filesRestored.get());
+            filesFailed.addAndGet(other.filesFailed.get());
+            leftOut.addAndGet(other.leftOut.get());
+            errors.addAll(other.errors);
+            skipped.addAll(other.skipped);
+            warnings.addAll(other.warnings);
+        }
 
         public boolean ok() {
             return chunksFailed.get() == 0 && filesFailed.get() == 0;
@@ -208,7 +222,47 @@ public final class Restorer {
             pool.shutdownNow();
             closeReaders();
         }
+        restorePrivatePart(manifest, output, onlyRegions, onlyFiles, sink, result);
         return result;
+    }
+
+    /**
+     * The manifest of the private store's snapshot holding a snapshot's private files, or
+     * null (none, or the store has no private part).
+     */
+    public static Map<String, Object> privateManifest(BackupStore store, Map<String, Object> manifest) throws IOException {
+        Object meta = manifest.get("metadata");
+        Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+        Path privateStore = PrivateData.store(store.root);
+        if (!(version instanceof Number) || !Files.isDirectory(privateStore)) {
+            return null;
+        }
+        try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+            return Manifests.load(priv, ((Number) version).intValue());
+        }
+    }
+
+    /** The snapshot's private files, from the private store's snapshot it names (see SnapshotCreator.backUpPrivateFiles). */
+    private void restorePrivatePart(Map<String, Object> manifest, Path output, List<String> onlyRegions, List<String> onlyFiles,
+                                    Sink sink, Result result) throws IOException {
+        Object meta = manifest.get("metadata");
+        Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+        if (!(version instanceof Number)) {
+            return;
+        }
+        Path privateStore = PrivateData.store(store.root);
+        if (!Files.isDirectory(privateStore)) {
+            result.warnings.add("this snapshot's private files were not restored: the store has no private part ("
+                    + PrivateData.DIR + "/store), as when it was copied without " + PrivateData.DIR + "/");
+            return;
+        }
+        try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+            Restorer part = new Restorer(priv, threads, log);
+            part.onRegionProcessed = onRegionProcessed;
+            part.onFileProcessed = onFileProcessed;
+            part.leaveOut = leaveOut;
+            result.add(part.run(((Number) version).intValue(), output, onlyRegions, onlyFiles, sink, null));
+        }
     }
 
     /** Leaves out (as failures, by name) entries whose path Windows cannot hold; see PortableNames. */

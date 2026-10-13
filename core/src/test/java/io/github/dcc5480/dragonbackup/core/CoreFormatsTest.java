@@ -87,6 +87,23 @@ class CoreFormatsTest {
     }
 
     @Test
+    void privateRules(@TempDir Path dir) throws IOException {
+        ScanPolicy.Compiled c = new ScanPolicy(Collections.<String>emptyList(), java.util.Arrays.asList(
+                "?logs/", "logs/", "!logs/", "!?logs/public.txt", "?!config/", "\\?odd.txt", "cache/", "?", "!?"),
+                Collections.<Path>emptyList(), Collections.<Path>emptyList()).compile(dir);
+        assertTrue(c.hasPrivate());
+        assertTrue(c.isPrivate("logs/latest.log"));
+        assertEquals(Boolean.FALSE, c.decision("logs/latest.log"), "un-ignored by the last rule");
+        assertTrue(!c.isPrivate("logs/public.txt"));
+        assertTrue(!c.isPrivate("config/a.cfg") && c.decision("config/a.cfg") == null, "?! is no rule");
+        assertTrue(c.excludes("?odd.txt") && !c.excludes("xodd.txt"), "\\? is a literal ?");
+        assertTrue(c.excludes("cache/x") && !c.isPrivate("cache/x"));
+        assertTrue(!c.withoutPrivate().hasPrivate());
+        assertEquals(null, c.withoutPrivate().decision("odd/logs.txt"));
+        assertEquals(Boolean.FALSE, c.withoutPrivate().decision("logs/latest.log"), "only logs/ and !logs/ are left");
+    }
+
+    @Test
     void nbtRoundTripIsExact() {
         LinkedHashMap<String, Object> root = new LinkedHashMap<>();
         root.put("b", (byte) -3);

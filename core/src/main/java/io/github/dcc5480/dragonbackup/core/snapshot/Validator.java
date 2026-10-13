@@ -67,6 +67,37 @@ public final class Validator {
             this.maxErrors = maxErrors;
         }
 
+        private AtomicLong[] counters() {
+            return new AtomicLong[]{chunksTotal, chunksManifestTotal, chunksRemoved, chunksValid, chunksInvalid, chunksEdited,
+                    filesEdited, filesTotal, filesValid, filesInvalid, nbtTotal, nbtValid, nbtInvalid, binTotal, binValid, binInvalid};
+        }
+
+        @SuppressWarnings("unchecked")
+        private List<String>[] lists() {
+            return new List[]{chunkErrors, regionErrors, fileErrors, nbtErrors, binErrors, filesMissingInOriginal};
+        }
+
+        /** Another result (a snapshot's private part) counted in. */
+        void add(Result other) {
+            AtomicLong[] mine = counters();
+            AtomicLong[] theirs = other.counters();
+            for (int i = 0; i < mine.length; i++) {
+                mine[i].addAndGet(theirs[i].get());
+            }
+            List<String>[] myLists = lists();
+            List<String>[] theirLists = other.lists();
+            for (int i = 0; i < myLists.length; i++) {
+                for (String m : new ArrayList<>(theirLists[i])) {
+                    if (myLists[i].size() < maxErrors) {
+                        myLists[i].add("private: " + m);
+                    }
+                }
+            }
+            if (!other.valid.get()) {
+                valid.set(false);
+            }
+        }
+
         void error(List<String> list, String message) {
             valid.set(false);
             synchronized (list) {
@@ -216,7 +247,24 @@ public final class Validator {
                 readers.clear();
             }
         }
+        validatePrivatePart(manifest, source, maxErrors, result);
         return result;
+    }
+
+    /** The snapshot's private files, in the private store's snapshot it names, against the same source. */
+    private void validatePrivatePart(Map<String, Object> manifest, Path source, int maxErrors, Result result) throws IOException {
+        Object meta = manifest.get("metadata");
+        Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+        java.nio.file.Path path = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
+        if (!(version instanceof Number) || !java.nio.file.Files.isDirectory(path)) {
+            return;
+        }
+        try (BackupStore priv = BackupStore.openReadOnly(path)) {
+            Validator part = new Validator(priv, threads, full);
+            part.onRegionProcessed = onRegionProcessed;
+            part.onFileProcessed = onFileProcessed;
+            result.add(part.validate(((Number) version).intValue(), source, maxErrors));
+        }
     }
 
     private static String hex(byte[] b) {

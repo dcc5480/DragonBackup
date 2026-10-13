@@ -7,6 +7,7 @@ import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
@@ -77,7 +78,14 @@ public final class SnapshotCreator {
          * may hold just those); everything else is listed as in the previous snapshot.
          */
         public ChunkRange range;
+        /** This is the private part of a snapshot (see backUpPrivateFiles): nothing is split off. */
+        public boolean privatePart;
+        /** The snapshot's number, if not the store's next (a private part takes its snapshot's). */
+        public Integer version;
     }
+
+    /** Manifest metadata: the private store's snapshot holding this snapshot's private files. */
+    public static final String PRIVATE_SNAPSHOT_KEY = "private_snapshot";
 
     private final BackupStore store;
     private final Options opt;
@@ -132,7 +140,56 @@ public final class SnapshotCreator {
     /** Takes a snapshot of source (waiting while the store is being edited); returns its version. */
     public int create(Path source) throws IOException {
         try (java.io.Closeable lock = store.writeLock(true)) {
+            backUpPrivateFiles(source.toAbsolutePath().normalize());
             return createLocked(source);
+        }
+    }
+
+    /**
+     * The paths the rules mark private ("?") go to the store's private store (a store of its
+     * own, in the same format, in {@code <store>/private/store}) as a snapshot of their own,
+     * taken first, under this snapshot's number; this snapshot leaves them out and names
+     * that one in its metadata. Their versions are diffed against their own earlier ones, as
+     * here. A private snapshot under that number already (left by a backup that failed after
+     * taking it) is deleted first.
+     */
+    private void backUpPrivateFiles(Path source) throws IOException {
+        if (opt.privatePart || opt.policy == null || opt.range != null || !Files.isDirectory(source)) {
+            return;
+        }
+        ScanPolicy.Compiled rules = opt.policy.compile(source);
+        if (!rules.hasPrivate()) {
+            return;
+        }
+        SourceScan[] split = (opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy)).splitPrivate(rules);
+        opt.scan = split[0];
+        if (split[1].isEmpty()) {
+            return;
+        }
+        Options p = new Options();
+        p.enableDiffs = opt.enableDiffs;
+        p.diffThreshold = opt.diffThreshold;
+        p.snapshotKind = opt.snapshotKind;
+        p.name = opt.name;
+        p.worldName = opt.worldName;
+        p.createdAt = opt.createdAt;
+        p.minecraftInfoPath = opt.minecraftInfoPath;
+        p.threads = opt.threads;
+        p.log = opt.log;
+        p.onRegionProcessed = opt.onRegionProcessed;
+        p.onFileProcessed = opt.onFileProcessed;
+        p.scan = split[1];
+        p.privatePart = true;
+        p.version = store.nextVersion();
+        try (BackupStore priv = BackupStore.open(PrivateData.store(store.root))) {
+            if (priv.manifestFiles().containsKey(p.version)) {
+                new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(priv, java.util.Collections.singleton(p.version), true, false)
+                        .delete(false);
+            }
+            SnapshotCreator creator = new SnapshotCreator(priv, p);
+            int privateVersion = creator.create(source);
+            warnings.addAll(creator.warnings);
+            opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) privateVersion);
         }
     }
 
@@ -144,7 +201,7 @@ public final class SnapshotCreator {
             throw new IOException("World path does not exist: " + source);
         }
         boolean world = opt.snapshotKind.equals("world");
-        version = store.nextVersion();
+        version = opt.version != null ? opt.version : store.nextVersion();
         // The snapshot before it (deleted snapshots leave gaps in the numbers).
         Integer prevVersion = store.manifestFiles().lowerKey(version);
         String mcVersion = null;

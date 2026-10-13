@@ -69,6 +69,20 @@ public final class Collector {
         /** Placeholders not made because the base's chain was already long. */
         public long chainTooLong;
 
+        /** Another store's counts (the private store's) added in. */
+        public void add(Stats o) {
+            fileVersionsDeleted += o.fileVersionsDeleted;
+            chunkVersionsDeleted += o.chunkVersionsDeleted;
+            regionRowsDeleted += o.regionRowsDeleted;
+            partsDeleted += o.partsDeleted;
+            placeholders += o.placeholders;
+            recomputed += o.recomputed;
+            storedWhole += o.storedWhole;
+            storedWholeFirst += o.storedWholeFirst;
+            placeholderFailed += o.placeholderFailed;
+            chainTooLong += o.chainTooLong;
+        }
+
         /** One line for people. */
         public String describe(boolean dryRun) {
             return (dryRun ? "Would delete " : "Deleted ") + fileVersionsDeleted + " file and " + chunkVersionsDeleted

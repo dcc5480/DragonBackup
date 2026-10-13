@@ -57,6 +57,7 @@ public final class StoreEditor {
 
     private final BackupStore store;
     private final ScanPolicy.Compiled patterns;
+    private final List<String> patternList;
     private final Set<Integer> selected;
     private final String note;
     private final boolean compact;
@@ -67,19 +68,39 @@ public final class StoreEditor {
      */
     public StoreEditor(BackupStore store, List<String> patterns, Set<Integer> selected, String note, boolean compact) {
         this.store = store;
+        this.patternList = patterns;
         this.patterns = ScanPolicy.compilePatterns(patterns);
         this.selected = selected;
         this.note = note == null || note.trim().isEmpty() ? null : note.trim();
         this.compact = compact;
     }
 
+    /** Removes the paths from the chosen snapshots, in the store and in its private part (same numbers). */
     public Result remove(boolean dryRun) throws IOException {
+        Result result;
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: remove once it is done");
             }
-            return removeLocked(dryRun);
+            result = removeLocked(dryRun);
         }
+        Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
+        if (java.nio.file.Files.isDirectory(privateStore)) {
+            try (BackupStore priv = BackupStore.open(privateStore)) {
+                Result r = new StoreEditor(priv, patternList, selected, note, compact).remove(dryRun);
+                for (Map.Entry<Integer, List<String>> e : r.removed.entrySet()) {
+                    result.removed.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).addAll(e.getValue());
+                }
+                result.collected.add(r.collected);
+                result.payloadsWritten += r.payloadsWritten;
+                result.sizeBefore += r.sizeBefore;
+                result.sizeAfter += r.sizeAfter;
+                for (String w : r.warnings) {
+                    result.warnings.add("private part: " + w);
+                }
+            }
+        }
+        return result;
     }
 
     private Result removeLocked(boolean dryRun) throws IOException {

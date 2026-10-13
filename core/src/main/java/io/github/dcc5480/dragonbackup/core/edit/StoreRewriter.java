@@ -112,20 +112,47 @@ public final class StoreRewriter {
      */
     public StoreRewriter(BackupStore store, String from, String to, boolean regex, boolean ignoreCase, boolean random, String note,
                          boolean compact, int threads) {
+        this(store, Replacement.of(from, to, regex, ignoreCase, random), note, compact, threads);
+    }
+
+    /** With a replacement already made: the private part's, so random replacements are the same in both. */
+    private StoreRewriter(BackupStore store, Replacement replacement, String note, boolean compact, int threads) {
         this.store = store;
-        this.replacement = Replacement.of(from, to, regex, ignoreCase, random);
+        this.replacement = replacement;
         this.note = note == null || note.trim().isEmpty() ? null : note.trim();
         this.compact = compact;
         this.threads = threads;
     }
 
+    /** Rewrites the store, then its private part with the same replacement (each random one the same). */
     public Result rewrite(boolean dryRun) throws IOException {
+        Result result;
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: rewrite once it is done");
             }
-            return rewriteLocked(dryRun);
+            result = rewriteLocked(dryRun);
         }
+        java.nio.file.Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
+        if (java.nio.file.Files.isDirectory(privateStore)) {
+            try (BackupStore priv = BackupStore.open(privateStore)) {
+                Result r = new StoreRewriter(priv, replacement, note, compact, threads).rewrite(dryRun);
+                result.chunkVersionsRewritten += r.chunkVersionsRewritten;
+                result.fileVersionsRewritten += r.fileVersionsRewritten;
+                result.filesRenamed += r.filesRenamed;
+                result.storedWhole += r.storedWhole;
+                result.payloadsWritten += r.payloadsWritten;
+                for (Map.Entry<Integer, Integer> e : r.changedBySnapshot.entrySet()) {
+                    result.changedBySnapshot.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+                result.sizeBefore += r.sizeBefore;
+                result.sizeAfter += r.sizeAfter;
+                for (String w : r.warnings) {
+                    result.warnings.add("private part: " + w);
+                }
+            }
+        }
+        return result;
     }
 
     private Result rewriteLocked(boolean dryRun) throws IOException {

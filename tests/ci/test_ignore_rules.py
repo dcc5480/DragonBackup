@@ -37,8 +37,11 @@ def test_environment_rules_choose_what_is_backed_up(tmp_path):
                '--environment-name', 'server', '--environment-policy-file', str(rules))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'server')
-    assert {'server.properties', 'config/mod.cfg', 'crash-reports/crash-1.txt'} <= files
-    assert not any(f.startswith(('logs/', 'saves/')) for f in files), files
+    assert {'server.properties', 'config/mod.cfg'} <= files
+    assert not any(f.startswith(('logs/', 'saves/', 'crash-reports/')) for f in files), files
+    # Crash reports are private by default: the one taken back goes to the private part.
+    private = backed_up_files(tmp_path / 'dragon_backups' / '_environments' / 'server' / 'private' / 'store')
+    assert private == {'crash-reports/crash-1.txt'}
 
 
 def test_a_store_inside_the_folder_is_never_backed_up(tmp_path):

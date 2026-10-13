@@ -157,7 +157,7 @@ public final class Preserve {
      */
     public static java.util.function.Predicate<String> replacedOnSwap(Path live, ScanPolicy backup, ScanPolicy restore, List<String> keep,
                                                                       List<String> skip) throws IOException {
-        Rules rules = new Rules(restore.compile(live), backup.compile(live), keep, skip);
+        Rules rules = new Rules(restore.compile(live).withoutPrivate(), backup.compile(live), keep, skip);
         return key -> {
             String k = key.replace('\\', '/');
             for (int slash = k.indexOf('/'); slash > 0; slash = k.indexOf('/', slash + 1)) {
@@ -171,8 +171,8 @@ public final class Preserve {
 
     public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
                                                     List<String> skip) throws IOException {
-        Rules sourceRules = new Rules(restore.compile(source), backup.compile(source), keep, skip);
-        Rules destRules = new Rules(restore.compile(dest), backup.compile(dest), keep, skip);
+        Rules sourceRules = new Rules(restore.compile(source).withoutPrivate(), backup.compile(source), keep, skip);
+        Rules destRules = new Rules(restore.compile(dest).withoutPrivate(), backup.compile(dest), keep, skip);
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("paths_selected", 0L);
         stats.put("paths_moved", 0L);

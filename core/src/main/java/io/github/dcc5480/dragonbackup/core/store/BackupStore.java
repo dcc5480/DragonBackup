@@ -54,9 +54,11 @@ public final class BackupStore implements AutoCloseable {
      * file versions and large files' parts compressed, or shared with another stored
      * version, and append diffs for files that only grew (files.encoding, files.size,
      * file_parts.encoding; see FileEncoding and LargeFiles); 9 manifests hold no absolute
-     * paths, which go with other private data into private/ (see PrivateData).
+     * paths, which go with other private data into private/ (see PrivateData); 10 a
+     * snapshot's private files may be in the private store (PrivateData.store), which it
+     * names by "private_snapshot".
      */
-    public static final int STORE_FORMAT_VERSION = 9;
+    public static final int STORE_FORMAT_VERSION = 10;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 

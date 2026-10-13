@@ -534,9 +534,34 @@ refer to it (by its content hash, which the same index answers) and either keepi
 moving its data to one of them. That is a few index lookups per deleted version, not a scan
 of the store.
 
+## Store format 10: the private part
+
+Paths a rule marks private (`?pattern`, `--private`; by default the game folder's `logs/`
+and `crash-reports/`) are backed up in `<store>/private/store`, a store of its own in the
+same format. A backup scans the source once, splits what it found (`SourceScan.splitPrivate`),
+and takes the private part first, as a snapshot of the private store under the number the
+snapshot itself then gets (`SnapshotCreator.backUpPrivateFiles`); the snapshot leaves those
+paths out and names the private one in its metadata (`private_snapshot`). Private files
+are diffed against their own earlier versions as usual. A private snapshot under that
+number already (left by a backup that failed after taking it) is deleted first.
+
+Restores (`Restorer`), verify (`Verifier`), the check after each backup (`Validator`),
+`delete` (which also deletes private snapshots no snapshot names), `remove` and `rewrite`
+(with the same replacement, so each random one is the same in both) cover both stores;
+`find` marks what it finds in the private part. Without `private/store` a restore restores
+the rest and warns, and `verify` notes that private files were not checked. On the 1.7.10
+sample game folder (446 logs) the rows are the same bytes as before, split between the two
+databases; the second database costs 0.23% more space, and backups take as long.
+
+Rules: the last `?` or `!?` rule that matches decides which part a path goes to; ignore
+rules leave that as it is, and a `?` rule also un-ignores, so `?p` then `p` then `!p`
+backs `p` up privately. `?!` is refused. Restore rules ignore `?` rules
+(`Compiled.withoutPrivate`). Format 9 stores need no change: format 10 only says a store
+may have a private part, so that older versions, which would restore without it, refuse it.
+
 ## Store format 9
 
-The store format to be kept from the first release on. Format 8 stores are upgraded in
+The store format to be kept from the first release on (now with format 10's private part). Format 8 stores are upgraded in
 place the first time a backup or an editing command writes to them. Commands that only
 read a store (`BackupStore.openReadOnly`) never upgrade it: they open it read-only, and
 temporary tables and views stand in for the tables and columns an older store lacks.

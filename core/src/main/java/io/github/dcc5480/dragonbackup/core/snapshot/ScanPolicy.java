@@ -35,7 +35,11 @@ public final class ScanPolicy {
     public static final List<String> DEFAULT_ENVIRONMENT_PATTERNS;
 
     static {
-        List<String> env = new ArrayList<>(DEFAULT_SHARED_PATTERNS);
+        // Logs and crash reports (names, IP addresses, chat, the computer's paths) go to the
+        // private store ("?"); first, so that what the rules after leave out (caches, other
+        // backups, the stores and their own logs) stays out.
+        List<String> env = new ArrayList<>(Arrays.asList("?logs/", "?crash-reports/"));
+        env.addAll(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
         // example config/<mod>/world/) is part of the environment. These names are only the
         // defaults: the world folders the game or server reports are left out of environment
@@ -69,6 +73,12 @@ public final class ScanPolicy {
      */
     public static ScanPolicy build(Path root, List<String> basePatterns, Path storePath, List<String> exclude,
                                    List<String> include, Path policyFile, List<Path> extraExcludePaths) {
+        return build(root, basePatterns, storePath, exclude, include, null, policyFile, extraExcludePaths);
+    }
+
+    /** As above, with --private patterns ("?" rules) after --include ones. */
+    public static ScanPolicy build(Path root, List<String> basePatterns, Path storePath, List<String> exclude,
+                                   List<String> include, List<String> privately, Path policyFile, List<Path> extraExcludePaths) {
         List<String> patterns = new ArrayList<>();
         if (exclude != null) {
             patterns.addAll(exclude);
@@ -76,6 +86,11 @@ public final class ScanPolicy {
         if (include != null) {
             for (String p : include) {
                 patterns.add("!" + p);
+            }
+        }
+        if (privately != null) {
+            for (String p : privately) {
+                patterns.add("?" + p);
             }
         }
         List<Path> files = new ArrayList<>();
@@ -112,13 +127,39 @@ public final class ScanPolicy {
     private static void append(List<String> out, String pattern) {
         out.add(pattern);
         String stripped = pattern.trim();
-        boolean negated = stripped.startsWith("!");
-        String body = negated ? stripped.substring(1) : stripped;
+        String mark = stripped.startsWith("!?") ? "!?" : stripped.startsWith("!") || stripped.startsWith("?") ? stripped.substring(0, 1) : "";
+        String body = stripped.substring(mark.length());
         if (!body.endsWith("/")) {
             return;
         }
-        String descendants = body + "**";
-        out.add(negated ? "!" + descendants : descendants);
+        out.add(mark + body + "**");
+    }
+
+    /**
+     * A rule file's line: gitignore syntax, plus a leading "?" for "back this up in the
+     * private store" (which also un-ignores it, as "!" does) and "!?" for "back it up in
+     * the main store"; a literal leading "?" is written "\?". "?!" is refused (null, as for
+     * a comment), so that the two orders cannot be mistaken for each other.
+     */
+    static Compiled.Rule compileRule(String pattern) {
+        String p = pattern.trim();
+        Boolean privately = null;
+        if (p.startsWith("?!")) {
+            return null;
+        } else if (p.startsWith("!?")) {
+            privately = Boolean.FALSE;
+            p = "!" + p.substring(2);
+        } else if (p.startsWith("?")) {
+            privately = Boolean.TRUE;
+            p = "!" + p.substring(1);
+        } else if (p.startsWith("\\?")) {
+            p = "[?]" + p.substring(2);
+        }
+        if (privately != null && p.trim().length() < 2) {
+            return null;
+        }
+        Compiled.Rule rule = GitWildMatch.compile(p);
+        return rule == null ? null : new Compiled.Rule(rule.regex, rule.include, privately);
     }
 
     private static String normalizePolicyPath(String path) {
@@ -174,7 +215,7 @@ public final class ScanPolicy {
         }
         List<Compiled.Rule> rules = new ArrayList<>();
         for (String p : all) {
-            Compiled.Rule rule = GitWildMatch.compile(p);
+            Compiled.Rule rule = compileRule(p);
             if (rule != null) {
                 rules.add(rule);
             }
@@ -199,10 +240,17 @@ public final class ScanPolicy {
         static final class Rule {
             final Pattern regex;
             final boolean include;
+            /** "?" rules: true; "!?" rules: false; others: null (privacy unchanged). */
+            final Boolean privately;
 
             Rule(Pattern regex, boolean include) {
+                this(regex, include, null);
+            }
+
+            Rule(Pattern regex, boolean include, Boolean privately) {
                 this.regex = regex;
                 this.include = include;
+                this.privately = privately;
             }
         }
 
@@ -215,6 +263,41 @@ public final class ScanPolicy {
         /** Whether a path (relative, '/'-separated; directories end with '/') is excluded. */
         public boolean excludes(String relative) {
             return Boolean.TRUE.equals(decision(relative));
+        }
+
+        /**
+         * Whether a path backed up goes to the private store: the last "?" or "!?" rule that
+         * matches it decides (ignore rules do not change it); none, no.
+         */
+        public boolean isPrivate(String relative) {
+            boolean result = false;
+            for (Rule rule : rules) {
+                if (rule.privately != null && rule.regex.matcher(relative).matches()) {
+                    result = rule.privately;
+                }
+            }
+            return result;
+        }
+
+        /** Whether any rule sends paths to the private store. */
+        public boolean hasPrivate() {
+            for (Rule rule : rules) {
+                if (Boolean.TRUE.equals(rule.privately)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** These rules without "?" and "!?" ones (restore rules have no private store to choose). */
+        public Compiled withoutPrivate() {
+            List<Rule> kept = new ArrayList<>();
+            for (Rule rule : rules) {
+                if (rule.privately == null) {
+                    kept.add(rule);
+                }
+            }
+            return new Compiled(kept);
         }
 
         /** True or false from the last rule that matches the path, null when none does. */

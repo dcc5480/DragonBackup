@@ -117,7 +117,7 @@ def test_format_8_stores_are_upgraded(tmp_path):
 
     mod_backup(root, backups)  # opens the store for writing
     with sqlite3.connect(store / 'store.db') as conn:
-        assert conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()[0] == '9'
+        assert conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()[0] == '10'
     assert str(tmp_path) not in shared_text(store) and 'Alex' not in shared_text(store)
     assert not (store / 'logs').exists()
     assert (private_dir / 'logs' / 'notify' / 'dragonbackup_notify_1.json').exists()
