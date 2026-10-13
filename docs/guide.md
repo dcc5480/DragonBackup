@@ -255,9 +255,9 @@ warning naming it so it can be left out.
 
 Saved logins are left out too: files and folders whose name says not to send or share
 them (`DO_NOT_SEND`, `DO_NOT_SHARE`), as an account-switcher mod names its folder, and the
-official launcher's account files (`launcher_accounts*.json`,
-`launcher_msa_credentials*.bin`, and `launcher_profiles*.json`, where older launchers kept
-them). A restore leaves the current ones as they are; losing the game folder loses only
+official launcher's files at the top of the game folder (`launcher_*`: its accounts and
+tokens, and `launcher_profiles.json`, where older launchers kept them), and an account
+mod's saved login (`.ReAuth.cfg`). A restore leaves the current ones as they are; losing the game folder loses only
 the launcher's list of installations, which the launcher recreates with its defaults. Mods can
 keep other secrets, such as tokens or passwords in their configs, which backups cannot
 recognize: leave those out with a rule (below) if the backups may be shared.

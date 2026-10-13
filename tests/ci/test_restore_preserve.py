@@ -238,3 +238,38 @@ def test_a_restore_leaves_out_what_the_swap_replaces(tmp_path, kind):
         assert proc.returncode == 0, proc.stdout + proc.stderr
     assert tree(outs['plain']) == tree(outs['leaving'])
     assert tree(outs['leaving'])['kept.txt'] == 'kept1' and 'keepdir/gone.txt' not in tree(outs['leaving'])
+
+
+def test_a_restore_of_several_world_folders_leaves_out_what_each_swap_replaces(tmp_path):
+    """A snapshot of a world and its split dimension folder (as Bukkit saves them) is
+    swapped folder by folder, each by its own rules: restore --swap-into leaves out what
+    each folder keeps, and the folders end up as without it."""
+    import shutil
+    server, store = tmp_path / 'server', tmp_path / 'store'
+    write(server, {'world/level.dat': 'level', 'world/kept.txt': 'k0', 'world/data/a.dat': 'a0',
+                   'world_nether/level.dat': 'nether', 'world_nether/notes.txt': 'n0',
+                   'world_nether/dragonbackup/rules/restore.txt': 'notes.txt\n'})
+    proc = cli('mod-backup', '--world-path', str(server / 'world'), '--additional-world-path', str(server / 'world_nether'),
+               '--store-path', str(store))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rules = tmp_path / 'restore-rules.txt'
+    rules.write_text('kept.txt\n')
+    write(server, {'world/kept.txt': 'k1', 'world_nether/notes.txt': 'n1'})
+    outs = {}
+    for name, extra in (('plain', []), ('leaving', ['--swap-into', str(server / 'world'), '--restore-policy-file', str(rules)])):
+        out = tmp_path / name
+        proc = cli('--store', str(store), 'restore', '0', str(out), *extra)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        outs[name] = out
+    left = tree(outs['leaving'])
+    assert {'world/kept.txt', 'world_nether/notes.txt'} <= set(tree(outs['plain'])), tree(outs['plain'])
+    assert 'world/kept.txt' not in left and 'world_nether/notes.txt' not in left and 'world/data/a.dat' in left
+    for out in outs.values():
+        copy = tmp_path / ('server-for-' + out.name)
+        shutil.copytree(server, copy)
+        for folder in ('world', 'world_nether'):
+            proc = cli('restore-preserve-ignored', '--source-path', str(copy / folder), '--dest-path', str(out / folder),
+                       '--restore-policy-file', str(rules))
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert tree(outs['plain']) == tree(outs['leaving'])
+    assert tree(outs['leaving'])['world_nether/notes.txt'] == 'n1'

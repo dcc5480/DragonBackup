@@ -68,9 +68,8 @@ public class DragonBackupConfig {
         "/world/",
         "/world_nether/",
         "/world_the_end/",
-        "/launcher_accounts*.json",
-        "/launcher_msa_credentials*.bin",
-        "/launcher_profiles*.json"
+        "/launcher_*",
+        ".ReAuth.cfg"
     };
     // Restore rules (see core's Preserve.java): kept through a restore, then dropped ("!").
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
@@ -104,9 +103,8 @@ public class DragonBackupConfig {
         "/world/",
         "/world_nether/",
         "/world_the_end/",
-        "/launcher_accounts*.json",
-        "/launcher_msa_credentials*.bin",
-        "/launcher_profiles*.json",
+        "/launcher_*",
+        ".ReAuth.cfg",
         "/config/dragonbackup/",
         "/plugins/DragonBackup/",
         "!.temp-copies/",

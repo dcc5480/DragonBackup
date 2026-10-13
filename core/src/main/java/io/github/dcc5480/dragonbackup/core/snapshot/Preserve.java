@@ -55,7 +55,7 @@ public final class Preserve {
     static {
         List<String> env = new ArrayList<>(SHARED_KEPT_ON_RESTORE);
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
-                "/launcher_accounts*.json", "/launcher_msa_credentials*.bin", "/launcher_profiles*.json",
+                "/launcher_*", ".ReAuth.cfg",
                 "/config/dragonbackup/", "/plugins/DragonBackup/"));
         ENVIRONMENT_KEPT_ON_RESTORE = Collections.unmodifiableList(env);
         DEFAULT_RESTORE_PATTERNS = withDropped(SHARED_KEPT_ON_RESTORE);

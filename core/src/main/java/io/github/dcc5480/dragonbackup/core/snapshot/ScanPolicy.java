@@ -42,10 +42,10 @@ public final class ScanPolicy {
         // backups (and kept through environment restores) whatever they are called, such as a
         // custom level-name, Bukkit's <level>_nether and plugin worlds or modded dimension
         // folders. The mods pass them as exclude paths (environment_preserve_exclude_relpaths).
-        // Then the official launcher's account files (old launchers kept access tokens in
-        // launcher_profiles.json).
-        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
-                "/launcher_accounts*.json", "/launcher_msa_credentials*.bin", "/launcher_profiles*.json"));
+        // Then the official launcher's files (its accounts and tokens; old launchers kept
+        // access tokens in launcher_profiles.json; the rest is the launcher's own state,
+        // which it recreates) and saved logins of account mods (ReAuth's .ReAuth.cfg).
+        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/launcher_*", ".ReAuth.cfg"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 

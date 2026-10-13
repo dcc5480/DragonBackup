@@ -1035,8 +1035,9 @@ final class ModCommands {
     /**
      * With --swap-into LIVE (the folder the restore will replace, with --snapshot-kind and the
      * rule files and --exclude-path the swap uses): what the swap will replace with live's
-     * copy or remove, so the restore leaves it out; else null. Not for a world snapshot
-     * holding several world folders (Bukkit's), whose paths are not live's.
+     * copy or remove, so the restore leaves it out; else null. A world snapshot of several
+     * world folders (Bukkit's <level>, <level>_nether, ...; no level.dat at its top) is
+     * swapped folder by folder, each beside live: each path goes by its own folder's rules.
      */
     @SuppressWarnings("unchecked")
     private java.util.function.Predicate<String> replacedOnSwap(Main.ArgsView a, Map<String, Object> manifest) throws IOException {
@@ -1044,23 +1045,46 @@ final class ModCommands {
         if (live == null || !Files.isDirectory(live)) {
             return null;
         }
-        live = real(live);
+        Path liveRoot = real(live);
         String kind = a.one("--snapshot-kind") != null ? a.one("--snapshot-kind") : "world";
+        Path backupRules = path(a.one("--backup-policy-file"));
+        Path restoreRules = path(a.one("--restore-policy-file"));
         Object files = manifest.get("other_files");
         if (kind.equals("world") && !(files instanceof Map && ((Map<String, Object>) files).containsKey("level.dat"))) {
-            return null;
+            Map<String, java.util.function.Predicate<String>> folders = new java.util.HashMap<>();
+            Set<String> names = new java.util.TreeSet<>();
+            for (Object entries : new Object[]{manifest.get("regions"), files}) {
+                for (String key : entries instanceof Map ? ((Map<String, Object>) entries).keySet() : Collections.<String>emptySet()) {
+                    if (key.indexOf('/') > 0) {
+                        names.add(key.substring(0, key.indexOf('/')));
+                    }
+                }
+            }
+            for (String name : names) {
+                Path folder = liveRoot.resolveSibling(name);
+                if (!name.equals("..") && !name.equals(".") && Files.isDirectory(folder)) {
+                    folders.put(name, Preserve.replacedOnSwap(folder,
+                            Preserve.backupPolicy(folder, kind, backupRules, null), Preserve.restorePolicy(folder, kind, restoreRules),
+                            Collections.<String>emptyList(), Collections.<String>emptyList()));
+                }
+            }
+            return key -> {
+                int slash = key.indexOf('/');
+                java.util.function.Predicate<String> folder = slash > 0 ? folders.get(key.substring(0, slash)) : null;
+                return folder != null && folder.test(key.substring(slash + 1));
+            };
         }
         List<Path> excludes = new ArrayList<>();
         List<String> keep = new ArrayList<>();
         for (String e : a.all("--exclude-path")) {
-            Path p = real(live.resolve(e).normalize());
-            if (p.startsWith(live) && !p.equals(live)) {
+            Path p = real(liveRoot.resolve(e).normalize());
+            if (p.startsWith(liveRoot) && !p.equals(liveRoot)) {
                 excludes.add(p);
-                keep.add(SourceScan.relative(live, p));
+                keep.add(SourceScan.relative(liveRoot, p));
             }
         }
-        return Preserve.replacedOnSwap(live, Preserve.backupPolicy(live, kind, path(a.one("--backup-policy-file")), excludes),
-                Preserve.restorePolicy(live, kind, path(a.one("--restore-policy-file"))), keep, Collections.<String>emptyList());
+        return Preserve.replacedOnSwap(liveRoot, Preserve.backupPolicy(liveRoot, kind, backupRules, excludes),
+                Preserve.restorePolicy(liveRoot, kind, restoreRules), keep, Collections.<String>emptyList());
     }
 
     /** A snapshot number, or "latest" for the store's newest snapshot. */
