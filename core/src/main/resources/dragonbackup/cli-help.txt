@@ -270,6 +270,7 @@ WORLD, in place, and leaves the rest of the world as it is now. Close the world 
 the server) first. Matching entity and point-of-interest data (1.17+) is restored with the
 blocks, and the region files it changes are copied to
 <WORLD>.chunk-restore-backup-<time>/ first. SNAPSHOT is a snapshot number or "latest".
+A dimension the rules made private is restored from the store's private part.
 
 It refuses chunks saved by a newer Minecraft version than the world (the game cannot
 read them), and on Forge 1.7.10 chunks whose block ids mean other blocks in the world,
@@ -370,8 +371,8 @@ Checks and output:
   --temp-base DIR          Where downloads and extracted copies go (default: a folder
                            next to the store)
 Ignore rules:
-  --exclude P, --include P, --policy-file F, --environment-exclude P,
-  --environment-include P, --environment-policy-file F
+  --exclude P, --include P, --private P, --policy-file F, --environment-exclude P,
+  --environment-include P, --environment-private P, --environment-policy-file F
                            As for backup
 
 Examples:

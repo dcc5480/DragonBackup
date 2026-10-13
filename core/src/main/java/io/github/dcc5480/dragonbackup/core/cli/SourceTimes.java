@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.cli;
 
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
+import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 
 import java.io.BufferedInputStream;
@@ -164,6 +165,11 @@ final class SourceTimes {
         public List<Entry> entries() throws IOException {
             List<Entry> out = new ArrayList<>();
             Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    return ScanPolicy.warnsAgainstSharing(dir) && !dir.equals(root) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     out.add(new Entry(SourceScan.relative(root, file), attrs.size(), attrs.lastModifiedTime().toMillis()));

@@ -404,7 +404,7 @@ final class ImportCommand {
                     }
                     Source s = it.world;
                     ScanPolicy policy = ScanPolicy.build(world, ScanPolicy.DEFAULT_WORLD_PATTERNS, store,
-                            a.all("--exclude"), a.all("--include"),
+                            a.all("--exclude"), a.all("--include"), a.all("--private"),
                             a.one("--policy-file") == null ? null : Paths.get(a.one("--policy-file")), null);
                     List<String> ignored = ImportSources.ignored(world, policy.compile(world));
                     if (!ignored.isEmpty()) {
@@ -713,7 +713,7 @@ final class ImportCommand {
             excludes.add(world);
         }
         ScanPolicy policy = ScanPolicy.build(envDir, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, envStorePath,
-                a.all("--environment-exclude"), a.all("--environment-include"),
+                a.all("--environment-exclude"), a.all("--environment-include"), a.all("--environment-private"),
                 a.one("--environment-policy-file") == null ? null : Paths.get(a.one("--environment-policy-file")), excludes);
         Env env = new Env();
         for (String p : ImportSources.ignored(envDir, policy.compile(envDir))) {
@@ -958,6 +958,12 @@ final class ImportCommand {
     private static long size(Path dir) throws IOException {
         long[] total = {0};
         Files.walkFileTree(dir, new java.nio.file.SimpleFileVisitor<Path>() {
+            @Override
+            public java.nio.file.FileVisitResult preVisitDirectory(Path d, java.nio.file.attribute.BasicFileAttributes attrs) {
+                return ScanPolicy.warnsAgainstSharing(d) && !d.equals(dir) ? java.nio.file.FileVisitResult.SKIP_SUBTREE
+                        : java.nio.file.FileVisitResult.CONTINUE;
+            }
+
             @Override
             public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs) {
                 total[0] += attrs.size();

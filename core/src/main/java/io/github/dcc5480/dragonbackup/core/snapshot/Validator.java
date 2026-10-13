@@ -251,16 +251,22 @@ public final class Validator {
         return result;
     }
 
-    /** The snapshot's private files, in the private store's snapshot it names, against the same source. */
+    /**
+     * The snapshot's private files, in the private store's snapshot it names, against the
+     * same source. Checking only a chunk range backup's range, a private part it shares with
+     * the snapshot before (the range touched no private region file) was checked then.
+     */
     private void validatePrivatePart(Map<String, Object> manifest, Path source, int maxErrors, Result result) throws IOException {
         Object meta = manifest.get("metadata");
         Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
         java.nio.file.Path path = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
-        if (!(version instanceof Number) || !java.nio.file.Files.isDirectory(path)) {
+        if (!(version instanceof Number) || !java.nio.file.Files.isDirectory(path)
+                || (onlyChunkRange && ((Number) version).longValue() != ((Number) manifest.get("version")).longValue())) {
             return;
         }
         try (BackupStore priv = BackupStore.openReadOnly(path)) {
             Validator part = new Validator(priv, threads, full);
+            part.onlyChunkRange = onlyChunkRange;
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;
             result.add(part.validate(((Number) version).intValue(), source, maxErrors));

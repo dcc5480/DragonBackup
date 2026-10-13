@@ -38,6 +38,12 @@ public class DragonBackupConfig {
     private static final String WORLD_OWN_RULES = "dragonbackup/rules/backup.txt";
     private static final String WORLD_OWN_RESTORE_RULES = "dragonbackup/rules/restore.txt";
     private static final String[] DEFAULT_WORLD_PATTERNS = {
+        "?*.log",
+        "?*.log.gz",
+        "?/playerdata/",
+        "?/players/",
+        "?/advancements/",
+        "?/stats/",
         "dragon_backups/",
         ".temp-copies/",
         "_environments/",
@@ -52,8 +58,32 @@ public class DragonBackupConfig {
         "*do_not_share*"
     };
     private static final String[] DEFAULT_ENVIRONMENT_PATTERNS = {
+        "?*.log",
+        "?*.log.gz",
         "?logs/",
         "?crash-reports/",
+        "?/debug/",
+        "?/usercache.json",
+        "?/usernamecache.json",
+        "?/ops.json",
+        "?/whitelist.json",
+        "?/banned-players.json",
+        "?/banned-ips.json",
+        "?/ops.txt",
+        "?/white-list.txt",
+        "?/banned-players.txt",
+        "?/banned-ips.txt",
+        "?/servers.dat",
+        "?/servers.dat_old",
+        "?/command_history.txt",
+        "?/screenshots/",
+        "?/journeymap/data/mp/",
+        "?/XaeroWaypoints/Multiplayer_*",
+        "?/XaeroWorldMap/Multiplayer_*",
+        "?/xaero/minimap/Multiplayer_*",
+        "?/xaero/world-map/Multiplayer_*",
+        "?/plugins/Essentials/userdata/",
+        "?/plugins/AuthMe/",
         "dragon_backups/",
         ".temp-copies/",
         "_environments/",
@@ -123,7 +153,9 @@ public class DragonBackupConfig {
         "# A line starting with \"?\" backs a path up in the store's private part instead\n"
         + "# (private/store, beside the store's other private data): a copy of the store without\n"
         + "# private/ restores everything else. \"!?\" backs it up in the store itself again; a\n"
-        + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n";
+        + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n"
+        + "# Chunks and level.dat stay in the store itself and can hold player names and UUIDs\n"
+        + "# (signs, books, item names, pets' owners); the command-line tool's rewrite replaces them.\n";
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# What Dragon Backup leaves out of world backups, in every world.",
         SYNTAX + PRIVATE_SYNTAX

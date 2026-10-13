@@ -26,14 +26,34 @@ def _ok(proc):
     return proc
 
 
+DATABASES = ('store.db', 'private/store/store.db')  # logs are in the private part by default
+
+
 def _rows(store):
-    """{(path, version): (is_diff, encoding, size, data)}"""
-    conn = sqlite3.connect(store / 'store.db')
-    try:
-        return {(p, v): (d, e, s, bytes(x)) for p, v, d, e, s, x in
-                conn.execute('SELECT path, version, is_diff, encoding, size, data FROM files')}
-    finally:
-        conn.close()
+    """{(path, version): (is_diff, encoding, size, data)} of the store and its private part."""
+    rows = {}
+    for name in DATABASES:
+        if (store / name).exists():
+            conn = sqlite3.connect(store / name)
+            try:
+                rows.update({(p, v): (d, e, s, bytes(x)) for p, v, d, e, s, x in
+                             conn.execute('SELECT path, version, is_diff, encoding, size, data FROM files')})
+            finally:
+                conn.close()
+    return rows
+
+
+def _db(store, path):
+    """The database holding path's versions: the store's or its private part's."""
+    for name in DATABASES:
+        if (store / name).exists():
+            conn = sqlite3.connect(store / name)
+            try:
+                if conn.execute('SELECT 1 FROM files WHERE path = ?', (path,)).fetchone():
+                    return store / name
+            finally:
+                conn.close()
+    raise AssertionError(f'no versions of {path}')
 
 
 def _log_lines(start, count):
@@ -182,11 +202,11 @@ def test_versions_stored_before_format_8(tmp_path):
     (root / 'server.log').write_bytes(log)
     (root / 'notes.txt').write_bytes(b'notes\n' * 1000)
     _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
-    conn = sqlite3.connect(store / 'store.db')
     for path, data in (('server.log', log), ('notes.txt', b'notes\n' * 1000)):
+        conn = sqlite3.connect(_db(store, path))
         conn.execute('UPDATE files SET data = ?, encoding = 0, size = NULL WHERE path = ?', (data, path))
-    conn.commit()
-    conn.close()
+        conn.commit()
+        conn.close()
     first = tmp_path / 'state-0'
     shutil.copytree(root, first)
     (root / 'server.log').write_bytes(log + _log_lines(400, 50))
@@ -222,7 +242,7 @@ def test_large_log_grows_by_append_diffs(tmp_path):
         _ok(run('--store', str(store), 'backup', str(root), '--no-environment'))
 
     def parts():
-        conn = sqlite3.connect(store / 'store.db')
+        conn = sqlite3.connect(_db(store, 'logs/server.log'))
         try:
             return conn.execute('SELECT COUNT(*), SUM(encoding) FROM file_parts').fetchone()
         finally:
@@ -259,7 +279,7 @@ def test_large_log_grows_by_append_diffs(tmp_path):
         shutil.rmtree(out)
     _ok(run('--store', str(store), 'validate', '5', str(root)))
 
-    conn = sqlite3.connect(store / 'store.db')
+    conn = sqlite3.connect(_db(store, 'logs/server.log'))
     data = bytearray(conn.execute("SELECT data FROM files WHERE path = 'logs/server.log' AND version = 2").fetchone()[0])
     data[-3] ^= 0x55
     conn.execute("UPDATE files SET data = ? WHERE path = 'logs/server.log' AND version = 2", (bytes(data),))
@@ -329,7 +349,7 @@ def test_another_file_must_match_bytes_to_be_appended_to(tmp_path):
     _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
     other = bytearray(log)
     other[5] ^= 1
-    conn = sqlite3.connect(store / 'store.db')
+    conn = sqlite3.connect(_db(store, 'logs/log1.log'))
     conn.execute("UPDATE files SET data = ?, encoding = ? WHERE path = 'logs/log1.log'", (deflate(bytes(other)), DEFLATE))
     conn.commit()
     conn.close()

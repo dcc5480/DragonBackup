@@ -211,6 +211,7 @@ public final class Preserve {
         return stats;
     }
 
+    /** Every path under root; a folder whose name warns against sharing it only as itself (ScanPolicy.warnsAgainstSharing). */
     private static List<Path> sortedTree(Path root) throws IOException {
         List<Path> all = new ArrayList<>();
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
@@ -218,6 +219,9 @@ public final class Preserve {
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 if (!dir.equals(root)) {
                     all.add(dir);
+                    if (ScanPolicy.warnsAgainstSharing(dir)) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -260,7 +264,7 @@ public final class Preserve {
                     found[0] = true;
                     return FileVisitResult.TERMINATE;
                 }
-                return FileVisitResult.CONTINUE;
+                return ScanPolicy.warnsAgainstSharing(d) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
             }
 
             @Override

@@ -196,7 +196,8 @@ puts back the chunks between two corners into the world folder, in place, and le
 rest as it is now. Stop the server (or close the world) first. `--blocks` takes block
 coordinates (as on the F3 screen) instead of chunk coordinates, `--dimension` picks
 `the_nether`, `the_end` or a modded dimension, and `--dry-run` only reports. The region
-files it changes are copied to `world.chunk-restore-backup-<time>/` first.
+files it changes are copied to `world.chunk-restore-backup-<time>/` first. A dimension the
+rules made private is restored from the store's private part.
 
 A snapshot made by a chunk range backup (below) restores whole as the snapshot before it
 with the range's chunks from it; `restore-chunks` puts back only its chunks (it warns when
@@ -317,8 +318,9 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
 
 A store is an ordinary folder: copy it whole (while no backup is running) and point
 `--store` or the mod's `backupStore` at the copy. Its `private` folder holds this
-computer's paths and who made each backup (see [sharing backups](guide.md#sharing-backups));
-a copy without it still restores. Stores work the same on Windows, macOS
+computer's paths, who made each backup and the private part of the backups (see
+[sharing backups](guide.md#sharing-backups)); a copy without it still restores, without
+the private files. Stores work the same on Windows, macOS
 and Linux, and can move between them. One limit: Windows cannot hold some file names that
 Linux and macOS allow (names containing `<>:"|?*`, ending in a dot or space, or device
 names such as `aux.txt`). Restoring on Windows a store made elsewhere skips such files,

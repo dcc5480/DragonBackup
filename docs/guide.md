@@ -335,8 +335,13 @@ Each store (`dragon_backups/<world>`, `dragon_backups/_environments/<game folder
 `private` folder: the folders on this computer that each backup came from (which name your
 account on it), who asked for each backup, where imported backups were downloaded from,
 the store's logs, and the private part of the backups (`private/store`): the files `?`
-rules choose, by default the game folder's `logs/` and `crash-reports/` (player names, IP
-addresses, chat, this computer's paths). They are backed up and restored like the rest. To
+rules choose. By default those are files a world or game folder works without that name
+players, hold their addresses or describe this computer: logs anywhere (`*.log`, with
+`logs/` and `crash-reports/`), each player's file, advancements and statistics in a world,
+and in the game folder the lists of players who joined, ops, the whitelist and bans, the
+client's server list, command history and screenshots, map mods' maps and waypoints of
+servers, and two plugins' player data (Essentials' and AuthMe's). They are backed up and
+restored like the rest. To
 give someone a world's history, copy its store without `private`: it restores the same,
 without the private files (a restore says they are missing), and its links between a
 world's backups and its game folder's backups still work if you share both stores in the
@@ -344,12 +349,14 @@ same layout.
 
 What a backup holds is still yours to judge before sharing:
 
-- **A world's backups** hold every player's UUID (their player files, statistics and
-  advancements, the owners of pets), from which their current names can be looked up, and
-  anything players wrote: signs, books, item names.
-- **A game folder's backups are not for sharing.** Besides mods and configs, they hold the
-  server's list of players, whatever mods keep in their configs, such as tokens or
-  passwords, and logs that mods write elsewhere than `logs/`. Saved logins are left out by default
+- **A world's chunks and `level.dat` stay in the store itself**, and can hold players'
+  names and UUIDs, from which current names can be looked up: the owners of pets, what
+  players wrote on signs, in books and in item names, and mods' own records. A
+  singleplayer world keeps its player (inventory, position) in `level.dat`. Those are
+  minor details, but `rewrite` (below) can replace them before sharing.
+- **A game folder's backups are not for sharing.** Besides mods and configs, they hold
+  whatever mods keep in their configs, such as tokens or passwords, and `server.properties`
+  (with an RCON password, if one is set). Saved logins are left out by default
   ([what is backed up](#what-is-backed-up)), but no rule can recognise every secret.
 
 The command-line tool's `find` lists every stored version that holds a text or a player's

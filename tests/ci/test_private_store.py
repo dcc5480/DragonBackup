@@ -133,3 +133,167 @@ def test_remove_and_rewrite_reach_the_private_part(tmp_path):
     out, _ = restored(env, tmp_path, 1, 'out-removed')
     assert not (out / 'crash-reports').exists() and (out / 'logs' / 'latest.log').exists()
     assert cli('--store', str(env), 'verify', 'all', '--deep').returncode == 0
+
+
+UUID = '6a1f53a2-5b0e-4c7e-9a43-2f0d2c1e9b11'
+
+
+def bytes_tree(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob('*')) if p.is_file()}
+
+
+def private_keys(store):
+    """The paths the private part's latest snapshot lists."""
+    import sqlite3
+    conn = sqlite3.connect(store / 'private' / 'store' / 'store.db')
+    keys = {row[0] for row in conn.execute('SELECT DISTINCT path FROM files')}
+    keys |= {row[0] for row in conn.execute('SELECT path FROM regions')}
+    conn.close()
+    return keys
+
+
+def test_player_files_and_server_lists_are_private_by_default(tmp_path):
+    """Worlds: each player's file, advancements and statistics. Game folders: the JVM's crash
+    logs and other logs anywhere, the lists of players, the client's server list and
+    screenshots. The rest stays in the store itself."""
+    from test_chunk_restore import VERSION
+    from test_end_to_end import write_world
+    world, game, stores = tmp_path / 'world', tmp_path / 'game', tmp_path / 'dragon_backups'
+    write_world(world, VERSION, 'a')
+    write(world, {f'playerdata/{UUID}.dat': 'inventory', f'advancements/{UUID}.json': '{}', f'stats/{UUID}.json': '{}',
+                  'data/raids.dat': 'raids', 'mods-own.log': 'log'})
+    write(game, {'hs_err_pid4242.log': 'PATH=/Users/someone', 'config/mod/debug.log': 'debug', 'usercache.json': f'[{UUID}]',
+                 'servers.dat': 'play.example.net', 'screenshots/a.png': 'png', 'options.txt': 'fov:70', 'mods/a.jar': 'jar'})
+    proc = cli('--store', str(stores / 'world'), 'backup', str(world), '--environment', str(game), '--environment-name', 'game')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    world_store, env = stores / 'world', stores / '_environments' / 'game'
+    assert private_keys(world_store) == {f'playerdata/{UUID}.dat', f'advancements/{UUID}.json', f'stats/{UUID}.json', 'mods-own.log'}
+    assert private_keys(env) == {'hs_err_pid4242.log', 'config/mod/debug.log', 'usercache.json', 'servers.dat', 'screenshots/a.png'}
+    found = json.loads(cli('--store', str(env), 'find', UUID, '--json').stdout)['matches']
+    assert found and all(m.get('private') for m in found)
+    for store, source in ((world_store, world), (env, game)):
+        out = tmp_path / ('out-' + source.name)
+        assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
+        assert bytes_tree(out) == bytes_tree(source)
+        copy = tmp_path / ('shared-' + source.name)
+        shutil.copytree(store, copy, ignore=shutil.ignore_patterns('private'))
+        out = tmp_path / ('shared-out-' + source.name)
+        assert cli('--store', str(copy), 'restore', '0', str(out)).returncode == 0
+        expected = {k: v for k, v in bytes_tree(source).items() if k not in private_keys(store)}
+        assert bytes_tree(out) == expected
+
+
+def test_a_rule_can_take_back_a_path_inside_a_left_out_folder(tmp_path):
+    """"?" un-ignores as "!" does, also after the folder holding the path is left out: the
+    scan then looks inside left-out folders. The mods' rule files repeat the defaults, which
+    changes nothing. A folder whose name says not to send it is still never looked inside."""
+    world = tmp_path / 'world'
+    write(world, {'level.dat': 'level', 'cache/keep.txt': 'keep', 'cache/big.bin': 'big',
+                  'accounts_DO_NOT_SEND/token.txt': 'secret'})
+    rules = tmp_path / 'rules.txt'
+    rules.write_text('\n'.join(['?*.log', '?/playerdata/', 'cache/', '?cache/keep.txt', '!accounts_DO_NOT_SEND/token.txt']) + '\n')
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert private_keys(store) == {'cache/keep.txt'}
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    assert tree(out) == {'level.dat': 'level', 'cache/keep.txt': 'keep'}
+
+
+def _dim1(world):
+    """The world's overworld region files again as the End's (DIM1/region)."""
+    (world / 'DIM1' / 'region').mkdir(parents=True)
+    for name in ('r.0.0.mca', 'r.1.0.mca'):
+        shutil.copy2(world / 'region' / name, world / 'DIM1' / 'region' / name)
+
+
+def test_chunk_range_backups_and_chunk_restores_of_a_private_dimension(tmp_path):
+    """A chunk range backup of a private dimension takes a chunk range backup in the private
+    part too; one elsewhere names the previous private part. restore-chunks finds a private
+    dimension, and refuses one when the store was copied without its private part."""
+    from compare_worlds import _chunks
+    from test_chunk_range_backup import in_range, listing
+    from test_chunk_restore import VERSION
+    from test_end_to_end import write_world
+    from storeinfo import metadata
+    store, world, old = tmp_path / 'store', tmp_path / 'world', tmp_path / 'old'
+    for path, side in ((world, 'a'), (old, 'a')):
+        write_world(path, side=side, version=VERSION)
+        _dim1(path)
+        write(path, {'dragonbackup/rules/backup.txt': '?DIM1/\n'})
+    reference = tmp_path / 'reference'
+    shutil.copytree(world, reference)
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    assert {'DIM1/region/r.0.0.mca', 'DIM1/region/r.1.0.mca'} <= private_keys(store)
+    shutil.rmtree(world)
+    write_world(world, VERSION, 'b')
+    _dim1(world)
+    write(world, {'dragonbackup/rules/backup.txt': '?DIM1/\n'})
+
+    proc = cli('--store', str(store), 'backup', str(world), '--from', '30,0', '--to', '35,1', '--dimension', 'the_end')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert listing(store)[1]['chunk_range']['region_dir'] == 'DIM1/region'
+    assert metadata(store, 1)['private_snapshot'] == 1
+    proc = cli('--store', str(store), 'backup', str(world), '--from', '0,0', '--to', '1,1')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert metadata(store, 2)['private_snapshot'] == 1, 'the range touched no private region file'
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '2', str(out)).returncode == 0
+    for name in ('r.0.0.mca', 'r.1.0.mca'):
+        restored, new, a = (_chunks(w / 'DIM1' / 'region' / name) for w in (out, world, reference))
+        for coord in set(restored) | set(new) | set(a):
+            assert restored.get(coord) == (new if in_range(coord, name) else a).get(coord), (name, coord)
+    assert (out / 'level.dat').read_bytes() == (reference / 'level.dat').read_bytes()
+
+    proc = cli('--store', str(store), 'restore-chunks', '1', str(old), '--from', '30,0', '--to', '35,1', '--dimension', 'the_end')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for name in ('r.0.0.mca', 'r.1.0.mca'):
+        assert _chunks(old / 'DIM1' / 'region' / name) == _chunks(out / 'DIM1' / 'region' / name)
+
+    # Deleting snapshot 1 keeps its private part, which snapshot 2 names.
+    assert json.loads(cli('--store', str(store), 'delete', '1', '--json').stdout)['deleted'] == [1]
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    again = tmp_path / 'again'
+    assert cli('--store', str(store), 'restore', '2', str(again)).returncode == 0
+    assert bytes_tree(again) == bytes_tree(out)
+
+    copy = tmp_path / 'shared'
+    shutil.copytree(store, copy, ignore=shutil.ignore_patterns('private'))
+    proc = cli('--store', str(copy), 'restore-chunks', '2', str(old), '--from', '30,0', '--to', '35,1', '--dimension', 'DIM1/region')
+    assert proc.returncode != 0 and 'private part' in proc.stdout + proc.stderr
+
+
+def test_imports_back_up_private_files_in_the_private_part(tmp_path):
+    from test_chunk_restore import VERSION
+    from test_end_to_end import write_world
+    copies = []
+    for i, side in enumerate('ab'):
+        world = tmp_path / f'daily.{i}' / 'world'
+        write_world(world, VERSION, side)
+        write(world, {f'playerdata/{UUID}.dat': f'inventory {i}', 'secret/notes.txt': f'notes {i}'})
+        copies.append(world)
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'import', *map(str, copies), '--sort', 'given', '--private', 'secret/', '--restore-check')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert private_keys(store) == {f'playerdata/{UUID}.dat', 'secret/notes.txt'}
+    for version, source in enumerate(copies):
+        out = tmp_path / f'out-{version}'
+        assert cli('--store', str(store), 'restore', str(version), str(out)).returncode == 0
+        assert bytes_tree(out) == bytes_tree(source)
+
+
+def test_several_world_folders_use_each_folders_private_rules(tmp_path):
+    server, store = tmp_path / 'server', tmp_path / 'store'
+    write(server, {'world/level.dat': 'level', f'world/playerdata/{UUID}.dat': 'p', 'world/data/a.dat': 'a',
+                   'world_nether/level.dat': 'nether', 'world_nether/notes.txt': 'n',
+                   'world_nether/dragonbackup/rules/backup.txt': '?notes.txt\n'})
+    proc = cli('mod-backup', '--world-path', str(server / 'world'), '--additional-world-path', str(server / 'world_nether'),
+               '--store-path', str(store))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert private_keys(store) == {f'world/playerdata/{UUID}.dat', 'world_nether/notes.txt'}
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
+    assert tree(out) == tree(server)

@@ -146,10 +146,12 @@ def test_validation_leaves_out_what_edits_changed(tmp_path):
     writer.finalize()
     assert cli('--store', str(store), 'validate', '0', str(world)).returncode != 0
 
-    main_path = next((store / 'snapshots').glob('*_0.json'))
-    main = json.loads(main_path.read_text())
-    main['edits'] = [{'at': '2026-10-10T00:00:00Z', 'action': 'rewritten', 'files': [f'playerdata/{UUID}.dat'],
-                      'chunks': {'region/r.1.0.mca': ['0,0']}, 'note': 'a deletion request'}]
-    main_path.write_text(json.dumps(main))
+    # The player's file is in the private part (by default), which records its own edits.
+    for part, edit in ((store, {'chunks': {'region/r.1.0.mca': ['0,0']}}),
+                       (store / 'private' / 'store', {'files': [f'playerdata/{UUID}.dat']})):
+        main_path = next((part / 'snapshots').glob('*_0.json'))
+        main = json.loads(main_path.read_text())
+        main['edits'] = [{'at': '2026-10-10T00:00:00Z', 'action': 'rewritten', **edit, 'note': 'a deletion request'}]
+        main_path.write_text(json.dumps(main))
     proc = cli('--store', str(store), 'validate', '0', str(world))
     assert proc.returncode == 0, proc.stdout + proc.stderr

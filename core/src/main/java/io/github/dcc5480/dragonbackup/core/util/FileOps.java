@@ -128,6 +128,11 @@ public final class FileOps {
             }
             Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
                 @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    return ScanPolicy.warnsAgainstSharing(dir) && !dir.equals(root) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     if (attrs.isRegularFile()) {
                         total[0] += attrs.size();
@@ -149,15 +154,20 @@ public final class FileOps {
     /** Copies the files a policy includes (copy_filtered_tree); link=true hard-links when possible. */
     public static long[] copyFiltered(Path source, Path dest, ScanPolicy policy, boolean link) throws IOException {
         ScanPolicy.Compiled compiled = policy.compile(source);
+        boolean canPrune = compiled.canPrune();
         long[] stats = {0, 0};
         Files.createDirectories(dest);
         List<Path> all = new ArrayList<>();
         Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                if (!dir.equals(source)) {
-                    all.add(dir);
+                if (dir.equals(source)) {
+                    return FileVisitResult.CONTINUE;
                 }
+                if ((canPrune || ScanPolicy.warnsAgainstSharing(dir)) && compiled.excludes(SourceScan.relative(source, dir) + "/")) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                all.add(dir);
                 return FileVisitResult.CONTINUE;
             }
 

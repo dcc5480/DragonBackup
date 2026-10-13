@@ -101,6 +101,27 @@ class CoreFormatsTest {
         assertTrue(!c.withoutPrivate().hasPrivate());
         assertEquals(null, c.withoutPrivate().decision("odd/logs.txt"));
         assertEquals(Boolean.FALSE, c.withoutPrivate().decision("logs/latest.log"), "only logs/ and !logs/ are left");
+        assertTrue(!c.canPrune(), "rules after cache/ take paths back");
+    }
+
+    @Test
+    void repeatedDefaultsKeepScansPruning(@TempDir Path dir) throws IOException {
+        // The mods' rule files list the defaults again after the built-in ones.
+        java.util.List<String> defaults = ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS;
+        ScanPolicy.Compiled twice = new ScanPolicy(defaults, defaults, Collections.<Path>emptyList(), Collections.<Path>emptyList())
+                .compile(dir);
+        assertTrue(twice.canPrune());
+        for (String path : new String[]{"logs/latest.log", "dragon_backups/w/private/logs/a.log", "saves/w/level.dat",
+                "cache/x.log", "usercache.json", "config/a/usercache.json", "mods/a.jar"}) {
+            ScanPolicy.Compiled once = new ScanPolicy(defaults, Collections.<String>emptyList(), Collections.<Path>emptyList(),
+                    Collections.<Path>emptyList()).compile(dir);
+            assertEquals(once.decision(path), twice.decision(path), path);
+            assertEquals(once.isPrivate(path), twice.isPrivate(path), path);
+        }
+        ScanPolicy.Compiled c = new ScanPolicy(defaults, Collections.<String>emptyList(), Collections.<Path>emptyList(),
+                Collections.<Path>emptyList()).compile(dir);
+        assertTrue(c.isPrivate("hs_err_pid4242.log") && c.isPrivate("usercache.json") && !c.isPrivate("config/a/usercache.json"));
+        assertTrue(c.excludes("dragon_backups/w/private/logs/a.log") && c.excludes("saves/w/level.dat"));
     }
 
     @Test

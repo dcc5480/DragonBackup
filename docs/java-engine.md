@@ -536,9 +536,11 @@ of the store.
 
 ## Store format 10: the private part
 
-Paths a rule marks private (`?pattern`, `--private`; by default the game folder's `logs/`
-and `crash-reports/`) are backed up in `<store>/private/store`, a store of its own in the
-same format. A backup scans the source once, splits what it found (`SourceScan.splitPrivate`),
+Paths a rule marks private (`?pattern`, `--private`; by default logs anywhere, a world's
+player files, advancements and statistics, and the game folder's crash reports, lists of
+players, server list and screenshots: `ScanPolicy.DEFAULT_*_PATTERNS`) are backed up in
+`<store>/private/store`, a store of its own in the
+same format. A backup scans the source once, splits what it found (`SourceScan.split`),
 and takes the private part first, as a snapshot of the private store under the number the
 snapshot itself then gets (`SnapshotCreator.backUpPrivateFiles`); the snapshot leaves those
 paths out and names the private one in its metadata (`private_snapshot`). Private files
@@ -553,10 +555,25 @@ the rest and warns, and `verify` notes that private files were not checked. On t
 sample game folder (446 logs) the rows are the same bytes as before, split between the two
 databases; the second database costs 0.23% more space, and backups take as long.
 
+A world snapshot of several folders (Bukkit's `<level>_nether` and so on) splits each
+folder's paths by that folder's rules. Imports split like backups. A chunk range backup
+keeps the previous snapshot's private part: it names that same private snapshot (they are
+shared, and `delete` keeps one while any snapshot names it), unless the range touches a
+private region file; then the private store takes a chunk range backup of its own, based
+on that private snapshot. Each region file stays in the part that held it, and the rules
+place only new ones, so a rule changed since the last whole backup cannot split a region
+file's chunks between the parts. `restore-chunks` reads each region file from the part
+that lists it (`ChunkRestorer.Parts`); with the private part missing, it refuses a region
+folder the main part has no files in, instead of removing its chunks.
+
 Rules: the last `?` or `!?` rule that matches decides which part a path goes to; ignore
 rules leave that as it is, and a `?` rule also un-ignores, so `?p` then `p` then `!p`
 backs `p` up privately. `?!` is refused. Restore rules ignore `?` rules
-(`Compiled.withoutPrivate`). Format 9 stores need no change: format 10 only says a store
+(`Compiled.withoutPrivate`). A scan skips a left-out folder without looking inside only
+while no rule taking paths back (`!`, `?`, `!?`) comes after one leaving paths out
+(`Compiled.canPrune`); the private defaults come first for that reason, and a rule given
+again later (the mods' rule files list the defaults) replaces its earlier copy, which
+decides nothing the later one does not. Format 9 stores need no change: format 10 only says a store
 may have a private part, so that older versions, which would restore without it, refuse it.
 
 ## Store format 9

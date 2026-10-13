@@ -82,6 +82,10 @@ public final class SnapshotCreator {
         public boolean privatePart;
         /** The snapshot's number, if not the store's next (a private part takes its snapshot's). */
         public Integer version;
+        /** The snapshot it follows (a chunk range backup's listing), if not the one before it; -1 for none. */
+        public Integer previous;
+        /** Which paths go to the private part, if not as the policy's "?" rules say (several world folders: each one's). */
+        public java.util.function.Predicate<String> privately;
     }
 
     /** Manifest metadata: the private store's snapshot holding this snapshot's private files. */
@@ -154,18 +158,95 @@ public final class SnapshotCreator {
      * taking it) is deleted first.
      */
     private void backUpPrivateFiles(Path source) throws IOException {
-        if (opt.privatePart || opt.policy == null || opt.range != null || !Files.isDirectory(source)) {
+        if (opt.privatePart || !Files.isDirectory(source)) {
             return;
+        }
+        if (opt.range != null) {
+            backUpPrivateRange(source);
+            return;
+        }
+        java.util.function.Predicate<String> privately = privateRule(source);
+        if (privately == null) {
+            return;
+        }
+        SourceScan[] split = (opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy)).split(privately);
+        opt.scan = split[0];
+        if (!split[1].isEmpty()) {
+            createPrivatePart(source, split[1], null);
+        }
+    }
+
+    /**
+     * A chunk range backup keeps the previous snapshot's private files: it names that
+     * snapshot's private part, unless the range touches a private region file; then the
+     * private store takes a chunk range backup of its own from that part. A region file
+     * stays in the part that held it (the rules place only new ones), so a change of rules
+     * waits for the next whole backup instead of splitting a region file's chunks.
+     */
+    @SuppressWarnings("unchecked")
+    private void backUpPrivateRange(Path source) throws IOException {
+        Integer prevVersion = store.manifestFiles().lowerKey(store.nextVersion());
+        Map<String, Object> prev = prevVersion == null ? null : Manifests.load(store, prevVersion);
+        Object meta = prev == null ? null : prev.get("metadata");
+        Object named = meta instanceof Map ? ((Map<?, ?>) meta).get(PRIVATE_SNAPSHOT_KEY) : null;
+        Integer previousPart = named instanceof Number ? ((Number) named).intValue() : null;
+        java.util.function.Predicate<String> privately = privateRule(source);
+        if (previousPart == null && privately == null) {
+            return;
+        }
+        Map<String, Object> privateRegions = Collections.emptyMap();
+        if (previousPart != null) {
+            Path path = PrivateData.store(store.root);
+            if (!Files.isDirectory(path)) {
+                throw new IOException("snapshot " + prevVersion + " has a private part, but the store's (" + PrivateData.DIR
+                        + "/store) is missing; a chunk range backup lists the rest of the world as in that snapshot");
+            }
+            try (BackupStore priv = BackupStore.openReadOnly(path)) {
+                privateRegions = (Map<String, Object>) Manifests.load(priv, previousPart).get("regions");
+            }
+        }
+        Map<String, Object> mainRegions = prev == null ? Collections.emptyMap() : (Map<String, Object>) prev.get("regions");
+        Map<String, Object> inPrivate = privateRegions;
+        SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
+        SourceScan[] split = scan.split(key -> inPrivate.containsKey(key)
+                || (privately != null && !mainRegions.containsKey(key) && privately.test(key)));
+        opt.scan = split[0];
+        boolean touched = false;
+        for (String key : privateRegions.keySet()) {
+            touched |= opt.range.touches(key);
+        }
+        for (Path path : split[1].regionFiles) {
+            touched |= opt.range.touches(SourceScan.relative(split[1].root, path));
+        }
+        if (touched) {
+            createPrivatePart(source, split[1], previousPart == null ? -1 : previousPart);
+        } else if (previousPart != null) {
+            opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) previousPart);
+            try (BackupStore priv = BackupStore.open(PrivateData.store(store.root))) {
+                deleteOrphan(priv, store.nextVersion());
+            }
+        }
+    }
+
+    /** Deletes the private snapshot under a number the store has not used yet (left by a backup that failed after taking it). */
+    private static void deleteOrphan(BackupStore priv, int version) throws IOException {
+        if (priv.manifestFiles().containsKey(version)) {
+            new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(priv, java.util.Collections.singleton(version), true, false)
+                    .delete(false);
+        }
+    }
+
+    /** Which paths go to the private part (null: none). */
+    private java.util.function.Predicate<String> privateRule(Path source) throws IOException {
+        if (opt.privately != null || opt.policy == null) {
+            return opt.privately;
         }
         ScanPolicy.Compiled rules = opt.policy.compile(source);
-        if (!rules.hasPrivate()) {
-            return;
-        }
-        SourceScan[] split = (opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy)).splitPrivate(rules);
-        opt.scan = split[0];
-        if (split[1].isEmpty()) {
-            return;
-        }
+        return rules.hasPrivate() ? rules::isPrivate : null;
+    }
+
+    /** Backs up scan in the private store under this snapshot's number (see backUpPrivateFiles). */
+    private void createPrivatePart(Path source, SourceScan scan, Integer previous) throws IOException {
         Options p = new Options();
         p.enableDiffs = opt.enableDiffs;
         p.diffThreshold = opt.diffThreshold;
@@ -178,14 +259,13 @@ public final class SnapshotCreator {
         p.log = opt.log;
         p.onRegionProcessed = opt.onRegionProcessed;
         p.onFileProcessed = opt.onFileProcessed;
-        p.scan = split[1];
+        p.scan = scan;
+        p.range = opt.range;
+        p.previous = previous;
         p.privatePart = true;
         p.version = store.nextVersion();
         try (BackupStore priv = BackupStore.open(PrivateData.store(store.root))) {
-            if (priv.manifestFiles().containsKey(p.version)) {
-                new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(priv, java.util.Collections.singleton(p.version), true, false)
-                        .delete(false);
-            }
+            deleteOrphan(priv, p.version);
             SnapshotCreator creator = new SnapshotCreator(priv, p);
             int privateVersion = creator.create(source);
             warnings.addAll(creator.warnings);
@@ -203,7 +283,7 @@ public final class SnapshotCreator {
         boolean world = opt.snapshotKind.equals("world");
         version = opt.version != null ? opt.version : store.nextVersion();
         // The snapshot before it (deleted snapshots leave gaps in the numbers).
-        Integer prevVersion = store.manifestFiles().lowerKey(version);
+        Integer prevVersion = opt.previous == null ? store.manifestFiles().lowerKey(version) : opt.previous < 0 ? null : opt.previous;
         String mcVersion = null;
         Long dataVersion = null;
         if (world) {

@@ -24,6 +24,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -281,6 +282,31 @@ final class ModCommands {
             out.add(root);
         }
         return out;
+    }
+
+    /**
+     * The private paths of a several-folder snapshot (<folder>/<path>): each folder's rules
+     * decide for it, as they did which of its paths were copied. Null if none are private.
+     */
+    static java.util.function.Predicate<String> bundlePrivacy(Path bundle, List<String> names, Path store, Path policyFile)
+            throws IOException {
+        Map<String, ScanPolicy.Compiled> rules = new HashMap<>();
+        for (String name : names) {
+            Path root = bundle.resolve(name);
+            ScanPolicy.Compiled compiled = ScanPolicy.build(root, ScanPolicy.DEFAULT_WORLD_PATTERNS, store, null, null, policyFile, null)
+                    .compile(root);
+            if (compiled.hasPrivate()) {
+                rules.put(name, compiled);
+            }
+        }
+        if (rules.isEmpty()) {
+            return null;
+        }
+        return key -> {
+            int slash = key.indexOf('/');
+            ScanPolicy.Compiled compiled = slash < 0 ? null : rules.get(key.substring(0, slash));
+            return compiled != null && compiled.isPrivate(key.substring(slash + 1));
+        };
     }
 
     private Path stageMultiRootBundle(List<Path> roots, Path store, Path policyFile, boolean verbose) throws IOException {
@@ -566,6 +592,9 @@ final class ModCommands {
                 opt.scan = worldScan;
                 opt.minecraftInfoPath = worldPath;
                 opt.range = Main.chunkRangeArgs(a, store, backupSource);
+                if (rootNames.size() > 1) {
+                    opt.privately = bundlePrivacy(backupSource, rootNames, storePath, policyFile);
+                }
                 if (progress != null) {
                     opt.onRegionProcessed = () -> progress.advance("backup_region_completed");
                     opt.onFileProcessed = () -> progress.advance("backup_non_region_completed");
@@ -1657,7 +1686,7 @@ final class ModCommands {
         List<Object> from = (List<Object>) state.get("chunks_from");
         List<Object> to = (List<Object>) state.get("chunks_to");
         try (BackupStore s = BackupStore.openReadOnly(store)) {
-            Map<String, Object> regions = (Map<String, Object>) Manifests.load(s, version).get("regions");
+            Map<String, Object> regions = ChunkRestorer.allRegions(s, Manifests.load(s, version));
             String regionDir = ChunkRestorer.resolveRegionDir(regions, target, String.valueOf(state.get("dimension")));
             ChunkRestorer.Report report = ChunkRestorer.restore(s, version, target, ((Number) from.get(0)).intValue(),
                     ((Number) from.get(1)).intValue(), ((Number) to.get(0)).intValue(), ((Number) to.get(1)).intValue(), regionDir,

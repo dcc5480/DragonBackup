@@ -60,15 +60,15 @@ public final class SourceScan {
         return regionFiles.isEmpty() && otherFiles.isEmpty();
     }
 
-    /** {what goes to the main store, what goes to the private store} by the rules' "?" marks. */
-    public SourceScan[] splitPrivate(ScanPolicy.Compiled rules) {
+    /** {what goes to the main store, what goes to the private store}, by path (as the rules' "?" marks). */
+    public SourceScan[] split(java.util.function.Predicate<String> privately) {
         SourceScan main = new SourceScan(root);
         SourceScan priv = new SourceScan(root);
         for (Path p : regionFiles) {
-            (rules.isPrivate(relative(root, p)) ? priv : main).regionFiles.add(p);
+            (privately.test(relative(root, p)) ? priv : main).regionFiles.add(p);
         }
         for (Path p : otherFiles) {
-            (rules.isPrivate(relative(root, p)) ? priv : main).otherFiles.add(p);
+            (privately.test(relative(root, p)) ? priv : main).otherFiles.add(p);
         }
         return new SourceScan[]{main, priv};
     }
@@ -76,14 +76,14 @@ public final class SourceScan {
     public static SourceScan scan(Path root, boolean classifyRegions, ScanPolicy policy) throws IOException {
         SourceScan scan = new SourceScan(root);
         ScanPolicy.Compiled compiled = policy == null ? null : policy.compile(root);
-        boolean canPrune = policy == null || !hasNegation(policy, root);
+        boolean canPrune = compiled == null || compiled.canPrune();
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 if (dir.equals(root)) {
                     return FileVisitResult.CONTINUE;
                 }
-                if (compiled != null && compiled.excludes(relative(root, dir) + "/") && canPrune) {
+                if (compiled != null && compiled.excludes(relative(root, dir) + "/") && (canPrune || ScanPolicy.warnsAgainstSharing(dir))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 return FileVisitResult.CONTINUE;
@@ -118,29 +118,6 @@ public final class SourceScan {
         scan.regionFiles.sort(byParts);
         scan.otherFiles.sort(byParts);
         return scan;
-    }
-
-    private static boolean hasNegation(ScanPolicy policy, Path root) throws IOException {
-        for (String p : policy.basePatterns) {
-            if (p.trim().startsWith("!")) {
-                return true;
-            }
-        }
-        for (String p : policy.patterns) {
-            if (p.trim().startsWith("!")) {
-                return true;
-            }
-        }
-        for (Path f : policy.policyFiles) {
-            if (Files.exists(f)) {
-                for (String line : Files.readAllLines(f)) {
-                    if (line.trim().startsWith("!")) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
     }
 
     /** Orders paths by their name components (as Python sorts Path objects). */

@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.io.RegionWriter;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,12 +29,80 @@ import java.util.Map;
  *
  * <p>Safety checks (skipped with force): chunks saved by a newer Minecraft version than
  * the world are refused, as are 1.7.10 Forge worlds whose block/item id maps conflict.
+ *
+ * <p>Region files the rules made private are read from the snapshot's private part, as a
+ * whole restore reads them; a store copied without its private part refuses to restore
+ * a folder it then has no listing for, instead of removing its chunks.
  */
 public final class ChunkRestorer {
     private ChunkRestorer() {
     }
 
     public static final String[] RELATED_FOLDERS = {"entities", "poi"};
+
+    /**
+     * A snapshot's listing with its private part's (see SnapshotCreator.backUpPrivateFiles),
+     * and the store each key is read from.
+     */
+    private static final class Parts implements java.io.Closeable {
+        final BackupStore store;
+        final Map<String, Object> regions = new LinkedHashMap<>();
+        final Map<String, Object> otherFiles = new LinkedHashMap<>();
+        final java.util.Set<String> privateKeys = new HashSet<>();
+        BackupStore privateStore;
+        /** The snapshot names a private part that the store does not have. */
+        boolean privateMissing;
+
+        @SuppressWarnings("unchecked")
+        Parts(BackupStore store, Map<String, Object> manifest, boolean open) throws IOException {
+            this.store = store;
+            regions.putAll((Map<String, Object>) manifest.get("regions"));
+            otherFiles.putAll((Map<String, Object>) manifest.get("other_files"));
+            Object meta = manifest.get("metadata");
+            Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+            if (!(version instanceof Number)) {
+                return;
+            }
+            Path path = PrivateData.store(store.root);
+            if (!Files.isDirectory(path)) {
+                privateMissing = true;
+                return;
+            }
+            BackupStore priv = BackupStore.openReadOnly(path);
+            try {
+                Map<String, Object> part = Manifests.load(priv, ((Number) version).intValue());
+                for (String listing : new String[]{"regions", "other_files"}) {
+                    Map<String, Object> entries = (Map<String, Object>) part.get(listing);
+                    privateKeys.addAll(entries.keySet());
+                    (listing.equals("regions") ? regions : otherFiles).putAll(entries);
+                }
+            } catch (IOException | RuntimeException e) {
+                priv.close();
+                throw e;
+            }
+            if (open) {
+                privateStore = priv;
+            } else {
+                priv.close();
+            }
+        }
+
+        BackupStore storeOf(String key) {
+            return privateKeys.contains(key) ? privateStore : store;
+        }
+
+        @Override
+        public void close() {
+            if (privateStore != null) {
+                privateStore.close();
+            }
+        }
+    }
+
+    /** The region files a snapshot lists, its private part's included (what restore-chunks can restore). */
+    public static Map<String, Object> allRegions(BackupStore store, Map<String, Object> manifest) throws IOException {
+        return new Parts(store, manifest, false).regions;
+    }
 
     /** Region folders of a dimension relative to a save folder: before Minecraft 26.1, and from 26.1. */
     static List<String> dimensionRegionFolders(String dimension) {
@@ -222,7 +292,15 @@ public final class ChunkRestorer {
                                  String regionDir, boolean includeRelated, boolean force, boolean dryRun,
                                  Path backupRoot) throws IOException {
         Map<String, Object> manifest = Manifests.load(store, version);
-        Map<String, Object> regions = (Map<String, Object>) manifest.get("regions");
+        try (Parts parts = new Parts(store, manifest, true)) {
+            return restore(parts, manifest, version, world, x1, z1, x2, z2, regionDir, includeRelated, force, dryRun, backupRoot);
+        }
+    }
+
+    private static Report restore(Parts parts, Map<String, Object> manifest, int version, Path world, int x1, int z1, int x2, int z2,
+                                  String regionDir, boolean includeRelated, boolean force, boolean dryRun,
+                                  Path backupRoot) throws IOException {
+        Map<String, Object> regions = parts.regions;
         Manifests.checkSafeKey(regionDir);
         int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
         int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
@@ -235,7 +313,7 @@ public final class ChunkRestorer {
                     + (base != null ? "snapshot " + base : "no earlier snapshot (it lists none of them)"));
         }
 
-        Map<String, Object> otherFiles = (Map<String, Object>) manifest.get("other_files");
+        Map<String, Object> otherFiles = parts.otherFiles;
         String levelKey = levelDatKey(regionDir.replaceAll("/+$", ""), otherFiles);
         Path levelPath = world.resolve(levelKey);
         Map<String, Object> targetLevel = level(Files.exists(levelPath) ? Files.readAllBytes(levelPath) : null);
@@ -244,7 +322,7 @@ public final class ChunkRestorer {
         if (levelRef != null) {
             Manifests.Ref ref = Manifests.parseFileRef(levelRef);
             if (ref.version != null && !ref.removed) {
-                snapshotLevel = level(Chains.fileData(store, levelKey, ref.version));
+                snapshotLevel = level(Chains.fileData(parts.storeOf(levelKey), levelKey, ref.version));
             }
         }
         List<String> problems = new ArrayList<>();
@@ -267,6 +345,10 @@ public final class ChunkRestorer {
         Long targetDataVersion = dataVersion(targetLevel);
 
         String base = regionDir.replaceAll("/+$", "");
+        if (parts.privateMissing && regions.keySet().stream().noneMatch(k -> k.startsWith(base + "/"))) {
+            throw new IOException("The snapshot has no region files in " + base + " and its private part (" + PrivateData.DIR
+                    + "/store) is missing, as when the store was copied without " + PrivateData.DIR + "/; they may be there");
+        }
         List<String> folders = new ArrayList<>();
         folders.add(base);
         if (includeRelated && base.endsWith("region")) {
@@ -297,6 +379,7 @@ public final class ChunkRestorer {
                     }
                 }
                 LinkedHashMap<Integer, byte[]> regionPlan = plan.computeIfAbsent(key, k -> new LinkedHashMap<>());
+                BackupStore store = parts.storeOf(key);
                 ChunkFinisher finisher = new ChunkFinisher(store, key, entry);
                 for (int[] local : e.getValue()) {
                     byte[] blob = null;
@@ -360,6 +443,7 @@ public final class ChunkRestorer {
             Path path = world.resolve(key);
             byte[] snapshotTable = null;
             Object entry = regions.get(key);
+            BackupStore store = parts.storeOf(key);
             if (entry instanceof Map && ((Map<?, ?>) entry).get(Manifests.TIMESTAMPS_KEY) instanceof Long) {
                 snapshotTable = store.getTimestamps(key, (int) (long) (Long) ((Map<?, ?>) entry).get(Manifests.TIMESTAMPS_KEY));
             }
@@ -416,7 +500,7 @@ public final class ChunkRestorer {
             Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
             writer.write(tmp);
             Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            syncExternalChunks(store, world, key, regionPlan, otherFiles, backupDir, report,
+            syncExternalChunks(parts, world, key, regionPlan, otherFiles, backupDir, report,
                     mccPlan.getOrDefault(key, java.util.Collections.emptyMap()));
             report.regionsWritten.add(key);
         }
@@ -429,7 +513,7 @@ public final class ChunkRestorer {
      * The contents come from the chunk itself (store format 5) or, in older stores, from the
      * snapshot's copy of the file.
      */
-    private static void syncExternalChunks(BackupStore store, Path world, String key, Map<Integer, byte[]> regionPlan,
+    private static void syncExternalChunks(Parts parts, Path world, String key, Map<Integer, byte[]> regionPlan,
                                            Map<String, Object> otherFiles, Path backupDir, Report report,
                                            Map<Integer, byte[]> mccData) throws IOException {
         for (Map.Entry<Integer, byte[]> c : regionPlan.entrySet()) {
@@ -452,7 +536,7 @@ public final class ChunkRestorer {
                 byte[] data = mccData.get(c.getKey());
                 if (data == null) {
                     Manifests.Ref ref = Manifests.parseFileRef(otherFiles.get(mccKey));
-                    data = Chains.fileData(store, mccKey, ref.version);
+                    data = Chains.fileData(parts.storeOf(mccKey), mccKey, ref.version);
                 }
                 Path tmp = mcc.resolveSibling(mcc.getFileName() + ".tmp");
                 Files.write(tmp, data);

@@ -367,7 +367,6 @@ public final class Main {
      * null. The dimension is found as restore-chunks finds it, in the store's latest snapshot
      * or else in the world folder.
      */
-    @SuppressWarnings("unchecked")
     static ChunkRange chunkRangeArgs(ArgsView a, BackupStore store, Path world) throws IOException {
         if (a.one("--from") == null && a.one("--to") == null) {
             return null;
@@ -383,7 +382,7 @@ public final class Main {
         }
         List<Integer> versions = store.snapshotVersions();
         Map<String, Object> regions = versions.isEmpty() ? new LinkedHashMap<>()
-                : (Map<String, Object>) Manifests.load(store, versions.get(versions.size() - 1)).get("regions");
+                : ChunkRestorer.allRegions(store, Manifests.load(store, versions.get(versions.size() - 1)));
         String dimension = a.one("--dimension") != null ? a.one("--dimension") : "overworld";
         try {
             return new ChunkRange(ChunkRestorer.resolveRegionDir(regions, world, dimension), c1[0], c1[1], c2[0], c2[1]);
@@ -587,8 +586,7 @@ public final class Main {
                 c2 = new int[]{c2[0] >> 4, c2[1] >> 4};
             }
             String dimension = a.one("--dimension") != null ? a.one("--dimension") : "overworld";
-            @SuppressWarnings("unchecked")
-            Map<String, Object> regions = (Map<String, Object>) Manifests.load(store, version).get("regions");
+            Map<String, Object> regions = ChunkRestorer.allRegions(store, Manifests.load(store, version));
             String regionDir;
             try {
                 regionDir = ChunkRestorer.resolveRegionDir(regions, world, dimension);

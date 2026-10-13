@@ -31,14 +31,39 @@ public final class ScanPolicy {
             "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*"));
     // (A folder's own dragonbackup/ folder, with its rules and levels, is backed up: the
     // rules travel with the world. Restores keep the current one; see Preserve.)
-    public static final List<String> DEFAULT_WORLD_PATTERNS = DEFAULT_SHARED_PATTERNS;
+
+    /**
+     * What goes to the private part by default ("?"): files that name players, hold their
+     * addresses or describe the computer, and that a world or game folder works without.
+     * They come first, so the rules after them (caches, other backups, the stores and their
+     * own logs) still leave paths out. Logs anywhere (a mod's own, the JVM's hs_err_pid*.log).
+     */
+    public static final List<String> DEFAULT_SHARED_PRIVATE_PATTERNS = Collections.unmodifiableList(Arrays.asList(
+            "?*.log", "?*.log.gz"));
+    public static final List<String> DEFAULT_WORLD_PATTERNS;
     public static final List<String> DEFAULT_ENVIRONMENT_PATTERNS;
 
     static {
-        // Logs and crash reports (names, IP addresses, chat, the computer's paths) go to the
-        // private store ("?"); first, so that what the rules after leave out (caches, other
-        // backups, the stores and their own logs) stays out.
-        List<String> env = new ArrayList<>(Arrays.asList("?logs/", "?crash-reports/"));
+        // Each player's inventory, position, advancements and statistics, by UUID (players/
+        // by name before 1.7.6). A singleplayer world keeps its player in level.dat.
+        List<String> world = new ArrayList<>(DEFAULT_SHARED_PRIVATE_PATTERNS);
+        world.addAll(Arrays.asList("?/playerdata/", "?/players/", "?/advancements/", "?/stats/"));
+        world.addAll(DEFAULT_SHARED_PATTERNS);
+        DEFAULT_WORLD_PATTERNS = Collections.unmodifiableList(world);
+        // Logs and crash reports (names, IP addresses, chat, the computer's paths); the names
+        // and UUIDs of players who joined, ops, the whitelist and bans (with IP addresses);
+        // the client's server list, command history, screenshots and debug reports; map
+        // mods' waypoints and maps of servers (in folders named by address); and two plugins'
+        // player data (Essentials: addresses; AuthMe: password hashes).
+        List<String> env = new ArrayList<>(DEFAULT_SHARED_PRIVATE_PATTERNS);
+        env.addAll(Arrays.asList("?logs/", "?crash-reports/", "?/debug/",
+                "?/usercache.json", "?/usernamecache.json", "?/ops.json", "?/whitelist.json",
+                "?/banned-players.json", "?/banned-ips.json", "?/ops.txt", "?/white-list.txt",
+                "?/banned-players.txt", "?/banned-ips.txt",
+                "?/servers.dat", "?/servers.dat_old", "?/command_history.txt", "?/screenshots/",
+                "?/journeymap/data/mp/", "?/XaeroWaypoints/Multiplayer_*", "?/XaeroWorldMap/Multiplayer_*",
+                "?/xaero/minimap/Multiplayer_*", "?/xaero/world-map/Multiplayer_*",
+                "?/plugins/Essentials/userdata/", "?/plugins/AuthMe/"));
         env.addAll(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
         // example config/<mod>/world/) is part of the environment. These names are only the
@@ -51,6 +76,17 @@ public final class ScanPolicy {
         // which it recreates) and saved logins of account mods (ReAuth's .ReAuth.cfg).
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/launcher_*", ".ReAuth.cfg"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
+    }
+
+    /**
+     * Whether a name says not to send or share it (saved logins, as the defaults leave out):
+     * no scan, copy, size count or restore looks inside such a folder that it does not back up
+     * or restore, whatever the rules after.
+     */
+    public static boolean warnsAgainstSharing(Path path) {
+        Path name = path.getFileName();
+        String n = name == null ? "" : name.toString().toLowerCase(java.util.Locale.ROOT);
+        return n.contains("do_not_send") || n.contains("do_not_share");
     }
 
     public final List<String> basePatterns;
@@ -213,8 +249,19 @@ public final class ScanPolicy {
             all.add("/" + rel);
             all.add("/" + rel + "/**");
         }
+        // A rule repeated later (the mods' rule files list the defaults again) decides
+        // wherever the earlier copy would: only the last is kept, so the defaults' order
+        // stands and scans can still skip left-out folders (Compiled.canPrune).
+        java.util.Set<String> later = new java.util.HashSet<>();
+        List<String> last = new ArrayList<>();
+        for (int i = all.size() - 1; i >= 0; i--) {
+            if (later.add(all.get(i).trim())) {
+                last.add(all.get(i));
+            }
+        }
+        Collections.reverse(last);
         List<Compiled.Rule> rules = new ArrayList<>();
-        for (String p : all) {
+        for (String p : last) {
             Compiled.Rule rule = compileRule(p);
             if (rule != null) {
                 rules.add(rule);
@@ -277,6 +324,22 @@ public final class ScanPolicy {
                 }
             }
             return result;
+        }
+
+        /**
+         * Whether a scan may skip a left-out folder without looking inside: no rule that
+         * takes a path back ("!", "?", "!?") comes after one that leaves paths out.
+         */
+        public boolean canPrune() {
+            boolean ignoring = false;
+            for (Rule rule : rules) {
+                if (rule.include) {
+                    ignoring = true;
+                } else if (ignoring) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /** Whether any rule sends paths to the private store. */

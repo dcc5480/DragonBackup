@@ -64,14 +64,21 @@ def write_world(root, step, player=PLAYER, name='Alex'):
     (root / 'notes.txt').write_text('nothing here\n')
 
 
+# The logs and the player's file stay in the store itself ("!?"), where these tests look;
+# test_private_store checks that the editing commands reach the private part too.
+PUBLIC = '!?*.log\n!?*.log.gz\n!?/playerdata/\n'
+
+
 def backed_up(tmp_path, steps=2, write=None):
     """Backs up the world as each step writes it; returns the store and a copy of each step."""
     world, store = tmp_path / 'world', tmp_path / 'store'
     world.mkdir()
+    rules = tmp_path / 'public.txt'
+    rules.write_text(PUBLIC)
     copies = []
     for step in range(steps):
         (write or write_world)(world, step)
-        proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+        proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         copies.append(tmp_path / f'step-{step}')
         shutil.copytree(world, copies[-1])
@@ -346,7 +353,8 @@ def test_rewriting_a_players_uuid(tmp_path):
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # The world still has the player: the next backup stores it as it is.
-    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+               '--policy-file', str(tmp_path / 'public.txt'))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     problems, summary = compare(copies[2], restore(store, tmp_path, 3), exact=True)
     assert not problems, f'{summary}: {problems[:3]}'
@@ -461,7 +469,8 @@ def test_deleting_snapshots(tmp_path):
         assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
     # The latest goes too; its number is not used again.
     assert cli('--store', str(store), 'delete', 'latest').returncode == 0
-    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment').returncode == 0
+    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+               '--policy-file', str(tmp_path / 'public.txt')).returncode == 0
     assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) == [0, 3, 5]
     assert cli('--store', str(store), 'delete', '9').returncode != 0, 'no such snapshot'
 
