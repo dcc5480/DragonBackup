@@ -11,7 +11,9 @@ covers working with backups outside the game.
 
 ## All commands
 
-`/dragonbackup help` (or `/dbackup help`) lists the commands your level allows. Snapshot
+`/dragonbackup help` (or `/dbackup help`) lists the commands your level allows, a page at a
+time: each page of `help`, `restore help` and `list` fits in the chat while it is closed
+(`/dragonbackup help 2` shows the next; the console gets everything at once). Snapshot
 numbers come from `list`; `latest` works where a number does in `info`. Words at the end
 of a backup or restore command are a note kept with it.
 
@@ -24,13 +26,15 @@ of a backup or restore command are a note kept with it.
 | `schedule` | 0 | The schedule and when the next backup runs |
 | `quiet` | 0 | Whether scheduled backups say when they start and finish |
 | `start chunks <x1> <z1> <x2> <z2> [dimension]` | 1 | Back up only those chunks ([Backing up part of a world](#backing-up-part-of-a-world)) |
+| `start chunks mark`, `mark` | 1 | The same, with corners marked where you stand ([Marking corners](#marking-corners)) |
+| `cancel` | 1+ | Stop the running backup or restore, or the restore waiting for confirmation ([Cancelling](#cancelling)) |
 | `start [environment\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([Backing up](#backing-up)) |
 | `note [environment] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
 | `schedule off \| <hours> [minutes]` | 3 | Back up every so often while the world runs ([Scheduled backups](#scheduled-backups)) |
 | `quiet on\|off` | 3 | Scheduled backups without messages, except problems ([Scheduled backups](#scheduled-backups)) |
-| `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]] [force]` | 3 | Put back chunks from a backup; without corners, the chunks a chunk backup holds ([Restoring part of a world](#restoring-part-of-a-world)) |
+| `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]] [force]`, `restore chunks <n> mark` | 3 | Put back chunks from a backup; without corners, the chunks a chunk backup holds ([Restoring part of a world](#restoring-part-of-a-world)) |
 | `restore <n> [environment n]`, `restore environment <n>` | 4 | Put back a whole world, and the game folder ([Restoring](#restoring)) |
-| `restore confirm`, `restore help [page]` | 3 | Confirm the restore just asked for; explain restores |
+| `restore confirm`, `restore cancel`, `restore help [page]` | 3 | Confirm or cancel the restore just asked for; explain restores |
 | `prune orphaned <tempcopies\|all>` | 4 | Delete leftovers of interrupted backups ([Deleting backups](#deleting-backups)) |
 | `op <player> [level\|default]`, `deop <player> [level\|default]`, `op list` | 1+ | Give or take Dragon Backup levels ([Giving and taking levels](#giving-and-taking-levels)) |
 
@@ -125,11 +129,30 @@ such as `"all done"`.
 
 backs up only the chunks between two corners (block coordinates, as on the F3 screen), in
 the overworld unless a dimension is named (`the_nether`, `the_end` or a modded
-dimension's id). Saving pauses only while those chunks are copied, a few milliseconds for a
+dimension's id). The corners can be given in either order, and the range is made of
+whole chunks: every chunk the area touches is included, so it is rounded out to chunk
+borders (16-block steps), and the reply shows the blocks it covers. Saving pauses only while those chunks are copied, a few milliseconds for a
 small area, and the backup stores just them. The rest of the world in this snapshot is the
 world as the snapshot before it had it: restoring it whole gives that world with these
 chunks as they were when you backed them up, and `/dragonbackup restore chunks <snapshot>`
 (below) puts back only these chunks.
+
+### Marking corners
+
+Instead of typing coordinates, stand at the corners:
+
+```text
+/dragonbackup start chunks mark            (or: /dragonbackup restore chunks 42 mark)
+/dragonbackup mark                         at one corner
+/dragonbackup mark                         at the opposite corner: the command runs
+```
+
+Words after `mark` are the note (for a restore, `force` may come first).
+
+The second mark runs the command with both corners and the dimension you are in (both
+marks must be in the same dimension). Marks are only kept for that one command: starting
+another chunk command with `mark` replaces them, `/dragonbackup cancel` drops them, and
+they are forgotten when the world closes.
 
 ### Scheduled backups
 
@@ -173,6 +196,23 @@ none, since the world stays in use. Each player can change that for themselves:
 
 Minecraft before 1.8 has no bar above the hotbar; there a restore's progress goes to chat
 once a minute instead.
+
+### Cancelling
+
+```text
+/dragonbackup cancel              stop the running backup or restore
+/dragonbackup restore cancel      stop a restore, or drop the one waiting for confirmation
+```
+
+A cancelled backup stops at once and leaves no snapshot; what it had already stored is
+reused by the next backup, so nothing is wasted. A cancelled restore leaves the world as
+it is (the pre-restore backup, if it had finished, stays). Cancelling needs the level that
+starting the operation needs (3 for a scheduled backup, as for the schedule itself); the
+player who asked for a restore can always drop it before confirming. Once a restore is
+prepared and the world is closing to put it in place, it can no longer be cancelled.
+
+A restore waiting for confirmation is forgotten when the world closes or the server
+restarts, so it is never confirmed by accident later.
 
 ## Listing backups
 
@@ -247,7 +287,9 @@ older ones can be looked at, but a restore keeps the current ones the same way.
 puts back the area between two corners (block coordinates, as on the F3 screen) from
 snapshot 42, and keeps the rest of the world as it is now: undo a griefed base without
 losing everyone else's work. The dimension is `overworld` (the default), `the_nether`,
-`the_end` or a modded dimension's id. Dragon Backup first shows how many chunks would
+`the_end` or a modded dimension's id. As with chunk backups, whole chunks are restored:
+the area is rounded out to chunk borders, so blocks near its edge but outside it come back
+too if they share a chunk with it. Dragon Backup first shows how many chunks would
 change; `/dragonbackup restore confirm` runs it. The pre-restore backup holds only those
 chunks (saving pauses just while they are copied), then the world closes (singleplayer:
 to the title screen and back; a server stops) and the chunks are put into its region files

@@ -21,4 +21,9 @@ public final class VersionCompat {
         return server.getWorld(DimensionType.OVERWORLD).getSaveHandler().getWorldDir()
             .toPath().toAbsolutePath().normalize();
     }
+
+    /** A world's dimension id, such as minecraft:the_nether. */
+    public static String dimension(net.minecraft.server.world.ServerWorld world) {
+        return String.valueOf(DimensionType.getId(world.getDimension().getType()));
+    }
 }

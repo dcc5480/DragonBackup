@@ -3,6 +3,7 @@ package io.github.dcc5480.dragonbackup;
 import io.github.dcc5480.dragonbackup.compat.ChatCompat;
 import io.github.dcc5480.dragonbackup.compat.PermissionCompat;
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.Position;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.suggestion.Suggestions;
@@ -61,6 +62,14 @@ public final class NeoForgeCommands {
                 }
                 ChatCompat.sendActionBar((ServerPlayer) source.getEntity(), message);
                 return true;
+            }
+
+            @Override
+            public Position position() {
+                if (!(source.getEntity() instanceof ServerPlayer)) {
+                    return null;
+                }
+                return io.github.dcc5480.dragonbackup.compat.VersionCompat.position(source);
             }
 
             @Override

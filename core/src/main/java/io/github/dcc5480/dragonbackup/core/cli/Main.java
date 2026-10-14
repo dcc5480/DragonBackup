@@ -641,10 +641,27 @@ public final class Main {
                 versions = Collections.singletonList(snapshotArg(a, 0, store));
             }
             Verifier verifier = new Verifier(store, threads);
+            TerminalProgress meter = TerminalProgress.start(err, quiet, "Verifying");
+            if (meter != null) {
+                // The total is known one snapshot at a time: until then, the others count as the first.
+                int[] first = {-1};
+                verifier.onSnapshotEntries = entries -> {
+                    if (first[0] < 0) {
+                        first[0] = entries;
+                        meter.addTotal((long) entries * versions.size(), 0);
+                    } else {
+                        meter.addTotal(entries - first[0], 0);
+                    }
+                };
+                verifier.onEntryChecked = meter.item();
+            }
             boolean ok = true;
             try {
                 for (int v : versions) {
                     Verifier.Result r = verifier.verify(v, deep);
+                    if (meter != null) {
+                        meter.finish();  // drawn again by the next snapshot's progress
+                    }
                     ok &= r.valid();
                     if (!quiet || !r.valid()) {
                         out.println(String.format("Snapshot %d: chunks %d/%d, files %d/%d%s: %s", v, r.chunksFound.get(), r.chunksTotal.get(),
@@ -660,6 +677,9 @@ public final class Main {
                     }
                 }
             } finally {
+                if (meter != null) {
+                    meter.finish();
+                }
                 verifier.close();
             }
             return ok ? 0 : 1;

@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.Position;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -61,6 +62,16 @@ public class BackupCommand extends CommandBase {
                 }
                 VersionCalls.actionBar((EntityPlayerMP) sender, DragonBackupMod.formatChatMessage(message));
                 return true;
+            }
+
+            @Override
+            public Position position() {
+                if (!(sender instanceof EntityPlayerMP)) {
+                    return null;
+                }
+                EntityPlayerMP player = (EntityPlayerMP) sender;
+                return new Position((int) Math.floor(player.posX), (int) Math.floor(player.posY), (int) Math.floor(player.posZ),
+                    Position.dimensionWord(player.dimension));
             }
 
             @Override

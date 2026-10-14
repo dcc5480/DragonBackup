@@ -17,6 +17,12 @@ public interface CommandSender {
      */
     boolean sendActionBar(String message);
 
+    /**
+     * Where the player stands (for /dragonbackup mark), or null for the console and command
+     * blocks. (Not a default method either, for the same reason.)
+     */
+    Position position();
+
     /** A player (as opposed to the console). */
     boolean isPlayer();
 

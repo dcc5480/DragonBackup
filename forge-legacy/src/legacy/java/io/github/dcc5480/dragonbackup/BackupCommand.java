@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.Position;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommand;
 import net.minecraft.command.ICommandSender;
@@ -65,6 +66,16 @@ public class BackupCommand extends CommandBase {
             @Override
             public boolean sendActionBar(String message) {
                 return false;  // Minecraft before 1.8 has no action bar
+            }
+
+            @Override
+            public Position position() {
+                if (!(sender instanceof EntityPlayerMP)) {
+                    return null;
+                }
+                EntityPlayerMP player = (EntityPlayerMP) sender;
+                return new Position((int) Math.floor(player.posX), (int) Math.floor(player.posY), (int) Math.floor(player.posZ),
+                    Position.dimensionWord(player.dimension));
             }
 
             @Override

@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.Position;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -251,6 +252,7 @@ class DragonBackupPermissionsTest {
         final boolean console;
         boolean host;
         int refreshes;
+        Position position = new Position(0, 64, 0, "minecraft:overworld");
         final List<String> messages = new ArrayList<String>();
 
         private FakeSender(String name, String uuid, int opLevel, boolean console) {
@@ -280,6 +282,11 @@ class DragonBackupPermissionsTest {
         @Override
         public boolean sendActionBar(String message) {
             return false;
+        }
+
+        @Override
+        public Position position() {
+            return console ? null : position;
         }
 
         @Override

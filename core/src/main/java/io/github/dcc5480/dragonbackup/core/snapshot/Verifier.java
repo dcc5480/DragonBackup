@@ -57,6 +57,11 @@ public final class Verifier {
     private BackupStore privateStore;
     private Verifier privatePart;
 
+    /** Told each snapshot's number of regions and files as its check starts (for a progress meter); may be null. */
+    public java.util.function.IntConsumer onSnapshotEntries;
+    /** Called as each region or file of a snapshot has been checked (with 0); may be null. */
+    public java.util.function.LongConsumer onEntryChecked;
+
     public Verifier(BackupStore store, int threads) {
         this.store = store;
         this.threads = Math.max(1, threads);
@@ -101,20 +106,30 @@ public final class Verifier {
         });
         try {
             List<Future<?>> futures = new ArrayList<>();
+            java.util.function.LongConsumer done = onEntryChecked;
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
                 if (!(e.getValue() instanceof Map)) {
                     continue;
                 }
                 futures.add(pool.submit(() -> {
                     verifyRegion(e.getKey(), (Map<String, Object>) e.getValue(), deep, result);
+                    if (done != null) {
+                        done.accept(0);
+                    }
                     return null;
                 }));
             }
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("other_files")).entrySet()) {
                 futures.add(pool.submit(() -> {
                     verifyFile(e.getKey(), e.getValue(), deep, result);
+                    if (done != null) {
+                        done.accept(0);
+                    }
                     return null;
                 }));
+            }
+            if (onSnapshotEntries != null) {
+                onSnapshotEntries.accept(futures.size());
             }
             for (Future<?> f : futures) {
                 f.get();

@@ -63,6 +63,39 @@ A first step could restore only ranges with no loaded chunk, through the game's 
 on the Fabric and NeoForge jars from 1.18 on, and use the closed-world way everywhere
 else. The closed-world way stays as the fallback in any case.
 
+## Block-range backups and restores
+
+Chunk-range backups and restores work on whole chunks: the corners are rounded out to
+chunk borders (16-block steps), and the messages show the area that results. Restoring
+an exact block box (a room, not the chunks around it) was looked at on 2026-10-14 and left
+for after the first release. Chunks entirely inside the box would still go back whole;
+only the chunks on its edges need merging, block by block, of the snapshot's chunk with
+the live one:
+
+- **Blocks.** 1.13 and later keep each 16x16x16 section as a palette plus packed indices
+  (from 1.16 no index spans two longs), so a merge decodes both sections to 4096 states,
+  takes the box's blocks from the snapshot, and re-encodes with a new palette and bit
+  width. 1.12 and older keep byte arrays (`Blocks`, `Data`, `Add`), simpler to merge,
+  though on 1.7.10 Forge numeric ids differ between worlds (the id check chunk restores
+  already do). Sections the box crosses vertically need the world's height range
+  (0-255 before 1.18, -64 to 319 since, more for some modded or data-pack worlds).
+- **What sits on blocks.** Block entities (chests, signs, modded machines) and scheduled
+  block ticks go by position; entities by position too, and from 1.17 they are in the
+  separate `entities/` region files. Points of interest (`poi/`, 1.14+: beds, job sites,
+  portals) would need the same merge.
+- **What the game derives.** Light must be recomputed (drop the light arrays and mark the
+  chunk unlit: `isLightOn` 0 from 1.14, `LightPopulated` 0 before), and heightmaps
+  rebuilt or dropped. Biomes are per column before 1.18 and per 4x4x4 cell since: either
+  keep the live ones or merge them too.
+- **Modded data.** Mods keep their own per-chunk data (capabilities, attachments,
+  extended block storage on 1.7.10), which cannot be split by block; the edge chunks
+  would keep the live chunk's.
+
+The engine already reads and writes chunk NBT for its diffs, so the merge is mostly new
+section code per format, plus a test matrix over block formats and loaders. A backup of a
+block box would store the edge chunks whole (the restore cuts the box out), so only
+restores need the merge.
+
 ## Backup speed
 
 - **Chunks whose stored version is unrelated**: when Minecraft upgrades a world across a

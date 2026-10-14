@@ -1,0 +1,1 @@
+Not a jar: it lets the mod-common tests see an engine (EmbeddedEngine.available) for commands that never start it.

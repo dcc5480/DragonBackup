@@ -280,7 +280,8 @@ them when it loads them.
 
 Options:
   --from X,Z, --to X,Z   Opposite corners, in chunk coordinates (or blocks with --blocks)
-  --blocks               The corners are block coordinates, as on the F3 screen
+  --blocks               The corners are block coordinates, as on the F3 screen; every
+                         chunk the area touches is restored whole
   --dimension D          overworld (default), the_nether, the_end, a dimension id such
                          as mymod:mining, or a region folder such as DIM7/region
   --no-related           Restore only the block data, not the entity and POI chunks
@@ -315,7 +316,8 @@ Options:
   --from X,Z --to X,Z      Back up only the chunks between these corners (a chunk range
                            backup: the rest of the world is listed as the previous
                            snapshot has it, and restores as such); no environment
-  --blocks                 --from and --to are block coordinates
+  --blocks                 --from and --to are block coordinates; every chunk the area
+                           touches is backed up whole
   --dimension D            The dimension of --from and --to (as for restore-chunks)
   --exclude P              Leave out paths matching P (gitignore syntax; repeatable)
   --include P              Keep paths matching P that another rule leaves out

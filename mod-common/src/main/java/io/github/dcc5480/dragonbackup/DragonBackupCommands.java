@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.Position;
 import io.github.dcc5480.dragonbackup.platform.ServerPlatform;
 
 import java.util.ArrayList;
@@ -8,6 +9,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The /dragonbackup command, shared by every loader. Each platform registers "dragonbackup" with
@@ -17,17 +20,29 @@ import java.util.Locale;
 public final class DragonBackupCommands {
     /** The command and its short alias. */
     public static final String[] NAMES = {"dragonbackup", "dbackup"};
-    private static final int LIST_PAGE_SIZE = 8;
     private static final long RESTORE_CONFIRM_WINDOW_MS = 600000L;
     private static final long START_ALL_CONFIRM_WINDOW_MS = 60000L;
     private static volatile long startAllConfirmUntilMs = 0L;
     private static volatile PendingRestoreRequest pendingRestoreRequest = null;
+    /** Chunk range commands waiting for their player to mark the corners, by player. */
+    private static final Map<String, MarkSession> markSessions = new ConcurrentHashMap<String, MarkSession>();
 
     private static final List<String> SUBCOMMANDS = Arrays.asList("start", "status", "progress", "list", "info", "note", "restore",
-        "schedule", "quiet", "prune", "op", "deop", "help");
+        "schedule", "quiet", "cancel", "mark", "prune", "op", "deop", "help");
     private static final List<String> ENVIRONMENT_WORDS = Arrays.asList("environment", "env", "envs", "environments");
 
     private DragonBackupCommands() {
+    }
+
+    /**
+     * Forgets restore and start-all requests waiting for confirmation (when a world starts:
+     * a request made before a singleplayer world was closed and opened again, or before a
+     * server restart, is not confirmed by accident).
+     */
+    static void forgetPendingConfirmations() {
+        pendingRestoreRequest = null;
+        startAllConfirmUntilMs = 0L;
+        markSessions.clear();
     }
 
     /**
@@ -46,7 +61,7 @@ public final class DragonBackupCommands {
             case "start":
                 return second.equals("chunks") ? DragonBackupPermissions.CHUNK_BACKUP : DragonBackupPermissions.BACKUP;
             case "restore":
-                if (second.equals("help") || second.equals("confirm")) {
+                if (second.equals("help") || second.equals("confirm") || second.equals("cancel")) {
                     return DragonBackupPermissions.INFO;
                 }
                 return second.equals("chunks") ? DragonBackupPermissions.CHUNK_RESTORE : DragonBackupPermissions.RESTORE;
@@ -56,6 +71,8 @@ public final class DragonBackupCommands {
                 return args.length == 1 ? DragonBackupPermissions.INFO : DragonBackupPermissions.CHUNK_RESTORE;
             case "note":
                 return DragonBackupPermissions.BACKUP;
+            case "mark":
+                return DragonBackupPermissions.CHUNK_BACKUP;  // the command it completes checks its own level
             case "prune":
                 return DragonBackupPermissions.RESTORE;
             case "op":
@@ -97,6 +114,9 @@ public final class DragonBackupCommands {
             switch (sub) {
                 case "start": {
                     if (args.length > 1 && args[1].equalsIgnoreCase("chunks")) {
+                        if (args.length > 2 && args[2].equalsIgnoreCase("mark")) {
+                            return beginMarking(source, args, 2);
+                        }
                         return startChunkBackup(server, source, args, level);
                     }
                     boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
@@ -144,12 +164,31 @@ public final class DragonBackupCommands {
                     }
                     return setNote(server, source, environment, integer(args[index], 0, Integer.MAX_VALUE), note(args, index + 1));
                 }
+                case "mark":
+                    if (args.length > 1) {
+                        return usage(source, "/dragonbackup mark");
+                    }
+                    return mark(server, source);
+                case "cancel":
+                    if (args.length > 1) {
+                        return usage(source, "/dragonbackup cancel");
+                    }
+                    return cancel(server, source, level, false);
+                case "help":
+                    return sendHelp(source, level, args.length > 1 ? integer(args[1], 1, Integer.MAX_VALUE) : 1);
                 case "restore":
+                    if (args.length == 2 && args[1].equalsIgnoreCase("cancel")) {
+                        return cancel(server, source, level, true);
+                    }
                     if (args.length >= 2 && args[1].equalsIgnoreCase("help") && args.length <= 3) {
                         return sendRestoreHelp(server, source, args.length == 3 ? integer(args[2], 1, Integer.MAX_VALUE) : 1);
                     }
                     if (args.length == 2 && args[1].equalsIgnoreCase("confirm")) {
                         return confirmRestore(server, source, level);
+                    }
+                    if (args.length >= 4 && args[1].equalsIgnoreCase("chunks") && args[3].equalsIgnoreCase("mark")) {
+                        integer(args[2], 0, Integer.MAX_VALUE);
+                        return beginMarking(source, args, 3);
                     }
                     if (args.length >= 2 && args[1].equalsIgnoreCase("chunks")) {
                         return prepareChunkRestore(server, source, args, level);
@@ -165,7 +204,7 @@ public final class DragonBackupCommands {
                             note(args, withEnvironment ? 3 : 2));
                     }
                     return usage(source, "/dragonbackup restore help [page] | <world snapshot> [environment snapshot] [note] | "
-                        + "environment <snapshot> [note] | " + CHUNKS_USAGE + " | confirm");
+                        + "environment <snapshot> [note] | " + CHUNKS_USAGE + " | confirm | cancel");
                 case "schedule":
                     if (args.length == 1) {
                         return showSchedule(server, source);
@@ -192,7 +231,7 @@ public final class DragonBackupCommands {
                 case "deop":
                     return changeLevel(server, source, level, args, false);
                 default:
-                    return sendHelp(source, level);
+                    return sendHelp(source, level, 1);
             }
         } catch (NumberFormatException e) {
             source.sendMessage("§c" + e.getMessage());
@@ -209,12 +248,16 @@ public final class DragonBackupCommands {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (args.length == 2 && sub.equals("start")) {
                 options = Arrays.asList("environment", "all", "chunks");
+            } else if (args.length == 3 && sub.equals("start") && args[1].equalsIgnoreCase("chunks")) {
+                options = Collections.singletonList("mark");
+            } else if (args.length == 4 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
+                options = Collections.singletonList("mark");
             } else if (args.length == 7 && sub.equals("start") && args[1].equalsIgnoreCase("chunks")) {
                 options = Arrays.asList("overworld", "the_nether", "the_end");
             } else if (args.length == 2 && (sub.equals("list") || sub.equals("info") || sub.equals("note"))) {
                 options = Collections.singletonList("environment");
             } else if (args.length == 2 && sub.equals("restore")) {
-                options = Arrays.asList("help", "confirm", "environment", "chunks");
+                options = Arrays.asList("help", "confirm", "cancel", "environment", "chunks");
             } else if (args.length >= 8 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
                 options = Arrays.asList("overworld", "the_nether", "the_end", "force");
             } else if (args.length == 2 && sub.equals("schedule")) {
@@ -298,40 +341,49 @@ public final class DragonBackupCommands {
         return 0;
     }
 
-    /** The commands the sender's level allows. */
-    private static int sendHelp(CommandSender source, int level) {
-        source.sendMessage("§6[DragonBackup] Commands:");
-        source.sendMessage("§e/dragonbackup status");
-        source.sendMessage("§e" + PROGRESS_USAGE);
-        source.sendMessage("§e/dragonbackup list [environment] [page]");
-        source.sendMessage("§e" + INFO_USAGE);
-        if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
-            source.sendMessage("§e" + CHUNK_BACKUP_USAGE);
-        }
+    /** The commands the sender's level allows, a page at a time for players. */
+    private static int sendHelp(CommandSender source, int level, int page) {
+        List<String> lines = new ArrayList<String>();
+        lines.add("/dragonbackup status");
+        lines.add(PROGRESS_USAGE);
+        lines.add("/dragonbackup list [environment] [page]");
+        lines.add(INFO_USAGE);
         if (level >= DragonBackupPermissions.BACKUP) {
-            source.sendMessage("§e/dragonbackup start [environment|all] [note]");
-            source.sendMessage("§e" + NOTE_USAGE);
-        }
-        if (level >= DragonBackupPermissions.CHUNK_RESTORE) {
-            source.sendMessage("§e/dragonbackup restore help [page]");
-            source.sendMessage("§e" + CHUNKS_USAGE);
-        }
-        if (level >= DragonBackupPermissions.RESTORE) {
-            source.sendMessage("§e/dragonbackup restore <world snapshot> [environment snapshot] [note] | environment <snapshot> [note]");
-        }
-        if (level >= DragonBackupPermissions.CHUNK_RESTORE) {
-            source.sendMessage("§e/dragonbackup restore confirm");
-        }
-        source.sendMessage(level >= DragonBackupPermissions.CHUNK_RESTORE ? "§e/dragonbackup schedule [off | <hours> [minutes]]"
-            : "§e/dragonbackup schedule");
-        source.sendMessage(level >= DragonBackupPermissions.CHUNK_RESTORE ? "§e" + QUIET_USAGE : "§e/dragonbackup quiet");
-        if (level >= DragonBackupPermissions.RESTORE) {
-            source.sendMessage("§e/dragonbackup prune orphaned <tempcopies|all>");
+            lines.add("/dragonbackup start [environment|all] [note]");
+            lines.add(NOTE_USAGE);
         }
         if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
-            source.sendMessage("§e" + OP_USAGE);
-            source.sendMessage("§e" + DEOP_USAGE);
+            lines.add(CHUNK_BACKUP_USAGE);
+            lines.add(MARK_BACKUP_USAGE);
         }
+        if (level >= DragonBackupPermissions.RESTORE) {
+            lines.add("/dragonbackup restore <world snapshot> [environment snapshot] [note]");
+            lines.add("/dragonbackup restore environment <snapshot> [note]");
+        }
+        if (level >= DragonBackupPermissions.CHUNK_RESTORE) {
+            lines.add(CHUNKS_USAGE);
+            lines.add(MARK_RESTORE_USAGE);
+            lines.add("/dragonbackup restore confirm | cancel");
+            lines.add("/dragonbackup restore help [page]");
+        }
+        if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
+            lines.add("/dragonbackup mark (a corner, for the two commands with mark)");
+            lines.add("/dragonbackup cancel (a running backup or restore)");
+        }
+        lines.add(level >= DragonBackupPermissions.CHUNK_RESTORE ? "/dragonbackup schedule [off | <hours> [minutes]]" : "/dragonbackup schedule");
+        lines.add(level >= DragonBackupPermissions.CHUNK_RESTORE ? QUIET_USAGE : "/dragonbackup quiet");
+        if (level >= DragonBackupPermissions.RESTORE) {
+            lines.add("/dragonbackup prune orphaned <tempcopies|all>");
+        }
+        if (level >= DragonBackupPermissions.CHUNK_BACKUP) {
+            lines.add(OP_USAGE);
+            lines.add(DEOP_USAGE);
+        }
+        List<String> colored = new ArrayList<String>();
+        for (String line : lines) {
+            colored.add("§e" + line);
+        }
+        ChatPages.send(source, "Commands", colored, page, "/dragonbackup help");
         return 1;
     }
 
@@ -411,6 +463,9 @@ public final class DragonBackupCommands {
             return 0;
         }
         source.sendMessage("§a[DragonBackup] Backing up " + range.describe() + "...");
+        if (range.roundingNote() != null) {
+            source.sendMessage("§7" + range.roundingNote());
+        }
         return 1;
     }
 
@@ -539,33 +594,52 @@ public final class DragonBackupCommands {
             return 0;
         }
 
-        try {
-            List<BackupProcess.SnapshotListEntry> snapshots = BackupProcess.listSnapshots(server, environment);
-            if (snapshots.isEmpty()) {
-                source.sendMessage(environment ? "§eNo environment backups found." : "§eNo world backups found.");
-                return 1;
+        Thread worker = new Thread(() -> {
+            List<String> lines = new ArrayList<String>();
+            String failure = null;
+            try {
+                for (BackupProcess.SnapshotListEntry entry : BackupProcess.listSnapshots(server, environment)) {
+                    String[] time = splitTimestamp(entry.createdAt);
+                    lines.add("§a#" + entry.version + "  §7" + time[0] + " " + time[1] + "  §f" + displaySnapshotName(entry.name));
+                }
+            } catch (Exception e) {
+                Log.error("Failed to list snapshots", e);
+                failure = "§cFailed to list backups: " + e.getMessage();
             }
+            String error = failure;
+            server.execute(() -> {
+                if (error != null) {
+                    source.sendMessage(error);
+                } else if (lines.isEmpty()) {
+                    source.sendMessage(noBackupsYet(environment));
+                } else {
+                    ChatPages.send(source, (environment ? "Environment backups" : "Backups") + " (UTC)", lines, requestedPage,
+                        "/dragonbackup list" + (environment ? " environment" : ""));
+                }
+            });
+        }, "DragonBackup-List");
+        worker.setDaemon(true);
+        worker.start();
+        return 1;
+    }
 
-            int totalPages = Math.max(1, (snapshots.size() + LIST_PAGE_SIZE - 1) / LIST_PAGE_SIZE);
-            int page = Math.max(1, Math.min(requestedPage, totalPages));
-            int startIndex = (page - 1) * LIST_PAGE_SIZE;
-            int endIndex = Math.min(snapshots.size(), startIndex + LIST_PAGE_SIZE);
+    static String noBackupsYet(boolean environment) {
+        return environment ? "§eNo environment backups have been made yet; /dragonbackup start makes one."
+            : "§eNo backups of this world have been made yet; /dragonbackup start makes one.";
+    }
 
-            source.sendMessage(String.format("§6[DragonBackup] Page %d of %d", page, totalPages));
-            source.sendMessage(String.format("§e%-12s %-10s %7s  %s", "Date", "Time", "Version", "Name"));
-            for (int index = startIndex; index < endIndex; index++) {
-                BackupProcess.SnapshotListEntry entry = snapshots.get(index);
-                String[] timestampParts = splitTimestamp(entry.createdAt);
-                source.sendMessage(
-                    String.format("§a%-12s %-10s %7d  %s", timestampParts[0], timestampParts[1], entry.version, displaySnapshotName(entry.name))
-                );
-            }
-            return 1;
-        } catch (Exception e) {
-            Log.error("Failed to list snapshots", e);
-            source.sendMessage("§cFailed to list backups: " + e.getMessage());
-            return 0;
+    /** Why a snapshot cannot be used (with § colour), or null if the list holds it. */
+    static String missingSnapshot(List<BackupProcess.SnapshotListEntry> snapshots, int version, boolean environment) {
+        if (snapshots.isEmpty()) {
+            return noBackupsYet(environment);
         }
+        for (BackupProcess.SnapshotListEntry e : snapshots) {
+            if (e.version == version) {
+                return null;
+            }
+        }
+        return "§cThere is no " + (environment ? "environment" : "world") + " snapshot #" + version + "; /dragonbackup list"
+            + (environment ? " environment" : "") + " shows them.";
     }
 
     /**
@@ -582,14 +656,14 @@ public final class DragonBackupCommands {
             List<String> lines = new ArrayList<String>();
             try {
                 BackupProcess.SnapshotListEntry entry = null;
-                for (BackupProcess.SnapshotListEntry e : BackupProcess.listSnapshots(server, environment)) {
+                List<BackupProcess.SnapshotListEntry> snapshots = BackupProcess.listSnapshots(server, environment);
+                for (BackupProcess.SnapshotListEntry e : snapshots) {
                     if (version < 0 ? entry == null || e.version > entry.version : e.version == version) {
                         entry = e;
                     }
                 }
                 if (entry == null) {
-                    lines.add("§e" + (version < 0 ? "No " + (environment ? "environment" : "world") + " backups found."
-                        : "There is no " + (environment ? "environment" : "world") + " snapshot #" + version + "."));
+                    lines.add(missingSnapshot(snapshots, version, environment));
                 } else {
                     describeSnapshot(entry, environment, lines);
                 }
@@ -674,6 +748,11 @@ public final class DragonBackupCommands {
         Thread worker = new Thread(() -> {
             String message;
             try {
+                String missing = missingSnapshot(BackupProcess.listSnapshots(server, environment), version, environment);
+                if (missing != null) {
+                    server.execute(() -> source.sendMessage(missing));
+                    return;
+                }
                 BackupProcess.setNote(server, environment, version, note);
                 Log.info("{} {} the note of {} snapshot {}", source.name(), note == null ? "removed" : "set",
                     environment ? "environment" : "world", version);
@@ -710,6 +789,33 @@ public final class DragonBackupCommands {
             return 0;
         }
 
+        Thread check = new Thread(() -> {
+            String missing;
+            try {
+                missing = snapshotVersion != null
+                    ? missingSnapshot(BackupProcess.listSnapshots(server, false), snapshotVersion.intValue(), false) : null;
+                if (missing == null && environmentSnapshotVersion != null) {
+                    missing = missingSnapshot(BackupProcess.listSnapshots(server, true), environmentSnapshotVersion.intValue(), true);
+                }
+            } catch (Exception e) {
+                missing = "§cFailed to read the backups: " + e.getMessage();
+            }
+            String problem = missing;
+            server.execute(() -> {
+                if (problem != null) {
+                    source.sendMessage(problem);
+                } else {
+                    awaitRestoreConfirmation(source, snapshotVersion, environmentSnapshotVersion, note);
+                }
+            });
+        }, "DragonBackup-RestoreCheck");
+        check.setDaemon(true);
+        check.start();
+        return 1;
+    }
+
+    private static void awaitRestoreConfirmation(CommandSender source, Integer snapshotVersion, Integer environmentSnapshotVersion,
+                                                 String note) {
         pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.name(), System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
         pendingRestoreRequest.note = note;
         if (snapshotVersion != null) {
@@ -721,12 +827,13 @@ public final class DragonBackupCommands {
             source.sendMessage("§6[DragonBackup] Restore requested for environment snapshot #" + environmentSnapshotVersion + ".");
         }
         source.sendMessage("§6[DragonBackup] To start a restore, read the instructions by running '/dragonbackup restore help (page)'.");
-        source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin.");
-        return 1;
+        source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin (/dragonbackup restore cancel: don't).");
     }
 
     static final String CHUNKS_USAGE = "/dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2> [dimension]] [force] [note]";
     static final String CHUNK_BACKUP_USAGE = "/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [note]";
+    static final String MARK_BACKUP_USAGE = "/dragonbackup start chunks mark [note]";
+    static final String MARK_RESTORE_USAGE = "/dragonbackup restore chunks <snapshot> mark [force] [note]";
     static final String INFO_USAGE = "/dragonbackup info [environment] <snapshot|latest>";
     static final String NOTE_USAGE = "/dragonbackup note [environment] <snapshot> [note (none: remove it)]";
     static final String PROGRESS_USAGE = "/dragonbackup progress [on|off]";
@@ -796,7 +903,22 @@ public final class DragonBackupCommands {
             return 0;
         }
         source.sendMessage("§6[DragonBackup] Checking " + request.describe() + " in snapshot #" + snapshot + "...");
+        String rounding = request.roundingNote();
+        if (rounding != null) {
+            source.sendMessage("§7" + rounding);
+        }
         Thread check = new Thread(() -> {
+            String missing;
+            try {
+                missing = missingSnapshot(BackupProcess.listSnapshots(server, false), snapshot, false);
+            } catch (Exception e) {
+                missing = "§cFailed to read the backups: " + e.getMessage();
+            }
+            if (missing != null) {
+                String problem = missing;
+                server.execute(() -> source.sendMessage(problem));
+                return;
+            }
             BackupProcess.ChunkRestoreCheck result = BackupProcess.checkChunkRestore(server, request);
             server.execute(() -> reportChunkRestoreCheck(source, request, result, note));
         }, "DragonBackup-ChunkRestoreCheck");
@@ -837,16 +959,16 @@ public final class DragonBackupCommands {
             com.google.gson.JsonObject range = null;
             String problem = null;
             try {
-                for (BackupProcess.SnapshotListEntry e : BackupProcess.listSnapshots(server, false)) {
+                List<BackupProcess.SnapshotListEntry> snapshots = BackupProcess.listSnapshots(server, false);
+                problem = missingSnapshot(snapshots, snapshot, false);
+                for (BackupProcess.SnapshotListEntry e : snapshots) {
                     if (e.version == snapshot) {
                         range = e.object("chunk_range");
                         problem = range == null ? "Snapshot #" + snapshot + " is a backup of the whole world; give the blocks to restore: "
                             + CHUNKS_USAGE : null;
                     }
                 }
-                if (range == null && problem == null) {
-                    problem = "There is no world snapshot #" + snapshot + ".";
-                }
+
             } catch (Exception e) {
                 problem = "Failed to read the snapshot: " + e.getMessage();
             }
@@ -863,7 +985,7 @@ public final class DragonBackupCommands {
                 ? BackupProcess.checkChunkRestore(server, found) : null;
             server.execute(() -> {
                 if (error != null) {
-                    source.sendMessage("§c" + error);
+                    source.sendMessage(error.startsWith("§") ? error : "§c" + error);
                 } else if (!withinChunkLimit(source, level, found.sideX(), found.sideZ(), true)) {
                     return;
                 } else {
@@ -910,7 +1032,7 @@ public final class DragonBackupCommands {
         pendingRestoreRequest = pending;
         source.sendMessage("§6[DragonBackup] This backs up these chunks first, then closes the world to put them back; the rest "
             + "of the world keeps everything until it closes.");
-        source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin.");
+        source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin (/dragonbackup restore cancel: don't).");
     }
 
     private static int confirmRestore(ServerPlatform server, CommandSender source, int level) {
@@ -965,10 +1087,122 @@ public final class DragonBackupCommands {
         return 1;
     }
 
+    /**
+     * A chunk range command with "mark" in place of its corners (start chunks mark, restore
+     * chunks N mark): the player then stands at each corner and runs /dragonbackup mark,
+     * and the second mark runs the command with those corners and their dimension. A new
+     * such command replaces one still waiting, so corners never carry over to another.
+     */
+    private static int beginMarking(CommandSender source, String[] args, int markIndex) {
+        if (source.position() == null) {
+            source.sendMessage("§eOnly a player can mark corners; give the corners' coordinates instead.");
+            return 0;
+        }
+        markSessions.put(markKey(source), new MarkSession(args, markIndex));
+        source.sendMessage("§6[DragonBackup] Stand at one corner of the area and run /dragonbackup mark, then at the opposite corner "
+            + "and run it again.");
+        source.sendMessage("§7Ranges are whole chunks: every chunk the area touches is included.");
+        return 1;
+    }
+
+    private static int mark(ServerPlatform server, CommandSender source) {
+        Position here = source.position();
+        if (here == null) {
+            source.sendMessage("§eOnly a player can mark corners.");
+            return 0;
+        }
+        String key = markKey(source);
+        MarkSession session = markSessions.get(key);
+        if (session == null) {
+            source.sendMessage("§eNo chunk range command is waiting for corners; start one with " + MARK_BACKUP_USAGE + " or "
+                + MARK_RESTORE_USAGE + ".");
+            return 0;
+        }
+        Position first = session.first;
+        if (first == null) {
+            session.first = here;
+            source.sendMessage("§a[DragonBackup] First corner: " + here.x + ", " + here.z + " in " + here.dimensionName()
+                + ". Now stand at the opposite corner and run /dragonbackup mark.");
+            return 1;
+        }
+        if (!first.dimension.equals(here.dimension)) {
+            source.sendMessage("§cThe first corner is in " + first.dimensionName() + " and you are in " + here.dimensionName()
+                + "; mark the second corner in " + first.dimensionName() + ".");
+            return 0;
+        }
+        markSessions.remove(key);
+        source.sendMessage("§a[DragonBackup] Second corner: " + here.x + ", " + here.z + ".");
+        List<String> words = new ArrayList<String>(Arrays.asList(session.words).subList(0, session.at));
+        Collections.addAll(words, String.valueOf(first.x), String.valueOf(first.z), String.valueOf(here.x), String.valueOf(here.z),
+            first.dimension);
+        words.addAll(Arrays.asList(session.words).subList(session.at + 1, session.words.length));
+        return execute(server, source, words.toArray(new String[0]));
+    }
+
+    private static String markKey(CommandSender source) {
+        return source.uuid() != null ? source.uuid() : source.name();
+    }
+
+    private static final class MarkSession {
+        /** The command's words, with "mark" (at {@code at}) where the corners and dimension go. */
+        final String[] words;
+        final int at;
+        Position first;
+
+        MarkSession(String[] words, int at) {
+            this.words = words.clone();
+            this.at = at;
+        }
+    }
+
+    /**
+     * /dragonbackup cancel (and restore cancel, for restores only): stops the running backup
+     * or restore, which needs the level that starting it needs; otherwise drops the restore
+     * waiting for confirmation, which its requester may always do.
+     */
+    private static int cancel(ServerPlatform server, CommandSender source, int level, boolean restoreOnly) {
+        BackupProcess.Running running = BackupProcess.running();
+        if (running != null && (running.restore || !restoreOnly)) {
+            if (level < running.level) {
+                source.sendMessage(DragonBackupPermissions.missing(running.level, level));
+                return 0;
+            }
+            String problem = running.cancel(source.name());
+            if (problem != null) {
+                source.sendMessage("§e" + problem);
+                return 0;
+            }
+            Log.info("{} cancelled the {}", source.name(), running.label);
+            source.sendMessage("§e[DragonBackup] Cancelling the " + running.label + "...");
+            return 1;
+        }
+        PendingRestoreRequest pending = pendingRestoreRequest;
+        if (pending != null && System.currentTimeMillis() <= pending.expiresAtMs) {
+            int required = pending.chunks != null ? DragonBackupPermissions.CHUNK_RESTORE : DragonBackupPermissions.RESTORE;
+            if (level < required && !source.name().equals(pending.requesterName)) {
+                source.sendMessage(DragonBackupPermissions.missing(required, level));
+                return 0;
+            }
+            pendingRestoreRequest = null;
+            source.sendMessage("§a[DragonBackup] Cancelled the restore that was waiting for confirmation.");
+            return 1;
+        }
+        if (!restoreOnly && markSessions.remove(markKey(source)) != null) {
+            source.sendMessage("§a[DragonBackup] Stopped marking corners.");
+            return 1;
+        }
+        if (restoreOnly && running != null) {
+            source.sendMessage("§eNo restore is running or waiting for confirmation; /dragonbackup cancel stops the " + running.label + ".");
+        } else {
+            source.sendMessage(restoreOnly ? "§eNo restore is running or waiting for confirmation."
+                : "§eNothing to cancel: no backup or restore is running or waiting for confirmation.");
+        }
+        return 0;
+    }
+
     private static int sendRestoreHelp(ServerPlatform server, CommandSender source, int requestedPage) {
         DragonBackupConfig cfg = DragonBackupConfig.load();
         List<String> lines = new java.util.ArrayList<String>();
-        lines.add("Syntax:");
         lines.add("/dragonbackup restore <world snapshot> [environment snapshot]");
         lines.add("/dragonbackup restore environment <environment snapshot>");
         lines.add(CHUNKS_USAGE);
@@ -991,21 +1225,12 @@ public final class DragonBackupCommands {
         lines.add("Temp copies created for restore are deleted during restore preparation.");
         lines.add("Anything you do after restore preparation starts may be discarded when shutdown happens for the swap.");
 
-        int totalPages = Math.min(4, Math.max(1, lines.size()));
-        int page = Math.max(1, Math.min(requestedPage, totalPages));
-        int basePageSize = lines.size() / totalPages;
-        int remainder = lines.size() % totalPages;
-        int startIndex = 0;
-        for (int currentPage = 1; currentPage < page; currentPage++) {
-            startIndex += basePageSize + (currentPage <= remainder ? 1 : 0);
+        lines.add("/dragonbackup restore cancel stops a restore that is waiting for confirmation or being prepared.");
+        List<String> colored = new ArrayList<String>();
+        for (String line : lines) {
+            colored.add("§e" + line);
         }
-        int pageSize = basePageSize + (page <= remainder ? 1 : 0);
-        int endIndex = Math.min(lines.size(), startIndex + pageSize);
-
-        source.sendMessage("§6[DragonBackup] Restore help page " + page + " of " + totalPages);
-        for (int index = startIndex; index < endIndex; index++) {
-            source.sendMessage("§e" + lines.get(index));
-        }
+        ChatPages.send(source, "Restore help", colored, requestedPage, "/dragonbackup restore help");
         return 1;
     }
 

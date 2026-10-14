@@ -1,0 +1,144 @@
+"""In-game command edge cases in singleplayer, on real clients (Fabric, and Forge for the old position code).
+
+    DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_commands_singleplayer.py -v -s
+
+A world without backups says so (list, info, restore); help comes a page at a time;
+/dragonbackup cancel stops a running backup (no snapshot) and restore cancel a restore
+waiting for confirmation or being prepared (the world stays open); a restore waiting for
+confirmation is forgotten when the world closes; and /dragonbackup mark takes a chunk
+range's corners from where the player stands. On Fabric the closed chat is saved as a
+screenshot (tmp/screenshots/commands-<version>/) for a person to look at.
+"""
+import re
+import time
+
+import pytest
+
+from harness.client import (TestClient, built_autopilot_jar, built_forge_1122_autopilot_jar, built_forge_1710_autopilot_jar,
+                            install_world)
+from harness.server import (REPO, TestServer, built_fabric_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar,
+                            fabric_api_jar_for, fabric_runtime_versions)
+
+FABRIC = sorted(fabric_runtime_versions(), key=lambda v: [int(p) for p in v.split('.')])
+FABRIC_TARGETS = sorted({FABRIC[0], '1.20.1' if '1.20.1' in FABRIC else FABRIC[len(FABRIC) // 2], FABRIC[-1]},
+                        key=lambda v: [int(p) for p in v.split('.')])
+FORGE = {'1.7.10': ('1.7.10-10.13.4.1614', built_forge_1710_mod_jar, built_forge_1710_autopilot_jar),
+         '1.12.2': ('1.12.2-14.23.5.2860', built_forge_1122_mod_jar, built_forge_1122_autopilot_jar)}
+TARGETS = [('fabric', v) for v in FABRIC_TARGETS] + [('forge', v) for v in FORGE]
+WORLD = 'CommandsTest'
+DONE = r'Backup (succeeded|failed)|Backup task failed'
+
+
+def chat_after(client, mark, pattern):
+    with client._lock:
+        lines = client.lines[mark:]
+    return [l for l in lines if '[CHAT]' in l and re.search(pattern, l)]
+
+
+def wait_chat(client, mark, pattern, timeout=60):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        found = chat_after(client, mark, pattern)
+        if found:
+            return found[0]
+        time.sleep(0.2)
+    raise AssertionError(f'no chat line matching {pattern!r}')
+
+
+def make_client(tmp_path, loader, mc_version):
+    if loader == 'fabric':
+        mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version), built_autopilot_jar(mc_version)]
+        return TestClient(tmp_path / 'client', mc_version, mods, dragonbackup_config=TestServer.engine_config())
+    forge, mod, autopilot = FORGE[mc_version]
+    return TestClient(tmp_path / 'client', mc_version, [mod(), autopilot()], dragonbackup_config=TestServer.engine_config(),
+                      loader='forge', loader_version=forge)
+
+
+@pytest.mark.parametrize('loader,mc_version', TARGETS, ids=[f'{l}-{v}' for l, v in TARGETS])
+def test_command_edge_cases(tmp_path, loader, mc_version):
+    gen = TestServer(tmp_path / 'gen', mc_version, loader='vanilla')
+    with gen:
+        gen.command('save-all')
+        time.sleep(3)
+    client = make_client(tmp_path, loader, mc_version)
+    client.prepare()
+    install_world(gen.world, client.saves, WORLD, cheats=True)
+    shots = REPO / 'tmp' / 'screenshots' / f'commands-{mc_version}'
+
+    client.start()
+    try:
+        client.open_world(WORLD)
+        time.sleep(3)
+
+        # No backups yet: every command that needs one says so.
+        for command in ('dragonbackup list', 'dragonbackup info latest', 'dragonbackup restore 0'):
+            mark = client.command(command)
+            wait_chat(client, mark, r'No backups of this world have been made yet')
+
+        # Help a page at a time, each fitting the closed chat.
+        mark = client.command('dragonbackup help')
+        header = wait_chat(client, mark, r'Commands \(1/\d+; next: /dragonbackup help 2\)')
+        time.sleep(1)
+        client.screenshot(shots / 'help-1.png')
+        pages = int(re.search(r'\(1/(\d+)', header).group(1))
+        mark = client.command(f'dragonbackup help {pages}')
+        wait_chat(client, mark, rf'Commands \({pages}/{pages}\)')
+
+        # A cancelled backup leaves no snapshot; the next one works.
+        mark = client.command('dragonbackup start')
+        client.command('dragonbackup cancel')
+        client.wait_log(r'Backup cancelled by|' + DONE, timeout=300, start=mark)
+        assert chat_after(client, mark, r'Backup cancelled by Tester'), 'no cancel message'
+        time.sleep(2)
+        mark = client.command('dragonbackup list')
+        wait_chat(client, mark, r'No backups of this world have been made yet')
+        mark = client.command('dragonbackup start')
+        assert 'succeeded' in client.wait_log(DONE, timeout=900, start=mark)
+        time.sleep(1)
+
+        # A restore waiting for confirmation, dropped.
+        mark = client.command('dragonbackup restore 0')
+        wait_chat(client, mark, r'restore confirm within 10m')
+        mark = client.command('dragonbackup restore cancel')
+        wait_chat(client, mark, r'Cancelled the restore that was waiting for confirmation')
+        mark = client.command('dragonbackup restore confirm')
+        wait_chat(client, mark, r'No pending restore')
+
+        # A restore being prepared, cancelled: the world stays open.
+        mark = client.command('dragonbackup restore 0')
+        wait_chat(client, mark, r'restore confirm within 10m')
+        mark = client.command('dragonbackup restore confirm')
+        client.command('dragonbackup restore cancel')
+        client.wait_log(r'Restore cancelled by|event left', timeout=300, start=mark)
+        time.sleep(3)
+        with client._lock:
+            assert not any('[Autopilot] event left' in l for l in client.lines[mark:]), 'the world closed'
+        assert chat_after(client, mark, r'Restore cancelled by Tester; the world was not changed')
+        mark = client.command('dragonbackup status')
+        wait_chat(client, mark, r'No backup currently running')
+
+        # A restore waiting for confirmation does not survive closing the world.
+        mark = client.command('dragonbackup restore 0')
+        wait_chat(client, mark, r'restore confirm within 10m')
+        client.leave_world()
+        client.open_world(WORLD)
+        time.sleep(2)
+        mark = client.command('dragonbackup restore confirm')
+        wait_chat(client, mark, r'No pending restore')
+
+        # Corners marked where the player stands (40 blocks apart: 3 or 4 chunks a side).
+        mark = client.command('dragonbackup start chunks mark marked area')
+        wait_chat(client, mark, r'Stand at one corner')
+        mark = client.command('dragonbackup mark')
+        wait_chat(client, mark, r'First corner: -?\d+, -?\d+ in overworld')
+        client.command('tp ~40 ~ ~40' if loader == 'fabric' or mc_version != '1.7.10' else 'tp Tester ~40 ~ ~40')
+        time.sleep(1)
+        mark = client.command('dragonbackup mark')
+        wait_chat(client, mark, r'Second corner')
+        wait_chat(client, mark, r'Backing up blocks -?\d+,-?\d+ to -?\d+,-?\d+ \((9|12|16) chunks\)')
+        assert 'succeeded' in client.wait_log(DONE, timeout=900, start=mark)
+        time.sleep(1)
+        client.screenshot(shots / 'marked.png')
+        client.leave_world()
+    finally:
+        client.quit()

@@ -303,9 +303,20 @@ public class BackupProcess {
             return Math.abs((toZ >> 4) - (fromZ >> 4)) + 1;
         }
 
+        /** The whole chunks the range covers, as blocks (the corners rounded out to chunk borders). */
         public String describe() {
-            return "blocks " + fromX + "," + fromZ + " to " + toX + "," + toZ + " (" + chunkCount() + " chunk"
-                + (chunkCount() == 1 ? "" : "s") + ") of " + dimension;
+            return "blocks " + (minChunkX() * 16) + "," + (minChunkZ() * 16) + " to " + (maxChunkX() * 16 + 15) + ","
+                + (maxChunkZ() * 16 + 15) + " (" + chunkCount() + " chunk" + (chunkCount() == 1 ? "" : "s") + ") of " + dimension;
+        }
+
+        /** How the corners were rounded out to whole chunks, or null if they lie on chunk borders. */
+        public String roundingNote() {
+            if (Math.min(fromX, toX) == minChunkX() * 16 && Math.min(fromZ, toZ) == minChunkZ() * 16
+                && Math.max(fromX, toX) == maxChunkX() * 16 + 15 && Math.max(fromZ, toZ) == maxChunkZ() * 16 + 15) {
+                return null;
+            }
+            return "Ranges are whole chunks: the corners " + fromX + "," + fromZ + " and " + toX + "," + toZ
+                + " round out to the chunk borders around them.";
         }
 
         List<String> engineArguments(Path world, boolean dryRun) {
@@ -387,6 +398,7 @@ public class BackupProcess {
     }
 
     public static void onServerStarted(ServerPlatform server) {
+        DragonBackupCommands.forgetPendingConfirmations();
         try {
             finalizeDeferredRestoreCleanup(server);
         } catch (Exception e) {
@@ -461,6 +473,123 @@ public class BackupProcess {
             return "backup";
         }
         return null;
+    }
+
+    /** The running backup or restore as /dragonbackup cancel sees it. */
+    public static final class Running {
+        public final String label;
+        public final boolean restore;
+        /** The Dragon Backup level starting it needs (a scheduled backup: setting the schedule). */
+        public final int level;
+        private final Canceller canceller;
+
+        private Running(String label, boolean restore, int level, Canceller canceller) {
+            this.label = label;
+            this.restore = restore;
+            this.level = level;
+            this.canceller = canceller;
+        }
+
+        /** Cancels it on behalf of {@code by}: null when it is being cancelled, otherwise why it cannot be. */
+        public String cancel(String by) {
+            return canceller.cancel(by);
+        }
+    }
+
+    /** The running backup or restore, or null. */
+    public static Running running() {
+        RestoreTask restore = currentRestoreTask;
+        if (restore != null && restore.isRunning()) {
+            return restore.chunks != null
+                ? new Running("chunk restore", true, DragonBackupPermissions.CHUNK_RESTORE, restore.helper.canceller)
+                : new Running("restore", true, DragonBackupPermissions.RESTORE, restore.helper.canceller);
+        }
+        AllWorldBackupTask all = currentAllWorldBackupTask;
+        if (all != null && all.isRunning()) {
+            return new Running("all-world backup", false, DragonBackupPermissions.BACKUP, all.canceller);
+        }
+        EnvironmentBackupTask environment = currentEnvironmentBackupTask;
+        if (environment != null && environment.isRunning()) {
+            return new Running("environment backup", false, DragonBackupPermissions.BACKUP, environment.canceller);
+        }
+        AbstractBackupTask task = currentBackupTask;
+        if (task != null && task.isRunning()) {
+            if (task.chunkRange != null) {
+                return new Running("chunk backup", false, DragonBackupPermissions.CHUNK_BACKUP, task.canceller);
+            }
+            return task.scheduledBackup ? new Running("scheduled backup", false, DragonBackupPermissions.CHUNK_RESTORE, task.canceller)
+                : new Running("backup", false, DragonBackupPermissions.BACKUP, task.canceller);
+        }
+        return null;
+    }
+
+    /**
+     * Cancelling one operation: /dragonbackup cancel stops the engine or copy process it runs
+     * (and any it would start next), and the operation ends as after a failure, but saying
+     * only who cancelled it. A stopped backup leaves no snapshot, and the next backup reuses
+     * what it had stored. A restore can be cancelled until it is prepared; after that the
+     * world is closing for the swap.
+     */
+    static final class Canceller {
+        private String by;
+        private boolean committed;
+        private Process current;
+
+        synchronized String cancel(String who) {
+            if (committed) {
+                return "The restore is ready and the world is closing to put it in place; it can no longer be cancelled.";
+            }
+            if (by != null) {
+                return "It is already being cancelled.";
+            }
+            by = who;
+            stop(current);
+            return null;
+        }
+
+        /** The process the operation now waits for (stopped at once if it was cancelled). */
+        synchronized Process track(Process process) {
+            current = process;
+            if (by != null) {
+                stop(process);
+            }
+            return process;
+        }
+
+        /** The restore is prepared and can no longer be cancelled; false if it was cancelled first. */
+        synchronized boolean commit() {
+            if (by != null) {
+                return false;
+            }
+            committed = true;
+            return true;
+        }
+
+        synchronized boolean cancelled() {
+            return by != null;
+        }
+
+        synchronized String by() {
+            return by;
+        }
+
+        private static void stop(final Process process) {
+            if (process == null || !process.isAlive()) {
+                return;
+            }
+            process.destroy();
+            Thread force = new Thread(() -> {
+                try {
+                    if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                        process.destroyForcibly();
+                    }
+                } catch (InterruptedException e) {
+                    process.destroyForcibly();
+                }
+            }, "DragonBackup-Cancel");
+            force.setDaemon(true);
+            force.start();
+        }
     }
 
     public static long getRunningOperationDurationMillis() {
@@ -828,6 +957,9 @@ public class BackupProcess {
                 exitCode == 2
             );
         } finally {
+            if (helper.canceller.cancelled()) {
+                helper.deleteTempCopy();
+            }
             helper.liveWorldRoot = previousLiveWorldRoot;
             helper.backupWorldName = previousBackupWorldName;
             helper.tempCopyPath = previousTempCopyPath;
@@ -866,7 +998,7 @@ public class BackupProcess {
             }
 
             pb.redirectErrorStream(true);
-            Process copyProcess = pb.start();
+            Process copyProcess = helper.canceller.track(pb.start());
             new Thread(() -> {
                 try (Scanner scanner = new Scanner(copyProcess.getInputStream())) {
                     while (scanner.hasNextLine()) {
@@ -950,6 +1082,9 @@ public class BackupProcess {
         }
 
         Path storeDir = snapshotStore(probe, environment);
+        if (!Files.isRegularFile(storeDir.resolve("store.db"))) {
+            return Collections.emptyList();  // no backup yet
+        }
 
         List<String> enginePrefix = probe.engineCommand(cfg);
         if (enginePrefix == null || enginePrefix.isEmpty()) {
@@ -2191,6 +2326,11 @@ public class BackupProcess {
                         return;
                     }
 
+                    if (!helper.canceller.commit()) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
                     Path rollbackEnvironmentRoot = liveEnvironmentRoot.getParent() != null
                         ? liveEnvironmentRoot.getParent().resolve(liveEnvironmentRoot.getFileName().toString() + "__dragonbackup_old_" + startTime)
                         : liveEnvironmentRoot.resolveSibling(liveEnvironmentRoot.getFileName().toString() + "__dragonbackup_old_" + startTime);
@@ -2224,6 +2364,11 @@ public class BackupProcess {
                         return;
                     }
 
+                    if (!helper.canceller.commit()) {
+                        helper.enableWorldSaving();
+                        cleanupRestoreArtifacts();
+                        return;
+                    }
                     Path rollbackWorldRoot = restoreSessionRoot.resolve("rollback").resolve(liveWorldRoot.getFileName().toString() + "__dragonbackup_old_" + startTime);
                     recordPreparedRestoreState(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
                 }
@@ -2241,6 +2386,17 @@ public class BackupProcess {
             } finally {
                 if (tracker != null && !prepared) {
                     tracker.end(false);
+                }
+                if (helper.canceller.cancelled() && !prepared) {
+                    if (restoreSessionRoot != null) {
+                        try {
+                            deleteRecursively(restoreSessionRoot);
+                        } catch (IOException e) {
+                            Log.warn("Could not delete the cancelled restore's files at {} yet (queued): {}", restoreSessionRoot, e.getMessage());
+                        }
+                    }
+                    helper.finishCancelled((chunks != null ? "Chunk restore" : "Restore") + " cancelled by " + helper.canceller.by()
+                        + "; the world was not changed.");
                 }
                 helper.activeBackupProcess = null;
                 currentRestoreTask = null;
@@ -2288,6 +2444,9 @@ public class BackupProcess {
                 return;
             }
             Integer preRestoreVersion = preRestoreSnapshotVersion();
+            if (!helper.canceller.commit()) {
+                return;
+            }
             restoreSessionRoot = helper.resolveRestoreSessionBase().resolve("dragonbackup_restore_" + startTime);
             Files.createDirectories(restoreSessionRoot);
             recordPreparedChunkRestoreState(liveWorldRoot);
@@ -2364,6 +2523,7 @@ public class BackupProcess {
         private StandaloneBackupResult runTrackedStandaloneWorldBackup(WorldBackupTarget target) {
             AbstractBackupTask trackedHelper = new AbstractBackupTask(server);
             trackedHelper.request = helper.request;
+            trackedHelper.canceller = helper.canceller;
             Path previousLiveWorldRoot = trackedHelper.liveWorldRoot;
             String previousBackupWorldName = trackedHelper.backupWorldName;
             String previousTempCopyPath = trackedHelper.tempCopyPath;
@@ -2405,6 +2565,9 @@ public class BackupProcess {
                     exitCode == 2
                 );
             } finally {
+                if (trackedHelper.canceller.cancelled()) {
+                    trackedHelper.deleteTempCopy();
+                }
                 trackedHelper.liveWorldRoot = previousLiveWorldRoot;
                 trackedHelper.backupWorldName = previousBackupWorldName;
                 trackedHelper.tempCopyPath = previousTempCopyPath;
@@ -2531,6 +2694,7 @@ public class BackupProcess {
         }
 
         private int waitForRestoreProcess(Process process) {
+            helper.canceller.track(process);
             try {
                 new Thread(() -> {
                     try (Scanner scanner = new Scanner(process.getInputStream())) {
@@ -3119,6 +3283,7 @@ public class BackupProcess {
     }
 
     private static final class AllWorldBackupTask extends Thread {
+        private final Canceller canceller = new Canceller();
         private final ServerPlatform server;
         private final String snapshotName;
         private final BackupRequest request;
@@ -3139,6 +3304,7 @@ public class BackupProcess {
             running = true;
             AbstractBackupTask helper = new AbstractBackupTask(server);
             helper.request = request;
+            helper.canceller = canceller;
             int successCount = 0;
             List<String> failures = new ArrayList<String>();
             helper.tracker = ProgressTracker.begin(server, false, helper.progressFile(helper.resolveWorldRoot()),
@@ -3160,6 +3326,9 @@ public class BackupProcess {
                 );
 
                 for (WorldBackupTarget target : targets) {
+                    if (canceller.cancelled()) {
+                        break;
+                    }
                     StandaloneBackupResult result;
                     if (target.currentWorld) {
                         helper.startTime = System.currentTimeMillis();
@@ -3221,6 +3390,10 @@ public class BackupProcess {
                 Log.error("All-world backup task failed", e);
                 helper.notifyOps("§cAll-world backup failed: " + e.getMessage());
             } finally {
+                if (canceller.cancelled()) {
+                    helper.finishCancelled("All-world backup cancelled by " + canceller.by() + " after " + successCount + " world"
+                        + (successCount == 1 ? "" : "s") + ".");
+                }
                 helper.tracker.end(false);  // several worlds' speeds are not one world's
                 running = false;
                 currentAllWorldBackupTask = null;
@@ -3267,6 +3440,7 @@ public class BackupProcess {
     }
 
     private static final class EnvironmentBackupTask extends Thread {
+        private final Canceller canceller = new Canceller();
         private final ServerPlatform server;
         private final String snapshotName;
         private final BackupRequest request;
@@ -3287,8 +3461,10 @@ public class BackupProcess {
             running = true;
             AbstractBackupTask helper = new AbstractBackupTask(server);
             helper.request = request;
+            helper.canceller = canceller;
             helper.tracker = ProgressTracker.begin(server, false, helper.progressFile(helper.resolveWorldRoot()),
                 ProgressTracker.backupPlan(false, DragonBackupConfig.load().validate));
+            boolean succeeded = false;
             try {
                 helper.startTime = System.currentTimeMillis();
                 helper.notifyOps("§aStarting environment backup...");
@@ -3302,6 +3478,7 @@ public class BackupProcess {
                 int exitCode = helper.waitForBackupProcess(backupProcess);
                 helper.activeBackupProcess = null;
                 if (exitCode == 0) {
+                    succeeded = true;
                     JsonObject notify = helper.readNotificationFile();
                     helper.notifyOps("§a" + buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
                     return;
@@ -3317,6 +3494,9 @@ public class BackupProcess {
                 Log.error("Environment backup task failed", e);
                 helper.notifyOps("§cEnvironment backup failed: " + e.getMessage());
             } finally {
+                if (canceller.cancelled() && !succeeded) {
+                    helper.finishCancelled("Environment backup cancelled by " + canceller.by() + ".");
+                }
                 helper.tracker.end(false);  // the game folder's speeds are not the world's
                 running = false;
                 currentEnvironmentBackupTask = null;
@@ -3407,11 +3587,13 @@ public class BackupProcess {
 
         private final ServerPlatform server;
         private final String defaultSnapshotName;
-        private final boolean scheduledBackup;
+        final boolean scheduledBackup;
         private volatile boolean running = false;
         private volatile boolean completed = false;
         private volatile boolean savePaused = false;
         private volatile Process activeBackupProcess = null;
+        /** Shared with the helpers of the operation this task is part of (a restore's backups). */
+        Canceller canceller = new Canceller();
         private String tempCopyPath = null;
         private String tempCopySessionPath = null;
         private String backupWorldName;
@@ -3471,6 +3653,9 @@ public class BackupProcess {
                 // Step 3: Save-on (resume writes) - world is live again
                 enableWorldSaving();
                 tracker.copying(false);
+                if (canceller.cancelled()) {
+                    return;
+                }
 
                 // Step 4: Run the backup engine on the temp copy
                 Process backupProcess = spawnBackupProcess(defaultSnapshotName);
@@ -3493,12 +3678,42 @@ public class BackupProcess {
                 enableWorldSaving();
                 notifyFailure("Backup error: " + e.getMessage());
             } finally {
+                if (canceller.cancelled() && !succeeded) {
+                    finishCancelled((chunkRange != null ? "Chunk backup" : scheduledBackup ? "Scheduled backup" : "Backup")
+                        + " cancelled by " + canceller.by() + ".");
+                }
                 if (tracker != null) {
                     tracker.end(succeeded);
                 }
                 activeBackupProcess = null;
                 running = false;
                 completed = true;
+            }
+        }
+
+        /**
+         * After a cancel: saving resumed, the temp copy deleted, and the operators (or
+         * everyone, as for other backup messages) told, even for a quiet scheduled backup.
+         */
+        void finishCancelled(String message) {
+            if (savePaused) {
+                enableWorldSaving();
+            }
+            deleteTempCopy();
+            Log.info(message);
+            runServerTaskSafely(() -> broadcastMessage("§e[DragonBackup] " + message, DragonBackupWorldSettings.shouldNotifyOpsOnly(server)),
+                "broadcast cancel");
+        }
+
+        void deleteTempCopy() {
+            String path = tempCopySessionPath != null ? tempCopySessionPath : tempCopyPath;
+            if (path == null) {
+                return;
+            }
+            try {
+                deleteRecursively(Paths.get(path));
+            } catch (IOException e) {
+                Log.warn("Could not delete the temp copy {}: {}", path, e.getMessage());
             }
         }
 
@@ -3555,7 +3770,7 @@ public class BackupProcess {
         private boolean runCopyCommand(List<String> command, boolean logFailure) throws IOException, InterruptedException {
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
-            Process copyProcess = pb.start();
+            Process copyProcess = canceller.track(pb.start());
             StringBuilder copyOutput = new StringBuilder();
             // Drain output so the copy process doesn't block
             Thread reader = new Thread(() -> {
@@ -3614,7 +3829,7 @@ public class BackupProcess {
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
             Log.info("Running engine: {}", String.join(" ", command));
-            Process process = pb.start();
+            Process process = canceller.track(pb.start());
             try (java.io.BufferedReader reader = new java.io.BufferedReader(
                     new java.io.InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 for (String line; (line = reader.readLine()) != null; ) {
@@ -3816,7 +4031,7 @@ public class BackupProcess {
                 pb.redirectErrorStream(true);
 
                 Log.info("Spawning environment backup process: {}", String.join(" ", command));
-                return pb.start();
+                return canceller.track(pb.start());
             } catch (Exception e) {
                 Log.error("Failed to spawn environment backup process", e);
                 return null;
@@ -3948,7 +4163,7 @@ public class BackupProcess {
                 pb.redirectErrorStream(true);
 
                 Log.info("Spawning backup process: {}", String.join(" ", command));
-                return pb.start();
+                return canceller.track(pb.start());
 
             } catch (Exception e) {
                 Log.error("Failed to spawn backup process", e);
@@ -4143,7 +4358,7 @@ public class BackupProcess {
         }
 
         private void recordScheduledBackupFailureIfNeeded() {
-            if (!scheduledBackup) {
+            if (!scheduledBackup || canceller.cancelled()) {
                 return;
             }
 
@@ -4247,6 +4462,10 @@ public class BackupProcess {
         }
 
         private void notifyOps(String message) {
+            if (canceller.cancelled()) {
+                Log.info("Not shown, as the operation was cancelled: {}", message);
+                return;
+            }
             runServerTaskSafely(() -> {
                 String chatMessage = formatNotificationMessage(message);
                 broadcastMessage(chatMessage, DragonBackupWorldSettings.shouldNotifyOpsOnly(server));

@@ -21,4 +21,9 @@ public final class VersionCompat {
         // WorldSavePath.ROOT is "." so the raw result ends in "/."; normalize it away.
         return server.getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
     }
+
+    /** A world's dimension id, such as minecraft:the_nether. */
+    public static String dimension(net.minecraft.server.world.ServerWorld world) {
+        return world.getRegistryKey().getValue().toString();
+    }
 }

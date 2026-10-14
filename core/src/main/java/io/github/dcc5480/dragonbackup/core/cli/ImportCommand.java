@@ -441,8 +441,21 @@ final class ImportCommand {
                             meta.put("linked_environment_name", envName);
                         }
                         opt.metadata = meta;
+                        TerminalProgress meter = TerminalProgress.start(err, quiet, prefix);
+                        if (meter != null) {
+                            opt.scan = io.github.dcc5480.dragonbackup.core.snapshot.SourceScan.scan(world, true, policy);
+                            meter.addTotal(opt.scan.regionFiles.size() + opt.scan.otherFiles.size(), opt.scan.bytes());
+                            opt.onRegionProcessed = meter.item();
+                            opt.onFileProcessed = meter.item();
+                        }
                         SnapshotCreator creator = new SnapshotCreator(backupStore, opt);
-                        s.version = creator.create(world);
+                        try {
+                            s.version = creator.create(world);
+                        } finally {
+                            if (meter != null) {
+                                meter.finish();
+                            }
+                        }
                         backupSeconds = seconds(t1);
                         unchanged = creator.unchanged;
                         if (it.tieBreak != null && !unchanged) {

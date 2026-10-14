@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup;
 
 import io.github.dcc5480.dragonbackup.platform.CommandSender;
+import io.github.dcc5480.dragonbackup.platform.Position;
 import org.bukkit.command.Command;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.RemoteConsoleCommandSender;
@@ -114,6 +115,30 @@ public class DragonBackupPlugin extends JavaPlugin {
             @Override
             public boolean sendActionBar(String message) {
                 return sender instanceof Player && actionBar((Player) sender, message);
+            }
+
+            @Override
+            public Position position() {
+                if (!(sender instanceof Player)) {
+                    return null;
+                }
+                org.bukkit.Location at = ((Player) sender).getLocation();
+                org.bukkit.World world = at.getWorld();
+                String dimension;
+                switch (world.getEnvironment()) {
+                    case NETHER:
+                        dimension = "the_nether";
+                        break;
+                    case THE_END:
+                        dimension = "the_end";
+                        break;
+                    case NORMAL:
+                        dimension = "overworld";
+                        break;
+                    default:
+                        dimension = world.getName();
+                }
+                return new Position(at.getBlockX(), at.getBlockY(), at.getBlockZ(), dimension);
             }
 
             @Override
