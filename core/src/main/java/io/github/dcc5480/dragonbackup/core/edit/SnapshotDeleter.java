@@ -67,6 +67,8 @@ public final class SnapshotDeleter {
     private final Set<Integer> chosen;
     private final boolean force;
     private final boolean compact;
+    /** Told how far the edit has got (the command line's progress meter). */
+    public EditProgress progress = EditProgress.NONE;
 
     public SnapshotDeleter(BackupStore store, Set<Integer> chosen, boolean force, boolean compact) {
         this.store = store;
@@ -107,6 +109,7 @@ public final class SnapshotDeleter {
             result.deleted.add(v);
         }
         Collector collector = new Collector(store, lastSnapshot, EditFinish.legacyKeys(store, manifests), key -> true);
+        collector.progress = progress;
         for (int v : remaining.keySet()) {
             Map<String, Object> m = Manifests.load(store, v);
             collector.name(PayloadEdits.section(m, "regions"), PayloadEdits.section(m, "other_files"), key -> true);
@@ -138,7 +141,7 @@ public final class SnapshotDeleter {
         result.payloadsWritten = PayloadEdits.rewrite(store, remaining, new HashSet<>(), (v, regions, files) -> {
         }, v -> null, dropFiles);
         result.collected = collector.run();
-        EditFinish.finish(store, compact, result.warnings);
+        EditFinish.finish(store, compact, result.warnings, progress);
         result.sizeAfter = EditFinish.storeSize(store);
         deletePrivatePart(privateNamed, false, result);
         return result;

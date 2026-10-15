@@ -72,6 +72,67 @@ class DragonBackupCommandsTest {
     }
 
     @Test
+    void everyCommandHasHelpThatFitsTheClosedChat() {
+        FakeSender owner = FakeSender.player("Owner", 4);
+        owner.host = true;
+        server.singleplayer = true;
+        for (String command : DragonBackupCommands.subcommands()) {
+            owner.messages.clear();
+            assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"help", command}), command + ": " + owner.messages);
+            List<String> byHelp = new ArrayList<String>(owner.messages);
+            int rows = 0;
+            for (String line : byHelp) {
+                rows += ChatPages.rows(line);
+            }
+            assertTrue(rows <= ChatPages.ROWS, command + " help takes " + rows + " rows: " + byHelp);
+            owner.messages.clear();
+            assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {command, "help"}));
+            assertEquals(byHelp, owner.messages, command + " help and help " + command);
+        }
+        // A level-0 player may read the help of commands they cannot run; start help starts nothing.
+        server.singleplayer = false;
+        FakeSender guest = FakeSender.player("Guest", 2);  // op level 2: Dragon Backup level 0
+        assertEquals(1, DragonBackupCommands.execute(server, guest, new String[] {"start", "help"}));
+        assertTrue(guest.messages.get(0).contains("/dragonbackup start"), guest.messages.toString());
+        assertNull(BackupProcess.running());
+        assertEquals(0, DragonBackupCommands.execute(server, guest, new String[] {"help", "nonsense"}));
+        assertTrue(guest.last().contains("There is no /dragonbackup nonsense"), guest.last());
+    }
+
+    @Test
+    void cancelDropsAStartAllWaitingForConfirmation() {
+        FakeSender owner = FakeSender.console();
+        assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"start", "all"}));
+        assertTrue(owner.last().contains("/dragonbackup cancel: don't"), owner.last());
+        assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"cancel"}));
+        assertTrue(owner.last().contains("Cancelled the backup of every world"), owner.last());
+        // The next start all asks again rather than starting.
+        assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"start", "all"}));
+        assertTrue(owner.last().contains("again within 60s"), owner.last());
+        assertNull(BackupProcess.running());
+    }
+
+    @Test
+    void aConfirmRightAfterTheRequestWaitsForItsCheck() throws Exception {
+        FakeSender owner = FakeSender.console();
+        assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"restore", "3"}));
+        // The snapshot is still being looked up: the confirm waits for that instead of
+        // finding nothing to confirm (here the world has no backups, so it then finds none).
+        assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"restore", "confirm"}));
+        long deadline = System.currentTimeMillis() + 10000;
+        while (!owner.last().contains("No pending restore") && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        int missing = -1;
+        int none = -1;
+        for (int i = 0; i < owner.messages.size(); i++) {
+            missing = owner.messages.get(i).contains("No backups of this world") && missing < 0 ? i : missing;
+            none = owner.messages.get(i).contains("No pending restore") ? i : none;
+        }
+        assertTrue(missing >= 0 && none > missing, owner.messages.toString());
+    }
+
+    @Test
     void cancelWithNothingRunning() {
         FakeSender owner = FakeSender.console();
         assertEquals(0, DragonBackupCommands.execute(server, owner, new String[] {"cancel"}));

@@ -109,6 +109,9 @@ public final class Collector {
     private final Set<String> placeholderFiles = new HashSet<>();
     private final Set<ByteBuffer> partsOfDeleted = new HashSet<>();
     private final Stats stats = new Stats();
+    private static final int REGION_WEIGHT = 32;
+    /** Told of each file and region done. */
+    EditProgress progress = EditProgress.NONE;
 
     /**
      * @param lastVersion the last snapshot's version before the edit: newer rows are a
@@ -178,17 +181,28 @@ public final class Collector {
         for (Object[] ref : store.crossFileReferences()) {
             crossByTarget.computeIfAbsent(ref[2] + "\0" + ref[3], k -> new ArrayList<>()).add(ref);
         }
+        List<String> files = new ArrayList<>();
         for (String path : store.filePathList()) {
             if (scope.test(path)) {
-                collectFile(path, crossByTarget, dryRun);
+                files.add(path);
             }
         }
         List<String> regions = new ArrayList<>();
         for (String region : store.regionPathList()) {
             if (scope.test(region)) {
                 regions.add(region);
-                collectRegion(region, dryRun);
             }
+        }
+        // A region file holds up to 1024 chunks, each with its versions: it weighs as much as
+        // a few dozen files.
+        progress.stage(dryRun ? "Planning" : "Deleting", files.size() + (long) regions.size() * REGION_WEIGHT, 0);
+        for (String path : files) {
+            collectFile(path, crossByTarget, dryRun);
+            progress.items(1);
+        }
+        for (String region : regions) {
+            collectRegion(region, dryRun);
+            progress.items(REGION_WEIGHT);
         }
         if (!dryRun) {
             if (!partsOfDeleted.isEmpty()) {

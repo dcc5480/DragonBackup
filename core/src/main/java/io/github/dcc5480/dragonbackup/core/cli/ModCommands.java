@@ -1919,6 +1919,7 @@ final class ModCommands {
         categories.add(Orphans.TEMPCOPY);
         if (pos.get(1).equals("all")) {
             categories.add(Orphans.SNAPSHOT_TEMP);
+            categories.add(Orphans.PRE_RESTORE);
         }
         long[] r = Orphans.prune(manifest, categories);
         if (!quiet) {
@@ -1936,7 +1937,8 @@ final class ModCommands {
                 out.println(Json.write(summary, true));
             } else if (!quiet) {
                 out.println("Advanced temp copy queue: deleted " + summary.get("deleted_world") + " world / " + summary.get("deleted_environment")
-                        + " environment; queued " + summary.get("queued_world") + " world / " + summary.get("queued_environment") + " environment.");
+                        + " environment / " + summary.get("deleted_pre_restore") + " pre-restore; queued " + summary.get("queued_world") + " world / "
+                        + summary.get("queued_environment") + " environment / " + summary.get("queued_pre_restore") + " pre-restore.");
             }
             return 0;
         } catch (IOException | RuntimeException e) {

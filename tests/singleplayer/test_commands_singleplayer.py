@@ -2,13 +2,17 @@
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_commands_singleplayer.py -v -s
 
-A world without backups says so (list, info, restore); help comes a page at a time;
-/dragonbackup cancel stops a running backup (no snapshot) and restore cancel a restore
-waiting for confirmation or being prepared (the world stays open); a restore waiting for
-confirmation is forgotten when the world closes; and /dragonbackup mark takes a chunk
-range's corners from where the player stands. On Fabric the closed chat is saved as a
-screenshot (tmp/screenshots/commands-<version>/) for a person to look at.
+A world without backups says so (list, info, restore); help comes a page at a time, and
+help <command> (or <command> help) explains one; /dragonbackup cancel stops a running
+backup (no snapshot), and drops a start all waiting for confirmation; restore cancel stops
+a restore waiting for confirmation or being prepared (the world stays open); a restore
+waiting for confirmation is forgotten when the world closes; /dragonbackup mark takes a
+chunk range's corners from where the player stands (tp moves the player between them);
+and the world a restore replaced is kept until the second backup after it. On Fabric the
+closed chat is saved as a screenshot (tmp/screenshots/commands-<version>/) for a person to
+look at.
 """
+import os
 import re
 import time
 
@@ -83,6 +87,18 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         pages = int(re.search(r'\(1/(\d+)', header).group(1))
         mark = client.command(f'dragonbackup help {pages}')
         wait_chat(client, mark, rf'Commands \({pages}/{pages}\)')
+        mark = client.command('dragonbackup help mark')
+        wait_chat(client, mark, r'/dragonbackup mark: marks a corner where you stand')
+        mark = client.command('dragonbackup cancel help')
+        wait_chat(client, mark, r'/dragonbackup cancel: stops the running backup or restore')
+        time.sleep(1)
+        client.screenshot(shots / 'help-cancel.png')
+
+        # A start all waiting for confirmation, dropped.
+        mark = client.command('dragonbackup start all')
+        wait_chat(client, mark, r'start all again within 60s')
+        mark = client.command('dragonbackup cancel')
+        wait_chat(client, mark, r'Cancelled the backup of every world')
 
         # A cancelled backup leaves no snapshot; the next one works.
         mark = client.command('dragonbackup start')
@@ -126,12 +142,15 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         mark = client.command('dragonbackup restore confirm')
         wait_chat(client, mark, r'No pending restore')
 
-        # Corners marked where the player stands (40 blocks apart: 3 or 4 chunks a side).
+        # Corners marked where the player stands (40 blocks apart: 3 or 4 chunks a side). In
+        # creative mode, and teleported from above, so the player neither suffocates in a
+        # hill nor dies falling.
+        client.command('gamemode creative')
         mark = client.command('dragonbackup start chunks mark marked area')
         wait_chat(client, mark, r'Stand at one corner')
         mark = client.command('dragonbackup mark')
         wait_chat(client, mark, r'First corner: -?\d+, -?\d+ in overworld')
-        client.command('tp ~40 ~ ~40' if loader == 'fabric' or mc_version != '1.7.10' else 'tp Tester ~40 ~ ~40')
+        client.command('tp ~40 ~20 ~40' if loader == 'fabric' or mc_version != '1.7.10' else 'tp Tester ~40 ~20 ~40')
         time.sleep(1)
         mark = client.command('dragonbackup mark')
         wait_chat(client, mark, r'Second corner')
@@ -139,6 +158,25 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         assert 'succeeded' in client.wait_log(DONE, timeout=900, start=mark)
         time.sleep(1)
         client.screenshot(shots / 'marked.png')
+
+        # A restore: the world it replaced is kept, named in chat once the world is open
+        # again; the next backup queues it, the one after deletes it.
+        mark = client.command('dragonbackup restore 0')
+        wait_chat(client, mark, r'restore confirm within 10m')
+        mark = client.command('dragonbackup restore confirm')
+        client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
+        client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
+        kept = re.search(r'The world as it was before the restore is kept at (.+?) until the second backup',
+                         wait_chat(client, mark, r'as it was before the restore is kept at', timeout=120)).group(1)
+        assert os.path.isdir(kept), kept
+        mark = client.command('dragonbackup start')
+        assert 'succeeded' in client.wait_log(DONE, timeout=900, start=mark)
+        wait_chat(client, mark, r'What a restore replaced, kept at .+, is deleted at the next backup start')
+        assert os.path.isdir(kept), kept
+        mark = client.command('dragonbackup start')
+        assert 'succeeded' in client.wait_log(DONE, timeout=900, start=mark)
+        wait_chat(client, mark, r'Deleted the copy of what a restore replaced')
+        assert not os.path.exists(kept), kept
         client.leave_world()
     finally:
         client.quit()

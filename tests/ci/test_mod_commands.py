@@ -106,6 +106,38 @@ def test_temporary_copies_are_queued_then_deleted(tmp_path):
     assert not queued.exists() and fresh.exists()
 
 
+def test_what_a_restore_replaced_is_kept_until_the_second_backup(tmp_path):
+    """The mods queue the world (or game folder) a restore replaced as pre-restore: the next
+    backup start queues it, naming it, and the one after deletes it; prune orphaned all
+    (not tempcopies) deletes it at once."""
+    temp_base, store = tmp_path / 'dragon_backups' / '.temp-copies', tmp_path / 'dragon_backups' / 'World1'
+    old = tmp_path / 'dragon_backups' / '.temp-copies' / 'restore-sessions' / 'dragonbackup_restore_1'
+    write(old, {'rollback/World1__dragonbackup_old_1/level.dat': 'old'})
+    manifest = tmp_path / 'dragon_backups' / 'orphaned-data.json'
+    orphan_manifest(manifest, [{'category': 'pre-restore', 'path': str(old), 'status': 'orphaned', 'world_name': 'World1'}])
+
+    def advance():
+        proc = cli('--store', str(store), 'advance-tempcopy-queue', '--temp-base', str(temp_base), '--json')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return json.loads(proc.stdout)
+
+    summary = advance()
+    assert (summary['queued_pre_restore'], summary['deleted_pre_restore'], summary['queued_world']) == (1, 0, 0), summary
+    assert summary['queued_pre_restore_paths'] == [str(old)]
+    assert old.exists()
+    proc = cli('--store', str(store), 'prune', 'orphaned', 'tempcopies', '--temp-base', str(temp_base))
+    assert proc.returncode == 0 and old.exists(), proc.stdout + proc.stderr
+    summary = advance()
+    assert (summary['queued_pre_restore'], summary['deleted_pre_restore']) == (0, 1), summary
+    assert not old.exists()
+
+    write(old, {'level.dat': 'old'})
+    orphan_manifest(manifest, [{'category': 'pre-restore', 'path': str(old), 'status': 'orphaned'}])
+    proc = cli('--store', str(store), 'prune', 'orphaned', 'all', '--temp-base', str(temp_base))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not old.exists()
+
+
 def test_prune_deletes_leftover_temporary_copies(tmp_path):
     temp_base, store = tmp_path / '.temp-copies', tmp_path / 'dragon_backups' / 'World1'
     leftover = temp_base / 'dragonbackup_1234'

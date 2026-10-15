@@ -12,9 +12,11 @@ java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar help restore-files
 
 `help` lists the commands, and `help COMMAND` (or `COMMAND --help`) shows a command's
 options and examples. The examples below write `dragonbackup` for
-`java -jar <your Dragon Backup jar>`. In a terminal, `backup`, `restore`, `validate`, `verify`
-and `import` show a progress line (the share done and, after a few seconds, the time left);
-`-q` turns it off, and it is not written when the output goes to a file or another program.
+`java -jar <your Dragon Backup jar>`. In a terminal, `backup`, `restore`, `restore-chunks`,
+`validate`, `verify`, `import`, `find`, `remove`, `rewrite` and `delete` show a progress line
+(the share done and, after a few seconds, the time left; the editing commands show one per
+stage, such as `Searching`, `Deleting` and `Compacting`); `-q` turns it off, and it is not
+written when the output goes to a file or another program.
 
 ## Stores
 
@@ -110,9 +112,10 @@ store's own logs (`private/logs/`) still name the removed paths. A backup that s
 meanwhile waits until removing is done, and `remove` refuses to start during a backup.
 
 `remove`, `rewrite` and `delete` then compact the store, giving the freed space back to
-the disk. That needs free space on its disk about the size of what the store holds; if
-there is less, they skip it with a warning (later backups reuse the space). `--no-compact`
-skips it.
+the disk: the store is written anew beside the old one, which its progress line follows
+(on an SSD, about a gigabyte a second). That needs free space on its disk about the size
+of what the store holds; if there is less, they skip it with a warning (later backups reuse
+the space). `--no-compact` skips it.
 
 ## Deleting snapshots
 

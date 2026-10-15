@@ -19,9 +19,12 @@ public final class ChatCompat {
         player.addChatMessage(styled(message), false);
     }
 
-    /** Shows a line above the player's hotbar (the action bar). */
+    /**
+     * Shows a line above the player's hotbar (the action bar). The client shows only the
+     * line's text, without styles, so the § codes stay in the text (it never wraps).
+     */
     public static void sendActionBar(ServerPlayerEntity player, String message) {
-        player.addChatMessage(styled(message), true);
+        player.addChatMessage(new TextComponent(message), true);
     }
 
     public static void sendToSource(ServerCommandSource source, String message) {

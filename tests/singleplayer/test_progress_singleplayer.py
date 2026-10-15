@@ -65,6 +65,7 @@ def test_progress_and_quiet_scheduled_backups(tmp_path, mc_version):
 
         # The status of a running backup gives its progress.
         mark = client.command('dragonbackup start')
+        client.wait_log(r'Starting backup', timeout=60, start=mark)  # the progress starts with the backup's thread
         client.command('dragonbackup status')
         screenshots_until(client, shots, 'backup', r'Backup (succeeded|failed)', timeout=900)
         result = client.wait_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)

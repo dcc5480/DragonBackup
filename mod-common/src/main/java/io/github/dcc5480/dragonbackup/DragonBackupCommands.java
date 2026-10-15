@@ -34,6 +34,11 @@ public final class DragonBackupCommands {
     private DragonBackupCommands() {
     }
 
+    /** The subcommands, as tab completion offers them. */
+    static List<String> subcommands() {
+        return SUBCOMMANDS;
+    }
+
     /**
      * Forgets restore and start-all requests waiting for confirmation (when a world starts:
      * a request made before a singleplayer world was closed and opened again, or before a
@@ -57,6 +62,9 @@ public final class DragonBackupCommands {
     static int requiredLevel(String[] args) {
         String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "help";
         String second = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "";
+        if (second.equals("help")) {
+            return DragonBackupPermissions.INFO;
+        }
         switch (sub) {
             case "start":
                 return second.equals("chunks") ? DragonBackupPermissions.CHUNK_BACKUP : DragonBackupPermissions.BACKUP;
@@ -111,6 +119,10 @@ public final class DragonBackupCommands {
         }
         String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "help";
         try {
+            if (args.length >= 2 && args.length <= 3 && args[1].equalsIgnoreCase("help") && !sub.equals("help")) {
+                // /dragonbackup <command> help [page]
+                return sendCommandHelp(server, source, sub, args.length == 3 ? integer(args[2], 1, Integer.MAX_VALUE) : 1);
+            }
             switch (sub) {
                 case "start": {
                     if (args.length > 1 && args[1].equalsIgnoreCase("chunks")) {
@@ -175,13 +187,17 @@ public final class DragonBackupCommands {
                     }
                     return cancel(server, source, level, false);
                 case "help":
+                    if (args.length > 1 && !isInteger(args[1])) {
+                        if (args.length > 3) {
+                            return usage(source, "/dragonbackup help [<command>] [page]");
+                        }
+                        return sendCommandHelp(server, source, args[1].toLowerCase(Locale.ROOT),
+                            args.length == 3 ? integer(args[2], 1, Integer.MAX_VALUE) : 1);
+                    }
                     return sendHelp(source, level, args.length > 1 ? integer(args[1], 1, Integer.MAX_VALUE) : 1);
                 case "restore":
                     if (args.length == 2 && args[1].equalsIgnoreCase("cancel")) {
                         return cancel(server, source, level, true);
-                    }
-                    if (args.length >= 2 && args[1].equalsIgnoreCase("help") && args.length <= 3) {
-                        return sendRestoreHelp(server, source, args.length == 3 ? integer(args[2], 1, Integer.MAX_VALUE) : 1);
                     }
                     if (args.length == 2 && args[1].equalsIgnoreCase("confirm")) {
                         return confirmRestore(server, source, level);
@@ -260,6 +276,8 @@ public final class DragonBackupCommands {
                 options = Arrays.asList("help", "confirm", "cancel", "environment", "chunks");
             } else if (args.length >= 8 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
                 options = Arrays.asList("overworld", "the_nether", "the_end", "force");
+            } else if (args.length == 2 && sub.equals("help")) {
+                options = new ArrayList<String>(SUBCOMMANDS);
             } else if (args.length == 2 && sub.equals("schedule")) {
                 options = Collections.singletonList("off");
             } else if (args.length == 2 && (sub.equals("progress") || sub.equals("quiet"))) {
@@ -383,7 +401,26 @@ public final class DragonBackupCommands {
         for (String line : lines) {
             colored.add("§e" + line);
         }
+        colored.add("§7/dragonbackup help <command>: what one command does");
         ChatPages.send(source, "Commands", colored, page, "/dragonbackup help");
+        return 1;
+    }
+
+    /** /dragonbackup help <command> [page], or /dragonbackup <command> help [page]. */
+    private static int sendCommandHelp(ServerPlatform server, CommandSender source, String command, int page) {
+        if (command.equals("restore")) {
+            return sendRestoreHelp(server, source, page);
+        }
+        List<String> lines = CommandHelp.lines(command);
+        if (lines == null) {
+            source.sendMessage("§eThere is no /dragonbackup " + command + "; /dragonbackup help lists the commands.");
+            return 0;
+        }
+        List<String> colored = new ArrayList<String>();
+        for (String line : lines) {
+            colored.add("§e" + line);
+        }
+        ChatPages.send(source, "/dragonbackup " + command, colored, page, "/dragonbackup help " + command);
         return 1;
     }
 
@@ -400,8 +437,9 @@ public final class DragonBackupCommands {
             return 0;
         }
 
-        if (BackupProcess.isBackupRunning()) {
-            source.sendMessage("§cA backup is already in progress");
+        if (BackupProcess.isOperationRunning()) {
+            String label = BackupProcess.getRunningOperationLabel();
+            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
             return 0;
         }
 
@@ -505,7 +543,7 @@ public final class DragonBackupCommands {
             for (String warning : BackupProcess.getAllWorldBackupSpaceWarnings(server)) {
                 source.sendMessage("§e" + warning);
             }
-            source.sendMessage("§6[DragonBackup] Run /dragonbackup start all again within 60s to proceed.");
+            source.sendMessage("§6[DragonBackup] Run /dragonbackup start all again within 60s to proceed (/dragonbackup cancel: don't).");
             return 1;
         }
 
@@ -789,6 +827,13 @@ public final class DragonBackupCommands {
             return 0;
         }
 
+        // The request counts at once, so a restore confirm sent right after it (by a script, or
+        // a quick hand) waits for the check below rather than finding nothing to confirm.
+        final PendingRestoreRequest request = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.name(),
+            System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
+        request.note = note;
+        request.checking = true;
+        pendingRestoreRequest = request;
         Thread check = new Thread(() -> {
             String missing;
             try {
@@ -802,10 +847,19 @@ public final class DragonBackupCommands {
             }
             String problem = missing;
             server.execute(() -> {
-                if (problem != null) {
-                    source.sendMessage(problem);
-                } else {
-                    awaitRestoreConfirmation(source, snapshotVersion, environmentSnapshotVersion, note);
+                try {
+                    if (pendingRestoreRequest != request) {
+                        return;  // cancelled, or replaced by another request, meanwhile
+                    }
+                    if (problem != null) {
+                        pendingRestoreRequest = null;
+                        source.sendMessage(problem);
+                    } else {
+                        awaitRestoreConfirmation(source, request);
+                    }
+                } finally {
+                    request.checking = false;
+                    request.checked.countDown();
                 }
             });
         }, "DragonBackup-RestoreCheck");
@@ -814,10 +868,16 @@ public final class DragonBackupCommands {
         return 1;
     }
 
-    private static void awaitRestoreConfirmation(CommandSender source, Integer snapshotVersion, Integer environmentSnapshotVersion,
-                                                 String note) {
-        pendingRestoreRequest = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.name(), System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
-        pendingRestoreRequest.note = note;
+    private static void awaitRestoreConfirmation(CommandSender source, PendingRestoreRequest request) {
+        if (BackupProcess.isOperationRunning()) {
+            // Started while the snapshots were being looked up.
+            pendingRestoreRequest = null;
+            String label = BackupProcess.getRunningOperationLabel();
+            source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
+            return;
+        }
+        Integer snapshotVersion = request.snapshotVersion;
+        Integer environmentSnapshotVersion = request.environmentSnapshotVersion;
         if (snapshotVersion != null) {
             source.sendMessage("§6[DragonBackup] Restore requested for world snapshot #" + snapshotVersion + ".");
             if (environmentSnapshotVersion != null) {
@@ -1043,6 +1103,21 @@ public final class DragonBackupCommands {
             source.sendMessage("§eNo pending restore confirmation is active. Run /dragonbackup restore <snapshot> first.");
             return 0;
         }
+        if (request.checking) {
+            // Its snapshots are still being looked up: confirm once that is done.
+            final PendingRestoreRequest waiting = request;
+            Thread wait = new Thread(() -> {
+                try {
+                    waiting.checked.await(2, java.util.concurrent.TimeUnit.MINUTES);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                server.execute(() -> confirmRestore(server, source, level));
+            }, "DragonBackup-ConfirmWait");
+            wait.setDaemon(true);
+            wait.start();
+            return 1;
+        }
         int required = request.chunks != null ? DragonBackupPermissions.CHUNK_RESTORE : DragonBackupPermissions.RESTORE;
         if (level < required) {
             source.sendMessage(DragonBackupPermissions.missing(required, level));
@@ -1158,7 +1233,8 @@ public final class DragonBackupCommands {
     /**
      * /dragonbackup cancel (and restore cancel, for restores only): stops the running backup
      * or restore, which needs the level that starting it needs; otherwise drops the restore
-     * waiting for confirmation, which its requester may always do.
+     * waiting for confirmation, which its requester may always do (or, for cancel only, the
+     * start all waiting for confirmation, or the corners being marked).
      */
     private static int cancel(ServerPlatform server, CommandSender source, int level, boolean restoreOnly) {
         BackupProcess.Running running = BackupProcess.running();
@@ -1185,6 +1261,15 @@ public final class DragonBackupCommands {
             }
             pendingRestoreRequest = null;
             source.sendMessage("§a[DragonBackup] Cancelled the restore that was waiting for confirmation.");
+            return 1;
+        }
+        if (!restoreOnly && System.currentTimeMillis() <= startAllConfirmUntilMs) {
+            if (level < DragonBackupPermissions.BACKUP) {
+                source.sendMessage(DragonBackupPermissions.missing(DragonBackupPermissions.BACKUP, level));
+                return 0;
+            }
+            startAllConfirmUntilMs = 0L;
+            source.sendMessage("§a[DragonBackup] Cancelled the backup of every world that was waiting for confirmation.");
             return 1;
         }
         if (!restoreOnly && markSessions.remove(markKey(source)) != null) {
@@ -1223,6 +1308,7 @@ public final class DragonBackupCommands {
         lines.add("Disabling it increases corruption risk if an environment restore changes shared files or other saved worlds.");
         lines.add("Restart Minecraft/server after changing that config value before running restores.");
         lines.add("Temp copies created for restore are deleted during restore preparation.");
+        lines.add("What a restore replaces (the world, or the game folder) is kept, at a path shown after the restore, until the second backup from then.");
         lines.add("Anything you do after restore preparation starts may be discarded when shutdown happens for the swap.");
 
         lines.add("/dragonbackup restore cancel stops a restore that is waiting for confirmation or being prepared.");
@@ -1268,6 +1354,9 @@ public final class DragonBackupCommands {
         private BackupProcess.ChunkRestoreRequest chunks;
         /** Recorded with the pre-restore backup. */
         private String note;
+        /** Whether its snapshots are still being looked up (checked counts down when they are). */
+        private volatile boolean checking;
+        private final java.util.concurrent.CountDownLatch checked = new java.util.concurrent.CountDownLatch(1);
 
         private PendingRestoreRequest(Integer snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
             this.snapshotVersion = snapshotVersion;

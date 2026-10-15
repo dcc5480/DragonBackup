@@ -90,6 +90,10 @@ public final class StoreSearch {
 
     private final BackupStore store;
     private final int threads;
+    /** A region file (up to 1024 chunks, each with its versions) weighs as much as this many files in the progress. */
+    private static final int REGION_WEIGHT = 32;
+    /** Told of each region and file searched. */
+    public EditProgress progress = EditProgress.NONE;
     private final String text;
     private final boolean ignoreCase;
     private final UUID uuid;
@@ -246,16 +250,26 @@ public final class StoreSearch {
         });
         List<Future<List<Match>>> futures = new ArrayList<>();
         try {
-            for (String region : store.regionPathList()) {
-                futures.add(pool.submit(() -> searchRegion(region, result)));
+            List<String> regions = store.regionPathList();
+            List<String> paths = store.filePathList();
+            progress.stage("Searching", (long) regions.size() * REGION_WEIGHT + paths.size(), 0);
+            for (String region : regions) {
+                futures.add(pool.submit(() -> {
+                    List<Match> found = searchRegion(region, result);
+                    progress.items(REGION_WEIGHT);
+                    return found;
+                }));
             }
             // Files in batches of paths, each worker reading their versions (the store may hold
             // millions of file versions; their list is not held at once).
-            List<String> paths = store.filePathList();
             int batch = 64;
             for (int i = 0; i < paths.size(); i += batch) {
                 List<String> slice = paths.subList(i, Math.min(paths.size(), i + batch));
-                futures.add(pool.submit(() -> searchFiles(slice, result)));
+                futures.add(pool.submit(() -> {
+                    List<Match> found = searchFiles(slice, result);
+                    progress.items(slice.size());
+                    return found;
+                }));
             }
             for (Future<List<Match>> f : futures) {
                 result.matches.addAll(f.get());

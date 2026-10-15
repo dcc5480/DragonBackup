@@ -81,7 +81,9 @@ public class DragonBackupPlugin extends JavaPlugin {
     /**
      * Shows a line above a player's hotbar: Player.Spigot.sendMessage(ChatMessageType.ACTION_BAR,
      * ...), which Spigot and Paper have had since 1.9. Called by reflection, since the plugin
-     * compiles against the 1.8.8 API; false where the server has no such call.
+     * compiles against the 1.8.8 API; false where the server has no such call. The line goes
+     * as one text with its § codes in it: clients before 1.13 show an action bar's text
+     * without its styles.
      */
     static boolean actionBar(Player player, String message) {
         try {
@@ -91,10 +93,12 @@ public class DragonBackupPlugin extends JavaPlugin {
                 Class<?> text = Class.forName("net.md_5.bungee.api.chat.TextComponent", true, loader);
                 Class<?> components = Class.forName("[Lnet.md_5.bungee.api.chat.BaseComponent;", true, loader);
                 actionBarType = type.getField("ACTION_BAR").get(null);
-                actionBarText = text.getMethod("fromLegacyText", String.class);
+                actionBarText = text.getConstructor(String.class);
                 actionBarSend = Player.Spigot.class.getMethod("sendMessage", type, components);
             }
-            actionBarSend.invoke(player.spigot(), actionBarType, actionBarText.invoke(null, message));
+            Object line = java.lang.reflect.Array.newInstance(actionBarText.getDeclaringClass(), 1);
+            java.lang.reflect.Array.set(line, 0, actionBarText.newInstance(message));
+            actionBarSend.invoke(player.spigot(), actionBarType, line);
             return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             return false;
@@ -102,7 +106,7 @@ public class DragonBackupPlugin extends JavaPlugin {
     }
 
     private static volatile java.lang.reflect.Method actionBarSend;
-    private static volatile java.lang.reflect.Method actionBarText;
+    private static volatile java.lang.reflect.Constructor<?> actionBarText;
     private static volatile Object actionBarType;
 
     static CommandSender wrap(final org.bukkit.command.CommandSender sender) {

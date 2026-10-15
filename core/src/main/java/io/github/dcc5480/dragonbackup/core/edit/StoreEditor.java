@@ -61,6 +61,8 @@ public final class StoreEditor {
     private final Set<Integer> selected;
     private final String note;
     private final boolean compact;
+    /** Told how far the edit has got (the command line's progress meter). */
+    public EditProgress progress = EditProgress.NONE;
 
     /**
      * @param selected the snapshots to remove the paths from
@@ -114,6 +116,7 @@ public final class StoreEditor {
         // in a store with legacy keys may still hold backslash separators.
         Collector collector = new Collector(store, lastSnapshot, legacyKeys,
                 key -> patterns.excludes(key) || (legacyKeys && patterns.excludes(key.replace('\\', '/'))));
+        collector.progress = progress;
         for (int v : manifests.keySet()) {
             Map<String, Object> m = Manifests.load(store, v);
             Map<String, Object> regions = new LinkedHashMap<>(PayloadEdits.section(m, "regions"));
@@ -158,7 +161,7 @@ public final class StoreEditor {
             }, null);
         }
         result.collected = collector.run();
-        EditFinish.finish(store, compact, result.warnings);
+        EditFinish.finish(store, compact, result.warnings, progress);
         result.sizeAfter = EditFinish.storeSize(store);
         return result;
     }

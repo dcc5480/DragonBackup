@@ -23,13 +23,14 @@ final class EditFinish {
      * (BackupStore.compact), else adds a warning: the freed space is then reused by later
      * backups, and deleted data was overwritten in any case (secure_delete).
      */
-    static void finish(BackupStore store, boolean compact, List<String> warnings) throws IOException {
+    static void finish(BackupStore store, boolean compact, List<String> warnings, EditProgress progress) throws IOException {
         store.finishErasure();
         if (!compact) {
             return;
         }
         long[] space = store.compactSpace();
-        if (!store.compact()) {
+        progress.stage("Compacting", 0, space[0]);
+        if (!store.compact(progress::bytesDone)) {
             String warning = "Did not compact the store: that needs about " + FileOps.formatBytes(space[0] + space[0] / 10)
                     + " free on its disk, which has " + FileOps.formatBytes(space[1]) + ". Later backups reuse the freed space;"
                     + " what was deleted is overwritten either way.";

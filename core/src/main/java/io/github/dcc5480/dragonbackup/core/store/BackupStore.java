@@ -1016,13 +1016,18 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    public boolean compact() throws IOException {
+        return compact(null);
+    }
+
     /**
      * Rebuilds the database without its free pages, giving their space back to the disk:
      * VACUUM INTO a new file beside it, which then takes its place (the old file is intact
      * until then). Returns false, changing nothing, when the disk has less free space than the
-     * database holds (plus a margin).
+     * database holds (plus a margin). While it runs, written (if given) is told the new
+     * file's size now and then: it grows to about compactSpace()[0].
      */
-    public boolean compact() throws IOException {
+    public boolean compact(java.util.function.LongConsumer written) throws IOException {
         flush();
         long[] space = compactSpace();
         if (space[1] < space[0] + space[0] / 10 + (64L << 20)) {
@@ -1034,9 +1039,34 @@ public final class BackupStore implements AutoCloseable {
             Files.deleteIfExists(tmp);
             forgetStatements();  // VACUUM refuses to run while a prepared statement is active
             conn.setAutoCommit(true);
+            Thread watcher = written == null ? null : new Thread(() -> {
+                try {
+                    while (!Thread.currentThread().isInterrupted()) {
+                        if (Files.exists(tmp)) {
+                            written.accept(Files.size(tmp));
+                        }
+                        Thread.sleep(250);
+                    }
+                } catch (InterruptedException | IOException ignored) {
+                    // done, or the file went away
+                }
+            }, "DragonBackup-CompactWatcher");
+            if (watcher != null) {
+                watcher.setDaemon(true);
+                watcher.start();
+            }
             try (Statement st = conn.createStatement()) {
                 st.execute("VACUUM INTO '" + tmp.toString().replace("'", "''") + "'");
                 st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+            } finally {
+                if (watcher != null) {
+                    watcher.interrupt();
+                    try {
+                        watcher.join(1000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
             }
             conn.close();
             Files.move(tmp, db, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);

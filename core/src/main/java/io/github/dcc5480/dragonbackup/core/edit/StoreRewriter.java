@@ -90,6 +90,8 @@ public final class StoreRewriter {
     private final Replacement replacement;
     private final String note;
     private final boolean compact;
+    /** Told how far the edit has got (the command line's progress meter). */
+    public EditProgress progress = EditProgress.NONE;
     private final int threads;
     private final ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
     /** Rows stored again: "region|x,z|version" and "path\0version", keys as stored. */
@@ -163,7 +165,9 @@ public final class StoreRewriter {
         TreeMap<Integer, Path> manifests = store.manifestFiles();
 
         // Every version that holds it (find, which also reads versions no snapshot names).
-        StoreSearch.Result found = replacement.search(store, threads).run();
+        StoreSearch search = replacement.search(store, threads);
+        search.progress = progress;
+        StoreSearch.Result found = search.run();
         if (!found.errors.isEmpty()) {
             throw new IOException("Some stored versions cannot be read, so not every one holding it can be found: "
                     + String.join("; ", found.errors.subList(0, Math.min(3, found.errors.size()))));
@@ -302,7 +306,7 @@ public final class StoreRewriter {
                 applyToPayload(regions, payloadFiles, changedChunkNames, renamedKeys);
             }, notes::get, null);
         }
-        EditFinish.finish(store, compact, result.warnings);
+        EditFinish.finish(store, compact, result.warnings, progress);
         result.sizeAfter = storeSize();
         return result;
     }

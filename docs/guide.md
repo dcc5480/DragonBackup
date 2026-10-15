@@ -13,12 +13,15 @@ covers working with backups outside the game.
 
 `/dragonbackup help` (or `/dbackup help`) lists the commands your level allows, a page at a
 time: each page of `help`, `restore help` and `list` fits in the chat while it is closed
-(`/dragonbackup help 2` shows the next; the console gets everything at once). Snapshot
+(`/dragonbackup help 2` shows the next; the console gets everything at once).
+`/dragonbackup help <command>` (or `/dragonbackup <command> help`) explains one command,
+whatever your level. Snapshot
 numbers come from `list`; `latest` works where a number does in `info`. Words at the end
 of a backup or restore command are a note kept with it.
 
 | Command | Level | What it does |
 |---|---|---|
+| `help [command] [page]` | 0 | The commands your level allows, or what one command does |
 | `status` | 0 | What is running (how far along, and the time left), the last backup, the schedule, your level |
 | `progress [on\|off]` | 0 | Whether you see a progress bar above the hotbar ([Progress](#progress)) |
 | `list [environment] [page]` | 0 | World (or environment) backups, newest first ([Listing backups](#listing-backups)) |
@@ -27,7 +30,7 @@ of a backup or restore command are a note kept with it.
 | `quiet` | 0 | Whether scheduled backups say when they start and finish |
 | `start chunks <x1> <z1> <x2> <z2> [dimension]` | 1 | Back up only those chunks ([Backing up part of a world](#backing-up-part-of-a-world)) |
 | `start chunks mark`, `mark` | 1 | The same, with corners marked where you stand ([Marking corners](#marking-corners)) |
-| `cancel` | 1+ | Stop the running backup or restore, or the restore waiting for confirmation ([Cancelling](#cancelling)) |
+| `cancel` | 1+ | Stop the running backup or restore, or drop what is waiting for confirmation ([Cancelling](#cancelling)) |
 | `start [environment\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([Backing up](#backing-up)) |
 | `note [environment] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
 | `schedule off \| <hours> [minutes]` | 3 | Back up every so often while the world runs ([Scheduled backups](#scheduled-backups)) |
@@ -200,9 +203,13 @@ once a minute instead.
 ### Cancelling
 
 ```text
-/dragonbackup cancel              stop the running backup or restore
+/dragonbackup cancel              stop the running backup or restore, or drop what waits
 /dragonbackup restore cancel      stop a restore, or drop the one waiting for confirmation
 ```
+
+With nothing running, `/dragonbackup cancel` drops a restore or a `start all` waiting for
+confirmation, or stops marking corners. A restore cannot be asked for, nor confirmed,
+while a backup runs, and a backup cannot start during a restore.
 
 A cancelled backup stops at once and leaves no snapshot; what it had already stored is
 reused by the next backup, so nothing is wasted. A cancelled restore leaves the world as
@@ -221,7 +228,7 @@ restarts, so it is never confirmed by accident later.
 /dragonbackup list environment [page]
 ```
 
-Each line shows when the snapshot was made, its number and its name, eight to a page.
+Each line shows when the snapshot was made, its number and its name, a page at a time.
 World and environment snapshots are numbered separately; `/dragonbackup start` makes one of
 each, and a world restore can name the environment snapshot to restore with it. The
 [command-line tool](command-line.md)'s `list` shows more: the Minecraft version and how
@@ -269,8 +276,12 @@ can always be undone by restoring that one. Then:
   the environment snapshot holds an old copy of one because a rule let it in; restoring a
   world together with the environment gives exactly the restored world.
 
-The restore is written to a new folder and swapped in once the game has closed; the
-world you replaced is kept until the restored world has started. Anything the backup left
+The restore is written to a new folder and swapped in once the game has closed. What it
+replaced (the world, or for an environment restore the game folder) is kept, in case
+something went wrong: chat names where once the restored world has started, and it is
+deleted at the second backup after that (the first says so). Move it elsewhere to keep it;
+`/dragonbackup prune orphaned all` deletes it at once. It takes as much space as what it
+replaced. Anything the backup left
 out on purpose (such as a mod's own `backups/` folder) is moved over from it whole,
 replacing any copy an older backup held, so old and new files are never mixed; only
 caches are dropped. Dragon Backup's own settings (`config/dragonbackup/`, on Bukkit
@@ -442,9 +453,13 @@ replaces a player's UUID or name everywhere in a store
 ### Deleting backups
 
 Dragon Backup keeps every backup; there is no automatic deletion. Deleting a world's
-folder in `dragon_backups/` deletes all of that world's backups. Removing chosen files
-from backups is done with the command-line tool's `remove`; removing whole backups from a
-store is planned.
+folder in `dragon_backups/` deletes all of that world's backups. The
+[command-line tool](command-line.md) deletes chosen backups (`delete`) or chosen files from
+backups (`remove`).
+
+`/dragonbackup prune orphaned tempcopies` deletes the copies interrupted backups left
+behind; `prune orphaned all` also deletes leftovers inside the stores and what restores
+replaced. Without it, each backup start queues what is left over and the next deletes it.
 
 ## When something goes wrong
 

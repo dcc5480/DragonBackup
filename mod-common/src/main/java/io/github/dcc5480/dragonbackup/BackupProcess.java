@@ -24,10 +24,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +55,8 @@ public class BackupProcess {
     private static volatile RestoreTask currentRestoreTask = null;
     private static final String RESTORE_STATE_FILE_PREFIX = "dragonbackup_restore_state_";
     private static final String ORPHAN_MANIFEST_FILE_NAME = "orphaned-data.json";
+    /** The folders a restore replaced, in the deletion queue (core's Orphans.PRE_RESTORE). */
+    private static final String PRE_RESTORE_CATEGORY = "pre-restore";
     private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
     private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
@@ -1151,6 +1155,10 @@ public class BackupProcess {
 
         List<String> command = new ArrayList<String>();
         command.addAll(enginePrefix);
+        // The queue is the orphaned-data.json beside the world stores, the one backups and
+        // restores add to (the engine finds it from any store's path).
+        command.add("--store");
+        command.add(new File(DragonBackupConfig.getBackupStore(), task.resolveWorldName(task.resolveWorldRoot())).getAbsolutePath());
         command.add("advance-tempcopy-queue");
         command.add("--temp-base");
         command.add(new File(DragonBackupConfig.getTempCopyBase()).getAbsolutePath());
@@ -1295,26 +1303,40 @@ public class BackupProcess {
         private final int deletedEnvironment;
         private final int queuedWorld;
         private final int queuedEnvironment;
+        /** Copies of what restores replaced: deleted now, and queued (by path). */
+        private final int deletedPreRestore;
+        private final List<String> queuedPreRestore;
 
-        private TempCopyQueueSummary(int deletedWorld, int deletedEnvironment, int queuedWorld, int queuedEnvironment) {
+        private TempCopyQueueSummary(int deletedWorld, int deletedEnvironment, int queuedWorld, int queuedEnvironment, int deletedPreRestore,
+                                     List<String> queuedPreRestore) {
             this.deletedWorld = deletedWorld;
             this.deletedEnvironment = deletedEnvironment;
             this.queuedWorld = queuedWorld;
             this.queuedEnvironment = queuedEnvironment;
+            this.deletedPreRestore = deletedPreRestore;
+            this.queuedPreRestore = queuedPreRestore;
         }
 
         private static TempCopyQueueSummary empty() {
-            return new TempCopyQueueSummary(0, 0, 0, 0);
+            return new TempCopyQueueSummary(0, 0, 0, 0, 0, Collections.<String>emptyList());
         }
 
         private static TempCopyQueueSummary fromJson(String json) throws IOException {
             try {
                 JsonObject object = new JsonParser().parse(json).getAsJsonObject();
+                List<String> queuedPreRestore = new ArrayList<String>();
+                if (object.has("queued_pre_restore_paths") && object.get("queued_pre_restore_paths").isJsonArray()) {
+                    for (JsonElement path : object.getAsJsonArray("queued_pre_restore_paths")) {
+                        queuedPreRestore.add(path.getAsString());
+                    }
+                }
                 return new TempCopyQueueSummary(
                     jsonInt(object, "deleted_world"),
                     jsonInt(object, "deleted_environment"),
                     jsonInt(object, "queued_world"),
-                    jsonInt(object, "queued_environment")
+                    jsonInt(object, "queued_environment"),
+                    jsonInt(object, "deleted_pre_restore"),
+                    queuedPreRestore
                 );
             } catch (Exception e) {
                 throw new IOException("Failed to parse temp copy queue summary", e);
@@ -1322,7 +1344,8 @@ public class BackupProcess {
         }
 
         private boolean hasChanges() {
-            return deletedWorld > 0 || deletedEnvironment > 0 || queuedWorld > 0 || queuedEnvironment > 0;
+            return deletedWorld > 0 || deletedEnvironment > 0 || queuedWorld > 0 || queuedEnvironment > 0 || deletedPreRestore > 0
+                || !queuedPreRestore.isEmpty();
         }
 
         private List<String> toMessages() {
@@ -1336,6 +1359,13 @@ public class BackupProcess {
             if (queuedCounts != null) {
                 messages.add("Queued " + queuedCounts + " for deletion at the next backup start.");
                 messages.add("Copy them to a safe location before the next backup start if you want to keep them.");
+            }
+            for (String path : queuedPreRestore) {
+                messages.add("What a restore replaced, kept at " + path + ", is deleted at the next backup start; move it elsewhere to keep it.");
+            }
+            if (deletedPreRestore > 0) {
+                messages.add("Deleted " + (deletedPreRestore == 1 ? "the copy" : deletedPreRestore + " copies")
+                    + " of what a restore replaced, kept since the restore.");
             }
 
             return messages;
@@ -1404,15 +1434,32 @@ public class BackupProcess {
             return;
         }
 
+        // What the restore replaced stays for a while, in case something went wrong: it is
+        // queued for deletion like a temp copy (at the second backup start from now).
+        List<Path> replaced = new ArrayList<Path>();
         if (rollbackEnvironmentRoot != null && Files.exists(rollbackEnvironmentRoot)) {
-            deleteRecursively(rollbackEnvironmentRoot);
-        }
-        if (rollbackWorldRoot != null && Files.exists(rollbackWorldRoot)
-            && (rollbackEnvironmentRoot == null || !rollbackWorldRoot.startsWith(rollbackEnvironmentRoot))) {
-            deleteRecursively(rollbackWorldRoot);
+            replaced.add(rollbackEnvironmentRoot);
         }
         if (restoreSessionRoot != null && Files.exists(restoreSessionRoot)) {
-            deleteRecursively(restoreSessionRoot);
+            replaced.add(restoreSessionRoot);  // holds the world's rollback copy, or the region files' before a chunk restore
+        } else if (rollbackWorldRoot != null && Files.exists(rollbackWorldRoot)
+            && (rollbackEnvironmentRoot == null || !rollbackWorldRoot.startsWith(rollbackEnvironmentRoot))) {
+            replaced.add(rollbackWorldRoot);
+        }
+        for (Path path : replaced) {
+            if (!queueForDeletion(server, liveWorldRoot, PRE_RESTORE_CATEGORY, path, "Replaced by a restore", null)) {
+                deleteRecursively(path);
+            }
+        }
+        Path oldCopy = rollbackEnvironmentRoot != null && Files.exists(rollbackEnvironmentRoot) ? rollbackEnvironmentRoot
+            : rollbackWorldRoot != null && Files.exists(rollbackWorldRoot) ? rollbackWorldRoot : null;
+        if (oldCopy != null) {
+            String what = oldCopy == rollbackEnvironmentRoot ? "The game folder"
+                : oldCopy.getFileName().toString().equals("rollback-chunks") ? "The restored chunks' region files" : "The world";
+            enqueueStartupNotification(what + " as it was before the restore is kept at " + oldCopy.toAbsolutePath() + " "
+                + (DragonBackupConfig.load().autoPruneTempCopies
+                    ? "until the second backup from now, in case something went wrong. Move it elsewhere to keep it."
+                    : "in case something went wrong; delete it, or run /dragonbackup prune orphaned all, once you no longer need it."));
         }
         cleanupRestoreSessionDirectories(server);
         cleanupLegacyRestoreDirectoriesInSaves(liveWorldRoot.getParent());
@@ -1631,16 +1678,27 @@ public class BackupProcess {
         queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Deferred restore swap failed");
     }
 
+    /** Deletes restore sessions left behind, except those the deletion queue keeps for now. */
     private static void cleanupRestoreSessionDirectories(ServerPlatform server) throws IOException {
         AbstractBackupTask helper = new AbstractBackupTask(server);
-        cleanupRestoreDirectories(helper.resolveRestoreSessionBase());
+        Set<Path> queued = new HashSet<Path>();
+        Path manifestPath = orphanManifestPath(server, helper.resolveWorldRoot());
+        if (manifestPath != null && Files.exists(manifestPath)) {
+            for (JsonElement element : loadOrphanManifest(manifestPath).getAsJsonArray("entries")) {
+                String path = element.isJsonObject() ? jsonString(element.getAsJsonObject(), "path") : null;
+                if (path != null) {
+                    queued.add(Paths.get(path).toAbsolutePath().normalize());
+                }
+            }
+        }
+        cleanupRestoreDirectories(helper.resolveRestoreSessionBase(), queued);
     }
 
     private static void cleanupLegacyRestoreDirectoriesInSaves(Path savesDir) throws IOException {
-        cleanupRestoreDirectories(savesDir);
+        cleanupRestoreDirectories(savesDir, Collections.<Path>emptySet());
     }
 
-    private static void cleanupRestoreDirectories(Path baseDir) throws IOException {
+    private static void cleanupRestoreDirectories(Path baseDir, Set<Path> keep) throws IOException {
         if (baseDir == null || !Files.isDirectory(baseDir)) {
             return;
         }
@@ -1650,7 +1708,8 @@ public class BackupProcess {
             children.filter(Files::isDirectory)
                 .filter(path -> {
                     String name = path.getFileName() != null ? path.getFileName().toString() : "";
-                    return name.startsWith("dragonbackup_restore_") || name.startsWith("dragonbackup_env_restore_");
+                    return (name.startsWith("dragonbackup_restore_") || name.startsWith("dragonbackup_env_restore_"))
+                        && !keep.contains(path.toAbsolutePath().normalize());
                 })
                 .forEach(staleDirs::add);
             for (Path staleDir : staleDirs) {
@@ -1814,30 +1873,50 @@ public class BackupProcess {
         Path restoredEnvironmentRoot,
         String reason
     ) throws IOException {
-        if (liveWorldRoot == null || restoreSessionRoot == null || !Files.exists(restoreSessionRoot)) {
+        if (restoreSessionRoot == null || !Files.exists(restoreSessionRoot)) {
             return false;
         }
+        return queueForDeletion(server, liveWorldRoot, "tempcopy", restoreSessionRoot, reason, restoredEnvironmentRoot);
+    }
 
-        DragonBackupConfig cfg = DragonBackupConfig.load();
-        AbstractBackupTask helper = new AbstractBackupTask(server);
-        String worldName = helper.resolveWorldName(liveWorldRoot);
+    /** The deletion queue (orphaned-data.json beside the world stores), or null without a world. */
+    private static Path orphanManifestPath(ServerPlatform server, Path liveWorldRoot) {
+        if (liveWorldRoot == null) {
+            return null;
+        }
+        String worldName = new AbstractBackupTask(server).resolveWorldName(liveWorldRoot);
         Path worldStoreDir = new File(DragonBackupConfig.getBackupStore(), worldName).toPath().toAbsolutePath().normalize();
         Path backupRoot = worldStoreDir.getParent() != null ? worldStoreDir.getParent() : worldStoreDir;
-        Path manifestPath = backupRoot.resolve(ORPHAN_MANIFEST_FILE_NAME);
+        return backupRoot.resolve(ORPHAN_MANIFEST_FILE_NAME);
+    }
+
+    /**
+     * Adds a folder to the deletion queue, the way the engine adds an interrupted backup's
+     * temp copy: the next backup start queues it, the one after deletes it. False if it
+     * could not be added.
+     */
+    private static boolean queueForDeletion(ServerPlatform server, Path liveWorldRoot, String category, Path path, String reason,
+                                            Path environmentCopy) throws IOException {
+        Path manifestPath = orphanManifestPath(server, liveWorldRoot);
+        if (manifestPath == null || path == null || !Files.exists(path)) {
+            return false;
+        }
+        String worldName = new AbstractBackupTask(server).resolveWorldName(liveWorldRoot);
+        Path worldStoreDir = manifestPath.resolveSibling(worldName);
 
         JsonObject manifest = loadOrphanManifest(manifestPath);
         JsonArray entries = manifest.has("entries") && manifest.get("entries").isJsonArray()
             ? manifest.getAsJsonArray("entries")
             : new JsonArray();
 
-        String restorePath = restoreSessionRoot.toAbsolutePath().normalize().toString();
+        String restorePath = path.toAbsolutePath().normalize().toString();
         JsonObject entry = null;
         for (JsonElement element : entries) {
             if (!element.isJsonObject()) {
                 continue;
             }
             JsonObject object = element.getAsJsonObject();
-            if (!"tempcopy".equals(jsonString(object, "category"))) {
+            if (!category.equals(jsonString(object, "category"))) {
                 continue;
             }
             String existingPath = jsonString(object, "path");
@@ -1853,15 +1932,15 @@ public class BackupProcess {
             entries.add(entry);
         }
 
-        entry.addProperty("category", "tempcopy");
+        entry.addProperty("category", category);
         entry.addProperty("path", restorePath);
         entry.addProperty("status", "orphaned");
         entry.addProperty("reason", reason);
         entry.addProperty("world_name", worldName);
         entry.addProperty("store_path", worldStoreDir.toString());
         entry.addProperty("last_seen_at", Instant.now().toString());
-        if (restoredEnvironmentRoot != null) {
-            entry.addProperty("temp_environment_copy_path", restoredEnvironmentRoot.toAbsolutePath().normalize().toString());
+        if (environmentCopy != null) {
+            entry.addProperty("temp_environment_copy_path", environmentCopy.toAbsolutePath().normalize().toString());
         }
 
         manifest.addProperty("version", 1);

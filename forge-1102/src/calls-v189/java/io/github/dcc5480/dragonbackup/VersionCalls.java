@@ -3,7 +3,7 @@ package io.github.dcc5480.dragonbackup;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.play.server.S02PacketChat;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.util.IChatComponent;
+import net.minecraft.util.ChatComponentText;
 import net.minecraft.world.WorldServer;
 
 /** Game calls whose MCP names differ between the builds of the 1.12.2 sources (Minecraft 1.8.9). */
@@ -23,8 +23,11 @@ final class VersionCalls {
         world.flush();
     }
 
-    /** Shows a line above the player's hotbar (the action bar: a chat packet of type 2). */
-    static void actionBar(EntityPlayerMP player, IChatComponent text) {
-        player.playerNetServerHandler.sendPacket(new S02PacketChat(text, (byte) 2));
+    /**
+     * Shows a line above the player's hotbar (the action bar: a chat packet of type 2). The
+     * client shows only the line's text, without styles, so the § codes stay in the text.
+     */
+    static void actionBar(EntityPlayerMP player, String message) {
+        player.playerNetServerHandler.sendPacket(new S02PacketChat(new ChatComponentText(message), (byte) 2));
     }
 }

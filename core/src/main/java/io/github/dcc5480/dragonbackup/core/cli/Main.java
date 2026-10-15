@@ -615,8 +615,17 @@ public final class Main {
                 err.println("Error: " + e.getMessage());
                 return 1;
             }
-            ChunkRestorer.Report report = ChunkRestorer.restore(store, version, world, c1[0], c1[1], c2[0], c2[1], regionDir,
-                    !a.flag("--no-related"), a.flag("--force"), a.flag("--dry-run"), null);
+            TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet);
+            ChunkRestorer.Report report;
+            try {
+                report = ChunkRestorer.restore(store, version, world, c1[0], c1[1], c2[0], c2[1], regionDir,
+                        !a.flag("--no-related"), a.flag("--force"), a.flag("--dry-run"), null,
+                        meter != null ? meter : io.github.dcc5480.dragonbackup.core.edit.EditProgress.NONE);
+            } finally {
+                if (meter != null) {
+                    meter.finish();
+                }
+            }
             for (String w : report.warnings) {
                 err.println("Warning: " + w);
             }
@@ -799,11 +808,12 @@ public final class Main {
             }
         }
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
-            io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r = search(store, query, pattern, a.flag("--ignore-case"));
+            io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result r = search(store, query, pattern, a.flag("--ignore-case"),
+                    a.flag("--json"));
             Path privatePath = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(storePath);
             if (Files.isDirectory(privatePath)) {
                 try (BackupStore priv = BackupStore.openReadOnly(privatePath)) {
-                    io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result p = search(priv, query, pattern, a.flag("--ignore-case"));
+                    io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result p = search(priv, query, pattern, a.flag("--ignore-case"), a.flag("--json"));
                     for (io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Match match : p.matches) {
                         match.privatePart = true;
                         r.matches.add(match);
@@ -848,9 +858,21 @@ public final class Main {
     }
 
     private io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result search(BackupStore store, String query,
-            java.util.regex.Pattern pattern, boolean ignoreCase) throws IOException {
-        return (pattern != null ? new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, pattern, threads)
-                : new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, ignoreCase, threads)).run();
+            java.util.regex.Pattern pattern, boolean ignoreCase, boolean json) throws IOException {
+        io.github.dcc5480.dragonbackup.core.edit.StoreSearch search = pattern != null
+                ? new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, pattern, threads)
+                : new io.github.dcc5480.dragonbackup.core.edit.StoreSearch(store, query, ignoreCase, threads);
+        TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || json);
+        if (meter != null) {
+            search.progress = meter;
+        }
+        try {
+            return search.run();
+        } finally {
+            if (meter != null) {
+                meter.finish();
+            }
+        }
     }
 
     /**
@@ -867,8 +889,20 @@ public final class Main {
         Log.setup(storePath, "remove");
         try (BackupStore store = BackupStore.open(storePath)) {
             java.util.Set<Integer> selected = snapshotSelection(a.one("--snapshots"), store.snapshotVersions());
-            io.github.dcc5480.dragonbackup.core.edit.StoreEditor.Result r = new io.github.dcc5480.dragonbackup.core.edit.StoreEditor(
-                    store, patterns, selected, a.one("--note"), !a.flag("--no-compact")).remove(dryRun);
+            io.github.dcc5480.dragonbackup.core.edit.StoreEditor editor = new io.github.dcc5480.dragonbackup.core.edit.StoreEditor(
+                    store, patterns, selected, a.one("--note"), !a.flag("--no-compact"));
+            TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
+            if (meter != null) {
+                editor.progress = meter;
+            }
+            io.github.dcc5480.dragonbackup.core.edit.StoreEditor.Result r;
+            try {
+                r = editor.remove(dryRun);
+            } finally {
+                if (meter != null) {
+                    meter.finish();
+                }
+            }
             for (Map.Entry<Integer, List<String>> e : r.removed.entrySet()) {
                 Log.info((dryRun ? "Would remove from snapshot " : "Removed from snapshot ") + e.getKey() + ": " + String.join(", ", e.getValue()));
             }
@@ -906,8 +940,20 @@ public final class Main {
             if (chosen.isEmpty()) {
                 throw new UsageException("no snapshot matches " + a.positional().get(0));
             }
-            io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter.Result r = new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(
-                    store, chosen, a.flag("--force"), !a.flag("--no-compact")).delete(dryRun);
+            io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter deleter = new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(
+                    store, chosen, a.flag("--force"), !a.flag("--no-compact"));
+            TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
+            if (meter != null) {
+                deleter.progress = meter;
+            }
+            io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter.Result r;
+            try {
+                r = deleter.delete(dryRun);
+            } finally {
+                if (meter != null) {
+                    meter.finish();
+                }
+            }
             Log.info((dryRun ? "Would delete snapshots " : "Deleted snapshots ") + r.deleted);
             if (a.flag("--json")) {
                 out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
@@ -945,7 +991,18 @@ public final class Main {
             } catch (IllegalArgumentException e) {
                 throw new UsageException(e.getMessage());
             }
-            io.github.dcc5480.dragonbackup.core.edit.StoreRewriter.Result r = rewriter.rewrite(dryRun);
+            TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
+            if (meter != null) {
+                rewriter.progress = meter;
+            }
+            io.github.dcc5480.dragonbackup.core.edit.StoreRewriter.Result r;
+            try {
+                r = rewriter.rewrite(dryRun);
+            } finally {
+                if (meter != null) {
+                    meter.finish();
+                }
+            }
             Log.info((dryRun ? "Would replace " : "Replaced ") + a.positional().get(0) + " by " + r.replacement);
             if (a.flag("--json")) {
                 out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));

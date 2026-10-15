@@ -66,11 +66,75 @@ final class TerminalProgress {
     synchronized void advance(long bytes) {
         doneWork += ProgressReporter.work(1, bytes);
         doneBytes += Math.max(0, bytes);
+        redraw();
+    }
+
+    /** For a meter counting bytes alone: the bytes done so far (no cost per file). */
+    synchronized void bytesDone(long bytes) {
+        doneWork = Math.max(doneWork, bytes);
+        doneBytes = Math.max(doneBytes, bytes);
+        redraw();
+    }
+
+    /** n more items done, without bytes. */
+    synchronized void items(long n) {
+        doneWork += ProgressReporter.work(n, 0);
+        redraw();
+    }
+
+    private void redraw() {
         long now = System.nanoTime();
         if (now - lastDraw >= REDRAW_NANOS) {
             lastDraw = now;
             estimate.sample(now, doneWork);
             draw(now);
+        }
+    }
+
+    /**
+     * An EditProgress drawing one meter per stage (each stage's label is its name), or
+     * EditProgress.NONE when no meter is shown. finish() clears the last one.
+     */
+    static Stages stages(PrintStream err, boolean quiet) {
+        return start(err, quiet, "") == null ? null : new Stages(err);
+    }
+
+    static final class Stages implements io.github.dcc5480.dragonbackup.core.edit.EditProgress {
+        private final PrintStream err;
+        private TerminalProgress meter;
+
+        private Stages(PrintStream err) {
+            this.err = err;
+        }
+
+        @Override
+        public synchronized void stage(String name, long items, long bytes) {
+            finish();
+            meter = new TerminalProgress(err, name);
+            meter.addTotal(items, bytes);
+        }
+
+        @Override
+        public void items(long n) {
+            TerminalProgress m = meter;
+            if (m != null) {
+                m.items(n);
+            }
+        }
+
+        @Override
+        public void bytesDone(long bytes) {
+            TerminalProgress m = meter;
+            if (m != null) {
+                m.bytesDone(bytes);
+            }
+        }
+
+        synchronized void finish() {
+            if (meter != null) {
+                meter.finish();
+                meter = null;
+            }
         }
     }
 

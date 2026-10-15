@@ -81,12 +81,20 @@ function Quote([string]$arg) {
 }
 
 # Runs java with the arguments; returns exit code, seconds and the output (both streams).
-function Run([string]$name, [string[]]$arguments) {
+# With -Ticking, shows the time it has been running on one line meanwhile.
+function Run([string]$name, [string[]]$arguments, [switch]$Ticking) {
     $out = Join-Path $script:Work "$name.out.txt"
     $err = Join-Path $script:Work "$name.err.txt"
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $proc = Start-Process -FilePath $script:JavaExe -ArgumentList (($arguments | ForEach-Object { Quote $_ }) -join ' ') `
-        -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $proc.Handle  # PowerShell 5.1 reports no exit code unless the handle was taken before the exit
+    while (-not $proc.HasExited) {
+        if ($Ticking) { Write-Host -NoNewline ("`r  running for {0}   " -f $watch.Elapsed.ToString('hh\:mm\:ss')) }
+        Start-Sleep -Milliseconds 200
+    }
+    $proc.WaitForExit()
+    if ($Ticking) { Write-Host '' }
     $watch.Stop()
     $text = ''
     foreach ($f in @($out, $err)) {
@@ -181,7 +189,9 @@ $restored = Join-Path $base 'restored'
 foreach ($d in @($stores, $restored)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
 
 Say ''
-Say 'Dragon Backup test. This takes from a few minutes to half an hour; please leave it running.'
+Say 'Dragon Backup test. It runs 7 steps, one after another: two backups (the second one checks'
+Say 'a backup where nothing changed), a full check, a test restore, and three short summaries.'
+Say 'A large game folder can take an hour or more. Please leave this window open until it says Done.'
 Say ''
 
 # --- This computer -----------------------------------------------------------------------
@@ -258,10 +268,12 @@ $common = @('-jar', $Jar, '--threads', [string]$threads, '--store', $store)
 $backup = $common + @('backup', $worldDir.FullName, '--environment', $script:Game, '--environment-name', 'game',
                       '--environment-exclude', '/dragonbackup-test/')
 
+$script:StepNumber = 0
 function Step([string]$label, [string]$name, [string[]]$arguments) {
+    $script:StepNumber++
     Say ''
-    Say "$label..."
-    $r = Run $name $arguments
+    Say "Step $($script:StepNumber) of 7: $label..."
+    $r = Run $name $arguments -Ticking
     Note ''
     Note ("{0}: {1} after {2:N1} s" -f $label, $(if ($r.Code -eq 0) { 'ok' } else { "FAILED (exit $($r.Code))" }), $r.Seconds)
     foreach ($l in ($r.Output -split "`r?`n")) { if ($l.Trim()) { Note "  $l" } }
@@ -283,12 +295,15 @@ if ($first.Code -eq 0) {
     Note ("Test stores on disk: {0} in {1:N0} files" -f (Size $s[1]), $s[0])
 }
 
+$report = Join-Path $base 'report.txt'
+[System.IO.File]::WriteAllLines($report, $Lines)
+
 if (-not $KeepStore) {
+    Say ''
+    Say 'Deleting the test store and the test restore (this can take a few minutes)...'
     foreach ($d in @($stores, $restored)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
 }
 
-$report = Join-Path $base 'report.txt'
-[System.IO.File]::WriteAllLines($report, $Lines)
 Say ''
 Say "Done. Please send back this file: $report"
 Say '(It holds no world data; your user name, computer name and folder paths are replaced.)'

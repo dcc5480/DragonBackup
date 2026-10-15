@@ -21,13 +21,16 @@ import java.util.Set;
 
 /**
  * The orphaned-data manifest ({@code <backup root>/orphaned-data.json}): temp copies and
- * snapshot temp files left behind by interrupted backups, queued for deletion at the next
- * backup start.
+ * snapshot temp files left behind by interrupted backups, and the folders a restore
+ * replaced (kept for a while in case something went wrong), queued for deletion at the
+ * next backup start.
  */
 final class Orphans {
     static final String MANIFEST_FILENAME = "orphaned-data.json";
     static final String TEMPCOPY = "tempcopy";
     static final String SNAPSHOT_TEMP = "snapshot-temp-file";
+    /** The world or game folder (or region files) as they were before a restore, written by the mods. */
+    static final String PRE_RESTORE = "pre-restore";
     static final String STATUS_ORPHANED = "orphaned";
     static final String STATUS_QUEUED = "queued";
 
@@ -298,10 +301,14 @@ final class Orphans {
         summary.put("deleted_environment", 0L);
         summary.put("queued_world", 0L);
         summary.put("queued_environment", 0L);
+        summary.put("deleted_pre_restore", 0L);
+        summary.put("queued_pre_restore", 0L);
+        List<Object> queuedPreRestore = new ArrayList<>();
         List<Object> retained = new ArrayList<>();
         for (Object o : (List<Object>) manifest.get("entries")) {
             Map<String, Object> e = (Map<String, Object>) o;
-            if (!TEMPCOPY.equals(e.get("category"))) {
+            boolean preRestore = PRE_RESTORE.equals(e.get("category"));
+            if (!TEMPCOPY.equals(e.get("category")) && !preRestore) {
                 retained.add(e);
                 continue;
             }
@@ -309,7 +316,11 @@ final class Orphans {
             if (STATUS_QUEUED.equals(e.get("status"))) {
                 if (Files.exists(root)) {
                     FileOps.deleteWithRetries(root);
-                    bump(summary, "deleted", e, root);
+                    if (preRestore) {
+                        summary.put("deleted_pre_restore", (Long) summary.get("deleted_pre_restore") + 1);
+                    } else {
+                        bump(summary, "deleted", e, root);
+                    }
                 }
                 continue;
             }
@@ -318,9 +329,15 @@ final class Orphans {
                 updated.put("status", STATUS_QUEUED);
                 updated.put("reason", "Queued for deletion at next backup start");
                 retained.add(updated);
-                bump(summary, "queued", updated, root);
+                if (preRestore) {
+                    summary.put("queued_pre_restore", (Long) summary.get("queued_pre_restore") + 1);
+                    queuedPreRestore.add(root.toString());
+                } else {
+                    bump(summary, "queued", updated, root);
+                }
             }
         }
+        summary.put("queued_pre_restore_paths", queuedPreRestore);
         manifest.put("entries", retained);
         save(manifestPath, manifest);
         return summary;

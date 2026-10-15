@@ -60,7 +60,7 @@ public class BackupCommand extends CommandBase {
                 if (!(sender instanceof EntityPlayerMP)) {
                     return false;
                 }
-                VersionCalls.actionBar((EntityPlayerMP) sender, DragonBackupMod.formatChatMessage(message));
+                VersionCalls.actionBar((EntityPlayerMP) sender, message);
                 return true;
             }
 

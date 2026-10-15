@@ -291,15 +291,24 @@ public final class ChunkRestorer {
     public static Report restore(BackupStore store, int version, Path world, int x1, int z1, int x2, int z2,
                                  String regionDir, boolean includeRelated, boolean force, boolean dryRun,
                                  Path backupRoot) throws IOException {
+        return restore(store, version, world, x1, z1, x2, z2, regionDir, includeRelated, force, dryRun, backupRoot,
+                io.github.dcc5480.dragonbackup.core.edit.EditProgress.NONE);
+    }
+
+    /** As above, telling progress of each chunk read from the store and each region file written. */
+    public static Report restore(BackupStore store, int version, Path world, int x1, int z1, int x2, int z2,
+                                 String regionDir, boolean includeRelated, boolean force, boolean dryRun,
+                                 Path backupRoot, io.github.dcc5480.dragonbackup.core.edit.EditProgress progress) throws IOException {
         Map<String, Object> manifest = Manifests.load(store, version);
         try (Parts parts = new Parts(store, manifest, true)) {
-            return restore(parts, manifest, version, world, x1, z1, x2, z2, regionDir, includeRelated, force, dryRun, backupRoot);
+            return restore(parts, manifest, version, world, x1, z1, x2, z2, regionDir, includeRelated, force, dryRun, backupRoot,
+                    progress);
         }
     }
 
     private static Report restore(Parts parts, Map<String, Object> manifest, int version, Path world, int x1, int z1, int x2, int z2,
                                   String regionDir, boolean includeRelated, boolean force, boolean dryRun,
-                                  Path backupRoot) throws IOException {
+                                  Path backupRoot, io.github.dcc5480.dragonbackup.core.edit.EditProgress progress) throws IOException {
         Map<String, Object> regions = parts.regions;
         Manifests.checkSafeKey(regionDir);
         int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
@@ -360,7 +369,16 @@ public final class ChunkRestorer {
         LinkedHashMap<String, LinkedHashMap<Integer, byte[]>> plan = new LinkedHashMap<>();
         // Contents of the .mcc files of oversized chunks stored as chunks (store format 5).
         Map<String, Map<Integer, byte[]>> mccPlan = new HashMap<>();
+        // Folders the snapshot has no region files in (entities/ before 1.17) take no time.
+        List<String> stored = new ArrayList<>();
         for (String folder : folders) {
+            if (regions.keySet().stream().anyMatch(k -> k.startsWith(folder + "/"))) {
+                stored.add(folder);
+            }
+        }
+        progress.stage("Reading chunks", (long) (maxX - minX + 1) * (maxZ - minZ + 1) * stored.size(), 0);
+        for (String folder : folders) {
+            boolean counted = stored.contains(folder);
             LinkedHashMap<String, List<int[]>> byRegion = new LinkedHashMap<>();
             for (int cx = minX; cx <= maxX; cx++) {
                 for (int cz = minZ; cz <= maxZ; cz++) {
@@ -413,6 +431,9 @@ public final class ChunkRestorer {
                         }
                     }
                     regionPlan.put(local[0] + local[1] * 32, blob);
+                    if (counted) {
+                        progress.items(1);
+                    }
                 }
             }
         }
@@ -437,7 +458,9 @@ public final class ChunkRestorer {
         }
         Path backupDir = backupRoot != null ? backupRoot : world.toAbsolutePath().getParent().resolve(
                 world.getFileName() + ".chunk-restore-backup-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
+        progress.stage("Writing region files", plan.size(), 0);
         for (Map.Entry<String, LinkedHashMap<Integer, byte[]>> e : plan.entrySet()) {
+            progress.items(1);
             String key = e.getKey();
             Map<Integer, byte[]> regionPlan = e.getValue();
             Path path = world.resolve(key);
