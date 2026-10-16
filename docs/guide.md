@@ -166,6 +166,10 @@ they are forgotten when the world closes.
 /dragonbackup schedule off
 ```
 
+Every world backs up once an hour of play unless you change it (the first backup an hour
+after the world first opens with Dragon Backup; settings `schedulerEnabled` and
+`schedulerIntervalHours` change that default for every world).
+
 The schedule belongs to the world, and counts time only while the world is running: a
 paused singleplayer game or a stopped server does not move it forward, so you never come
 back to a pile of identical backups. A scheduled backup that comes due while another
@@ -403,6 +407,14 @@ one folder per world (`dragon_backups/<world>`), and the environment backups in
 `dragon_backups/_environments/<game folder>`. Change the place with `backupStore` in the
 [settings](install.md#configuration); `tempCopyBase` is where the short-lived copy of the
 world is made during a backup.
+
+Backups inside the game folder go with it: a launcher's "Delete Pack" (or a reinstall
+that clears the folder) deletes them too. The first time a world opens with the store
+there, chat says so once. To keep backups apart, set `backupStore` to an absolute path
+outside the game folder, such as another drive (`D:/Minecraft backups/My pack`); give
+each game folder its own, since worlds with the same name would share a store. Changing
+`backupStore` does not move backups made so far: move the folder there yourself, with the
+game closed.
 
 How much space backups take depends on how much of the world changes, not on how often
 you back up. An hour of play usually adds well under 1% of the world. One real example,

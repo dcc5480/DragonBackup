@@ -222,6 +222,9 @@ public class DragonBackupConfig {
     public String worldPath = null;  // Unused; actual world path comes from server API
     public String backupStore = "./dragon_backups";
     public String tempCopyBase = null;
+    // Set once the one-time note that backups inside the game folder go with it (a launcher's
+    // "Delete Pack" or reinstall) has been shown.
+    public boolean storeLocationNoticeShown = false;
     public boolean validate = true;
     public float diffThreshold = 0.5f;
     public boolean verbose = true;
@@ -254,10 +257,13 @@ public class DragonBackupConfig {
 
     // Worker threads for the backup engine: 0 = automatic (half the CPU cores, at most 8).
     public int backupThreads = 0;
+    // The backup engine's memory limit in MB (it runs as its own Java process, which ends after
+    // each backup or restore): 0 = Java's default, a quarter of the computer's memory.
+    public int engineMemoryMB = 0;
 
     // Scheduler configuration
-    public boolean schedulerEnabled = false;
-    public int schedulerIntervalHours = 6;
+    public boolean schedulerEnabled = true;
+    public int schedulerIntervalHours = 1;
     public long schedulerNextRunTick = -1L;
 
     // Status tracking
@@ -413,6 +419,12 @@ public class DragonBackupConfig {
         Files.createDirectories(path.getParent());
         Files.write(path, content.getBytes(StandardCharsets.UTF_8));
         Log.info("Created default DragonBackup policy file at: {}", path);
+    }
+
+    /** The config file (dragonbackup.json), once loaded. */
+    public static synchronized Path getConfigFile() {
+        load();
+        return configFilePath;
     }
 
     public synchronized void save() {

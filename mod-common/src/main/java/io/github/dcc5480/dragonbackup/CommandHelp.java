@@ -45,7 +45,8 @@ final class CommandHelp {
         topic("schedule",
             "/dragonbackup schedule: the schedule and when the next backup runs.",
             "/dragonbackup schedule <hours> [minutes]: a backup every so often, counting only time the world runs. Needs level 3.",
-            "/dragonbackup schedule off: no more scheduled backups.");
+            "/dragonbackup schedule off: no more scheduled backups.",
+            "Unless changed, every world backs up each hour of play.");
         topic("quiet",
             DragonBackupCommands.QUIET_USAGE + ": on, scheduled backups say nothing when they start and finish (problems are "
                 + "still shown); off, they do. Without on or off, says which. Changing it needs level 3.");

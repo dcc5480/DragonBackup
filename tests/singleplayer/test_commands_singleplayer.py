@@ -2,7 +2,8 @@
 
     DRAGONBACKUP_CLIENT_TESTS=1 python -m pytest tests/singleplayer/test_commands_singleplayer.py -v -s
 
-A world without backups says so (list, info, restore); help comes a page at a time, and
+The first world opened says once that backups inside the game folder go with it if a
+launcher deletes the pack; a world without backups says so (list, info, restore); help comes a page at a time, and
 help <command> (or <command> help) explains one; /dragonbackup cancel stops a running
 backup (no snapshot), and drops a start all waiting for confirmation; restore cancel stops
 a restore waiting for confirmation or being prepared (the world stays open); a restore
@@ -73,6 +74,9 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
     try:
         client.open_world(WORLD)
         time.sleep(3)
+        # Backups inside the game folder go with it if a launcher deletes the pack: said once.
+        notice = r'Backups are kept in dragon_backups, inside this game folder: a launcher that deletes'
+        wait_chat(client, 0, notice)
 
         # No backups yet: every command that needs one says so.
         for command in ('dragonbackup list', 'dragonbackup info latest', 'dragonbackup restore 0'):
@@ -104,7 +108,7 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         mark = client.command('dragonbackup start')
         client.command('dragonbackup cancel')
         client.wait_log(r'Backup cancelled by|' + DONE, timeout=300, start=mark)
-        assert chat_after(client, mark, r'Backup cancelled by Tester'), 'no cancel message'
+        wait_chat(client, mark, r'Backup cancelled by Tester', timeout=10)
         time.sleep(2)
         mark = client.command('dragonbackup list')
         wait_chat(client, mark, r'No backups of this world have been made yet')
@@ -177,6 +181,7 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         assert 'succeeded' in client.wait_log(DONE, timeout=900, start=mark)
         wait_chat(client, mark, r'Deleted the copy of what a restore replaced')
         assert not os.path.exists(kept), kept
+        assert len(chat_after(client, 0, notice)) == 1, 'the store notice was shown again'
         client.leave_world()
     finally:
         client.quit()

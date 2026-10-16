@@ -69,10 +69,11 @@ singleplayer the game folder.
 | Setting | Default | What it does |
 |---|---|---|
 | `backupEnabled` | `true` | Allow backups. |
-| `backupStore` | `"./dragon_backups"` | Where backups are kept (one folder per world). |
+| `backupStore` | `"./dragon_backups"` | Where backups are kept (one folder per world): relative to the game or server folder, or an absolute path, also on another drive ([where backups are kept](guide.md#where-backups-are-kept-and-how-much-space-they-take)). |
 | `tempCopyBase` | `null` (`<backupStore>/.temp-copies`) | Where the world is copied for each backup. On the world's drive, APFS (macOS), Btrfs and XFS make the copy instantly without using space; elsewhere it is a full copy, so it needs room for one copy of the world. |
 | `validate` | `true` | Check each backup against the world before it counts as done (see [validation](validation.md)). |
 | `backupThreads` | `0` | Threads the backup uses. `0`: half the CPU cores, at most 8, so the game keeps the rest. `1` puts the least load on the machine. |
+| `engineMemoryMB` | `0` | The memory limit of the backup engine, which runs as its own Java process during each backup or restore and then ends (the game's own memory setting is separate). `0`: Java's default, a quarter of the computer's memory. Most of what it needs is the list of every chunk and file in the world, so it grows with the world's size, not with `backupThreads`: an 8.5 GB modded world needed about 1 GB with 8 threads and failed with 512 MB. A lower limit leaves more room for the game on a computer with little memory, but a backup that hits it fails (chat says so and names this setting). A limit above what it needs does not make backups faster: Java may just use more before cleaning up. |
 | `reopenWorldAfterRestore` | `true` | Singleplayer: open the world again after a restore. |
 | `notifyOpsOnly` | `true` | Send backup messages only to players with Dragon Backup level 0 or more ([who can use it](guide.md#who-can-use-it)); `false`: to everyone. |
 | `quietScheduledBackups` | `false` | Scheduled backups send no messages when they start and finish (failures and warnings still show); `/dragonbackup quiet on\|off` changes it ([scheduled backups](guide.md#scheduled-backups)). |
@@ -84,7 +85,7 @@ singleplayer the game folder.
 | `autoPruneTempCopies` | `true` | Delete the copies kept from failed backups automatically, after later backups. |
 | `backupAllWorldsBeforeEnvironmentRestore` | `true` | Back up every world in `saves/` before an environment restore. |
 | `allowBackupsInHardcore` | `false` | Allow backups (and so restores) of hardcore worlds. |
-| `schedulerEnabled`, `schedulerIntervalHours` | `false`, `6` | The schedule for worlds that have none of their own (`/dragonbackup schedule` sets a world's). |
+| `schedulerEnabled`, `schedulerIntervalHours` | `true`, `1` | The schedule for worlds that have none of their own: by default a backup every hour of play (`/dragonbackup schedule` sets a world's, `schedule off` stops it). |
 | `diffThreshold` | `0.5` | Store a change as a diff only when it is smaller than this fraction of the whole chunk or file. |
 
 Ignore rules (what backups leave out, and what restores keep) are separate files in

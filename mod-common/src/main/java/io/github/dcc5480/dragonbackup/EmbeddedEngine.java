@@ -38,14 +38,19 @@ public final class EmbeddedEngine {
      *
      * @param threads worker threads (config {@code backupThreads}); 0 or less means half the
      *                CPU cores, at most 8 (the game keeps the rest)
+     * @param memoryMb the engine's heap limit in MB (config {@code engineMemoryMB}); 0 or
+     *                 less leaves Java's default, a quarter of the computer's memory
      */
-    public static synchronized List<String> command(Path configDir, int threads) throws IOException {
+    public static synchronized List<String> command(Path configDir, int threads, int memoryMb) throws IOException {
         Path jar = extract(configDir);
         List<String> cmd = new ArrayList<String>();
         cmd.add(javaExecutable());
         if (javaMajorVersion() >= 17) {
             // sqlite-jdbc loads a native library; newer Java versions warn unless allowed.
             cmd.add("--enable-native-access=ALL-UNNAMED");
+        }
+        if (memoryMb > 0) {
+            cmd.add("-Xmx" + memoryMb + "m");
         }
         cmd.add("-jar");
         cmd.add(jar.toAbsolutePath().toString());

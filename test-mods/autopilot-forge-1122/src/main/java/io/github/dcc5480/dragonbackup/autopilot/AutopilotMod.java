@@ -6,6 +6,7 @@ import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.multiplayer.WorldClient;
 
@@ -29,6 +30,10 @@ public class AutopilotMod {
     private boolean announcedTitle;
     private boolean inWorld;
     private int tickCounter;
+    /** A leave_world waiting for the pause menu to pause the integrated server (0: none). */
+    private long leaveId;
+    private int leaveTicks;
+    private int leaveWaited;
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
@@ -54,6 +59,32 @@ public class AutopilotMod {
             if (!nowInWorld) {
                 announcedTitle = false;
             }
+        }
+        if (leaveId != 0) {
+            // Wait until the game has been paused for 10 ticks (a closing loading screen can
+            // replace the pause menu: open it again), or 10 s at most.
+            leaveWaited++;
+            if (!(mc.currentScreen instanceof GuiIngameMenu)) {
+                mc.displayGuiScreen(new GuiIngameMenu());
+                leaveTicks = 10;
+            } else if (mc.isGamePaused()) {
+                leaveTicks--;
+            }
+            if (leaveTicks > 0 && leaveWaited < 200) {
+                return;
+            }
+            long id = leaveId;
+            leaveId = 0;
+            try {
+                // The pause menu's "Save and Quit to Title", now that the server is paused.
+                mc.world.sendQuittingDisconnectingPacket();
+                mc.loadWorld((WorldClient) null);
+                mc.displayGuiScreen(new GuiMainMenu());
+                log("ack " + id + " ok leave_world");
+            } catch (Throwable t) {
+                log("ack " + id + " error " + t);
+            }
+            return;
         }
         if (++tickCounter % 10 != 0) {
             return;
@@ -81,10 +112,15 @@ public class AutopilotMod {
             } else if ("command".equals(op)) {
                 mc.player.sendChatMessage(argument.startsWith("/") ? argument : "/" + argument);
             } else if ("leave_world".equals(op)) {
-                // Same sequence as the pause menu's "Save and Quit to Title".
-                mc.world.sendQuittingDisconnectingPacket();
-                mc.loadWorld((WorldClient) null);
-                mc.displayGuiScreen(new GuiMainMenu());
+                // As a player leaves: the pause menu first. A paused integrated server takes
+                // no more packets, so it cannot stop on its own when the disconnect arrives;
+                // if it did, IntegratedServer.stopServer (1.8 to 1.12) would wait forever for
+                // a task the stopped server never runs.
+                mc.displayGuiScreen(new GuiIngameMenu());
+                leaveId = id;
+                leaveTicks = 10;
+                leaveWaited = 0;
+                return;
             } else if ("quit".equals(op)) {
                 mc.shutdown();
             } else {

@@ -62,6 +62,8 @@ public class BackupProcess {
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
     private static final List<String> pendingStartupNotifications = new ArrayList<String>();
+    /** The store location notice is among pendingStartupNotifications (see queueStoreLocationNotice). */
+    private static boolean storeLocationNoticePending;
     private static final String PROGRESS_FILE_PREFIX = "dragonbackup_progress_";
     private static final int SCHEDULED_BACKUP_FAILURE_WARNING_THRESHOLD = 3;
     private static final String SCHEDULED_BACKUP_SKIP_MESSAGE = "§e[DragonBackup] Scheduled backup skipped because another backup is already running. It will try again at the next scheduled time.";
@@ -414,6 +416,49 @@ public class BackupProcess {
         } catch (Exception e) {
             Log.warn("Could not create the world's rule files: {}", e.getMessage());
         }
+        try {
+            queueStoreLocationNotice(server);
+        } catch (Exception e) {
+            Log.warn("Could not check where backups are kept: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Once per game folder, while backups are kept inside it: a launcher's "Delete Pack" or
+     * a reinstall deletes the whole folder, backups included. Marked shown once someone has
+     * received it.
+     */
+    private static void queueStoreLocationNotice(ServerPlatform server) {
+        DragonBackupConfig config = DragonBackupConfig.load();
+        Path gameRoot = server.gameRoot().toAbsolutePath().normalize();
+        Path store = config.getBackupStoreDir().toPath().toAbsolutePath().normalize();
+        if (config.storeLocationNoticeShown || !store.startsWith(gameRoot)) {
+            return;
+        }
+        Path configFile = DragonBackupConfig.getConfigFile().toAbsolutePath().normalize();
+        String configName = configFile.startsWith(gameRoot) ? gameRoot.relativize(configFile).toString() : configFile.toString();
+        synchronized (pendingStartupNotifications) {
+            if (storeLocationNoticePending) {
+                return;
+            }
+            storeLocationNoticePending = true;
+            pendingStartupNotifications.add(storeLocationNotice(gameRoot.relativize(store).toString(), configName));
+        }
+    }
+
+    /** What to change when the engine ran out of memory, given engineMemoryMB. */
+    static String outOfMemoryMessage(int engineMemoryMb) {
+        return "The backup ran out of memory" + (engineMemoryMb > 0
+            ? " (engineMemoryMB is " + engineMemoryMb + "). Raise engineMemoryMB in Dragon Backup's settings, or set it to 0 for "
+                + "Java's default (a quarter of this computer's memory)."
+            : " (Java's default limit, a quarter of this computer's memory). Set engineMemoryMB in Dragon Backup's settings "
+                + "higher, such as 4096.") + " Fewer backupThreads also needs less.";
+    }
+
+    static String storeLocationNotice(String store, String configFile) {
+        return "Backups are kept in " + store + ", inside this game folder: a launcher that deletes or reinstalls "
+            + "the pack deletes them too. To keep them apart, set backupStore in " + configFile
+            + " to a folder outside it. (Shown once.)";
     }
 
     public static void onServerTick(ServerPlatform server) {
@@ -986,33 +1031,7 @@ public class BackupProcess {
             tempSessionDir.mkdirs();
             tempCopyDir.mkdirs();
 
-            ProcessBuilder pb = new ProcessBuilder();
-            String os = System.getProperty("os.name").toLowerCase();
-            if (os.contains("win")) {
-                pb.command(
-                    "xcopy",
-                    worldRoot.toAbsolutePath().toString() + "\\*",
-                    helper.tempCopyPath,
-                    "/I",
-                    "/E",
-                    "/Y"
-                );
-            } else {
-                pb.command("cp", "-a", worldRoot.toAbsolutePath().toString() + "/.", helper.tempCopyPath);
-            }
-
-            pb.redirectErrorStream(true);
-            Process copyProcess = helper.canceller.track(pb.start());
-            new Thread(() -> {
-                try (Scanner scanner = new Scanner(copyProcess.getInputStream())) {
-                    while (scanner.hasNextLine()) {
-                        scanner.nextLine();
-                    }
-                }
-            }, "DragonBackup-AllWorldCopyOutput").start();
-
-            boolean finished = copyProcess.waitFor(10, TimeUnit.MINUTES);
-            return finished && copyProcess.exitValue() == 0;
+            return helper.copyTree(worldRoot, tempCopyDir.toPath());
         } catch (Exception e) {
             Log.error("Failed to create temp copy for {}", worldRoot, e);
             return false;
@@ -1847,6 +1866,7 @@ public class BackupProcess {
 
     private static void flushPendingStartupNotifications(ServerPlatform server) {
         List<String> messages;
+        boolean noticeSent;
         synchronized (pendingStartupNotifications) {
             if (pendingStartupNotifications.isEmpty()) {
                 return;
@@ -1858,11 +1878,18 @@ public class BackupProcess {
 
             messages = new ArrayList<String>(pendingStartupNotifications);
             pendingStartupNotifications.clear();
+            noticeSent = storeLocationNoticePending;
+            storeLocationNoticePending = false;
         }
 
         AbstractBackupTask helper = new AbstractBackupTask(server);
         for (String message : messages) {
             helper.notifyOps(message);
+        }
+        if (noticeSent) {
+            DragonBackupConfig config = DragonBackupConfig.load();
+            config.storeLocationNoticeShown = true;
+            config.save();
         }
     }
 
@@ -3642,12 +3669,42 @@ public class BackupProcess {
                 return;
             } catch (java.nio.file.NoSuchFileException e) {
                 throw e;
+            } catch (java.nio.file.DirectoryNotEmptyException e) {
+                // A folder going to another drive (a backup store set elsewhere) can only be
+                // copied there: what Java throws for one that would have to be.
+                if (Files.exists(to, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    throw e;
+                }
+                moveByCopying(from, to);
+                return;
             } catch (IOException e) {
                 last = e;
                 pauseBeforeRetry(attempt, e);
             }
         }
         throw last;
+    }
+
+    /**
+     * Moves a folder by copying: in full beside the target first, renamed into place once
+     * complete, and only then is the original deleted. A failed copy leaves the original
+     * as it was and no partial target.
+     */
+    static void moveByCopying(Path from, Path to) throws IOException {
+        Path partial = to.resolveSibling(to.getFileName() + ".dragonbackup-moving");
+        deleteRecursively(partial);
+        try {
+            TreeCopy.copyAll(from, partial);
+            Files.move(partial, to, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            try {
+                deleteRecursively(partial);
+            } catch (IOException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
+        deleteRecursively(from);
     }
 
     private static void pauseBeforeRetry(int attempt, IOException cause) throws IOException {
@@ -3934,28 +3991,36 @@ public class BackupProcess {
         /**
          * Copies a folder's contents with a system command. Copy-on-write clones (APFS,
          * Btrfs, XFS) take well under a second and no extra space, which keeps saving paused
-         * only briefly; a plain copy is the fallback (other filesystems, Windows, or a temp
-         * folder on another drive).
+         * only briefly; a plain copy is the fallback (other filesystems, or a temp folder on
+         * another drive). Windows copies in Java, leaving out the session.lock a running game
+         * holds locked (TreeCopy).
          */
         private boolean copyTree(Path sourceDir, Path dest) throws IOException, InterruptedException {
             String source = sourceDir.toAbsolutePath().toString();
             String target = dest.toAbsolutePath().toString();
             String os = System.getProperty("os.name").toLowerCase();
-            List<List<String>> attempts = new ArrayList<>();
             if (os.contains("win")) {
-                attempts.add(Arrays.asList("xcopy", source + "\\*", target, "/I", "/E", "/Y", "/H", "/Q"));
-            } else {
-                if (os.contains("mac")) {
-                    attempts.add(Arrays.asList("cp", "-c", "-a", source + "/.", target));
-                } else {
-                    attempts.add(Arrays.asList("cp", "-a", "--reflink=auto", source + "/.", target));
+                try {
+                    return TreeCopy.copy(sourceDir, dest, canceller);
+                } catch (IOException e) {
+                    Log.error("World copy failed: {}", e.getMessage());
+                    return false;
                 }
-                attempts.add(Arrays.asList("cp", "-a", source + "/.", target));
             }
+            List<List<String>> attempts = new ArrayList<>();
+            if (os.contains("mac")) {
+                attempts.add(Arrays.asList("cp", "-c", "-a", source + "/.", target));
+            } else {
+                attempts.add(Arrays.asList("cp", "-a", "--reflink=auto", source + "/.", target));
+            }
+            attempts.add(Arrays.asList("cp", "-a", source + "/.", target));
             for (int i = 0; i < attempts.size(); i++) {
                 boolean last = i == attempts.size() - 1;
                 if (runCopyCommand(attempts.get(i), last)) {
                     return true;
+                }
+                if (canceller.cancelled()) {
+                    return false;
                 }
                 if (!last) {
                     Log.info("Fast world copy unavailable here, using a plain copy");
@@ -4282,8 +4347,11 @@ public class BackupProcess {
 
         /** The command prefix that runs the configured backup engine's CLI, or null. */
         private List<String> engineCommand(DragonBackupConfig cfg) throws IOException {
-            return EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads);
+            return EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads, cfg.engineMemoryMB);
         }
+
+        /** The engine reported running out of memory (see outOfMemoryMessage). */
+        private volatile boolean ranOutOfMemory;
 
         private int waitForBackupProcess(Process process) {
             try {
@@ -4295,6 +4363,9 @@ public class BackupProcess {
                             String line = scanner.nextLine();
                             if (line.startsWith(ENVIRONMENT_WARNING)) {
                                 environmentWarnings.add(line.substring(ENVIRONMENT_WARNING.length()));
+                            }
+                            if (line.contains("OutOfMemoryError")) {
+                                ranOutOfMemory = true;
                             }
                             if (DragonBackupConfig.isVerbose()) {
                                 Log.info("[backup] {}", line);
@@ -4355,7 +4426,8 @@ public class BackupProcess {
                 case 1:
                 default:
                     // Backup error
-                    notifyFailure("Backup process exited with code: " + exitCode);
+                    notifyFailure(ranOutOfMemory ? outOfMemoryMessage(DragonBackupConfig.load().engineMemoryMB)
+                        : "Backup process exited with code: " + exitCode);
             }
         }
 

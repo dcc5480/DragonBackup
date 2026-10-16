@@ -11,8 +11,8 @@ and adds about 450 KiB ([details](docs/java-engine.md#six-years-of-a-modded-serv
 ## Features
 
 - **Backups while you play.** Saving pauses for a moment while the world is copied; the
-  game carries on during the backup. Manual (`/dragonbackup start`) or scheduled by time
-  played.
+  game carries on during the backup. Every hour of play by default (time a paused or
+  stopped game is not counted), or on demand with `/dragonbackup start`.
 - **Checked restores.** Every backup is compared with the world before it counts as done.
   Restores put back a whole world, only the mods and configs (the "environment"), a
   rectangle of chunks, or single files, and always back up the current world first.

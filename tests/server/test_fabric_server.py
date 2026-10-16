@@ -7,7 +7,9 @@ mod for that version, and drives the server over RCON. Run with:
 """
 import os
 import shutil
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
@@ -149,6 +151,54 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
     assert not explored.exists(), 'a region file written after the snapshot leaked into the restored world'
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert (root / 'config' / 'dragonbackup' / 'note.txt').read_text() == 'current\n', "Dragon Backup's settings are kept"
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_store_outside_the_game_folder(tmp_path, mc_version):
+    """backupStore set to an absolute path outside the game folder (on another drive when
+    DRAGONBACKUP_OTHER_DRIVE names a folder there, where a restore's folders can only be
+    moved by copying them): the backups (the environment's too) go there, a world restore
+    works (staged in the store's temporary folder, so on that drive), and the game folder
+    gets no dragon_backups. engineMemoryMB reaches the engine."""
+    other = os.environ.get('DRAGONBACKUP_OTHER_DRIVE')
+    outside = Path(tempfile.mkdtemp(dir=other)) if other else tmp_path / 'elsewhere'
+    store_root = outside / 'Dragon Backup store'
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        properties={'level-name': 'survival'},
+                        dragonbackup_config=TestServer.engine_config(backupStore=str(store_root), engineMemoryMB=1024))
+    server.prepare()
+    root = server.root
+    (root / 'config' / 'marker_a.txt').write_text('v1\n')
+    x, y, z = MARKER
+    try:
+        server.start()
+        try:
+            server.command('forceload add 0 0')
+            server.command(f'setblock {x} {y} {z} minecraft:gold_block')
+            assert 'succeeded' in start_backup(server)
+            server.wait_for_log(r'Spawning backup process: \S+ (--enable-native-access=ALL-UNNAMED )?-Xmx1024m -jar ', timeout=1)
+            server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
+            (root / 'config' / 'marker_a.txt').write_text('v2\n')
+            server.command('dragonbackup restore 0')
+            server.command('dragonbackup restore confirm')
+            server.wait_for_exit(900)
+            wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})
+        finally:
+            server.stop()
+
+        state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
+        assert state['status'] == 'swapped', state
+        assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
+        assert (root / 'config' / 'marker_a.txt').read_text() == 'v2\n', 'a world restore leaves the environment'
+        assert not (root / 'dragon_backups').exists()
+        assert (store_root / 'survival' / 'store.db').is_file()
+        assert state['rollback_world_path'].startswith(str(store_root)), state
+        assert any((store_root / '_environments').iterdir())
+        proc = dragonbackup_cli('--store', str(store_root / 'survival'), 'verify', 'all', '--deep')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    finally:
+        if other:
+            shutil.rmtree(outside, ignore_errors=True)
 
 
 @pytest.mark.parametrize('mc_version', FABRIC_TARGETS)

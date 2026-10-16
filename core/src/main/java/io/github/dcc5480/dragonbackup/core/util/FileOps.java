@@ -50,7 +50,9 @@ public final class FileOps {
 
     /**
      * Moves (renames) a file or directory, atomically when possible, retrying while another
-     * program holds a file inside it open (Windows refuses such renames).
+     * program holds a file inside it open (Windows refuses such renames). A folder going to
+     * another drive (a backup store set elsewhere) cannot be renamed there: it is copied
+     * instead, then deleted.
      */
     public static Path moveWithRetries(Path from, Path to) throws IOException {
         Files.createDirectories(to.toAbsolutePath().getParent());
@@ -64,12 +66,58 @@ public final class FileOps {
                 }
             } catch (NoSuchFileException | java.nio.file.FileAlreadyExistsException e) {
                 throw e;
+            } catch (java.nio.file.DirectoryNotEmptyException e) {
+                // What Java throws for a folder that can only be moved by copying it.
+                if (Files.exists(to, LinkOption.NOFOLLOW_LINKS)) {
+                    throw e;
+                }
+                return copyThenDelete(from, to);
             } catch (IOException e) {
                 last = e;
                 pause(attempt, e);
             }
         }
         throw last;
+    }
+
+    /**
+     * Moves a folder by copying: in full beside the target first, renamed into place once
+     * complete, and only then is the original deleted. A failed copy leaves the original
+     * as it was and no partial target.
+     */
+    static Path copyThenDelete(Path from, Path to) throws IOException {
+        Path partial = to.resolveSibling(to.getFileName() + ".dragonbackup-moving");
+        deleteWithRetries(partial);
+        try {
+            copyTree(from, partial);
+            Files.move(partial, to, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            try {
+                deleteWithRetries(partial);
+            } catch (IOException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
+        deleteWithRetries(from);
+        return to;
+    }
+
+    private static void copyTree(final Path source, final Path dest) throws IOException {
+        Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                Files.createDirectories(dest.resolve(source.relativize(dir).toString()));
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Files.copy(file, dest.resolve(source.relativize(file).toString()),
+                        StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     private static void pause(int attempt, IOException cause) throws IOException {
