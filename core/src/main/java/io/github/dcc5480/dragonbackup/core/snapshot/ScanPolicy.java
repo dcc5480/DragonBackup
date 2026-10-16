@@ -53,8 +53,10 @@ public final class ScanPolicy {
         // Logs and crash reports (names, IP addresses, chat, the computer's paths); the names
         // and UUIDs of players who joined, ops, the whitelist and bans (with IP addresses);
         // the client's server list, command history, screenshots and debug reports; map
-        // mods' waypoints and maps of servers (in folders named by address); and two plugins'
-        // player data (Essentials: addresses; AuthMe: password hashes).
+        // mods' waypoints and maps of servers (in folders named by address); two plugins'
+        // player data (Essentials: addresses; AuthMe: password hashes); and Dragon Backup's own
+        // settings, which can name folders by full path (a store elsewhere, where the backups
+        // are now) and which restores keep as they are anyway.
         List<String> env = new ArrayList<>(DEFAULT_SHARED_PRIVATE_PATTERNS);
         env.addAll(Arrays.asList("?logs/", "?crash-reports/", "?/debug/",
                 "?/usercache.json", "?/usernamecache.json", "?/ops.json", "?/whitelist.json",
@@ -63,7 +65,7 @@ public final class ScanPolicy {
                 "?/servers.dat", "?/servers.dat_old", "?/command_history.txt", "?/screenshots/",
                 "?/journeymap/data/mp/", "?/XaeroWaypoints/Multiplayer_*", "?/XaeroWorldMap/Multiplayer_*",
                 "?/xaero/minimap/Multiplayer_*", "?/xaero/world-map/Multiplayer_*",
-                "?/plugins/Essentials/userdata/", "?/plugins/AuthMe/"));
+                "?/plugins/Essentials/userdata/", "?/plugins/AuthMe/", "?/config/dragonbackup/", "?/plugins/DragonBackup/"));
         env.addAll(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
         // example config/<mod>/world/) is part of the environment. These names are only the

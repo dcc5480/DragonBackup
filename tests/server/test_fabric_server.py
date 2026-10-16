@@ -165,9 +165,10 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
     other = os.environ.get('DRAGONBACKUP_OTHER_DRIVE')
     outside = Path(tempfile.mkdtemp(dir=other)) if other else tmp_path / 'elsewhere'
     store_root = outside / 'Dragon Backup store'
+    store_root.mkdir(parents=True)  # backupStore outside the game folder must exist
     server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
                         properties={'level-name': 'survival'},
-                        dragonbackup_config=TestServer.engine_config(backupStore=str(store_root), engineMemoryMB=1024))
+                        dragonbackup_config=TestServer.engine_config(backupStore=str(store_root), engineMemoryMB=768))
     server.prepare()
     root = server.root
     (root / 'config' / 'marker_a.txt').write_text('v1\n')
@@ -183,7 +184,7 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
             (server.world / 'keys_DO_NOT_SEND').mkdir()
             (server.world / 'keys_DO_NOT_SEND' / 'k').write_text('secret')
             assert 'succeeded' in start_backup(server)
-            server.wait_for_log(r'Spawning backup process: \S+ (--enable-native-access=ALL-UNNAMED )?-Xmx1024m -jar ', timeout=1)
+            server.wait_for_log(r'Spawning backup process: \S+ (--enable-native-access=ALL-UNNAMED )?-Xmx768m -jar ', timeout=1)
             server.wait_for_log(r'The world copy leaves out 2 path\(s\) its backup leaves out: cache/, keys_DO_NOT_SEND/', timeout=1)
             server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
             (root / 'config' / 'marker_a.txt').write_text('v2\n')
@@ -231,6 +232,7 @@ def test_backups_move_when_backup_store_changes(tmp_path, mc_version):
         config = json.loads(config_file.read_text())
         config['backupStore'] = str(outside / 'Backups')
         config_file.write_text(json.dumps(config, indent=2))
+        (outside / 'Backups').mkdir(parents=True)  # backupStore outside the game folder must exist
         new = outside / 'Backups' / 'server'
 
         mark = server.line_count()

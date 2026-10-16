@@ -125,6 +125,13 @@ public final class DragonBackupCommands {
                 // /dragonbackup <command> help [page]
                 return sendCommandHelp(server, source, sub, args.length == 3 ? integer(args[2], 1, Integer.MAX_VALUE) : 1);
             }
+            if (readsBackups(args)) {
+                String storeMissing = StoreLocation.unavailable();
+                if (storeMissing != null) {
+                    source.sendMessage("§c" + storeMissing);
+                    return 0;
+                }
+            }
             switch (sub) {
                 case "start": {
                     if (args.length > 1 && args[1].equalsIgnoreCase("chunks")) {
@@ -255,6 +262,23 @@ public final class DragonBackupCommands {
             source.sendMessage("§c" + e.getMessage());
             return 0;
         }
+    }
+
+    /**
+     * Whether a command reads or writes backups (and so needs their folder): not status,
+     * help, settings, cancelling, or marking corners.
+     */
+    static boolean readsBackups(String[] args) {
+        String sub = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "help";
+        boolean chunks = args.length > 1 && args[1].equalsIgnoreCase("chunks");
+        if (chunks && ((sub.equals("start") && args.length > 2 && args[2].equalsIgnoreCase("mark"))
+                || (sub.equals("restore") && args.length > 3 && args[3].equalsIgnoreCase("mark")))) {
+            return false;
+        }
+        if (sub.equals("restore") && args.length == 2 && args[1].equalsIgnoreCase("cancel")) {
+            return false;
+        }
+        return Arrays.asList("start", "list", "info", "note", "restore", "prune").contains(sub);
     }
 
     /** Tab completion for the word being typed ({@code args} includes it, possibly empty). */
@@ -613,6 +637,10 @@ public final class DragonBackupCommands {
             if (envIssue != null) {
                 sendEnvironmentIssueMessages(source, envIssue);
             }
+        }
+        String storeMissing = StoreLocation.unavailable();
+        if (storeMissing != null) {
+            source.sendMessage("§c" + storeMissing);
         }
         long sinceLastBackupTicks = BackupProcess.getTimeSinceLastSuccessfulBackupTicks(server);
         if (sinceLastBackupTicks >= 0L) {

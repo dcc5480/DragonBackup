@@ -129,6 +129,52 @@ class StoreFormatsTest {
         assertEquals(map("regions", map(), "other_files", map()), Manifests.delta(basePayload(), basePayload()));
     }
 
+    /** A payload as read from disk (region entries as ChunkMap) or as plain maps. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asRead(Map<String, Object> p, boolean chunkMaps) throws IOException {
+        Map<String, Object> copy = io.github.dcc5480.dragonbackup.core.util.Json.parsePayload(new java.io.ByteArrayInputStream(
+                io.github.dcc5480.dragonbackup.core.util.Json.write(p, false).getBytes(StandardCharsets.UTF_8)), false);
+        if (!chunkMaps) {
+            Map<String, Object> regions = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) copy.get("regions")).entrySet()) {
+                regions.put(e.getKey(), new LinkedHashMap<>((Map<String, Object>) e.getValue()));
+            }
+            copy.put("regions", regions);
+        }
+        return copy;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deltasOfCompactAndPlainEntriesAgree() throws IOException {
+        java.util.Random random = new java.util.Random(3);
+        for (int round = 0; round < 20; round++) {
+            Map<String, Object> base = io.github.dcc5480.dragonbackup.core.util.ChunkMapTest.payload(random, 6);
+            Map<String, Object> next = asRead(base, false);
+            Map<String, Object> regions = (Map<String, Object>) next.get("regions");
+            List<String> names = new ArrayList<>(regions.keySet());
+            regions.remove(names.get(0));
+            Map<String, Object> changed = (Map<String, Object>) regions.get(names.get(1));
+            changed.remove(changed.keySet().iterator().next());
+            changed.put("_ts", (long) round);
+            changed.put("31,31", "D:" + (500 + round) + ":2");
+            changed.put("_vol", map("31,31", 3L));
+            regions.put("region/new." + round + ".mca", map("0,0", 9L));
+            for (boolean compactBase : new boolean[]{true, false}) {
+                for (boolean compactNext : new boolean[]{true, false}) {
+                    Map<String, Object> b = asRead(base, compactBase);
+                    Map<String, Object> n = asRead(next, compactNext);
+                    Map<String, Object> delta = Manifests.delta(b, n);
+                    assertNotNull(delta);
+                    assertEquals(3, ((Map<String, Object>) delta.get("regions")).size(), "removed, changed, new (and none else)");
+                    assertTrue(Manifests.jsonEquals(n, Manifests.applyDelta(asRead(base, compactBase), delta)));
+                    assertTrue(Manifests.jsonEquals(n, asRead(next, !compactNext)), "compact and plain entries compare equal");
+                    assertFalse(Manifests.jsonEquals(b, n));
+                }
+            }
+        }
+    }
+
     @Test
     void valuesADeltaCannotExpressKeepThePayloadFull() {
         assertNull(Manifests.delta(basePayload(), map("regions", map("region/r.0.0.mca", map("0,0", null)), "other_files", map())));

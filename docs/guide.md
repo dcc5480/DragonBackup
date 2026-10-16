@@ -359,8 +359,11 @@ with `!` takes back what an earlier rule (or a default) says. A line starting wi
 backs a path up in the store's private part instead ([sharing backups](#sharing-backups)),
 and `!?` back in the store itself; a `!` rule after a `?` rule un-ignores without changing
 which part a path goes to, and a name that really starts with `?` is written `\?`. Later
-rules win. They are in plain text files, which Dragon Backup creates with explanations and
-the defaults listed:
+rules win. Four names are left out whatever the rules say, and no `!` rule takes them back:
+`session.lock` (the game's lock, rewritten whenever a world opens, and unreadable on Windows
+while the game runs) and `.DS_Store`, `Thumbs.db` and `desktop.ini` (folder views macOS and
+Windows keep and recreate). The rules are in plain text files, which Dragon Backup creates
+with explanations and the defaults listed:
 
 | File | Applies to |
 |---|---|
@@ -426,6 +429,14 @@ or the move fails, the backups stay where they were, new backups go there too, a
 says why each time a world opens, until the move succeeds or `backupStore` is set back.
 Where the backups are now is recorded in `store-location.json` next to the settings.
 
+A folder outside the game folder must exist: the path given as `backupStore` is not created
+(create it once), and once backups are there, a missing folder is never made again in its
+place, since new backups there would start over without the old ones. If it is on a drive
+that is not connected (or a mount point without its drive), backups and restores, and the
+commands that read backups (`list`, `info`, `note`, `prune`), stop with a message saying so
+until it is back; `status` says it too. To start over after deleting the backups on purpose,
+create an empty folder where they were.
+
 Chat shows paths relative to the game folder, so a home folder's name (often a person's)
 stays out of screenshots and streams. A path in a store outside the game folder starts
 with `<backupStore>` (and with `<tempCopyBase>` for a temp folder set elsewhere); the
@@ -435,7 +446,9 @@ How much space backups take depends on how much of the world changes, not on how
 you back up. An hour of play usually adds well under 1% of the world. One real example,
 a modded 1.7.10 server over six and a half years: 431 copies of the world, 2,380 GiB of
 world data in all, fit in a 6.9 GiB store, smaller than the 8.5 GiB world itself
-([details](java-engine.md#six-years-of-a-modded-server)).
+([details](java-engine.md#six-years-of-a-modded-server)). 92% of that store is chunks kept the
+first time they appeared, as the world was explored; the changes to chunks in all 431 copies
+took 5%.
 
 To keep a second copy of your backups, copy the whole `dragon_backups` folder (while no
 backup is running), for example to an external drive or with a sync tool. A store copied
@@ -452,8 +465,9 @@ players, hold their addresses or describe this computer: logs anywhere (`*.log`,
 `logs/` and `crash-reports/`), each player's file, advancements and statistics in a world,
 and in the game folder the lists of players who joined, ops, the whitelist and bans, the
 client's server list, command history and screenshots, map mods' maps and waypoints of
-servers, and two plugins' player data (Essentials' and AuthMe's). They are backed up and
-restored like the rest. To
+servers, two plugins' player data (Essentials' and AuthMe's), and Dragon Backup's own
+settings (which can name folders by full path; restores keep the current ones anyway).
+They are backed up and restored like the rest. To
 give someone a world's history, copy its store without `private`: it restores the same,
 without the private files (a restore says they are missing), and its links between a
 world's backups and its game folder's backups still work if you share both stores in the

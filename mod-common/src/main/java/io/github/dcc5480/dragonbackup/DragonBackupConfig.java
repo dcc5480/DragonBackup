@@ -84,6 +84,8 @@ public class DragonBackupConfig {
         "?/xaero/world-map/Multiplayer_*",
         "?/plugins/Essentials/userdata/",
         "?/plugins/AuthMe/",
+        "?/config/dragonbackup/",
+        "?/plugins/DragonBackup/",
         "dragon_backups/",
         ".temp-copies/",
         "_environments/",
@@ -148,7 +150,8 @@ public class DragonBackupConfig {
         "# One pattern per line, as in a .gitignore file: \"cache/\" is a folder of that name anywhere,\n"
         + "# \"/logs/\" only at the top, \"*.zip\" files by name. A line starting with \"!\" makes an\n"
         + "# exception: it takes back what an earlier pattern (or a built-in default) said. Lines\n"
-        + "# starting with # are comments.\n";
+        + "# starting with # are comments. Always left out, whatever the rules: session.lock (the\n"
+        + "# game's lock) and .DS_Store, Thumbs.db and desktop.ini (the system's folder views).\n";
     private static final String PRIVATE_SYNTAX =
         "# A line starting with \"?\" backs a path up in the store's private part instead\n"
         + "# (private/store, beside the store's other private data): a copy of the store without\n"
@@ -259,7 +262,7 @@ public class DragonBackupConfig {
     public int backupThreads = 0;
     // The backup engine's memory limit in MB (it runs as its own Java process, which ends after
     // each backup or restore): 0 = Java's default, a quarter of the computer's memory.
-    public int engineMemoryMB = 0;
+    public int engineMemoryMB = 1024;
 
     // Scheduler configuration
     public boolean schedulerEnabled = true;

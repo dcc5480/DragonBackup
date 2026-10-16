@@ -106,6 +106,20 @@ backups a backup mod made on the server), imported with
 Every snapshot was validated against its source and restored in memory to be compared
 byte for byte; the final `verify all --deep` passed with no errors.
 
+Where the world store's bytes went (the snapshots' own statistics, 6.5 GiB stored in all):
+
+| | Stored | Share |
+|---|---|---|
+| Chunks stored the first time they appear (the world grew from 377,000 to 1.16 million chunks) | 5.96 GiB | 92% |
+| Diffs of changed chunks (543,000, 410 bytes on average) | 0.21 GiB | 3% |
+| Changed chunks stored whole (16,000, 6.6 KiB on average, where a diff was not smaller) | 0.10 GiB | 1.5% |
+| Other files (level.dat, data/, mod data) | 0.20 GiB | 3% |
+| Snapshot lists (manifests and payloads) | 0.03 GiB | 0.5% |
+
+So the store grew with the world, not with the number of backups: changes to chunks already
+stored, across 431 copies, took 5% of it, and almost all the rest is terrain explored for
+the first time, which any backup keeps once.
+
 The 88 server folders (environments) went into a 5.4 GiB environment store. Most of that
 is not what an environment store is for: 3.3 GiB are two large archives left in the server
 folder (an old world zip, kept on purpose for the test, and a modpack download), 1.3 GiB

@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -136,6 +138,69 @@ class StoreMoveTest {
         assertEquals("My Pack 1.20", StoreLocation.packName(instance.resolve(".minecraft")));
         assertEquals("minecraft", StoreLocation.packName(dir.resolve(".minecraft")));
         assertEquals("Technic pack", StoreLocation.packName(dir.resolve("Technic pack")));
+    }
+
+    @Test
+    void aMissingFolderOutsideTheGameFolderIsNeverStartedOverIn() throws IOException {
+        Path game = StoreLocation.gameDirectory();
+        Path drive = dir.resolve("drive");
+        Path shared = Files.createDirectories(drive.resolve("Backups"));
+        Path store = shared.resolve("Pack");
+        assertEquals(null, StoreLocation.unavailable(game.resolve("dragon_backups"), game, game.resolve("dragon_backups")),
+            "the default store is made again when deleted");
+        assertEquals(null, StoreLocation.unavailable(store, game, null), "a new one is made");
+        assertTrue(StoreLocation.unavailable(store, game, store).contains("is missing"), "one in use is not");
+        BackupProcess.deleteRecursively(drive);
+        assertTrue(StoreLocation.unavailable(store, game, null).contains("does not exist"));
+
+        // Through world opens: made when first used, then never again while missing.
+        Files.createDirectories(shared);
+        DragonBackupConfig.load().backupStore = shared.toString();
+        StoreLocation.reset();
+        List<String> said = new ArrayList<>();
+        StoreMove.onServerStarted(null, said::add);
+        Path used = StoreLocation.inUse();
+        assertEquals(shared, used.getParent());
+        assertTrue(Files.isDirectory(used), "made when first recorded");
+        assertEquals(null, StoreLocation.unavailable());
+        BackupProcess.deleteRecursively(drive);  // the drive is unplugged
+        assertTrue(StoreLocation.unavailable().contains("does not exist"));
+        Files.createDirectories(shared);  // a mount point without its drive
+        StoreMove.onServerStarted(null, said::add);
+        assertFalse(Files.exists(used), "not made again");
+        assertTrue(StoreLocation.unavailable().contains("is missing"));
+        assertTrue(DragonBackupCommands.readsBackups(new String[]{"list"}));
+        assertFalse(DragonBackupCommands.readsBackups(new String[]{"restore", "cancel"}));
+        assertFalse(DragonBackupCommands.readsBackups(new String[]{"start", "chunks", "mark"}));
+        assertFalse(DragonBackupCommands.readsBackups(new String[]{"restore", "chunks", "4", "mark"}));
+        assertTrue(DragonBackupCommands.readsBackups(new String[]{"note", "5", "mark", "this"}));
+        assertFalse(DragonBackupCommands.readsBackups(new String[]{"status"}));
+
+        // backupStore changed meanwhile: they stay where they are, and nothing starts in the new place.
+        Path elsewhere = dir.resolve("elsewhere");
+        DragonBackupConfig.load().backupStore = elsewhere.toString();
+        StoreLocation.reset();
+        StoreMove.onServerStarted(null, said::add);
+        assertEquals(used, StoreLocation.inUse());
+        assertFalse(Files.exists(elsewhere));
+        assertTrue(said.get(said.size() - 1).contains("which is missing"), said.toString());
+        assertTrue(StoreLocation.unavailable().contains("is missing"));
+    }
+
+    @Test
+    void aMoveWaitsForTheNewFolderToExist() throws IOException {
+        Path from = store(dir.resolve("old"));
+        StoreLocation.record(from);
+        Path shared = dir.resolve("unplugged/Backups");
+        DragonBackupConfig.load().backupStore = shared.toString();
+        StoreLocation.reset();
+        List<String> said = new ArrayList<>();
+        StoreMove.onServerStarted(null, said::add);
+        assertFalse(StoreMove.isRunning());
+        assertEquals(from, StoreLocation.inUse());
+        assertTrue(Files.isRegularFile(from.resolve("World1/store.db")));
+        assertFalse(Files.exists(dir.resolve("unplugged")));
+        assertTrue(said.size() == 1 && said.get(0).contains(shared + " does not exist"), said.toString());
     }
 
     @Test

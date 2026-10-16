@@ -2345,6 +2345,11 @@ public class BackupProcess {
 
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
+                String storeMissing = StoreLocation.unavailable();
+                if (storeMissing != null) {
+                    helper.notifyOps("§cRestore aborted: " + storeMissing);
+                    return;
+                }
                 helper.announceTempCopyQueueSummary(advanceTempCopyQueue(helper, cfg));
 
                 Path liveWorldRoot = helper.liveWorldRoot != null ? helper.liveWorldRoot : helper.resolveWorldRoot();
@@ -3459,6 +3464,11 @@ public class BackupProcess {
                 ProgressTracker.backupPlan(false, DragonBackupConfig.load().validate));
 
             try {
+                String storeMissing = StoreLocation.unavailable();
+                if (storeMissing != null) {
+                    helper.notifyOps("§cAll-world backup failed: " + storeMissing);
+                    return;
+                }
                 List<WorldBackupTarget> targets = collectWorldBackupTargets(server);
                 if (targets.isEmpty()) {
                     helper.notifyOps("§cAll-world backup aborted: no valid worlds were found.");
@@ -3614,6 +3624,11 @@ public class BackupProcess {
                 ProgressTracker.backupPlan(false, DragonBackupConfig.load().validate));
             boolean succeeded = false;
             try {
+                String storeMissing = StoreLocation.unavailable();
+                if (storeMissing != null) {
+                    helper.notifyOps("§cEnvironment backup failed: " + storeMissing);
+                    return;
+                }
                 helper.startTime = System.currentTimeMillis();
                 helper.notifyOps("§aStarting environment backup...");
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(snapshotName, false);
@@ -3811,6 +3826,13 @@ public class BackupProcess {
 
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
+                String storeMissing = StoreLocation.unavailable();
+                if (storeMissing != null) {
+                    // Not a failure of the backup itself: the scheduled-failure warning would mislead.
+                    notifyOps("Backup failed: " + storeMissing);
+                    Log.error("Backup failed: {}", storeMissing);
+                    return;
+                }
                 tracker = ProgressTracker.begin(server, false, progressFile(resolveWorldRoot()), ProgressTracker.backupPlan(true, cfg.validate));
                 tracker.copying(true);
                 TempCopyQueueSummary tempCopyQueueSummary = advanceTempCopyQueue(this, cfg);

@@ -109,6 +109,33 @@ restores need the merge.
   could remove the rest, but it changes which chunks get diffs, so it needs measuring
   on real series first.
 
+## Memory
+
+- **Manifests region by region.** A backup holds the previous snapshot's list of chunks and
+  the new one whole, at about 10 bytes a chunk (an 8.5 GB modded world: 23 MB each), so
+  memory still grows with the world, if slowly: a world of 50 million chunks (some 250 GB
+  of region files) would need about 1 GB for the lists alone. Reading and writing payloads
+  one region at a time, in sorted order, would bound it whatever the world's size. The
+  choice between a delta and a full payload would need a first pass to count sizes, older
+  payloads are not sorted (they would be read whole once), and the restore, validation and
+  editing paths read whole maps today.
+- **Large data files compared whole.** A file such as a modded world's structure data is
+  decoded into a tree to compare it with its previous version: a 22 MB file took about
+  300 MB for the two versions. A streaming comparison, or storing files above a size whole
+  (larger backups), would bound it.
+
+## Upgrading
+
+- **An upgrade path from the first release on.** Before the first public release, stores,
+  settings and rule files from test builds need not carry over. After it, each change needs
+  one: the store records its format (`STORE_FORMAT_VERSION`), and the engine reads every
+  older format, but settings have no version, so a changed default reaches only new
+  settings files (an existing one keeps the old value it wrote). Rule files are written only
+  when missing: a new built-in rule applies anyway (the defaults come from the engine), but
+  the copy of the defaults in an existing file's comments goes stale. A settings version
+  with one-time migrations, a note in chat for what changed, and upgrade tests from each
+  released jar (an old store, settings and rules, then the new jar) would cover it.
+
 ## Import
 
 - **Recovering cut-off zips**: a zip copied while it was still being written (for example

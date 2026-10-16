@@ -2,12 +2,12 @@ package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -253,7 +253,7 @@ public final class Manifests {
         if (path == null) {
             throw new IOException("Snapshot not found: version " + version);
         }
-        Map<String, Object> manifest = Json.parseObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+        Map<String, Object> manifest = Json.parseObject(Files.readAllBytes(path));
         if (manifest.get("metadata") instanceof Map) {
             PrivateData.merge(store.root, (Map<String, Object>) manifest.get("metadata"), PrivateData.read(store.root, path));
         }
@@ -279,14 +279,36 @@ public final class Manifests {
 
     /** A payload file's sections, applied to its base when it is a delta. */
     public static Map<String, Object> loadPayload(Path snapshotsDir, String relative) throws IOException {
+        return loadPayload(snapshotsDir, relative, null);
+    }
+
+    /**
+     * A full payload as read, and the file it was read from (relative to snapshots/): the
+     * next snapshot's delta base, which a backup then need not read again.
+     */
+    public static final class FullPayload {
+        public String file;
+        public Map<String, Object> payload;
+    }
+
+    /** loadPayload, and the full payload it read (the delta's base, or the payload itself) in full if not null. */
+    public static Map<String, Object> loadPayload(Path snapshotsDir, String relative, FullPayload full) throws IOException {
         Map<String, Object> payload = readGzipJson(snapshotsDir.resolve(relative));
         Object baseRelative = payload.get("delta_of");
         if (baseRelative == null) {
+            if (full != null) {
+                full.file = relative;
+                full.payload = payload;
+            }
             return payload;
         }
         Map<String, Object> base = readGzipJson(snapshotsDir.resolve((String) baseRelative));
         if (base.containsKey("delta_of")) {
             throw new IOException("Snapshot payload " + relative + " is based on " + baseRelative + ", which is itself a delta");
+        }
+        if (full != null) {
+            full.file = (String) baseRelative;
+            full.payload = base;
         }
         return applyDelta(base, payload);
     }
@@ -300,15 +322,20 @@ public final class Manifests {
                 continue;
             }
             Object old = regions.get(e.getKey());
-            Map<String, Object> entry = old instanceof Map ? new LinkedHashMap<>((Map<String, Object>) old) : new LinkedHashMap<>();
-            for (Map.Entry<String, Object> k : ((Map<String, Object>) e.getValue()).entrySet()) {
+            ChunkMap entry = old instanceof Map ? new ChunkMap((Map<String, Object>) old) : new ChunkMap();
+            Map<String, Object> patch = (Map<String, Object>) e.getValue();
+            if (patch instanceof ChunkMap) {
+                entry.applyChunkChanges((ChunkMap) patch);
+                patch = ((ChunkMap) patch).extras();
+            }
+            for (Map.Entry<String, Object> k : patch.entrySet()) {
                 if (k.getValue() == null) {
                     entry.remove(k.getKey());
                 } else {
                     entry.put(k.getKey(), k.getValue());
                 }
             }
-            regions.put(e.getKey(), entry);
+            regions.put(e.getKey(), entry.trim());
         }
         Map<String, Object> files = new LinkedHashMap<>(section(base, "other_files"));
         for (Map.Entry<String, Object> e : section(delta, "other_files").entrySet()) {
@@ -351,17 +378,25 @@ public final class Manifests {
                 return null;
             }
             Map<String, Object> o = (Map<String, Object>) old;
-            Map<String, Object> patch = new LinkedHashMap<>();
-            for (Map.Entry<String, Object> k : m.entrySet()) {
-                if (!o.containsKey(k.getKey()) || !jsonEquals(o.get(k.getKey()), k.getValue())) {
+            ChunkMap patch = new ChunkMap();
+            Map<String, Object> mRest = m;
+            Map<String, Object> oRest = o;
+            if (m instanceof ChunkMap && o instanceof ChunkMap) {
+                patch.putChunkChanges((ChunkMap) o, (ChunkMap) m, Manifests::jsonEquals);
+                mRest = ((ChunkMap) m).extras();
+                oRest = ((ChunkMap) o).extras();
+            }
+            for (Map.Entry<String, Object> k : mRest.entrySet()) {
+                if (!oRest.containsKey(k.getKey()) || !jsonEquals(oRest.get(k.getKey()), k.getValue())) {
                     patch.put(k.getKey(), k.getValue());
                 }
             }
-            for (String k : o.keySet()) {
-                if (!m.containsKey(k)) {
+            for (String k : oRest.keySet()) {
+                if (!mRest.containsKey(k)) {
                     patch.put(k, null);
                 }
             }
+            patch.trim();
             if (!patch.isEmpty()) {
                 regions.put(e.getKey(), patch);
             }
@@ -401,7 +436,7 @@ public final class Manifests {
 
     /** JSON value equality (numbers by value, whatever their Java type). */
     @SuppressWarnings("unchecked")
-    static boolean jsonEquals(Object a, Object b) {
+    public static boolean jsonEquals(Object a, Object b) {
         if (a instanceof Number && b instanceof Number) {
             boolean ia = !(a instanceof Double || a instanceof Float);
             boolean ib = !(b instanceof Double || b instanceof Float);
@@ -409,6 +444,10 @@ public final class Manifests {
                 return ((Number) a).longValue() == ((Number) b).longValue();
             }
             return ia == ib && ((Number) a).doubleValue() == ((Number) b).doubleValue();
+        }
+        if (a instanceof ChunkMap && b instanceof ChunkMap) {
+            return ((ChunkMap) a).chunksEqual((ChunkMap) b, Manifests::jsonEquals)
+                    && jsonEquals(((ChunkMap) a).extras(), ((ChunkMap) b).extras());
         }
         if (a instanceof Map && b instanceof Map) {
             Map<String, Object> ma = (Map<String, Object>) a;
@@ -461,14 +500,24 @@ public final class Manifests {
      * the delta base used, or null for a full payload.
      */
     public static String writePayload(BackupStore store, Path path, Map<String, Object> payload, String baseRelative) throws IOException {
-        String text = Json.write(payload, false);
+        return writePayload(store, path, payload, baseRelative, null);
+    }
+
+    /** writePayload, with the base's contents if already read (known: its file must be baseRelative). */
+    public static String writePayload(BackupStore store, Path path, Map<String, Object> payload, String baseRelative,
+                                      FullPayload known) throws IOException {
+        Object chosen = payload;
         String deltaOf = null;
         if (baseRelative != null) {
             Map<String, Object> base = null;
-            try {
-                base = readGzipJson(store.snapshotsDir.resolve(baseRelative));
-            } catch (IOException | RuntimeException e) {
-                base = null;
+            if (known != null && baseRelative.equals(known.file)) {
+                base = known.payload;
+            } else {
+                try {
+                    base = readGzipJson(store.snapshotsDir.resolve(baseRelative));
+                } catch (IOException | RuntimeException e) {
+                    base = null;
+                }
             }
             if (base != null && !base.containsKey("delta_of")) {
                 Map<String, Object> d = delta(base, payload);
@@ -476,35 +525,49 @@ public final class Manifests {
                     Map<String, Object> withBase = new LinkedHashMap<>();
                     withBase.put("delta_of", baseRelative);
                     withBase.putAll(d);
-                    String deltaText = Json.write(withBase, false);
-                    if (deltaText.length() < PAYLOAD_DELTA_MAX_RATIO * text.length()) {
-                        text = deltaText;
+                    // Lengths are counted, not written out: the delta is used if under
+                    // PAYLOAD_DELTA_MAX_RATIO of the full payload, so the full one is counted
+                    // only as far as that decides it.
+                    long deltaLength = Json.length(withBase, Long.MAX_VALUE);
+                    long limit = (long) Math.floor(deltaLength / PAYLOAD_DELTA_MAX_RATIO);
+                    long fullLength = Json.length(payload, limit);
+                    if (deltaLength < PAYLOAD_DELTA_MAX_RATIO * fullLength) {
+                        chosen = withBase;
                         deltaOf = baseRelative;
                     }
                 }
             }
         }
-        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-        try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(tmp), 1 << 16)) {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
-        }
-        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        writeGzip(path, chosen);
         return deltaOf;
     }
 
+    private static void writeGzip(Path path, Object value) throws IOException {
+        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+        try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(tmp), 1 << 16)) {
+            Json.write(out, value);
+        }
+        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
     /** Loads a manifest with its "regions" and "other_files" sections. */
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> load(BackupStore store, int version) throws IOException {
+        return load(store, version, null);
+    }
+
+    /** load, and the full payload it read in full if not null (see loadPayload; unset for older stores). */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> load(BackupStore store, int version, FullPayload full) throws IOException {
         Map<String, Object> manifest = loadMain(store, version);
         Map<String, Object> regions;
         Map<String, Object> otherFiles;
         if (manifest.containsKey("payload_file")) {
-            Map<String, Object> p = loadPayload(store.snapshotsDir, (String) manifest.get("payload_file"));
+            Map<String, Object> p = loadPayload(store.snapshotsDir, (String) manifest.get("payload_file"), full);
             regions = (Map<String, Object>) p.getOrDefault("regions", new LinkedHashMap<>());
             otherFiles = (Map<String, Object>) p.getOrDefault("other_files", new LinkedHashMap<>());
         } else if (manifest.containsKey("regions_file")) {
             Path payload = store.snapshotsDir.resolve((String) manifest.get("regions_file"));
-            regions = readGzipJson(payload);
+            regions = readGzip(payload, true);
             otherFiles = (Map<String, Object>) manifest.getOrDefault("other_files", new LinkedHashMap<>());
         } else {
             regions = (Map<String, Object>) manifest.getOrDefault("regions", new LinkedHashMap<>());
@@ -535,32 +598,22 @@ public final class Manifests {
         return out;
     }
 
+    /** A payload file (region entries as ChunkMap), read as a stream. */
     public static Map<String, Object> readGzipJson(Path path) throws IOException {
+        return readGzip(path, false);
+    }
+
+    private static Map<String, Object> readGzip(Path path, boolean regionsAtTop) throws IOException {
         if (!Files.exists(path)) {
             throw new IOException("Snapshot payload file not found: " + path);
         }
         try (InputStream in = new GZIPInputStream(Files.newInputStream(path), 1 << 16)) {
-            byte[] data = readAll(in);
-            return Json.parseObject(new String(data, StandardCharsets.UTF_8));
+            return Json.parsePayload(in, regionsAtTop);
         }
-    }
-
-    private static byte[] readAll(InputStream in) throws IOException {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(1 << 16);
-        byte[] buf = new byte[1 << 16];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            out.write(buf, 0, n);
-        }
-        return out.toByteArray();
     }
 
     public static long writeGzipJson(Path path, Object value) throws IOException {
-        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-        try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(tmp), 1 << 16)) {
-            out.write(Json.write(value, false).getBytes(StandardCharsets.UTF_8));
-        }
-        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        writeGzip(path, value);
         return Files.size(path);
     }
 
@@ -583,7 +636,9 @@ public final class Manifests {
 
     public static long writeJson(Path path, Object value) throws IOException {
         Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-        Files.write(tmp, Json.write(value, false).getBytes(StandardCharsets.UTF_8));
+        try (OutputStream out = Files.newOutputStream(tmp)) {
+            Json.write(out, value);
+        }
         Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return Files.size(path);
     }

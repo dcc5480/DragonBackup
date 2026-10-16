@@ -20,8 +20,13 @@ import java.util.Set;
 
 /** Lists the files a snapshot includes: region files and other files. */
 public final class SourceScan {
+    /**
+     * Left out of every backup whatever the rules, which cannot take them back: the game's
+     * lock (rewritten each time a world opens, and unreadable on Windows while the game runs)
+     * and the folder views macOS and Windows keep (recreated by the system).
+     */
     public static final Set<String> EXCLUDED_NAMES = new HashSet<>(Arrays.asList(
-            "session.lock", ".DS_Store", "Thumbs.db", "desktop.ini", ".gitignore"));
+            "session.lock", ".DS_Store", "Thumbs.db", "desktop.ini"));
     public static final Set<String> REGION_EXTENSIONS = new HashSet<>(Arrays.asList(".mca", ".mcr"));
 
     public final List<Path> regionFiles = new ArrayList<>();

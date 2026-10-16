@@ -161,6 +161,10 @@ public final class Nbt {
         return new Parser(data).root();
     }
 
+    /** Strings up to this length (bytes) are decoded through SHORT_STRINGS. */
+    private static final int SHORT_STRING = 32;
+    private static final ThreadLocal<String[]> SHORT_STRINGS = ThreadLocal.withInitial(() -> new String[4096]);
+
     private static final class Parser {
         final byte[] d;
         int pos;
@@ -210,8 +214,39 @@ public final class Nbt {
             int len = ((d[pos] & 0xFF) << 8) | (d[pos + 1] & 0xFF);
             pos += 2;
             need(len);
-            Object s = decodeString(d, pos, len);
+            Object s = len <= SHORT_STRING ? shortString(pos, len) : decodeString(d, pos, len);
             pos += len;
+            return s;
+        }
+
+        /**
+         * A short string (mostly tag names), as one String per distinct text in this thread's
+         * cache: a large data file names the same few tags millions of times, and as separate
+         * Strings they took more memory than everything else in it.
+         */
+        private Object shortString(int off, int len) {
+            int h = len;
+            for (int i = off, end = off + len; i < end; i++) {
+                byte b = d[i];
+                if (b <= 0) {
+                    return decodeString(d, off, len);
+                }
+                h = h * 31 + b;
+            }
+            String[] cache = SHORT_STRINGS.get();
+            int slot = (h ^ (h >>> 12)) & (cache.length - 1);
+            String s = cache[slot];
+            if (s != null && s.length() == len) {
+                int i = 0;
+                while (i < len && s.charAt(i) == d[off + i]) {
+                    i++;
+                }
+                if (i == len) {
+                    return s;
+                }
+            }
+            s = new String(d, off, len, StandardCharsets.ISO_8859_1);
+            cache[slot] = s;
             return s;
         }
 

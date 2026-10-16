@@ -9,6 +9,7 @@ import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
+import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
 import java.io.IOException;
@@ -98,6 +99,8 @@ public final class SnapshotCreator {
     private int version;
     private Map<String, Object> prevRegions = new LinkedHashMap<>();
     private Map<String, Object> prevFiles = new LinkedHashMap<>();
+    /** The full payload loading the previous snapshot read: the new payload's delta base, not read twice. */
+    private final Manifests.FullPayload prevFull = new Manifests.FullPayload();
     /** The previous snapshot's files by folder, {path, version}, for otherPathAppend. */
     private final Map<String, List<Object[]>> sameFolder = new HashMap<>();
     private final ChunkDiffs.VerifyStats verifyStats = new ChunkDiffs.VerifyStats();
@@ -297,7 +300,7 @@ public final class SnapshotCreator {
         SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
         if (prevVersion != null) {
             try {
-                Map<String, Object> prev = Manifests.load(store, prevVersion);
+                Map<String, Object> prev = Manifests.load(store, prevVersion, prevFull);
                 prevRegions = (Map<String, Object>) prev.get("regions");
                 prevFiles = (Map<String, Object>) prev.get("other_files");
                 for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
@@ -379,7 +382,7 @@ public final class SnapshotCreator {
                         rangeKeys.remove(rr.key);
                     }
                     writeRegion(rr);
-                    regions.put(rr.key, rr.entry);
+                    regions.put(rr.key, rr.entry instanceof ChunkMap ? ((ChunkMap) rr.entry).trim() : rr.entry);
                 }
                 if (opt.onRegionProcessed != null) {
                     opt.onRegionProcessed.accept(rr.sourceBytes);
@@ -456,7 +459,7 @@ public final class SnapshotCreator {
         } else {
             Path payloadPath = store.payloadPath(manifestPath);
             String payloadBase = prevRegions != null && prevVersion != null ? Manifests.payloadBaseForNext(store, prevVersion) : null;
-            payloadDeltaOf = Manifests.writePayload(store, payloadPath, payload, payloadBase);
+            payloadDeltaOf = Manifests.writePayload(store, payloadPath, payload, payloadBase, prevFull);
             payloadSize = Files.size(payloadPath);
             payloadFile = store.snapshotsDir.relativize(payloadPath).toString().replace('\\', '/');
         }
@@ -619,7 +622,7 @@ public final class SnapshotCreator {
         /** Set when the file could not be read as a region file: it is backed up as an ordinary file instead. */
         Path unreadable;
         String unreadableReason;
-        Map<String, Object> entry = new LinkedHashMap<>();
+        Map<String, Object> entry = new ChunkMap();
         List<ChunkRow> rows = new ArrayList<>();
         byte[] timestamps;
         /** The source file's timestamp table (chunk range backups merge it with the previous one). */
@@ -684,6 +687,10 @@ public final class SnapshotCreator {
 
     private static int countChunkRefs(Map<?, ?> entry) {
         int n = 0;
+        if (entry instanceof ChunkMap) {
+            n = ((ChunkMap) entry).chunkCount();
+            entry = ((ChunkMap) entry).extras();
+        }
         for (Object k : entry.keySet()) {
             if (!((String) k).startsWith("_")) {
                 n++;
@@ -708,7 +715,7 @@ public final class SnapshotCreator {
                     && !prevEntry.containsKey(Manifests.EXTERNAL_KEY)  // its .mcc files may have changed
                     && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
                     && Long.valueOf(size).equals(prevEntry.get(Manifests.FILE_SIZE_KEY))) {
-                rr.entry = new LinkedHashMap<>(prevEntry);
+                rr.entry = new ChunkMap(prevEntry);
                 rr.sourceTable = bytes.length >= 2 * RegionFile.SECTOR ? Arrays.copyOfRange(bytes, RegionFile.SECTOR, 2 * RegionFile.SECTOR) : null;
                 int n = countChunkRefs(prevEntry);
                 double t = (System.nanoTime() - regionStart) / 1e9;
@@ -775,7 +782,7 @@ public final class SnapshotCreator {
                 rr.volatileRow = VolatileFields.encodeRow(rr.newVolatile);
             }
             if (!rr.volatileMap.isEmpty()) {
-                rr.entry.put(Manifests.VOLATILE_KEY, byChunkIndex(rr.volatileMap));
+                rr.entry.put(Manifests.VOLATILE_KEY, new ChunkMap(rr.volatileMap).trim());
             }
             if (!rr.external.isEmpty()) {
                 Map<String, Object> ext = new HashMap<>();
@@ -1089,7 +1096,7 @@ public final class SnapshotCreator {
     private void mergeRange(RegionResult rr, ChunkRange range) throws IOException {
         Object prevObj = prevRegions.get(rr.key);
         Map<String, Object> prev = prevObj instanceof Map ? (Map<String, Object>) prevObj : Collections.emptyMap();
-        Map<String, Object> merged = new LinkedHashMap<>();
+        Map<String, Object> merged = new ChunkMap();
         for (Map.Entry<String, Object> e : prev.entrySet()) {
             if (!e.getKey().startsWith("_") && !range.contains(rr.key, e.getKey())) {
                 merged.put(e.getKey(), e.getValue());
@@ -1147,7 +1154,7 @@ public final class SnapshotCreator {
             rr.timestamps = table;
         }
         if (!volatileRefs.isEmpty()) {
-            merged.put(Manifests.VOLATILE_KEY, byChunkIndex(volatileRefs));
+            merged.put(Manifests.VOLATILE_KEY, new ChunkMap(volatileRefs).trim());
         }
         if (!external.isEmpty()) {
             Map<String, Object> ext = new HashMap<>();
@@ -1174,7 +1181,7 @@ public final class SnapshotCreator {
             }
             Map<String, Object> prevChunks = (Map<String, Object>) e.getValue();
             Object currentObj = regions.get(e.getKey());
-            Map<String, Object> current = currentObj instanceof Map ? (Map<String, Object>) currentObj : new LinkedHashMap<>();
+            Map<String, Object> current = currentObj instanceof Map ? (Map<String, Object>) currentObj : new ChunkMap();
             if (current.containsKey(Manifests.ERROR_KEY)) {
                 continue;
             }

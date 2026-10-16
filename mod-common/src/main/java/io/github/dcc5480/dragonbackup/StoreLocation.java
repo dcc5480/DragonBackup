@@ -165,6 +165,38 @@ final class StoreLocation {
         inUseRead = true;
     }
 
+    /**
+     * Why the backups' folder cannot be used now, or null. A folder outside the game folder
+     * that is missing is never created again in its place: on a drive that is not connected
+     * (or a mount point without its drive) backups would start over, apart from the old ones.
+     * Backups, restores and the commands that read backups refuse until it is back.
+     */
+    static String unavailable() {
+        Path store;
+        try {
+            store = DragonBackupConfig.load().getBackupStoreDir().toPath().toAbsolutePath().normalize();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return unavailable(store, gameDirectory(), inUse());
+    }
+
+    static String unavailable(Path store, Path game, Path recorded) {
+        if (store.startsWith(game) || Files.isDirectory(store)) {
+            return null;
+        }
+        Path parent = store.getParent();
+        if (parent != null && !Files.isDirectory(parent)) {
+            return "The folder for backups, " + parent + ", does not exist: if it is on a drive, connect it. Backups and restores "
+                + "wait until it is there (create it to use it for the first time).";
+        }
+        if (store.equals(recorded)) {
+            return "The backups' folder, " + store + ", is missing: if it is on a drive, connect it. Backups and restores wait "
+                + "until it is back; if it was deleted on purpose, create an empty folder there to start again.";
+        }
+        return null;
+    }
+
     /** Forgets cached resolutions (tests, and after a move). */
     static synchronized void reset() {
         cachedFor = null;

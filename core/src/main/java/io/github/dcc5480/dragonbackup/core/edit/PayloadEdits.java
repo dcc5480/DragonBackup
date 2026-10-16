@@ -2,7 +2,6 @@ package io.github.dcc5480.dragonbackup.core.edit;
 
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
-import io.github.dcc5480.dragonbackup.core.util.Json;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -99,7 +98,7 @@ final class PayloadEdits {
             }
             String file;
             String deltaOf;
-            if (previous != null && previousFile != null && Json.write(previous, false).equals(Json.write(payload, false))) {
+            if (previous != null && previousFile != null && Manifests.jsonEquals(previous, payload)) {
                 file = previousFile;
                 deltaOf = (String) mains.get(prevVersion).get("payload_delta_of");
             } else {

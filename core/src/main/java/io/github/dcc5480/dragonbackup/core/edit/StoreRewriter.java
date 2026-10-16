@@ -11,6 +11,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
+import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -796,7 +797,7 @@ public final class StoreRewriter {
             for (Map.Entry<String, Object> c : entry.entrySet()) {
                 Integer version = c.getKey().startsWith("_") ? null : Manifests.parseChunkRef(c.getValue()).version;
                 if (version != null && changedChunkNames.contains(r.getKey() + "|" + c.getKey() + "|" + version)) {
-                    Map<String, Object> stripped = new LinkedHashMap<>(entry);
+                    Map<String, Object> stripped = new ChunkMap(entry);
                     stripped.remove(Manifests.FILE_XXH3_KEY);
                     stripped.remove(Manifests.FILE_SIZE_KEY);
                     stripped.remove(Manifests.FILE_HASH_KEY);

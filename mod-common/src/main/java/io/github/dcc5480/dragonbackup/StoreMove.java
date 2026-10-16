@@ -58,16 +58,30 @@ final class StoreMove {
         DragonBackupConfig config = DragonBackupConfig.load();
         Path to = config.getConfiguredStoreDir().toAbsolutePath().normalize();
         Path from = StoreLocation.inUse();
+        Path game = StoreLocation.gameDirectory();
         try {
+            if (from != null && !from.equals(to) && !from.startsWith(game) && !Files.isDirectory(from)) {
+                // Its drive is not connected, say: nothing starts over in the new place meanwhile.
+                Log.warn("Moving the backups from {} to {} waits: {} is missing", from, to, from);
+                notify.accept(missingMessage(from, to));
+                return;
+            }
             if (from == null || from.equals(to) || !holdsAnything(from)) {
-                StoreLocation.record(to);
-                if (holdsAnything(to) || from != null) {
-                    StoreLocation.claim(to);
+                if (StoreLocation.unavailable(to, game, from) != null) {
+                    return;  // missing: backups and commands say why, and it is not created again
                 }
+                StoreLocation.record(to);
+                StoreLocation.claim(to);  // one outside the game folder exists from now on
                 return;
             }
         } catch (IOException e) {
             Log.warn("Could not record where the backups are: {}", e.getMessage());
+            return;
+        }
+        Path parent = to.getParent();
+        if (!to.startsWith(game) && parent != null && !Files.isDirectory(parent)) {
+            Log.warn("Moving the backups from {} to {} waits: {} does not exist", from, to, parent);
+            notify.accept(failureMessage(from, to, parent + " does not exist: create it, or connect its drive"));
             return;
         }
         if (BackupProcess.restorePending(server)) {
@@ -90,6 +104,12 @@ final class StoreMove {
         t.setDaemon(true);
         running = t;
         t.start();
+    }
+
+    static String missingMessage(Path from, Path to) {
+        return "Backups are in " + from + ", which is missing: if it is on a drive, connect it, and they move to " + to
+            + " when a world opens next. Backups and restores wait until then. To start over in " + to + " without them, delete "
+            + DragonBackupConfig.getModDirectory().resolve(StoreLocation.FILE) + ".";
     }
 
     static String failureMessage(Path from, Path to, String reason) {
