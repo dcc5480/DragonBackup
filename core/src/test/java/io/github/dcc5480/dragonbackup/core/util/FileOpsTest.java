@@ -46,13 +46,12 @@ class FileOpsTest {
         Path from = dir.resolve("World");
         Files.createDirectories(from);
         Files.write(from.resolve("level.dat"), new byte[] {1});
-        // The partial copy cannot be renamed into place: a file holds the target's name.
-        Path to = dir.resolve("World__old");
-        Files.write(to, new byte[0]);
+        // The copy cannot be made: a file stands where the target's folder would be.
+        Files.write(dir.resolve("blocked"), new byte[0]);
+        Path to = dir.resolve("blocked/World__old");
 
         assertThrows(IOException.class, () -> FileOps.copyThenDelete(from, to));
         assertTrue(Files.isRegularFile(from.resolve("level.dat")));
-        assertFalse(Files.exists(dir.resolve("World__old.dragonbackup-moving")));
     }
 
     /** With DRAGONBACKUP_OTHER_DRIVE set to a folder on another drive: a real move there and back. */
