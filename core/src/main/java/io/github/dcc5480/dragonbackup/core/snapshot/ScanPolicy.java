@@ -152,6 +152,21 @@ public final class ScanPolicy {
         return new ScanPolicy(basePatterns, patterns, files, excludes);
     }
 
+    /**
+     * For the mods' copy of a world before its backup: whether the backup (mod-backup, with
+     * the same rule file and store) will leave a path out, so the copy can too. Takes a path
+     * as SourceScan sees it (relative, '/'-separated, folders ending in '/'); a folder counts
+     * only where the scan would skip it whole. The mods call it in their own process, through
+     * a class loader of the engine jar, so it takes and returns only JDK types.
+     */
+    public static java.util.function.Predicate<String> worldCopyFilter(Path root, Path policyFile, Path storePath) throws IOException {
+        Compiled compiled = build(root, DEFAULT_WORLD_PATTERNS, storePath, null, null, policyFile, null).compile(root);
+        boolean canPrune = compiled.canPrune();
+        return rel -> rel.endsWith("/")
+                ? compiled.excludes(rel) && (canPrune || warnsAgainstSharing(root.resolve(rel)))
+                : compiled.excludes(rel);
+    }
+
     static Path realPath(Path p) {
         try {
             return p.toRealPath();

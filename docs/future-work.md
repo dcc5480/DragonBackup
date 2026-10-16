@@ -118,3 +118,23 @@ restores need the merge.
   a world could be recovered by reading the local headers in order and keeping each
   member whose data and CRC check out. The snapshot would then be marked as partial
   (which files are missing is not knowable from the zip alone).
+
+## In game
+
+- **A progress bar of our own.** The bar is Minecraft's action bar (1.8+): the line above
+  the hotbar, where recent chat lines can cover it, in one look and place, and absent
+  before 1.8. A boss bar (1.9+) would sit at the top, uncovered, but is the same kind of
+  thing: Minecraft's look, Minecraft's place, newer versions only. A bar drawn by the mod
+  could go anywhere, look like anything and work on every version, but only on clients
+  with the mod: singleplayer first (the client reads the progress from the integrated
+  server in the same process), then dedicated servers through a packet per loader
+  generation. The drawing differs across about six rendering generations from 1.5 to
+  26.x; Bukkit and clients without the mod would keep the action bar.
+- **Measuring lag from backups.** The time between server ticks (longest pause, ticks over
+  50 ms, the average during a backup against the minute before), from the existing tick
+  hook, reported with each backup or in status, to help choose `backupThreads`. A lab
+  measurement (a server with 1,000 mobs while the engine backed up an 8.5 GB world) showed
+  ticks 13-20% longer with 1 to 8 threads and 33% with 12 on a 12-core computer.
+- **Backups outside launcher folders by default.** A per-user folder (by platform) as the
+  default store, so deleting a pack in a launcher never deletes its backups; for now the
+  store stays in the game folder, with a note in chat and `backupStore` to move it.

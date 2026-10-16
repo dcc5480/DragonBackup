@@ -154,10 +154,12 @@ public final class DragonBackupPermissions {
 
     /** Sends a notification to the online players who should see it (all, or only those with level 0 or more). */
     static void broadcast(ServerPlatform server, String message, boolean opsOnly) {
+        // The log keeps full paths; players see them shortened (ChatPaths).
         Log.info("[chat] {}", message.replaceAll("§.", ""));
+        String shown = ChatPaths.redact(message);
         for (CommandSender player : server.onlinePlayers()) {
             if (!opsOnly || level(server, player) >= INFO) {
-                player.sendMessage(message);
+                player.sendMessage(shown);
             }
         }
     }

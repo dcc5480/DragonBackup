@@ -141,4 +141,39 @@ public final class EmbeddedEngine {
         extracted = target;
         return target;
     }
+
+    private static ClassLoader engineClasses;
+    private static boolean engineClassesFailed;
+
+    /**
+     * What a world's backup will leave out (the engine's ScanPolicy.worldCopyFilter), for
+     * the copy made before it; null if the engine cannot be loaded here, and then the copy
+     * takes everything, as the backup filters anyway. The engine's classes are loaded once,
+     * in their own class loader (parent: the platform's, as for the command line), so they
+     * never meet the game's or other mods' copies of the same libraries.
+     */
+    @SuppressWarnings("unchecked")
+    static synchronized java.util.function.Predicate<String> worldCopyFilter(Path configDir, Path root, Path policyFile, Path store) {
+        if (engineClassesFailed) {
+            return null;
+        }
+        try {
+            if (engineClasses == null) {
+                Path jar = extract(configDir);
+                engineClasses = new java.net.URLClassLoader(new java.net.URL[]{jar.toUri().toURL()},
+                    ClassLoader.getSystemClassLoader().getParent());
+            }
+            Class<?> policy = Class.forName("io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy", true, engineClasses);
+            return (java.util.function.Predicate<String>) policy.getMethod("worldCopyFilter", Path.class, Path.class, Path.class)
+                .invoke(null, root, policyFile, store);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            // This world's rules could not be read (the backup will say why): this copy takes everything.
+            Log.warn("The world copy takes everything (its rules could not be read: {})", String.valueOf(e.getCause()));
+            return null;
+        } catch (Throwable t) {
+            engineClassesFailed = true;
+            Log.warn("The world copy takes everything (what backups leave out could not be read: {})", String.valueOf(t));
+            return null;
+        }
+    }
 }

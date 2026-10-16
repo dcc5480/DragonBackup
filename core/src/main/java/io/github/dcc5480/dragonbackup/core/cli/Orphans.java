@@ -31,6 +31,8 @@ final class Orphans {
     static final String SNAPSHOT_TEMP = "snapshot-temp-file";
     /** The world or game folder (or region files) as they were before a restore, written by the mods. */
     static final String PRE_RESTORE = "pre-restore";
+    /** A store's old copy after the mods moved it to another drive (backupStore changed). */
+    static final String MOVED_STORE = "moved-store";
     static final String STATUS_ORPHANED = "orphaned";
     static final String STATUS_QUEUED = "queued";
 
@@ -303,12 +305,19 @@ final class Orphans {
         summary.put("queued_environment", 0L);
         summary.put("deleted_pre_restore", 0L);
         summary.put("queued_pre_restore", 0L);
-        List<Object> queuedPreRestore = new ArrayList<>();
+        summary.put("deleted_moved_store", 0L);
+        summary.put("queued_moved_store", 0L);
+        Map<String, List<Object>> queuedKept = new LinkedHashMap<>();
+        queuedKept.put("pre_restore", new ArrayList<>());
+        queuedKept.put("moved_store", new ArrayList<>());
         List<Object> retained = new ArrayList<>();
         for (Object o : (List<Object>) manifest.get("entries")) {
             Map<String, Object> e = (Map<String, Object>) o;
-            boolean preRestore = PRE_RESTORE.equals(e.get("category"));
-            if (!TEMPCOPY.equals(e.get("category")) && !preRestore) {
+            // What is kept a while for the user (what a restore replaced, a moved store's old
+            // copy), counted under its own key; temp copies by world and environment.
+            String kept = PRE_RESTORE.equals(e.get("category")) ? "pre_restore"
+                    : MOVED_STORE.equals(e.get("category")) ? "moved_store" : null;
+            if (!TEMPCOPY.equals(e.get("category")) && kept == null) {
                 retained.add(e);
                 continue;
             }
@@ -316,8 +325,8 @@ final class Orphans {
             if (STATUS_QUEUED.equals(e.get("status"))) {
                 if (Files.exists(root)) {
                     FileOps.deleteWithRetries(root);
-                    if (preRestore) {
-                        summary.put("deleted_pre_restore", (Long) summary.get("deleted_pre_restore") + 1);
+                    if (kept != null) {
+                        summary.put("deleted_" + kept, (Long) summary.get("deleted_" + kept) + 1);
                     } else {
                         bump(summary, "deleted", e, root);
                     }
@@ -329,15 +338,17 @@ final class Orphans {
                 updated.put("status", STATUS_QUEUED);
                 updated.put("reason", "Queued for deletion at next backup start");
                 retained.add(updated);
-                if (preRestore) {
-                    summary.put("queued_pre_restore", (Long) summary.get("queued_pre_restore") + 1);
-                    queuedPreRestore.add(root.toString());
+                if (kept != null) {
+                    summary.put("queued_" + kept, (Long) summary.get("queued_" + kept) + 1);
+                    queuedKept.get(kept).add(root.toString());
                 } else {
                     bump(summary, "queued", updated, root);
                 }
             }
         }
-        summary.put("queued_pre_restore_paths", queuedPreRestore);
+        for (Map.Entry<String, List<Object>> q : queuedKept.entrySet()) {
+            summary.put("queued_" + q.getKey() + "_paths", q.getValue());
+        }
         manifest.put("entries", retained);
         save(manifestPath, manifest);
         return summary;

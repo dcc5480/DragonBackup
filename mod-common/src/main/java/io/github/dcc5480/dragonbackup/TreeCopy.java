@@ -7,11 +7,19 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Copies a world folder in Java: for Windows backups, and for moving a folder to another
- * drive (BackupProcess.moveByCopying). A running game holds an OS lock on the world's
+ * drive (BackupProcess.moveByCopying); and plans the cp commands that copy a world elsewhere.
+ * A world's copy leaves out what its backup will (EmbeddedEngine.worldCopyFilter). A running game holds an OS lock on the world's
  * session.lock, and Windows locks are mandatory: reading the file fails, which stops xcopy
  * part way. session.lock is skipped here (backups leave it out anyway); Files.copy uses the
  * system's CopyFileEx, so the copy is as fast as xcopy's.
@@ -32,23 +40,42 @@ final class TreeCopy {
      * file, if one cannot be copied.
      */
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller) throws IOException {
-        return copy(source, dest, canceller, true);
+        return copy(source, dest, canceller, true, null);
+    }
+
+    /**
+     * As above, also leaving out what {@code leaveOut} names (paths relative to source,
+     * '/'-separated, folders ending in '/'; see EmbeddedEngine.worldCopyFilter), when not null.
+     */
+    static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut) throws IOException {
+        return copy(source, dest, canceller, true, leaveOut);
     }
 
     /** Copies everything in {@code source} into {@code dest}, session.lock included (a closed world). */
     static void copyAll(Path source, Path dest) throws IOException {
-        copy(source, dest, null, false);
+        copy(source, dest, null, false, null);
+    }
+
+    /** A path as the filter takes it: relative to root, '/'-separated, a folder ending in '/'. */
+    static String relative(Path root, Path path, boolean folder) {
+        String rel = root.relativize(path).toString().replace('\\', '/');
+        return folder ? rel + "/" : rel;
     }
 
     private static boolean copy(final Path source, final Path dest, final BackupProcess.Canceller canceller,
-                                final boolean skipLock) throws IOException {
+                                final boolean skipLock, final Predicate<String> leaveOut) throws IOException {
         final boolean[] stopped = {false};
+        final Set<String> leftOut = new HashSet<String>();
         Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 if (canceller != null && canceller.cancelled()) {
                     stopped[0] = true;
                     return FileVisitResult.TERMINATE;
+                }
+                if (leaveOut != null && !dir.equals(source) && leaveOut.test(relative(source, dir, true))) {
+                    leftOut.add(relative(source, dir, true));
+                    return FileVisitResult.SKIP_SUBTREE;
                 }
                 Files.createDirectories(dest.resolve(source.relativize(dir).toString()));
                 return FileVisitResult.CONTINUE;
@@ -61,6 +88,10 @@ final class TreeCopy {
                     return FileVisitResult.TERMINATE;
                 }
                 if (skipLock && skipped(file)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                if (leaveOut != null && leaveOut.test(relative(source, file, false))) {
+                    leftOut.add(relative(source, file, false));
                     return FileVisitResult.CONTINUE;
                 }
                 try {
@@ -77,6 +108,88 @@ final class TreeCopy {
                 throw new IOException("Could not read " + source.relativize(file) + ": " + e, e);
             }
         });
+        if (!leftOut.isEmpty()) {
+            logLeftOut(leftOut);
+        }
         return !stopped[0];
+    }
+
+    private static void logLeftOut(Set<String> leftOut) {
+        List<String> some = new ArrayList<String>(leftOut);
+        java.util.Collections.sort(some);
+        Log.info("The world copy leaves out {} path(s) its backup leaves out: {}{}", some.size(),
+            String.join(", ", some.subList(0, Math.min(5, some.size()))), some.size() > 5 ? ", ..." : "");
+    }
+
+    /**
+     * What a copy with system commands (cp) takes, leaving out what {@code leaveOut} names:
+     * for each folder (relative, '/'-separated, "" for the top) to create, the entries in it
+     * to copy whole. A folder with something left out inside is not copied whole but listed
+     * by its own entries, so left-out folders are never copied, and cp still does the rest
+     * (and can clone it). Null when nothing is left out: copy the whole folder at once.
+     */
+    static Map<String, List<Path>> plan(final Path source, final Predicate<String> leaveOut) throws IOException {
+        final Set<String> leftOut = new HashSet<String>();
+        Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (!dir.equals(source)) {
+                    String rel = relative(source, dir, true);
+                    if (leaveOut.test(rel)) {
+                        leftOut.add(rel);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                String rel = relative(source, file, false);
+                if (leaveOut.test(rel)) {
+                    leftOut.add(rel);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException e) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        if (leftOut.isEmpty()) {
+            return null;
+        }
+        logLeftOut(leftOut);
+        // Folders holding something left out ("" for the top), parents first.
+        Set<String> split = new HashSet<String>();
+        for (String rel : leftOut) {
+            String r = rel.endsWith("/") ? rel.substring(0, rel.length() - 1) : rel;
+            int slash;
+            while ((slash = r.lastIndexOf('/')) >= 0) {
+                r = r.substring(0, slash);
+                split.add(r + "/");
+            }
+            split.add("");
+        }
+        List<String> order = new ArrayList<String>(split);
+        java.util.Collections.sort(order);
+        Map<String, List<Path>> plan = new LinkedHashMap<String, List<Path>>();
+        for (String folder : order) {
+            List<Path> whole = new ArrayList<Path>();
+            Path at = source.resolve(folder);
+            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(at)) {
+                for (Path listed : entries) {
+                    Path entry = at.resolve(listed.getFileName().toString());
+                    boolean dir = Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                    String rel = relative(source, entry, dir);
+                    if (!leftOut.contains(rel) && !(dir && split.contains(rel))) {
+                        whole.add(entry);
+                    }
+                }
+            }
+            plan.put(folder, whole);
+        }
+        return plan;
     }
 }

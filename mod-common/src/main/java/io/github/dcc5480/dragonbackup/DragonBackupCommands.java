@@ -102,7 +102,9 @@ public final class DragonBackupCommands {
     }
 
     /** Runs /dragonbackup with the given words; returns 1 on success, 0 otherwise. */
-    public static int execute(ServerPlatform server, CommandSender source, String[] args) {
+    public static int execute(ServerPlatform server, CommandSender sender, String[] args) {
+        // Players see paths shortened (ChatPaths); the console sees them whole.
+        CommandSender source = ChatPaths.forPlayers(sender);
         if (server == null) {
             source.sendMessage("§cDragonBackup: the server is not available.");
             return 0;

@@ -411,10 +411,25 @@ world is made during a backup.
 Backups inside the game folder go with it: a launcher's "Delete Pack" (or a reinstall
 that clears the folder) deletes them too. The first time a world opens with the store
 there, chat says so once. To keep backups apart, set `backupStore` to an absolute path
-outside the game folder, such as another drive (`D:/Minecraft backups/My pack`); give
-each game folder its own, since worlds with the same name would share a store. Changing
-`backupStore` does not move backups made so far: move the folder there yourself, with the
-game closed.
+outside the game folder, such as another drive (`D:/Minecraft backups`). Each game folder
+gets its own folder in it, named after the game folder (for a MultiMC or Prism instance,
+after the instance), so several packs can share one path: `D:/Minecraft backups/My pack/`
+holds what `dragon_backups/` would. A pack deleted and installed again under the same
+name finds its backups there; a different game folder with the same name gets
+`My pack (2)`.
+
+When `backupStore` changes, the backups move the next time a world opens: renamed on the
+same drive, or on another drive copied, checked, and the old folder kept until the second
+backup after the move (chat names it; move it elsewhere to keep it). Backups and restores
+wait while the move runs. Nothing is ever merged: if the new folder already holds files,
+or the move fails, the backups stay where they were, new backups go there too, and chat
+says why each time a world opens, until the move succeeds or `backupStore` is set back.
+Where the backups are now is recorded in `store-location.json` next to the settings.
+
+Chat shows paths relative to the game folder, so a home folder's name (often a person's)
+stays out of screenshots and streams. A path in a store outside the game folder starts
+with `<backupStore>` (and with `<tempCopyBase>` for a temp folder set elsewhere); the
+game's log, and the console of a server, keep full paths.
 
 How much space backups take depends on how much of the world changes, not on how often
 you back up. An hour of play usually adds well under 1% of the world. One real example,

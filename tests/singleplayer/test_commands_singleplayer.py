@@ -172,6 +172,9 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         kept = re.search(r'The world as it was before the restore is kept at (.+?) until the second backup',
                          wait_chat(client, mark, r'as it was before the restore is kept at', timeout=120)).group(1)
+        # Chat shows paths relative to the game folder (a home folder's name stays out of it).
+        assert not os.path.isabs(kept), kept
+        kept = str(client.root / kept)
         assert os.path.isdir(kept), kept
         mark = client.command('dragonbackup start')
         assert 'succeeded' in client.wait_log(DONE, timeout=900, start=mark)

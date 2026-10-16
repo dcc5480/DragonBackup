@@ -1,0 +1,151 @@
+package io.github.dcc5480.dragonbackup;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Moving the backups when backupStore changes (StoreMove), the folder per game folder (StoreLocation), and chat paths. */
+class StoreMoveTest {
+    @TempDir
+    Path dir;
+
+    @BeforeEach
+    void config() {
+        DragonBackupConfig.setModDirectory(dir.resolve("config"));
+    }
+
+    @AfterEach
+    void reset() {
+        DragonBackupConfig.setConfigDirectory(Paths.get("config"));
+    }
+
+    private Path store(Path root) throws IOException {
+        Files.createDirectories(root.resolve("World1/snapshots"));
+        Files.write(root.resolve("World1/store.db"), new byte[] {1, 2, 3});
+        Files.createDirectories(root.resolve(".temp-copies/restore-sessions/s1"));
+        Files.write(root.resolve(".temp-copies/restore-sessions/s1/level.dat"), new byte[] {4});
+        String queue = "{\"entries\": [{\"category\": \"pre-restore\", \"path\": \""
+            + root.resolve(".temp-copies/restore-sessions/s1").toString().replace("\\", "\\\\")
+            + "\", \"status\": \"queued\"}]}";
+        Files.write(root.resolve("orphaned-data.json"), queue.getBytes(StandardCharsets.UTF_8));
+        return root;
+    }
+
+    private static JsonArray queue(Path store) throws IOException {
+        return new JsonParser().parse(new String(Files.readAllBytes(store.resolve("orphaned-data.json")), StandardCharsets.UTF_8))
+            .getAsJsonObject().getAsJsonArray("entries");
+    }
+
+    @Test
+    void onTheSameDriveTheFolderIsRenamedAndTheQueueFollows() throws IOException {
+        Path from = store(dir.resolve("old"));
+        Path to = dir.resolve("elsewhere/My Pack");
+        assertFalse(StoreMove.move(from, to));
+        assertFalse(Files.exists(from));
+        assertTrue(Files.isRegularFile(to.resolve("World1/store.db")));
+        JsonArray entries = queue(to);
+        assertEquals(1, entries.size());
+        assertEquals(to.resolve(".temp-copies/restore-sessions/s1").toString(),
+            entries.get(0).getAsJsonObject().get("path").getAsString());
+        assertEquals(to, StoreLocation.inUse());
+        assertEquals(StoreLocation.gameDirectory(), StoreLocation.owner(to));
+    }
+
+    @Test
+    void aFolderThatHoldsFilesIsNeverMergedInto() throws IOException {
+        Path from = store(dir.resolve("old"));
+        Path to = dir.resolve("new");
+        Files.createDirectories(to);
+        Files.write(to.resolve("something"), new byte[0]);
+        IOException e = assertThrows(IOException.class, () -> StoreMove.move(from, to));
+        assertTrue(e.getMessage().contains("already holds files"), e.getMessage());
+        assertTrue(Files.isRegularFile(from.resolve("World1/store.db")));
+        assertThrows(IOException.class, () -> StoreMove.move(from, from.resolve("inside")));
+    }
+
+    @Test
+    void anEmptyFolderOrOneWithOnlyItsRecordIsUsed() throws IOException {
+        Path from = store(dir.resolve("old"));
+        Path to = dir.resolve("new");
+        Files.createDirectories(to);
+        Files.write(to.resolve(StoreLocation.GAME_FOLDER_FILE), "x\n".getBytes(StandardCharsets.UTF_8));
+        StoreMove.move(from, to);
+        assertTrue(Files.isRegularFile(to.resolve("World1/store.db")));
+    }
+
+    /** With DRAGONBACKUP_OTHER_DRIVE set to a folder on another drive: copied, and the old folder queued. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "DRAGONBACKUP_OTHER_DRIVE", matches = ".+")
+    void toAnotherDriveTheBackupsAreCopiedAndTheOldFolderQueued() throws IOException {
+        Path from = store(dir.resolve("old"));
+        Path other = Files.createTempDirectory(Paths.get(System.getenv("DRAGONBACKUP_OTHER_DRIVE")), "storemove");
+        try {
+            Path to = other.resolve("My Pack");
+            assertTrue(StoreMove.move(from, to));
+            assertTrue(Files.isRegularFile(from.resolve("World1/store.db")), "the old folder stays until the queue deletes it");
+            assertTrue(Files.isRegularFile(to.resolve("World1/store.db")));
+            JsonArray entries = queue(to);
+            assertEquals(2, entries.size());
+            JsonObject moved = entries.get(1).getAsJsonObject();
+            assertEquals("moved-store", moved.get("category").getAsString());
+            assertEquals(from.toString(), moved.get("path").getAsString());
+        } finally {
+            BackupProcess.deleteRecursively(other);
+        }
+    }
+
+    @Test
+    void aSharedFolderGivesEachGameFolderItsOwn() throws IOException {
+        Path shared = dir.resolve("shared");
+        Path game = dir.resolve("instances/Pack");
+        Path otherGame = dir.resolve("elsewhere/Pack");
+        Files.createDirectories(game);
+        Files.createDirectories(otherGame);
+        assertEquals(shared.resolve("Pack"), StoreLocation.packFolder(shared, game));
+        // Taken by another game folder that still exists: the next name.
+        Files.createDirectories(shared.resolve("Pack"));
+        Files.write(shared.resolve("Pack").resolve(StoreLocation.GAME_FOLDER_FILE),
+            (otherGame + "\n").getBytes(StandardCharsets.UTF_8));
+        assertEquals(shared.resolve("Pack (2)"), StoreLocation.packFolder(shared, game));
+        // Its game folder is gone (the pack was deleted): taken over, as a reinstall would.
+        BackupProcess.deleteRecursively(otherGame);
+        assertEquals(shared.resolve("Pack"), StoreLocation.packFolder(shared, game));
+    }
+
+    @Test
+    void aMultiMcOrPrismInstanceIsNamedAfterTheInstance() throws IOException {
+        Path instance = dir.resolve("instances/My Pack 1.20");
+        Files.createDirectories(instance.resolve(".minecraft"));
+        Files.write(instance.resolve("instance.cfg"), new byte[0]);
+        assertEquals("My Pack 1.20", StoreLocation.packName(instance.resolve(".minecraft")));
+        assertEquals("minecraft", StoreLocation.packName(dir.resolve(".minecraft")));
+        assertEquals("Technic pack", StoreLocation.packName(dir.resolve("Technic pack")));
+    }
+
+    @Test
+    void chatShowsPathsRelativeOrByTheirSetting() {
+        String game = "/home/alex/packs/Pack";
+        assertEquals("kept at dragon_backups/World1.", ChatPaths.replacePrefix("kept at " + game + "/dragon_backups/World1.", game, "", "the game folder"));
+        assertEquals("in the game folder.", ChatPaths.replacePrefix("in " + game + ".", game, "", "the game folder"));
+        assertEquals("at ../Pack__old_1", ChatPaths.replacePrefix("at /home/alex/packs/Pack__old_1", "/home/alex/packs", "..", ".."));
+        assertEquals("/home/alexandra/x", ChatPaths.replacePrefix("/home/alexandra/x", "/home/alex", "~", "~"));
+        assertEquals("<backupStore>\\World1 (C)", ChatPaths.replacePrefix("D:\\Backups\\Pack\\World1 (C)", "D:\\Backups\\Pack", "<backupStore>", "<backupStore>"));
+        assertEquals("~/x", ChatPaths.replacePrefix("/home/alex/x", "/home/alex", "~", "~"));
+    }
+}

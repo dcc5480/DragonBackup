@@ -11,10 +11,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The mods' own folder copies (mod-common TreeCopy): the Windows world copy, which leaves out a running
@@ -75,5 +80,74 @@ class TreeCopyTest {
         assertTrue(Files.isRegularFile(to.resolve("session.lock")), "a closed world moves whole");
         assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(to.resolve("level.dat")));
         assertTrue(Files.isDirectory(to.resolve("data/empty")));
+    }
+
+    /** What the default rules and a rule file leave out of a world's backup, as the engine decides it. */
+    private Predicate<String> engineFilter(Path world) throws IOException {
+        Path rules = dir.resolve("world-backup.txt");
+        Files.write(rules, "data/somemod_cache/\n".getBytes(StandardCharsets.UTF_8));
+        return io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy.worldCopyFilter(world, rules, dir.resolve("store"));
+    }
+
+    private Path worldWithLeftOuts() throws IOException {
+        Path world = world();
+        Files.createDirectories(world.resolve("cache"));
+        Files.write(world.resolve("cache/big.bin"), new byte[4096]);
+        Files.createDirectories(world.resolve("data/somemod_cache"));
+        Files.write(world.resolve("data/somemod_cache/x"), new byte[1]);
+        Files.write(world.resolve("data/villages.dat"), new byte[1]);
+        Files.createDirectories(world.resolve("playerdata"));
+        Files.write(world.resolve("playerdata/u.dat"), new byte[1]);
+        Files.createDirectories(world.resolve("keys_DO_NOT_SEND"));
+        Files.write(world.resolve("keys_DO_NOT_SEND/k"), new byte[1]);
+        return world;
+    }
+
+    @Test
+    void theEngineFilterLeavesOutWhatTheBackupDoes() throws IOException {
+        Path world = worldWithLeftOuts();
+        Predicate<String> leaveOut = engineFilter(world);
+        assertTrue(leaveOut.test("cache/"));
+        assertTrue(leaveOut.test("data/somemod_cache/"));
+        assertTrue(leaveOut.test("keys_DO_NOT_SEND/"));
+        assertFalse(leaveOut.test("playerdata/"), "private files are backed up, privately");
+        assertFalse(leaveOut.test("playerdata/u.dat"));
+        assertFalse(leaveOut.test("data/"));
+        assertFalse(leaveOut.test("level.dat"));
+        assertFalse(leaveOut.test("region/r.0.0.mca"));
+    }
+
+    @Test
+    void aFilteredCopyLeavesOutWhatTheBackupWould() throws IOException {
+        Path world = worldWithLeftOuts();
+        Path copy = dir.resolve("copy");
+        assertTrue(TreeCopy.copy(world, copy, new BackupProcess.Canceller(), engineFilter(world)));
+        assertFalse(Files.exists(copy.resolve("cache")));
+        assertFalse(Files.exists(copy.resolve("data/somemod_cache")));
+        assertFalse(Files.exists(copy.resolve("keys_DO_NOT_SEND")));
+        assertTrue(Files.isRegularFile(copy.resolve("data/villages.dat")));
+        assertTrue(Files.isRegularFile(copy.resolve("playerdata/u.dat")));
+        assertTrue(Files.isRegularFile(copy.resolve("region/r.0.0.mca")));
+    }
+
+    @Test
+    void aCpPlanCopiesFoldersWholeExceptThoseWithSomethingLeftOut() throws IOException {
+        Path world = worldWithLeftOuts();
+        Map<String, List<Path>> plan = TreeCopy.plan(world, engineFilter(world));
+        assertEquals(new ArrayList<String>(java.util.Arrays.asList("", "data/")), new ArrayList<String>(plan.keySet()));
+        List<String> top = names(plan.get(""));
+        assertTrue(top.contains("region") && top.contains("playerdata") && top.contains("level.dat"), top.toString());
+        assertFalse(top.contains("cache") || top.contains("keys_DO_NOT_SEND") || top.contains("data"), top.toString());
+        assertEquals(java.util.Arrays.asList("empty", "villages.dat"), names(plan.get("data/")));
+        assertNull(TreeCopy.plan(world, rel -> false), "nothing left out: one copy of the whole folder");
+    }
+
+    private static List<String> names(List<Path> paths) {
+        List<String> out = new ArrayList<String>();
+        for (Path p : paths) {
+            out.add(p.getFileName().toString());
+        }
+        java.util.Collections.sort(out);
+        return out;
     }
 }

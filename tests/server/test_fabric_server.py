@@ -157,9 +157,11 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
 def test_a_store_outside_the_game_folder(tmp_path, mc_version):
     """backupStore set to an absolute path outside the game folder (on another drive when
     DRAGONBACKUP_OTHER_DRIVE names a folder there, where a restore's folders can only be
-    moved by copying them): the backups (the environment's too) go there, a world restore
+    moved by copying them): the backups (the environment's too) go there, in a folder named
+    after the game folder, a world restore
     works (staged in the store's temporary folder, so on that drive), and the game folder
-    gets no dragon_backups. engineMemoryMB reaches the engine."""
+    gets no dragon_backups. engineMemoryMB reaches the engine, and the world's copy leaves out
+    what its backup does."""
     other = os.environ.get('DRAGONBACKUP_OTHER_DRIVE')
     outside = Path(tempfile.mkdtemp(dir=other)) if other else tmp_path / 'elsewhere'
     store_root = outside / 'Dragon Backup store'
@@ -175,8 +177,14 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
         try:
             server.command('forceload add 0 0')
             server.command(f'setblock {x} {y} {z} minecraft:gold_block')
+            # What the backup leaves out is not copied either.
+            (server.world / 'cache').mkdir()
+            (server.world / 'cache' / 'big.bin').write_bytes(b'0' * 4096)
+            (server.world / 'keys_DO_NOT_SEND').mkdir()
+            (server.world / 'keys_DO_NOT_SEND' / 'k').write_text('secret')
             assert 'succeeded' in start_backup(server)
             server.wait_for_log(r'Spawning backup process: \S+ (--enable-native-access=ALL-UNNAMED )?-Xmx1024m -jar ', timeout=1)
+            server.wait_for_log(r'The world copy leaves out 2 path\(s\) its backup leaves out: cache/, keys_DO_NOT_SEND/', timeout=1)
             server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
             (root / 'config' / 'marker_a.txt').write_text('v2\n')
             server.command('dragonbackup restore 0')
@@ -191,11 +199,59 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
         assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
         assert (root / 'config' / 'marker_a.txt').read_text() == 'v2\n', 'a world restore leaves the environment'
         assert not (root / 'dragon_backups').exists()
-        assert (store_root / 'survival' / 'store.db').is_file()
+        pack = store_root / 'server'  # a folder per game folder, named after it
+        assert (pack / 'survival' / 'store.db').is_file()
         assert state['rollback_world_path'].startswith(str(store_root)), state
-        assert any((store_root / '_environments').iterdir())
-        proc = dragonbackup_cli('--store', str(store_root / 'survival'), 'verify', 'all', '--deep')
+        assert any((pack / '_environments').iterdir())
+        proc = dragonbackup_cli('--store', str(pack / 'survival'), 'verify', 'all', '--deep')
         assert proc.returncode == 0, proc.stdout + proc.stderr
+    finally:
+        if other:
+            shutil.rmtree(outside, ignore_errors=True)
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_backups_move_when_backup_store_changes(tmp_path, mc_version):
+    """Changing backupStore to an absolute path outside the server folder moves the backups
+    when the server next starts, into a folder named after the server folder: renamed on the
+    same drive, or, with DRAGONBACKUP_OTHER_DRIVE, copied there and the old folder deleted at
+    the second backup start after. The backups made before are there, and the next one
+    continues them."""
+    import json
+    other = os.environ.get('DRAGONBACKUP_OTHER_DRIVE')
+    outside = Path(tempfile.mkdtemp(dir=other)) if other else tmp_path / 'elsewhere'
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    try:
+        with server:
+            assert 'succeeded' in start_backup(server)
+        old = server.root / 'dragon_backups'
+        assert (old / 'world' / 'store.db').is_file()
+        config_file = server.root / 'config' / 'dragonbackup' / 'dragonbackup.json'
+        config = json.loads(config_file.read_text())
+        config['backupStore'] = str(outside / 'Backups')
+        config_file.write_text(json.dumps(config, indent=2))
+        new = outside / 'Backups' / 'server'
+
+        mark = server.line_count()
+        server.start()
+        try:
+            server.wait_for_log(r'Moved the backups from .* to ', timeout=300, start=mark)
+            assert (new / 'world' / 'store.db').is_file()
+            assert (new / 'dragonbackup-game-folder.txt').read_text().strip() == str(server.root.resolve())
+            assert 'succeeded' in start_backup(server)
+            if other:
+                server.wait_for_log(r"The backups' old folder, .*, left after moving them, is deleted at the next backup start",
+                                    timeout=5, start=mark)
+                assert old.exists(), 'deleted before the second backup start'
+                assert 'succeeded' in start_backup(server)
+                server.wait_for_log(r"Deleted the backups' old folder", timeout=5, start=mark)
+            assert not old.exists()
+        finally:
+            server.stop()
+        proc = dragonbackup_cli('--store', str(new / 'world'), 'list', '--json')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert len(json.loads(proc.stdout)) == (3 if other else 2), proc.stdout
     finally:
         if other:
             shutil.rmtree(outside, ignore_errors=True)

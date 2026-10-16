@@ -446,27 +446,20 @@ public class DragonBackupConfig {
     }
 
     /**
-     * Get the backup store directory path.
-     * Handles relative paths (relative to server root).
+     * Where the backups are: the folder store-location.json records, or else where
+     * backupStore says (see StoreLocation; a changed backupStore is moved by StoreMove).
      */
     public File getBackupStoreDir() {
-        Path store = Paths.get(backupStore);
-        if (!store.isAbsolute() && backupStore.equals("./dragon_backups")) {
-            Path cwd = Paths.get(System.getProperty("user.dir")).normalize();
-            if (cwd.getFileName() != null && cwd.getFileName().toString().equals("bin")) {
-                Path parent = cwd.getParent();
-                if (parent != null) {
-                    return parent.resolve("dragon_backups").toFile();
-                }
-            }
-        }
+        Path inUse = StoreLocation.inUse();
+        return (inUse != null ? inUse : getConfiguredStoreDir()).toFile();
+    }
 
-        if (store.isAbsolute()) {
-            return store.toFile();
-        } else {
-            // Relative to server dir
-            return new File(System.getProperty("user.dir"), backupStore);
-        }
+    /**
+     * Where backupStore says the backups go: relative to the game or server folder, or an
+     * absolute path, which outside the game folder gets a folder per game folder.
+     */
+    public Path getConfiguredStoreDir() {
+        return StoreLocation.configured(backupStore);
     }
 
     /**
@@ -569,6 +562,7 @@ public class DragonBackupConfig {
         configDirectory = directory;
         modDirectory = null;
         instance = null;
+        StoreLocation.reset();
     }
 
     /**
@@ -580,6 +574,7 @@ public class DragonBackupConfig {
         configDirectory = parent != null ? parent : directory;
         modDirectory = directory;
         instance = null;
+        StoreLocation.reset();
     }
 
     public static Path getConfigDirectory() {

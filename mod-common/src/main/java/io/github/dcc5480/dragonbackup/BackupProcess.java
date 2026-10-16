@@ -134,7 +134,7 @@ public class BackupProcess {
             broadcastScheduledBackupSkip(server);
             return ScheduledBackupStartResult.SKIPPED_ALREADY_RUNNING;
         }
-        if (currentRestoreTask != null && currentRestoreTask.isRunning()) {
+        if ((currentRestoreTask != null && currentRestoreTask.isRunning()) || StoreMove.isRunning()) {
             return ScheduledBackupStartResult.BLOCKED;
         }
 
@@ -400,7 +400,7 @@ public class BackupProcess {
     }
 
     public static boolean isOperationRunning() {
-        return isBackupRunning() || isRestoreRunning();
+        return isBackupRunning() || isRestoreRunning() || StoreMove.isRunning();
     }
 
     public static void onServerStarted(ServerPlatform server) {
@@ -417,9 +417,28 @@ public class BackupProcess {
             Log.warn("Could not create the world's rule files: {}", e.getMessage());
         }
         try {
+            StoreMove.onServerStarted(server, BackupProcess::enqueueStartupNotification);
+        } catch (Exception e) {
+            Log.warn("Could not check whether the backups need moving: {}", e.getMessage());
+        }
+        try {
             queueStoreLocationNotice(server);
         } catch (Exception e) {
             Log.warn("Could not check where backups are kept: {}", e.getMessage());
+        }
+    }
+
+    /** A prepared restore waits for its swap (its state file says so). */
+    static boolean restorePending(ServerPlatform server) {
+        try {
+            Path path = getRestoreStatePath(server);
+            if (!Files.isRegularFile(path)) {
+                return false;
+            }
+            JsonObject state = new JsonParser().parse(new String(Files.readAllBytes(path), StandardCharsets.UTF_8)).getAsJsonObject();
+            return state.has("status") && state.get("status").getAsString().startsWith("prepared");
+        } catch (Exception e) {
+            return true;
         }
     }
 
@@ -520,6 +539,9 @@ public class BackupProcess {
         }
         if (isBackupRunning()) {
             return "backup";
+        }
+        if (StoreMove.isRunning()) {
+            return "backup store move";
         }
         return null;
     }
@@ -1325,37 +1347,40 @@ public class BackupProcess {
         /** Copies of what restores replaced: deleted now, and queued (by path). */
         private final int deletedPreRestore;
         private final List<String> queuedPreRestore;
+        /** A store's old copy after a move to another drive: deleted now, and queued (by path). */
+        private final int deletedMovedStore;
+        private final List<String> queuedMovedStore;
 
         private TempCopyQueueSummary(int deletedWorld, int deletedEnvironment, int queuedWorld, int queuedEnvironment, int deletedPreRestore,
-                                     List<String> queuedPreRestore) {
+                                     List<String> queuedPreRestore, int deletedMovedStore, List<String> queuedMovedStore) {
             this.deletedWorld = deletedWorld;
             this.deletedEnvironment = deletedEnvironment;
             this.queuedWorld = queuedWorld;
             this.queuedEnvironment = queuedEnvironment;
             this.deletedPreRestore = deletedPreRestore;
             this.queuedPreRestore = queuedPreRestore;
+            this.deletedMovedStore = deletedMovedStore;
+            this.queuedMovedStore = queuedMovedStore;
         }
 
         private static TempCopyQueueSummary empty() {
-            return new TempCopyQueueSummary(0, 0, 0, 0, 0, Collections.<String>emptyList());
+            return new TempCopyQueueSummary(0, 0, 0, 0, 0, Collections.<String>emptyList(), 0, Collections.<String>emptyList());
         }
 
         private static TempCopyQueueSummary fromJson(String json) throws IOException {
             try {
                 JsonObject object = new JsonParser().parse(json).getAsJsonObject();
-                List<String> queuedPreRestore = new ArrayList<String>();
-                if (object.has("queued_pre_restore_paths") && object.get("queued_pre_restore_paths").isJsonArray()) {
-                    for (JsonElement path : object.getAsJsonArray("queued_pre_restore_paths")) {
-                        queuedPreRestore.add(path.getAsString());
-                    }
-                }
+                List<String> queuedPreRestore = jsonStrings(object, "queued_pre_restore_paths");
+                List<String> queuedMovedStore = jsonStrings(object, "queued_moved_store_paths");
                 return new TempCopyQueueSummary(
                     jsonInt(object, "deleted_world"),
                     jsonInt(object, "deleted_environment"),
                     jsonInt(object, "queued_world"),
                     jsonInt(object, "queued_environment"),
                     jsonInt(object, "deleted_pre_restore"),
-                    queuedPreRestore
+                    queuedPreRestore,
+                    jsonInt(object, "deleted_moved_store"),
+                    queuedMovedStore
                 );
             } catch (Exception e) {
                 throw new IOException("Failed to parse temp copy queue summary", e);
@@ -1364,7 +1389,7 @@ public class BackupProcess {
 
         private boolean hasChanges() {
             return deletedWorld > 0 || deletedEnvironment > 0 || queuedWorld > 0 || queuedEnvironment > 0 || deletedPreRestore > 0
-                || !queuedPreRestore.isEmpty();
+                || !queuedPreRestore.isEmpty() || deletedMovedStore > 0 || !queuedMovedStore.isEmpty();
         }
 
         private List<String> toMessages() {
@@ -1380,14 +1405,31 @@ public class BackupProcess {
                 messages.add("Copy them to a safe location before the next backup start if you want to keep them.");
             }
             for (String path : queuedPreRestore) {
-                messages.add("What a restore replaced, kept at " + path + ", is deleted at the next backup start; move it elsewhere to keep it.");
+                messages.add("What a restore replaced, kept at " + ChatPaths.show(path) + ", is deleted at the next backup start; move it elsewhere to keep it.");
             }
             if (deletedPreRestore > 0) {
                 messages.add("Deleted " + (deletedPreRestore == 1 ? "the copy" : deletedPreRestore + " copies")
                     + " of what a restore replaced, kept since the restore.");
             }
+            for (String path : queuedMovedStore) {
+                messages.add("The backups' old folder, " + ChatPaths.show(path) + ", left after moving them, is deleted at the next "
+                    + "backup start; move it elsewhere to keep it.");
+            }
+            if (deletedMovedStore > 0) {
+                messages.add("Deleted the backups' old folder, kept since they were moved.");
+            }
 
             return messages;
+        }
+
+        private static List<String> jsonStrings(JsonObject object, String key) {
+            List<String> out = new ArrayList<String>();
+            if (object.has(key) && object.get(key).isJsonArray()) {
+                for (JsonElement e : object.getAsJsonArray(key)) {
+                    out.add(e.getAsString());
+                }
+            }
+            return out;
         }
 
         private static int jsonInt(JsonObject object, String key) {
@@ -3625,7 +3667,7 @@ public class BackupProcess {
      * Deletes a tree, retrying: on Windows antivirus, indexing or sync tools briefly hold
      * files open, and on macOS Finder can write a new .DS_Store into a folder being deleted.
      */
-    private static void deleteRecursively(Path root) throws IOException {
+    static void deleteRecursively(Path root) throws IOException {
         IOException last = null;
         for (int attempt = 0; attempt < FILE_ATTEMPTS; attempt++) {
             if (root == null || !Files.exists(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -3996,27 +4038,29 @@ public class BackupProcess {
          * holds locked (TreeCopy).
          */
         private boolean copyTree(Path sourceDir, Path dest) throws IOException, InterruptedException {
-            String source = sourceDir.toAbsolutePath().toString();
-            String target = dest.toAbsolutePath().toString();
             String os = System.getProperty("os.name").toLowerCase();
+            // What the backup will leave out is not copied either (the same rules, read by the engine).
+            java.util.function.Predicate<String> leaveOut = EmbeddedEngine.worldCopyFilter(DragonBackupConfig.getModDirectory(),
+                sourceDir, DragonBackupConfig.getWorldPolicyFile(), new File(DragonBackupConfig.getBackupStore()).toPath());
             if (os.contains("win")) {
                 try {
-                    return TreeCopy.copy(sourceDir, dest, canceller);
+                    return TreeCopy.copy(sourceDir, dest, canceller, leaveOut);
                 } catch (IOException e) {
                     Log.error("World copy failed: {}", e.getMessage());
                     return false;
                 }
             }
+            Map<String, List<Path>> plan = leaveOut == null ? null : TreeCopy.plan(sourceDir, leaveOut);
             List<List<String>> attempts = new ArrayList<>();
             if (os.contains("mac")) {
-                attempts.add(Arrays.asList("cp", "-c", "-a", source + "/.", target));
+                attempts.add(Arrays.asList("cp", "-c", "-a"));
             } else {
-                attempts.add(Arrays.asList("cp", "-a", "--reflink=auto", source + "/.", target));
+                attempts.add(Arrays.asList("cp", "-a", "--reflink=auto"));
             }
-            attempts.add(Arrays.asList("cp", "-a", source + "/.", target));
+            attempts.add(Arrays.asList("cp", "-a"));
             for (int i = 0; i < attempts.size(); i++) {
                 boolean last = i == attempts.size() - 1;
-                if (runCopyCommand(attempts.get(i), last)) {
+                if (runCopyPlan(attempts.get(i), sourceDir, dest, plan, last)) {
                     return true;
                 }
                 if (canceller.cancelled()) {
@@ -4027,6 +4071,36 @@ public class BackupProcess {
                 }
             }
             return false;
+        }
+
+        /**
+         * Copies with cp: the whole folder at once, or with a plan (TreeCopy.plan) each folder's
+         * entries to copy whole, a few hundred to a command.
+         */
+        private boolean runCopyPlan(List<String> cp, Path sourceDir, Path dest, Map<String, List<Path>> plan, boolean logFailure)
+                throws IOException, InterruptedException {
+            if (plan == null) {
+                List<String> command = new ArrayList<String>(cp);
+                command.add(sourceDir.toAbsolutePath() + "/.");
+                command.add(dest.toAbsolutePath().toString());
+                return runCopyCommand(command, logFailure);
+            }
+            for (Map.Entry<String, List<Path>> folder : plan.entrySet()) {
+                Path into = dest.resolve(folder.getKey());
+                Files.createDirectories(into);
+                List<Path> entries = folder.getValue();
+                for (int from = 0; from < entries.size(); from += 256) {
+                    List<String> command = new ArrayList<String>(cp);
+                    for (Path entry : entries.subList(from, Math.min(entries.size(), from + 256))) {
+                        command.add(entry.toAbsolutePath().toString());
+                    }
+                    command.add(into.toAbsolutePath().toString());
+                    if (!runCopyCommand(command, logFailure)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         private boolean createTempWorldCopy() {
