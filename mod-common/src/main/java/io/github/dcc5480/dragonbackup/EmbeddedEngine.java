@@ -128,7 +128,9 @@ public final class EmbeddedEngine {
         Path dir = underCli ? configDir.resolve("cli") : configDir;
         Files.createDirectories(dir);
         Path target = dir.resolve(String.format("dragonbackup-cli-%08x-%d.jar", crc.getValue(), data.length));
-        if (!Files.isRegularFile(target) || Files.size(target) != data.length) {
+        // Compared byte for byte once per start, not just by size: a file of the same name and
+        // size that something else changed is written again before the game runs it.
+        if (!Files.isRegularFile(target) || Files.size(target) != data.length || !java.util.Arrays.equals(Files.readAllBytes(target), data)) {
             // Unique temporary name: several servers on one machine may extract at once.
             Path tmp = dir.resolve(target.getFileName() + "." + System.nanoTime() + ".tmp");
             Files.write(tmp, data);

@@ -168,6 +168,8 @@ class StoreMoveTest {
         Files.createDirectories(shared);  // a mount point without its drive
         StoreMove.onServerStarted(null, said::add);
         assertFalse(Files.exists(used), "not made again");
+        DragonBackupConfig.load().getNotifyDirectory("World1");  // where progress files go
+        assertFalse(Files.exists(used), "not made again for a progress file either");
         assertTrue(StoreLocation.unavailable().contains("is missing"));
         assertTrue(DragonBackupCommands.readsBackups(new String[]{"list"}));
         assertFalse(DragonBackupCommands.readsBackups(new String[]{"restore", "cancel"}));
@@ -201,6 +203,37 @@ class StoreMoveTest {
         assertTrue(Files.isRegularFile(from.resolve("World1/store.db")));
         assertFalse(Files.exists(dir.resolve("unplugged")));
         assertTrue(said.size() == 1 && said.get(0).contains(shared + " does not exist"), said.toString());
+    }
+
+    @Test
+    void startupWaitsWhileARestoreHelperHoldsItsLock() throws Exception {
+        Path game = Files.createDirectories(dir.resolve("server"));
+        Path state = dir.resolve("dragonbackup_restore_state_server.json");
+        Files.write(state, "{\"status\": \"prepared\"}".getBytes(StandardCharsets.UTF_8));
+        long t0 = System.nanoTime();
+        BackupProcess.waitForRestoreHelper(game);  // no helper was started
+        Path lock = BackupProcess.helperLock(state);
+        Files.write(lock, new byte[0]);
+        Files.setLastModifiedTime(lock, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 600_000L));
+        BackupProcess.waitForRestoreHelper(game);  // started long ago, holds nothing: finished or died
+        assertTrue(System.nanoTime() - t0 < 2_000_000_000L, "no wait without a helper");
+
+        java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.WRITE);
+        java.nio.channels.FileLock held = channel.lock();
+        Thread helper = new Thread(() -> {
+            try {
+                Thread.sleep(1500);
+                Files.write(state, "{\"status\": \"swapped\"}".getBytes(StandardCharsets.UTF_8));
+                held.release();
+                channel.close();
+            } catch (Exception ignored) {
+            }
+        });
+        helper.start();
+        long t1 = System.nanoTime();
+        BackupProcess.waitForRestoreHelper(game);
+        assertTrue(System.nanoTime() - t1 >= 1_000_000_000L, "waited for the helper");
+        helper.join();
     }
 
     @Test

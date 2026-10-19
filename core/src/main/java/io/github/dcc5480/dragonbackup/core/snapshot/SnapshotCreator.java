@@ -298,6 +298,17 @@ public final class SnapshotCreator {
         }
         // Environments too: a world left in a server folder keeps chunk-level storage.
         SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
+        if (!scan.links.isEmpty()) {
+            if (opt.metadata == null) {
+                opt.metadata = new LinkedHashMap<>();
+            }
+            opt.metadata.put(Manifests.SYMLINKS_KEY, new java.util.TreeMap<String, Object>(scan.links));
+            warn(scan.links.size() + " symbolic link(s) kept as links, not followed (what they point to is not in this backup;"
+                    + " a restore makes again those that point inside the folder): " + some(scan.links.entrySet(), 5));
+        }
+        if (!scan.unreadable.isEmpty()) {
+            warn(scan.unreadable.size() + " path(s) could not be read and are not in this backup: " + some(scan.unreadable, 5));
+        }
         if (prevVersion != null) {
             try {
                 Map<String, Object> prev = Manifests.load(store, prevVersion, prevFull);
@@ -1545,6 +1556,19 @@ public final class SnapshotCreator {
         fr.entry = Manifests.fileEntry((long) version, mode);
         fr.result = prev != null ? "updated" : "added";
         fr.storedSize = size;
+    }
+
+    /** The first n items, joined ("a -> b" for map entries), with "..." if there are more. */
+    private static String some(java.util.Collection<?> items, int n) {
+        List<String> out = new ArrayList<>();
+        for (Object o : items) {
+            if (out.size() == n) {
+                out.add("...");
+                break;
+            }
+            out.add(o instanceof Map.Entry ? ((Map.Entry<?, ?>) o).getKey() + " -> " + ((Map.Entry<?, ?>) o).getValue() : String.valueOf(o));
+        }
+        return String.join(", ", out);
     }
 
     private void warn(String warning) {

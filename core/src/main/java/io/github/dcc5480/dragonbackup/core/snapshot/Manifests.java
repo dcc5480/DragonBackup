@@ -61,6 +61,13 @@ public final class Manifests {
      */
     public static final String EDITS_KEY = "edits";
 
+    /**
+     * Store format 11. Metadata: {path: target} of the symbolic links (and Windows junctions)
+     * in the folder, kept as links rather than followed. Kept in the snapshot's private data
+     * (targets are often absolute paths), so a store copied without private/ has none.
+     */
+    public static final String SYMLINKS_KEY = "symlinks";
+
     /** Files a snapshot's edits changed or removed. */
     @SuppressWarnings("unchecked")
     public static java.util.Set<String> editedFiles(Map<String, Object> manifest) {

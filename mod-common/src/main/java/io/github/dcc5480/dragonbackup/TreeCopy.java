@@ -66,6 +66,7 @@ final class TreeCopy {
                                 final boolean skipLock, final Predicate<String> leaveOut) throws IOException {
         final boolean[] stopped = {false};
         final Set<String> leftOut = new HashSet<String>();
+        final Set<String> linksMissed = new java.util.TreeSet<String>();
         Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
@@ -75,6 +76,12 @@ final class TreeCopy {
                 }
                 if (leaveOut != null && !dir.equals(source) && leaveOut.test(relative(source, dir, true))) {
                     leftOut.add(relative(source, dir, true));
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                if (attrs.isOther() && !dir.equals(source)) {
+                    // A junction, which Java walks into as a folder and cannot make: backups
+                    // keep links, not what they lead to, so the copy has neither.
+                    linksMissed.add(relative(source, dir, true));
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 Files.createDirectories(dest.resolve(source.relativize(dir).toString()));
@@ -94,6 +101,17 @@ final class TreeCopy {
                     leftOut.add(relative(source, file, false));
                     return FileVisitResult.CONTINUE;
                 }
+                if (attrs.isSymbolicLink()) {
+                    // The link itself, as cp -a copies it (backups keep links, not what they lead
+                    // to); Windows makes links only in developer mode or for an administrator.
+                    try {
+                        Files.copy(file, dest.resolve(source.relativize(file).toString()), StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                    } catch (IOException | UnsupportedOperationException | SecurityException e) {
+                        linksMissed.add(relative(source, file, false));
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
                 try {
                     Files.copy(file, dest.resolve(source.relativize(file).toString()),
                         StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
@@ -110,6 +128,12 @@ final class TreeCopy {
         });
         if (!leftOut.isEmpty()) {
             logLeftOut(leftOut);
+        }
+        if (!linksMissed.isEmpty()) {
+            List<String> some = new ArrayList<String>(linksMissed);
+            Log.warn("The world copy could not take {} symbolic link(s) or junction(s), so this backup lacks them (Windows makes "
+                + "links only in developer mode or for an administrator): {}{}", some.size(),
+                String.join(", ", some.subList(0, Math.min(5, some.size()))), some.size() > 5 ? ", ..." : "");
         }
         return !stopped[0];
     }

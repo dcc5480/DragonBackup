@@ -225,7 +225,95 @@ public final class Restorer {
             closeReaders();
         }
         restorePrivatePart(manifest, output, onlyRegions, onlyFiles, sink, result);
+        if (sink == null && onlyRegions == null && onlyFiles == null) {
+            restoreLinks(manifest, output, result);
+        }
         return result;
+    }
+
+    /**
+     * Makes the snapshot's symbolic links again (Manifests.SYMLINKS_KEY; only a store with
+     * its private/ folder has them), after everything else is written, and only those that
+     * cannot lead outside the restored folder: a relative target whose ".." steps all come
+     * first and stay inside it, in a folder that is not itself a link. A store from someone
+     * else could otherwise aim a link at any file the game would then write into; the others
+     * are listed in a warning, to be made again by hand.
+     */
+    @SuppressWarnings("unchecked")
+    void restoreLinks(Map<String, Object> manifest, Path output, Result result) {
+        Object meta = manifest.get("metadata");
+        Object links = meta instanceof Map ? ((Map<String, Object>) meta).get(Manifests.SYMLINKS_KEY) : null;
+        if (!(links instanceof Map)) {
+            return;
+        }
+        Path root = output.toAbsolutePath().normalize();
+        List<String> outside = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+        for (Map.Entry<String, Object> e : ((Map<String, Object>) links).entrySet()) {
+            String key = e.getKey();
+            String target = String.valueOf(e.getValue());
+            if (leaveOut != null && leaveOut.test(key)) {
+                continue;  // the swap keeps what is in its place now
+            }
+            Path link;
+            try {
+                Manifests.checkSafeKey(key);
+                link = root.resolve(key).normalize();
+            } catch (IOException | RuntimeException ex) {
+                failed.add(key + " (not a path inside the folder)");
+                continue;
+            }
+            if (!linkStaysInside(root, link, target)) {
+                outside.add(key + " -> " + target);
+                continue;
+            }
+            try {
+                if (Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    failed.add(key + " (something else is in its place)");
+                    continue;
+                }
+                Files.createDirectories(link.getParent());
+                Files.createSymbolicLink(link, Paths.get(target));
+            } catch (IOException | UnsupportedOperationException | SecurityException ex) {
+                // Windows makes links only in developer mode or for an administrator.
+                failed.add(key + " -> " + target + " (" + ex.getClass().getSimpleName() + ")");
+            }
+        }
+        if (!outside.isEmpty()) {
+            result.warnings.add(outside.size() + " symbolic link(s) pointing outside the folder were not made again (make them by hand"
+                    + " if they are yours): " + String.join(", ", outside));
+        }
+        if (!failed.isEmpty()) {
+            result.warnings.add(failed.size() + " symbolic link(s) could not be made again: " + String.join(", ", failed));
+        }
+    }
+
+    /** See restoreLinks: whether a link at link (inside root) to target cannot lead outside root. */
+    static boolean linkStaysInside(Path root, Path link, String target) {
+        if (!link.startsWith(root) || link.equals(root)) {
+            return false;
+        }
+        for (Path p = link.getParent(); p != null && p.startsWith(root) && !p.equals(root); p = p.getParent()) {
+            if (Files.isSymbolicLink(p)) {
+                return false;
+            }
+        }
+        String t = target.replace('\\', '/');
+        if (t.isEmpty() || t.startsWith("/") || (t.length() > 1 && t.charAt(1) == ':')) {
+            return false;
+        }
+        boolean climbing = true;
+        for (String part : t.split("/")) {
+            if (part.equals("..")) {
+                if (!climbing) {
+                    return false;  // ".." after a name could climb out of what a link inside leads to
+                }
+            } else if (!part.isEmpty() && !part.equals(".")) {
+                climbing = false;
+            }
+        }
+        Path resolved = link.getParent().resolve(t).normalize();
+        return resolved.startsWith(root);
     }
 
     /**

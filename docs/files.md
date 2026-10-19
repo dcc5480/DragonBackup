@@ -1,0 +1,119 @@
+# Files and folders
+
+Where Dragon Backup keeps its settings, rules, backups and logs. Paths are relative to the
+**game folder**: for singleplayer the folder that holds `saves/` and `mods/` (`.minecraft`,
+or an instance's folder in a launcher such as Prism or the CurseForge app), and for a server
+the server folder.
+
+## Singleplayer
+
+```text
+<game folder>/
+├── config/dragonbackup/                 Dragon Backup's own files
+│   ├── dragonbackup.json                settings (install.md#configuration)
+│   ├── store-location.json              where the backups are now (written when backupStore changes)
+│   ├── dragonbackup-worlds.json         each world's schedule, last backup and progress history
+│   ├── dragonbackup-players.json        each player's choices (whether they see the progress bar)
+│   ├── rules/
+│   │   ├── world-backup.txt             what world backups leave out, every world
+│   │   ├── world-restore.txt            what world restores keep, every world
+│   │   ├── environment-backup.txt       what game folder backups leave out
+│   │   └── environment-restore.txt      what game folder restores keep
+│   └── cli/dragonbackup-cli-<id>.jar    the backup engine, unpacked from the mod jar
+├── saves/<world>/
+│   └── dragonbackup/                    backed up with the world, kept as it is by restores
+│       ├── rules/backup.txt             this world's own rules, after world-backup.txt (optional)
+│       ├── rules/restore.txt            after world-restore.txt (optional)
+│       └── dragonbackup-ops.json        permission levels in this world (LAN guests)
+├── dragon_backups/                      the backups (setting backupStore)
+│   ├── <world>/                         one store per world, named after its folder
+│   ├── _environments/<game folder>/     the game folder's store (mods, configs)
+│   ├── .temp-copies/                    short-lived copies made during backups and restores (tempCopyBase)
+│   └── orphaned-data.json               what the next backup starts delete (leftovers, replaced folders)
+└── logs/latest.log                      the game's log, with Dragon Backup's lines
+```
+
+## Servers (Fabric, Forge, NeoForge)
+
+The same as singleplayer, with these differences:
+
+- The world is `<server folder>/<level-name>/` (`world/` by default), and its store is
+  `dragon_backups/<level-name>/`. Dimension folders inside it belong to it.
+- Permission levels for the whole server are in `config/dragonbackup/dragonbackup-ops.json`
+  (the world's own `dragonbackup-ops.json` is for singleplayer only).
+
+## Bukkit, Spigot and Paper
+
+```text
+<server folder>/
+├── plugins/DragonBackup/                in place of config/dragonbackup/, the same files
+│   ├── dragonbackup.json, store-location.json, dragonbackup-worlds.json, dragonbackup-players.json
+│   ├── dragonbackup-ops.json            permission levels
+│   ├── rules/                           the four rule files
+│   └── cli/dragonbackup-cli-<id>.jar
+├── world/, world_nether/, world_the_end/, <plugin worlds>/
+│                                        each its own world, with its own store
+└── dragon_backups/
+    ├── world/, world_nether/, ...       one store per world folder
+    ├── _environments/<server folder>/
+    ├── .temp-copies/
+    └── orphaned-data.json
+```
+
+Worlds whose dimensions are in separate folders use only the shared rule files, not a
+world's own `dragonbackup/rules/`.
+
+## Inside a store
+
+Every store (`dragon_backups/<world>`, `dragon_backups/_environments/<game folder>`) has the
+same layout:
+
+```text
+<store>/
+├── store.db                             chunks and files, every version (SQLite)
+├── snapshots/
+│   ├── <time>_<number>.json             each snapshot's summary: name, note, time, statistics
+│   └── payloads/<...>.payload.json.gz   each snapshot's list of chunks and files
+└── private/                             what stays on this computer (copy a store without it to share it)
+    ├── snapshots/<time>_<number>.json   full paths it came from, who asked, symbolic links
+    ├── store/                           files the rules back up privately ("?" rules: logs,
+    │                                    player files), a store of its own in this layout
+    └── logs/
+        ├── dragonbackup-<year>-<month>.log    every backup, restore and edit of this store
+        └── notify/                      progress and result files the mod reads while it runs
+```
+
+## When backupStore is a path outside the game folder
+
+Each game folder gets a folder of its own in that path, named after the game folder (or the
+launcher instance), holding what `dragon_backups/` would:
+
+```text
+<backupStore>/<pack name>/
+├── <world>/, _environments/, .temp-copies/, orphaned-data.json
+└── dragonbackup-game-folder.txt         which game folder this one belongs to
+```
+
+A game folder with the same name gets `<pack name> (2)`. If `tempCopyBase` is set, the
+short-lived copies go there instead of `.temp-copies/`.
+
+## Beside the game folder, during and after restores
+
+A restore writes these next to the game folder (in its parent folder), never inside other
+folders:
+
+| Path | What it is |
+|---|---|
+| `dragonbackup_restore_state_<game folder>.json` | a restore prepared, swapped or failed: read when the game or server starts again |
+| `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in after the game exits; a server started meanwhile waits |
+| `dragonbackup_env_restore_<time>/` | a game folder restore being prepared |
+| `<game folder>__dragonbackup_old_<time>/` | the game folder as it was before a game folder restore; deleted at the second backup after it |
+
+A world restore keeps what it replaced in `dragon_backups/.temp-copies/restore-sessions/`
+until the second backup after it. Chat names each of these when it matters.
+
+## The command-line tool
+
+The command-line tool keeps nothing of its own: the store is the folder given with
+`--store`, with the layout above, and rule files are given with `--policy-file` (see
+[command-line.md](command-line.md)).

@@ -161,6 +161,13 @@ public final class Nbt {
         return new Parser(data).root();
     }
 
+    /**
+     * The deepest nesting read, as Minecraft allows (NbtAccounter): deeper data, which the game
+     * would refuse too, fails as malformed instead of overflowing the stack (a crafted chunk or
+     * file in a store from someone else).
+     */
+    public static final int MAX_DEPTH = 512;
+
     /** Strings up to this length (bytes) are decoded through SHORT_STRINGS. */
     private static final int SHORT_STRING = 32;
     private static final ThreadLocal<String[]> SHORT_STRINGS = ThreadLocal.withInitial(() -> new String[4096]);
@@ -263,11 +270,22 @@ public final class Nbt {
             return new Root(name, value, lossyKeys);
         }
 
+        /** Compounds and lists open around the one being read (see MAX_DEPTH). */
+        private int depth;
+
+        private void enter() {
+            if (++depth > MAX_DEPTH) {
+                throw new NbtFormatException("NBT nested more than " + MAX_DEPTH + " levels deep");
+            }
+        }
+
         LinkedHashMap<String, Object> compound() {
+            enter();
             LinkedHashMap<String, Object> map = new LinkedHashMap<>();
             while (true) {
                 int tag = u8();
                 if (tag == END) {
+                    depth--;
                     return map;
                 }
                 Object name = string();
@@ -352,9 +370,11 @@ public final class Nbt {
             }
             // Cap the preallocation; a corrupt length fails on the first missing byte.
             NbtList out = new NbtList(Math.min(len, 1 << 16));
+            enter();
             for (int i = 0; i < len; i++) {
                 out.add(payload(elem));
             }
+            depth--;
             return out;
         }
     }

@@ -16,6 +16,15 @@ import java.util.logging.Level;
 public class DragonBackupPlugin extends JavaPlugin {
     private BukkitServerPlatform platform;
 
+    /**
+     * Runs before the worlds load (onEnable runs after): a restore helper still swapping in a
+     * restore (the server started again at once by a script) is waited for first.
+     */
+    @Override
+    public void onLoad() {
+        BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory());
+    }
+
     @Override
     public void onEnable() {
         Log.setSink(new Log.Sink() {

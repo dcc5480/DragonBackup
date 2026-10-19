@@ -223,7 +223,8 @@ player who asked for a restore can always drop it before confirming. Once a rest
 prepared and the world is closing to put it in place, it can no longer be cancelled.
 
 A restore waiting for confirmation is forgotten when the world closes or the server
-restarts, so it is never confirmed by accident later.
+restarts, so it is never confirmed by accident later. Only the player who asked for it (or
+the console, for one asked for there) can confirm it; anyone with the level can cancel it.
 
 ## Listing backups
 
@@ -273,7 +274,9 @@ can always be undone by restoring that one. Then:
 - **Server:** the server stops and the restored world is put in place as it shuts down.
   Start it again as usual.
 - **Environment restores** replace mods and configs the game has loaded, so the game or
-  server closes completely and the files are swapped after it exits. Before such a
+  server closes completely and the files are swapped after it exits (on Bukkit, world
+  restores too). A server started again at once, by a script that restarts it, waits for
+  that swap to finish before it opens a world. Before such a
   restore, every other world in `saves/` is backed up too (setting
   `backupAllWorldsBeforeEnvironmentRestore`), in case the old mods change them. An
   environment restore leaves every world as it is (worlds have their own backups), even if
@@ -403,7 +406,19 @@ every world are kept, even if a rule lets them into backups.
 Rule files from versions before 0.1.0 (`.dragonbackupignore` and its variants) are moved to
 these names once.
 
+Symbolic links (and Windows junctions) are backed up as links, not followed: what a link
+points to is not in the backup, and each backup with links names them. The links are kept
+in the store's private part, since they often name folders on this computer by full path.
+A restore makes a link again only if it points inside the restored folder (`../region` from
+a subfolder, say); one pointing elsewhere is named in a warning, to be made again by hand,
+so a store from someone else can never point the game at a file outside the world. Windows
+makes links only in developer mode or for an administrator. A folder that cannot be read
+(no permission) is named in a warning too, and is not in that backup.
+
 ## Where backups are kept, and how much space they take
+
+[Files and folders](files.md) lists everything Dragon Backup keeps, and where, for
+singleplayer, servers and Bukkit.
 
 Backups are in `dragon_backups/` in the game folder (singleplayer) or the server folder:
 one folder per world (`dragon_backups/<world>`), and the environment backups in

@@ -36,6 +36,8 @@ public final class DragonBackupNeoForge {
             }
         });
         DragonBackupConfig.setConfigDirectory(FMLPaths.CONFIGDIR.get());
+        // A restore helper still swapping in a restore (a server started again at once): wait before any world opens.
+        BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory());
         DragonBackupConfig.load();
 
         NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent event) -> NeoForgeCommands.register(event.getDispatcher()));

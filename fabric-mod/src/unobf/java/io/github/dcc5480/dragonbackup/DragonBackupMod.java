@@ -51,6 +51,8 @@ public class DragonBackupMod implements ModInitializer {
             }
         });
         DragonBackupConfig.setConfigDirectory(FabricLoader.getInstance().getConfigDir());
+        // A restore helper still swapping in a restore (a server started again at once): wait before any world opens.
+        BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory());
         DragonBackupConfig.load();
         FabricTicks.register();
         DragonBackupServerMod.registerCommandsCompat();

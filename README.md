@@ -41,6 +41,7 @@ For players and server operators:
 
 - [Installing](docs/install.md): jars, installation, settings and troubleshooting
 - [Using Dragon Backup](docs/guide.md): backing up, scheduling, restoring, what is kept
+- [Files and folders](docs/files.md): where settings, rules, backups and logs are kept
 - [The command-line tool](docs/command-line.md): restoring files, checking stores,
   importing old backups
 - [Version coverage](docs/versions.md)

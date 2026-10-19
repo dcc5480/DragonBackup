@@ -1686,11 +1686,94 @@ public class BackupProcess {
             pb.redirectErrorStream(true);
 
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
+            markHelperStarting(stateFile);
             pb.start();
             Log.info("Spawned deferred world restore helper: {}", String.join(" ", command));
             return true;
         } catch (Exception e) {
             Log.error("Failed to start deferred world restore helper", e);
+            return false;
+        }
+    }
+
+    /** The lock a restore helper holds while it swaps (the engine's ModCommands.helperLock). */
+    static Path helperLock(Path stateFile) {
+        return stateFile.resolveSibling(stateFile.getFileName() + ".lock");
+    }
+
+    /** Written just before a helper starts, so a server started meanwhile waits for it to take the lock. */
+    private static void markHelperStarting(Path stateFile) {
+        try {
+            Files.write(helperLock(stateFile), Instant.now().toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.warn("Could not write {}: {}", helperLock(stateFile), e.getMessage());
+        }
+    }
+
+    private static final long HELPER_START_MS = 60_000L;
+    private static final long HELPER_WAIT_MS = 30L * 60_000L;
+
+    /**
+     * At startup, before any world opens: waits while a restore helper is still swapping in
+     * a restore the last run prepared (on Bukkit for every world restore, elsewhere for game
+     * folder restores, which happen after the process exits). A script that starts the
+     * server again at once would otherwise open the world, or the game folder, mid-swap.
+     * Waits while the helper holds its lock, or for a minute after it was started for it to
+     * take it; at most half an hour.
+     */
+    public static void waitForRestoreHelper(Path gameRoot) {
+        Path root = gameRoot.toAbsolutePath().normalize();
+        Path parent = root.getParent() != null ? root.getParent() : root;
+        String name = root.getFileName() == null ? "environment" : root.getFileName().toString().replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        Path stateFile = parent.resolve(RESTORE_STATE_FILE_PREFIX + (name.isEmpty() ? "environment" : name) + ".json");
+        Path lock = helperLock(stateFile);
+        long start = System.currentTimeMillis();
+        long nextNote = start;
+        while (Files.exists(lock) && pendingSwap(stateFile) && System.currentTimeMillis() - start < HELPER_WAIT_MS) {
+            boolean held = helperHolds(lock);
+            boolean starting = false;
+            try {
+                starting = System.currentTimeMillis() - Files.getLastModifiedTime(lock).toMillis() < HELPER_START_MS;
+            } catch (IOException ignored) {
+            }
+            if (!held && !starting) {
+                return;  // finished, or died: startup handles what the state file says
+            }
+            if (System.currentTimeMillis() >= nextNote) {
+                Log.info("Waiting for the restore helper to finish swapping in the restore before opening the world");
+                nextNote = System.currentTimeMillis() + 30_000L;
+            }
+            try {
+                Thread.sleep(500L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private static boolean pendingSwap(Path stateFile) {
+        try {
+            String status = jsonString(new JsonParser().parse(new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8))
+                .getAsJsonObject(), "status");
+            return status != null && status.startsWith("prepared");
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Whether another process holds the helper's lock. */
+    private static boolean helperHolds(Path lock) {
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.WRITE)) {
+            java.nio.channels.FileLock l = ch.tryLock();
+            if (l == null) {
+                return true;
+            }
+            l.release();
+            return false;
+        } catch (java.nio.channels.OverlappingFileLockException e) {
+            return true;
+        } catch (IOException e) {
             return false;
         }
     }
@@ -3273,6 +3356,7 @@ public class BackupProcess {
 
                 File helperLog = restoreSessionRoot.resolve("environment-restore-helper.log").toFile();
                 pb.redirectOutput(ProcessBuilder.Redirect.appendTo(helperLog));
+                markHelperStarting(getRestoreStatePath(server));
                 pb.start();
                 Log.info("Spawned deferred environment restore helper: {}", String.join(" ", command));
                 return true;
@@ -3460,15 +3544,17 @@ public class BackupProcess {
             helper.canceller = canceller;
             int successCount = 0;
             List<String> failures = new ArrayList<String>();
+            String storeMissing = StoreLocation.unavailable();
+            if (storeMissing != null) {
+                helper.notifyOps("§cAll-world backup failed: " + storeMissing);
+                running = false;
+                currentAllWorldBackupTask = null;
+                return;
+            }
             helper.tracker = ProgressTracker.begin(server, false, helper.progressFile(helper.resolveWorldRoot()),
                 ProgressTracker.backupPlan(false, DragonBackupConfig.load().validate));
 
             try {
-                String storeMissing = StoreLocation.unavailable();
-                if (storeMissing != null) {
-                    helper.notifyOps("§cAll-world backup failed: " + storeMissing);
-                    return;
-                }
                 List<WorldBackupTarget> targets = collectWorldBackupTargets(server);
                 if (targets.isEmpty()) {
                     helper.notifyOps("§cAll-world backup aborted: no valid worlds were found.");
@@ -3620,15 +3706,17 @@ public class BackupProcess {
             AbstractBackupTask helper = new AbstractBackupTask(server);
             helper.request = request;
             helper.canceller = canceller;
+            String storeMissing = StoreLocation.unavailable();
+            if (storeMissing != null) {
+                helper.notifyOps("§cEnvironment backup failed: " + storeMissing);
+                running = false;
+                currentEnvironmentBackupTask = null;
+                return;
+            }
             helper.tracker = ProgressTracker.begin(server, false, helper.progressFile(helper.resolveWorldRoot()),
                 ProgressTracker.backupPlan(false, DragonBackupConfig.load().validate));
             boolean succeeded = false;
             try {
-                String storeMissing = StoreLocation.unavailable();
-                if (storeMissing != null) {
-                    helper.notifyOps("§cEnvironment backup failed: " + storeMissing);
-                    return;
-                }
                 helper.startTime = System.currentTimeMillis();
                 helper.notifyOps("§aStarting environment backup...");
                 Process backupProcess = helper.spawnEnvironmentBackupProcess(snapshotName, false);

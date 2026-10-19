@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.cli;
 
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
+import io.github.dcc5480.dragonbackup.core.util.Log;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
@@ -321,6 +322,9 @@ final class Orphans {
                 retained.add(e);
                 continue;
             }
+            if (refused(e, manifestPath)) {
+                continue;
+            }
             Path root = Paths.get(String.valueOf(e.getOrDefault("path", "")));
             if (STATUS_QUEUED.equals(e.get("status"))) {
                 if (Files.exists(root)) {
@@ -354,6 +358,85 @@ final class Orphans {
         return summary;
     }
 
+    /**
+     * Why an entry's path must not be deleted, or null. The manifest is a file in the backup
+     * folder, which a downloaded pack or a copied folder could bring along, so only what
+     * Dragon Backup makes is deleted, recognised by name: temp copies and what restores
+     * replaced ("dragonbackup_..." folders, "...__dragonbackup_old_..." beside the game
+     * folder, and what is inside them), a store's ".tmp" files in its snapshots/ folder, and
+     * a moved store's old folder only while it holds nothing but stores. Never a drive's
+     * root, the home folder, or a folder holding the current folder.
+     */
+    static String refusal(Map<String, Object> entry) {
+        Object raw = entry.get("path");
+        if (!(raw instanceof String) || ((String) raw).isEmpty()) {
+            return "no path";
+        }
+        Path p;
+        try {
+            p = Paths.get((String) raw).toAbsolutePath().normalize();
+        } catch (RuntimeException e) {
+            return "not a path";
+        }
+        if (p.getParent() == null || p.getFileName() == null) {
+            return "a drive's root";
+        }
+        Path cwd = Paths.get("").toAbsolutePath().normalize();
+        String home = System.getProperty("user.home");
+        if (cwd.startsWith(p) || (home != null && !home.isEmpty() && Paths.get(home).toAbsolutePath().normalize().startsWith(p))) {
+            return "it holds the game folder or the home folder";
+        }
+        Object category = entry.get("category");
+        if (TEMPCOPY.equals(category) || PRE_RESTORE.equals(category)) {
+            for (Path q = p; q != null && q.getFileName() != null; q = q.getParent()) {
+                String name = q.getFileName().toString();
+                if (name.startsWith("dragonbackup_") || (PRE_RESTORE.equals(category) && name.contains("__dragonbackup_old_"))) {
+                    return null;
+                }
+            }
+            return "not a folder Dragon Backup made (by its name)";
+        }
+        if (SNAPSHOT_TEMP.equals(category)) {
+            boolean inSnapshots = false;
+            for (Path q = p.getParent(); q != null && q.getFileName() != null; q = q.getParent()) {
+                inSnapshots |= q.getFileName().toString().equals("snapshots");
+            }
+            return p.getFileName().toString().endsWith(".tmp") && inSnapshots ? null : "not a temp file in a store's snapshots folder";
+        }
+        if (MOVED_STORE.equals(category)) {
+            return holdsOnlyStores(p) ? null : "it holds more than backups";
+        }
+        return "an unknown kind of entry";
+    }
+
+    /** Whether a folder holds only what a backup folder does (stores, _environments, its own files), and some. */
+    static boolean holdsOnlyStores(Path dir) {
+        if (!Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return !Files.exists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS);  // gone: nothing to delete
+        }
+        boolean any = false;
+        for (Path child : FileOps.children(dir)) {
+            String name = child.getFileName().toString();
+            if (name.equals("_environments") || name.equals(".temp-copies")) {
+                any = true;
+            } else if (Files.isDirectory(child, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(child.resolve("store.db"))) {
+                any = true;
+            } else if (!(name.startsWith(MANIFEST_FILENAME) || name.equals("dragonbackup-game-folder.txt") || name.equals(".DS_Store")
+                    || name.equals("Thumbs.db") || name.equals("desktop.ini"))) {
+                return false;
+            }
+        }
+        return any;
+    }
+
+    private static boolean refused(Map<String, Object> entry, Path manifestPath) {
+        String why = refusal(entry);
+        if (why != null) {
+            Log.warning("Not deleting " + entry.get("path") + ", listed in " + manifestPath + ": " + why + "; dropped from the list");
+        }
+        return why != null;
+    }
+
     private static void bump(Map<String, Object> summary, String prefix, Map<String, Object> entry, Path root) {
         summary.put(prefix + "_world", (Long) summary.get(prefix + "_world") + 1);
         if (hasEnvironment(entry, root)) {
@@ -374,6 +457,9 @@ final class Orphans {
             Path artifact = Paths.get(String.valueOf(e.getOrDefault("path", "")));
             if (!categories.contains(e.get("category"))) {
                 kept.add(e);
+                continue;
+            }
+            if (refused(e, manifestPath)) {
                 continue;
             }
             long size = e.get("size_bytes") instanceof Long ? (Long) e.get("size_bytes") : FileOps.treeSize(artifact);

@@ -1809,8 +1809,35 @@ final class ModCommands {
         return out;
     }
 
+    /** The lock a restore helper holds while it swaps (the mods wait for it before opening a world). */
+    static Path helperLock(Path stateFile) {
+        return stateFile.resolveSibling(stateFile.getFileName() + ".lock");
+    }
+
     int completeRestoreSwap(Main.ArgsView a) {
         Path stateFile = path(require(a, "--state-file"));
+        Path lockFile = helperLock(stateFile);
+        // Held until this process ends (the system releases it if the helper dies): a server
+        // started again at once by a script waits for it before opening its world.
+        try (FileChannel lock = FileChannel.open(lockFile, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+            if (lock.tryLock() == null) {
+                err.println("Error: another restore helper is running for " + stateFile);
+                return 1;
+            }
+            int code = completeRestoreSwapLocked(a, stateFile);
+            try {
+                Files.deleteIfExists(lockFile);
+            } catch (IOException ignored) {
+                // Windows: deleted by the next one
+            }
+            return code;
+        } catch (IOException e) {
+            err.println("Error: could not lock " + lockFile + ": " + e.getMessage());
+            return 1;
+        }
+    }
+
+    private int completeRestoreSwapLocked(Main.ArgsView a, Path stateFile) {
         Long waitPid = a.one("--wait-pid") != null ? Long.parseLong(a.one("--wait-pid")) : null;
         try {
             Map<String, Object> state = FileOps.readJsonObject(stateFile);

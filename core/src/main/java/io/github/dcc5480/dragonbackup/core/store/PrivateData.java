@@ -34,7 +34,7 @@ public final class PrivateData {
     public static final List<String> KEYS = Collections.unmodifiableList(Arrays.asList(
             "world_root", "environment_root", "linked_world_root", "linked_world_roots", "linked_environment_root",
             "environment_store", "linked_world_store", "linked_environment_store", "policy_files", "initiated_by",
-            "import_source"));
+            "import_source", "symlinks"));
     /** Links to other stores: also in the manifest, relative to the backup folder, when inside it. */
     public static final List<String> STORE_LINKS = Collections.unmodifiableList(Arrays.asList(
             "environment_store", "linked_world_store", "linked_environment_store"));

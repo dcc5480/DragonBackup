@@ -281,6 +281,14 @@ public final class DragonBackupCommands {
         return Arrays.asList("start", "list", "info", "note", "restore", "prune").contains(sub);
     }
 
+    /** Who a command came from, for a restore's confirmation: a player's UUID, else the console, else a name. */
+    static String requester(CommandSender source) {
+        if (source.uuid() != null && !source.uuid().isEmpty()) {
+            return "uuid:" + source.uuid();
+        }
+        return source.isConsole() ? "console" : "name:" + source.name();
+    }
+
     /** Tab completion for the word being typed ({@code args} includes it, possibly empty). */
     public static List<String> complete(String[] args) {
         List<String> options;
@@ -859,7 +867,7 @@ public final class DragonBackupCommands {
 
         // The request counts at once, so a restore confirm sent right after it (by a script, or
         // a quick hand) waits for the check below rather than finding nothing to confirm.
-        final PendingRestoreRequest request = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source.name(),
+        final PendingRestoreRequest request = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source,
             System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
         request.note = note;
         request.checking = true;
@@ -1115,7 +1123,7 @@ public final class DragonBackupCommands {
         if (!result.ok) {
             return;
         }
-        PendingRestoreRequest pending = new PendingRestoreRequest(Integer.valueOf(request.snapshotVersion), null, source.name(),
+        PendingRestoreRequest pending = new PendingRestoreRequest(Integer.valueOf(request.snapshotVersion), null, source,
             System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
         pending.chunks = request;
         pending.note = note;
@@ -1147,6 +1155,11 @@ public final class DragonBackupCommands {
             wait.setDaemon(true);
             wait.start();
             return 1;
+        }
+        if (!request.requester.equals(requester(source))) {
+            source.sendMessage("§eOnly " + request.requesterName + ", who asked for this restore, can confirm it. "
+                + "/dragonbackup restore cancel cancels it.");
+            return 0;
         }
         int required = request.chunks != null ? DragonBackupPermissions.CHUNK_RESTORE : DragonBackupPermissions.RESTORE;
         if (level < required) {
@@ -1380,6 +1393,8 @@ public final class DragonBackupCommands {
         private final Integer snapshotVersion;
         private final Integer environmentSnapshotVersion;
         private final String requesterName;
+        /** Who asked (see requester): only they can confirm it. */
+        private final String requester;
         private final long expiresAtMs;
         private BackupProcess.ChunkRestoreRequest chunks;
         /** Recorded with the pre-restore backup. */
@@ -1388,10 +1403,11 @@ public final class DragonBackupCommands {
         private volatile boolean checking;
         private final java.util.concurrent.CountDownLatch checked = new java.util.concurrent.CountDownLatch(1);
 
-        private PendingRestoreRequest(Integer snapshotVersion, Integer environmentSnapshotVersion, String requesterName, long expiresAtMs) {
+        private PendingRestoreRequest(Integer snapshotVersion, Integer environmentSnapshotVersion, CommandSender source, long expiresAtMs) {
             this.snapshotVersion = snapshotVersion;
             this.environmentSnapshotVersion = environmentSnapshotVersion;
-            this.requesterName = requesterName;
+            this.requesterName = source.name();
+            this.requester = requester(source);
             this.expiresAtMs = expiresAtMs;
         }
     }

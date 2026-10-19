@@ -509,7 +509,8 @@ public class DragonBackupConfig {
     public File getStoreLogsDir(String worldName) {
         // The store's private folder (core's PrivateData): status files name folders on this machine.
         File logsDir = new File(new File(new File(getBackupStoreDir(), worldName), "private"), "logs");
-        if (!logsDir.exists()) {
+        // Never inside a missing store outside the game folder: that would make it again (StoreLocation.unavailable).
+        if (!logsDir.exists() && StoreLocation.unavailable() == null) {
             logsDir.mkdirs();
         }
         return logsDir;
@@ -520,7 +521,7 @@ public class DragonBackupConfig {
 
     public File getNotifyDirectory(String worldName) {
         File notifyDir = new File(getStoreLogsDir(worldName), "notify");
-        if (!notifyDir.exists()) {
+        if (!notifyDir.exists() && notifyDir.getParentFile().isDirectory()) {
             notifyDir.mkdirs();
         }
         pruneNotifyFiles(notifyDir);

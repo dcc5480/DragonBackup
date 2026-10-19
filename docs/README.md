@@ -4,6 +4,8 @@ For players and server operators:
 
 - [Installing](install.md): which jar, installation, settings, troubleshooting
 - [Using Dragon Backup](guide.md): backing up, scheduling, restoring, what is kept
+- [Files and folders](files.md): where settings, rules, backups and logs are kept, for
+  singleplayer, servers and Bukkit
 - [The command-line tool](command-line.md): restoring single files, checking stores,
   importing old backups, moving stores between computers
 - [Version coverage](versions.md): which jar runs which Minecraft version

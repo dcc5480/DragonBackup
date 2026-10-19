@@ -143,6 +143,26 @@ The work is split by region file. Each worker reads the store through its own SQ
 connection, and a single writer thread records results in a fixed order. Snapshots
 therefore come out identical whatever the thread count.
 
+### Five months of hourly backups of a modded world
+
+A modded 1.7.10 singleplayer world, played on Windows and backed up every hour of play from
+May to September 2026 by test versions from before the rename (which wrote every snapshot's
+list of chunks whole), 279 snapshots in all. The world grew from 2.30 to 3.94 million chunks.
+
+| | Stored | Share |
+|---|---|---|
+| Chunks stored the first time they appear | 15.14 GiB | 83% |
+| Diffs of changed chunks (6.0 million, 267 bytes on average) | 1.49 GiB | 8% |
+| Changed chunks stored whole (125,000, 4.6 KiB on average) | 0.55 GiB | 3% |
+| Other files | 0.01 GiB | 0.1% |
+| Snapshot lists (each written whole) | 1.07 GiB | 6% |
+
+The store file itself is 20.6 GiB for those 17.2 GiB of chunks and files: the rest is the
+database's records of each of the 10 million stored versions. Changes to chunks already
+stored took 11% across 279 hourly backups, and new terrain again most of the rest. With
+today's payload deltas the snapshot lists would take 230 MiB instead of 1.07 GiB (measured
+by writing those 279 lists as today's engine does).
+
 ## Store page size
 
 New stores use 64 KiB SQLite pages instead of SQLite's default
@@ -548,6 +568,23 @@ refer to it (by its content hash, which the same index answers) and either keepi
 moving its data to one of them. That is a few index lookups per deleted version, not a scan
 of the store.
 
+## Store format 11: symbolic links
+
+Symbolic links (and Windows junctions) in a world or game folder are recorded as links, not
+followed: `symlinks` in a snapshot's metadata maps each link's path to its target as
+written, and like the folders a snapshot came from it goes to the snapshot's private file
+(`private/snapshots/`), since targets are often absolute paths. Before format 11 a link to a
+file was stored as a copy of that file and a link to a folder was left out without a word.
+Each backup with links names them in a warning, and so does a backup with paths it could not
+read.
+
+A whole-snapshot restore makes a link again only when it cannot lead outside the restored
+folder: a relative target whose `..` steps all come first and stay inside, in a folder that
+is not itself a link, after every file is written. Other links are named in a warning, so a
+store from someone else cannot point the game at a file elsewhere. `validate` checks that
+each recorded link is still the same link in the source. Format 10 stores need no change; a
+format 10 engine refuses a format 11 store, which it would restore without its links.
+
 ## Store format 10: the private part
 
 Paths a rule marks private (`?pattern`, `--private`; by default logs anywhere, a world's
@@ -596,7 +633,7 @@ may have a private part, so that older versions, which would restore without it,
 
 ## Store format 9
 
-The store format to be kept from the first release on (now with format 10's private part). Format 8 stores are upgraded in
+The store format to be kept from the first release on (now with format 10's private part and format 11's links). Format 8 stores are upgraded in
 place the first time a backup or an editing command writes to them. Commands that only
 read a store (`BackupStore.openReadOnly`) never upgrade it: they open it read-only, and
 temporary tables and views stand in for the tables and columns an older store lacks.

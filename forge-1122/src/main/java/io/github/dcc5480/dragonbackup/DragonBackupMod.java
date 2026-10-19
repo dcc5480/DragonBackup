@@ -206,6 +206,8 @@ public class DragonBackupMod {
             }
         });
         DragonBackupConfig.setConfigDirectory(new java.io.File("config").toPath());
+        // A restore helper still swapping in a restore (a server started again at once): wait before any world opens.
+        BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory());
         DragonBackupConfig.load();
         MinecraftForge.EVENT_BUS.register(new ForgeTicks());
         BackupScheduler.setTickAvailable(true);

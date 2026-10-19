@@ -1,0 +1,125 @@
+"""Symbolic links in a world (store format 11): backed up as links, not followed, in the
+snapshot's private data; a restore makes again only those that cannot lead outside the
+restored folder, whatever a store from someone else says."""
+import json
+import os
+
+import pytest
+
+from conftest import cli
+from test_chunk_restore import VERSION
+from test_end_to_end import write_world
+
+
+def _can_link(tmp_path):
+    try:
+        os.symlink('x', tmp_path / 'probe')
+        os.remove(tmp_path / 'probe')
+        return True
+    except (OSError, NotImplementedError):
+        return False
+
+
+@pytest.fixture
+def linked_world(tmp_path):
+    if not _can_link(tmp_path):
+        pytest.skip('this system makes no symbolic links (Windows without developer mode)')
+    world = tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    (world / 'data').mkdir(exist_ok=True)
+    (world / 'data' / 'notes.txt').write_text('kept')
+    outside = tmp_path / 'elsewhere'
+    outside.mkdir()
+    (outside / 'big.dat').write_bytes(b'x' * 1000)
+    os.symlink('notes.txt', world / 'data' / 'notes-link.txt')          # inside, a file
+    os.symlink('data', world / 'data-link')                             # inside, a folder
+    os.symlink(str(outside / 'big.dat'), world / 'absolute-link.dat')   # outside, absolute
+    os.symlink('../elsewhere', world / 'up-link')                       # outside, relative
+    return world
+
+
+def _private_snapshot(store):
+    files = sorted((store / 'private' / 'snapshots').glob('*.json'))
+    return json.loads(files[-1].read_text())
+
+
+def test_links_are_kept_as_links_and_made_again_when_they_stay_inside(tmp_path, linked_world):
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert '4 symbolic link(s) kept as links' in proc.stdout + proc.stderr
+    # In the private data only: the targets name folders on this machine.
+    manifest = json.loads(sorted((store / 'snapshots').glob('*.json'))[-1].read_text())
+    assert 'symlinks' not in manifest['metadata']
+    assert _private_snapshot(store)['symlinks'] == {
+        'absolute-link.dat': str(tmp_path / 'elsewhere' / 'big.dat'), 'data-link': 'data',
+        'data/notes-link.txt': 'notes.txt', 'up-link': '../elsewhere'}
+    # Not followed: what an outside link points to is not stored.
+    assert 'absolute-link.dat' not in json.dumps(manifest)
+    assert cli('--store', str(store), 'validate', '0', str(linked_world)).returncode == 0
+
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert os.readlink(out / 'data' / 'notes-link.txt') == 'notes.txt'
+    assert os.readlink(out / 'data-link') == 'data'
+    assert (out / 'data-link' / 'notes.txt').read_text() == 'kept'
+    assert not os.path.lexists(out / 'absolute-link.dat') and not os.path.lexists(out / 'up-link')
+    assert '2 symbolic link(s) pointing outside the folder were not made again' in proc.stdout + proc.stderr
+
+    # A link changed in the source fails validation.
+    os.remove(linked_world / 'data-link')
+    os.symlink('region', linked_world / 'data-link')
+    proc = cli('--store', str(store), 'validate', '0', str(linked_world))
+    assert proc.returncode != 0 and 'data-link' in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize('links', [
+    {'a': '../../outside'},                       # climbs out
+    {'a': 'region/../../outside'},               # ".." after a name
+    {'a': '/etc'},                                # absolute
+    {'up': '.', 'up/x': '../../outside'},         # through another link
+    {'../escaped': 'region'},                     # the link itself outside
+])
+def test_a_crafted_store_makes_no_link_that_leads_outside(tmp_path, linked_world, links):
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    private = sorted((store / 'private' / 'snapshots').glob('*.json'))[-1]
+    data = json.loads(private.read_text())
+    data['symlinks'] = links
+    private.write_text(json.dumps(data))
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for key in links:
+        assert key == 'up' or not os.path.lexists(out / key), key
+    assert not os.path.lexists(tmp_path / 'out' / 'escaped')
+    assert 'made again' in proc.stdout + proc.stderr  # 'were not made again' or 'could not be made again'
+
+
+def test_a_store_copied_without_private_restores_without_its_links(tmp_path, linked_world):
+    import shutil
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    shutil.rmtree(store / 'private')
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (out / 'data' / 'notes.txt').read_text() == 'kept'
+    assert not any(os.path.islink(p) for p in out.rglob('*'))
+
+
+@pytest.mark.skipif(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0), reason='needs permissions that bind')
+def test_a_folder_that_cannot_be_read_is_named(tmp_path):
+    world = tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    locked = world / 'data' / 'locked'
+    locked.mkdir(parents=True)
+    (locked / 'secret.dat').write_bytes(b'1')
+    locked.chmod(0)
+    try:
+        proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment')
+    finally:
+        locked.chmod(0o755)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert '1 path(s) could not be read and are not in this backup: data/locked' in proc.stdout + proc.stderr

@@ -40,6 +40,8 @@ final class LegacyMod {
             }
         });
         DragonBackupConfig.setConfigDirectory(new File("config").toPath());
+        // A restore helper still swapping in a restore (a server started again at once): wait before any world opens.
+        BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory());
         DragonBackupConfig.load();
         TickRegistry.registerTickHandler(new ForgeTicks(), Side.SERVER);
         BackupScheduler.setTickAvailable(true);

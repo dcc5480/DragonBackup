@@ -35,13 +35,28 @@ public final class ChatCompat {
      * The message with its § codes turned into styles: this version's chat keeps a code's
      * color only on the first line when a message wraps, but a style on every line.
      */
+    /**
+     * The format a § code names, or null. Formatting.byCode(char) is missing before 1.15 (a
+     * server crashed on the first coloured reply), and each format's toString() is its code.
+     */
+    static Formatting format(char code) {
+        char lower = Character.toLowerCase(code);
+        for (Formatting f : Formatting.values()) {
+            String s = f.toString();
+            if (s.length() == 2 && s.charAt(1) == lower) {
+                return f;
+            }
+        }
+        return null;
+    }
+
     static LiteralText styled(String message) {
         LiteralText root = new LiteralText("");
         List<Formatting> formats = new ArrayList<>();
         StringBuilder run = new StringBuilder();
         for (int i = 0; i < message.length(); i++) {
             char c = message.charAt(i);
-            Formatting f = c == '\u00a7' && i + 1 < message.length() ? Formatting.byCode(message.charAt(i + 1)) : null;
+            Formatting f = c == '\u00a7' && i + 1 < message.length() ? format(message.charAt(i + 1)) : null;
             if (f == null) {
                 run.append(c);
                 continue;

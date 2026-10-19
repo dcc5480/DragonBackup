@@ -56,9 +56,10 @@ public final class BackupStore implements AutoCloseable {
      * file_parts.encoding; see FileEncoding and LargeFiles); 9 manifests hold no absolute
      * paths, which go with other private data into private/ (see PrivateData); 10 a
      * snapshot's private files may be in the private store (PrivateData.store), which it
-     * names by "private_snapshot".
+     * names by "private_snapshot"; 11 symbolic links are kept as links, in a snapshot's
+     * private data ("symlinks", see Manifests.SYMLINKS_KEY), not followed.
      */
-    public static final int STORE_FORMAT_VERSION = 10;
+    public static final int STORE_FORMAT_VERSION = 11;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 

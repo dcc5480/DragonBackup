@@ -248,6 +248,9 @@ public final class Validator {
                 readers.clear();
             }
         }
+        if (!onlyChunkRange) {
+            validateLinks(manifest, source, result);
+        }
         validatePrivatePart(manifest, source, maxErrors, result);
         return result;
     }
@@ -271,6 +274,31 @@ public final class Validator {
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;
             result.add(part.validate(((Number) version).intValue(), source, maxErrors));
+        }
+    }
+
+    /** The snapshot's symbolic links (Manifests.SYMLINKS_KEY): each still a link to the same target in the source. */
+    @SuppressWarnings("unchecked")
+    private static void validateLinks(Map<String, Object> manifest, Path source, Result result) {
+        Object meta = manifest.get("metadata");
+        Object links = meta instanceof Map ? ((Map<String, Object>) meta).get(Manifests.SYMLINKS_KEY) : null;
+        if (!(links instanceof Map)) {
+            return;
+        }
+        for (Map.Entry<String, Object> e : ((Map<String, Object>) links).entrySet()) {
+            Path p = source.resolve(e.getKey());
+            boolean link = Files.isSymbolicLink(p);
+            try {
+                link |= Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS).isOther();  // a Windows junction
+            } catch (IOException ignored) {
+                // missing: not a link
+            }
+            if (!link) {
+                result.error(result.fileErrors, e.getKey() + " - not a symbolic link in the source");
+            } else if (!SourceScan.linkTarget(p).equals(String.valueOf(e.getValue()))) {
+                result.error(result.fileErrors, e.getKey() + " - points to " + SourceScan.linkTarget(p) + ", not " + e.getValue());
+            }
         }
     }
 

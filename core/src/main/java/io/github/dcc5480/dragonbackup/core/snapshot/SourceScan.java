@@ -31,6 +31,14 @@ public final class SourceScan {
 
     public final List<Path> regionFiles = new ArrayList<>();
     public final List<Path> otherFiles = new ArrayList<>();
+    /**
+     * Symbolic links (and Windows junctions), by path: what they point to, as written. They
+     * are not followed: a backup keeps the link, not what it points to (see
+     * Manifests.SYMLINKS_KEY).
+     */
+    public final Map<String, String> links = new java.util.TreeMap<>();
+    /** Paths that could not be read ("path: why"), so not backed up. */
+    public final List<String> unreadable = new ArrayList<>();
     public final Path root;
     /** The files' lengths as the scan found them (for progress). */
     private final Map<Path, Long> sizes;
@@ -72,14 +80,6 @@ public final class SourceScan {
         }
     }
 
-    private static long sizeOf(Path file) {
-        try {
-            return Files.size(file);
-        } catch (IOException e) {
-            return 0;
-        }
-    }
-
     /** '/'-separated path of p relative to root. */
     public static String relative(Path root, Path p) {
         return BackupStore.normalizeKey(root.relativize(p).toString());
@@ -100,6 +100,8 @@ public final class SourceScan {
         for (Path p : otherFiles) {
             (privately.test(relative(root, p)) ? priv : main).otherFiles.add(p);
         }
+        main.links.putAll(links);  // links are in the snapshot's private data whatever the rules say
+        main.unreadable.addAll(unreadable);
         return new SourceScan[]{main, priv};
     }
 
@@ -116,6 +118,13 @@ public final class SourceScan {
                 if (compiled != null && compiled.excludes(relative(root, dir) + "/") && (canPrune || ScanPolicy.warnsAgainstSharing(dir))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
+                if (attrs.isOther()) {
+                    // A Windows junction (Java walks into them as folders): kept as a link.
+                    if (compiled == null || !compiled.excludes(relative(root, dir) + "/")) {
+                        scan.links.put(relative(root, dir), linkTarget(dir));
+                    }
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
                 return FileVisitResult.CONTINUE;
             }
 
@@ -124,14 +133,17 @@ public final class SourceScan {
                 if (compiled != null && compiled.excludes(relative(root, file))) {
                     return FileVisitResult.CONTINUE;
                 }
-                boolean regular = attrs.isRegularFile() || (attrs.isSymbolicLink() && Files.isRegularFile(file));
-                if (!regular) {
-                    return FileVisitResult.CONTINUE;
-                }
                 if (EXCLUDED_NAMES.contains(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
                 }
-                scan.sizes.put(file, attrs.isSymbolicLink() ? sizeOf(file) : attrs.size());
+                if (attrs.isSymbolicLink()) {
+                    scan.links.put(relative(root, file), linkTarget(file));
+                    return FileVisitResult.CONTINUE;
+                }
+                if (!attrs.isRegularFile()) {
+                    return FileVisitResult.CONTINUE;  // devices, sockets: not part of a world
+                }
+                scan.sizes.put(file, attrs.size());
                 if (classifyRegions && isRegionFile(file) && holdsChunks(file, attrs)) {
                     scan.regionFiles.add(file);
                 } else {
@@ -142,6 +154,10 @@ public final class SourceScan {
 
             @Override
             public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                if (!file.equals(root) && (compiled == null || !compiled.excludes(relative(root, file)))) {
+                    scan.unreadable.add(relative(root, file) + ": " + exc.getClass().getSimpleName()
+                            + (exc.getMessage() != null && !exc.getMessage().equals(file.toString()) ? " (" + exc.getMessage() + ")" : ""));
+                }
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -149,6 +165,19 @@ public final class SourceScan {
         scan.regionFiles.sort(byParts);
         scan.otherFiles.sort(byParts);
         return scan;
+    }
+
+    /** What a link points to, as written (a junction's target can only be read as where it leads). */
+    static String linkTarget(Path link) {
+        try {
+            return Files.readSymbolicLink(link).toString();
+        } catch (IOException | UnsupportedOperationException e) {
+            try {
+                return link.toRealPath().toString();
+            } catch (IOException e2) {
+                return "";
+            }
+        }
     }
 
     /** Orders paths by their name components (as Python sorts Path objects). */

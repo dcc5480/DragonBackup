@@ -31,6 +31,7 @@ import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -263,6 +264,35 @@ class CoreFormatsTest {
             Compression.Container c = Compression.decompressNbtContainer(packed);
             assertArrayEquals(raw, c.raw);
             assertEquals(container, c.container);
+        }
+    }
+
+    @Test
+    void nbtNestedDeeperThanMinecraftAllowsIsRefused() {
+        // compound > list "a" (of lists) > list > ... > empty list
+        for (int levels : new int[]{Nbt.MAX_DEPTH, Nbt.MAX_DEPTH + 1}) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            out.write(10);
+            out.write(0);
+            out.write(0);
+            out.write(9);
+            out.write(0);
+            out.write(1);
+            out.write('a');
+            for (int i = 1; i < levels; i++) {  // "a" and the lists inside it: of lists, one element each
+                out.write(9);
+                out.write(new byte[]{0, 0, 0, 1}, 0, 4);
+            }
+            out.write(0);  // the innermost: an empty list (not a level: nothing is inside)
+            out.write(new byte[]{0, 0, 0, 0}, 0, 4);
+            out.write(0);  // end of the root compound
+            byte[] data = out.toByteArray();
+            if (levels <= Nbt.MAX_DEPTH) {
+                assertEquals(1, Nbt.parse(data).value.size());
+            } else {
+                Nbt.NbtFormatException e = assertThrows(Nbt.NbtFormatException.class, () -> Nbt.parse(data));
+                assertTrue(e.getMessage().contains("nested"), e.getMessage());
+            }
         }
     }
 
