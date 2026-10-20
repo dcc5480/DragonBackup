@@ -149,6 +149,19 @@ def install_world(source: Path, saves: Path, name: str, cheats: bool = True) -> 
     return dest
 
 
+
+class ScreenLockedError(RuntimeError):
+    """A client that cannot start while the screen is locked (see TestClient.start)."""
+
+
+def screen_locked() -> bool:
+    """Whether the macOS screen is locked (CGSSessionScreenIsLocked in the session)."""
+    try:
+        out = subprocess.run(['ioreg', '-n', 'Root', '-d1', '-a'], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return re.search(r'<key>CGSSessionScreenIsLocked</key>\s*<true/>', out) is not None
+
 class TestClient:
     """A throwaway game directory plus the running client process."""
 
@@ -198,6 +211,10 @@ class TestClient:
     def start(self, timeout: float = 1800, server: Optional[tuple] = None, attempts: int = 3) -> None:
         """Launch the client (relaunching on transient failures); with server=(host, port)
         it connects straight to that server (the autopilot reports 'event joined')."""
+        if platform.system() == 'Darwin' and fetch.release(self.mc_version) < (13, 0) and screen_locked():
+            # An LWJGL 2 client hangs creating its window while the screen is locked, and a
+            # hung one cannot be killed (only a logout clears it): refuse instead.
+            raise ScreenLockedError(f'the screen is locked: a {self.mc_version} client (LWJGL 2) would hang starting')
         for attempt in range(attempts):
             try:
                 return self._start_once(timeout, server)
@@ -240,6 +257,11 @@ class TestClient:
         # must kill that too (killing only portablemc leaves an orphaned game window).
         self.process = subprocess.Popen(cmd, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=True)
+        if platform.system() == 'Darwin':
+            # Keep the display awake while the client runs, so an idle screen does not lock
+            # under it (see start); caffeinate ends with the process it watches.
+            subprocess.Popen(['caffeinate', '-dims', '-w', str(self.process.pid)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         _live_process_groups.add(self.process.pid)
 
         def pump(process=self.process):
