@@ -238,9 +238,10 @@ Options:
   --restore-environment    Also restore the linked environment snapshot
   --environment-output DIR Where to restore it (default: a folder next to OUTPUT named
                            after the environment)
-  --outside-links          Also make again symbolic links that point outside OUTPUT
-                           (only for your own backups: a link from someone else could
-                           point the game at any file)
+  --outside-links MODE     Symbolic links that point outside OUTPUT: off (the default)
+                           refuses the restore, naming them; ignore restores without
+                           them; on makes them again too (only for your own backups: a
+                           link from someone else could point the game at any file)
 
 Examples:
   PROG --store dragon_backups/MyWorld restore 12 restored/MyWorld

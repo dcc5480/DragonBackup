@@ -2400,6 +2400,7 @@ public class BackupProcess {
         private final Integer environmentSnapshotVersion;
         private final AbstractBackupTask helper;
         private volatile boolean running = false;
+        private volatile String restoreError;
         private long startTime;
         private Path restoreSessionRoot;
         private Path restoredWorldRoot;
@@ -2856,9 +2857,7 @@ public class BackupProcess {
                 Collections.addAll(command, "--swap-into", liveWorldRoot.toAbsolutePath().toString(), "--snapshot-kind", "world",
                     "--backup-policy-file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString(),
                     "--restore-policy-file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
-                if (cfg.restoreOutsideLinks) {
-                    command.add("--outside-links");
-                }
+                Collections.addAll(command, "--outside-links", cfg.outsideLinksMode());
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -2867,7 +2866,7 @@ public class BackupProcess {
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess);
                 if (exitCode != 0) {
-                    helper.notifyOps("Restore failed while rebuilding snapshot #" + version + " (exit code " + exitCode + ").");
+                    helper.notifyOps("Restore failed while rebuilding snapshot #" + version + " (" + restoreFailure(exitCode) + ").");
                     return false;
                 }
 
@@ -2908,9 +2907,7 @@ public class BackupProcess {
                 for (com.google.gson.JsonElement relative : environmentPreserveExcludes(liveWorldRoot, liveEnvironmentRoot)) {
                     Collections.addAll(command, "--exclude-path", relative.getAsString());
                 }
-                if (cfg.restoreOutsideLinks) {
-                    command.add("--outside-links");
-                }
+                Collections.addAll(command, "--outside-links", cfg.outsideLinksMode());
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -2919,7 +2916,8 @@ public class BackupProcess {
                 Process restoreProcess = pb.start();
                 int exitCode = waitForRestoreProcess(restoreProcess);
                 if (exitCode != 0) {
-                    helper.notifyOps("Environment restore failed while rebuilding snapshot #" + environmentSnapshotVersion + " (exit code " + exitCode + ").");
+                    helper.notifyOps("Environment restore failed while rebuilding snapshot #" + environmentSnapshotVersion + " ("
+                        + restoreFailure(exitCode) + ").");
                     return false;
                 }
 
@@ -2935,22 +2933,35 @@ public class BackupProcess {
             }
         }
 
+        /** The engine's error line from the last restore process ("Error: ..."), or the exit code. */
+        private String restoreFailure(int exitCode) {
+            String error = restoreError;
+            return error != null ? error : "exit code " + exitCode;
+        }
+
         private int waitForRestoreProcess(Process process) {
             helper.canceller.track(process);
+            restoreError = null;
             try {
-                new Thread(() -> {
+                Thread reader = new Thread(() -> {
                     try (Scanner scanner = new Scanner(process.getInputStream())) {
                         while (scanner.hasNextLine()) {
                             String line = scanner.nextLine();
-                            if (DragonBackupConfig.isVerbose()) {
+                            if (line.startsWith("Error: ")) {
+                                restoreError = line.substring("Error: ".length());
+                                Log.warn("[backup] {}", line);
+                            } else if (DragonBackupConfig.isVerbose()) {
                                 Log.info("[backup] {}", line);
                             }
                         }
                     }
-                }, "DragonBackup-RestoreOutputReader").start();
+                }, "DragonBackup-RestoreOutputReader");
+                reader.start();
 
                 // The progress tracker reads the progress file and shows it.
-                return process.waitFor();
+                int exitCode = process.waitFor();
+                reader.join(2000);
+                return exitCode;
             } catch (InterruptedException e) {
                 Log.error("Restore process interrupted", e);
                 process.destroyForcibly();
@@ -3885,6 +3896,7 @@ public class BackupProcess {
 
     static class AbstractBackupTask extends Thread {
         private static final String ENVIRONMENT_WARNING = "Warning: environment: ";
+        private static final String WORLD_WARNING = "Warning: world: ";
         /** How long a backup or restore waits for the world save before it gives up. */
         static final long SAVE_OFF_TIMEOUT_MINUTES = 10;
 
@@ -4170,6 +4182,8 @@ public class BackupProcess {
          * holds locked (TreeCopy).
          */
         private boolean copyTree(Path sourceDir, Path dest) throws IOException, InterruptedException {
+            // A world folder that is itself a link: its contents, not the link (as the engine reads it).
+            sourceDir = sourceDir.toRealPath();
             String os = System.getProperty("os.name").toLowerCase();
             // What the backup will leave out is not copied either (the same rules, read by the engine).
             java.util.function.Predicate<String> leaveOut = EmbeddedEngine.worldCopyFilter(DragonBackupConfig.getModDirectory(),
@@ -4562,13 +4576,15 @@ public class BackupProcess {
         private int waitForBackupProcess(Process process) {
             try {
                 // Stream output to log — required to avoid blocking the process
-                List<String> environmentWarnings = Collections.synchronizedList(new ArrayList<String>());
+                List<String> engineWarnings = Collections.synchronizedList(new ArrayList<String>());
                 Thread reader = new Thread(() -> {
                     try (Scanner scanner = new Scanner(process.getInputStream())) {
                         while (scanner.hasNextLine()) {
                             String line = scanner.nextLine();
                             if (line.startsWith(ENVIRONMENT_WARNING)) {
-                                environmentWarnings.add(line.substring(ENVIRONMENT_WARNING.length()));
+                                engineWarnings.add("Environment: " + line.substring(ENVIRONMENT_WARNING.length()));
+                            } else if (line.startsWith(WORLD_WARNING)) {
+                                engineWarnings.add("World: " + line.substring(WORLD_WARNING.length()));
                             }
                             if (line.contains("OutOfMemoryError")) {
                                 ranOutOfMemory = true;
@@ -4583,7 +4599,7 @@ public class BackupProcess {
 
                 int exitCode = process.waitFor();
                 reader.join(5000);
-                notifyEnvironmentWarnings(environmentWarnings);
+                notifyEngineWarnings(engineWarnings);
                 return exitCode;
 
             } catch (InterruptedException e) {
@@ -4595,11 +4611,12 @@ public class BackupProcess {
         }
 
         /**
-         * Shows operators what the engine found in the environment: an old world or a large
+         * Shows operators what the engine found: in the environment, an old world or a large
          * archive left in the server folder is backed up too, unless an ignore rule leaves it
-         * out. The engine reports each one once, when it first appears.
+         * out (each reported once, when it first appears); in either, a new symbolic link whose
+         * target is not in the backup, or a path that could not be read.
          */
-        private void notifyEnvironmentWarnings(List<String> warnings) {
+        private void notifyEngineWarnings(List<String> warnings) {
             List<String> copy;
             synchronized (warnings) {
                 copy = new ArrayList<String>(warnings);
@@ -4609,9 +4626,9 @@ public class BackupProcess {
             }
             runServerTaskSafely(() -> {
                 for (String warning : copy) {
-                    broadcastMessage("§e[DragonBackup] Environment: " + warning, true);
+                    broadcastMessage("§e[DragonBackup] " + warning, true);
                 }
-            }, "broadcast environment warnings");
+            }, "broadcast backup warnings");
         }
 
         private void handleBackupResult(int exitCode) {

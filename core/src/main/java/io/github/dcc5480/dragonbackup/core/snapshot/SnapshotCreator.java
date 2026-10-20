@@ -274,6 +274,7 @@ public final class SnapshotCreator {
             SnapshotCreator creator = new SnapshotCreator(priv, p);
             int privateVersion = creator.create(source);
             warnings.addAll(creator.warnings);
+            alerts.addAll(creator.alerts);
             opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) privateVersion);
         }
     }
@@ -303,8 +304,22 @@ public final class SnapshotCreator {
                 opt.metadata = new LinkedHashMap<>();
             }
             opt.metadata.put(Manifests.SYMLINKS_KEY, new java.util.TreeMap<String, Object>(scan.links));
-            warn(scan.links.size() + " symbolic link(s) kept as links, not followed (what they point to is not in this backup;"
-                    + " a restore makes again those that point inside the folder): " + some(scan.links.entrySet(), 5));
+            String warning = scan.links.size() + " symbolic link(s) kept as links, not followed (what they point to is not in this"
+                    + " backup; a restore makes again those that point inside the folder): " + some(scan.links.entrySet(), 5);
+            warnings.add(warning);
+            Log.warning(warning);
+            // Operators hear of a link when it first appears or changes, not at every backup.
+            Map<String, Object> before = previousLinks(prevVersion);
+            List<String> changed = new ArrayList<>();
+            for (Map.Entry<String, String> e : scan.links.entrySet()) {
+                if (!e.getValue().equals(before.get(e.getKey()))) {
+                    changed.add(e.getKey() + " -> " + e.getValue());
+                }
+            }
+            if (!changed.isEmpty()) {
+                alerts.add(changed.size() + " new symbolic link(s) kept as links, not followed: what they point to is not in this"
+                        + " backup (" + some(changed, 5) + ")");
+            }
         }
         if (!scan.unreadable.isEmpty()) {
             warn(scan.unreadable.size() + " path(s) could not be read and are not in this backup: " + some(scan.unreadable, 5));
@@ -655,6 +670,12 @@ public final class SnapshotCreator {
 
     /** Warnings about this backup, also written to the store log (region files kept as ordinary files). */
     public final List<String> warnings = new ArrayList<>();
+
+    /**
+     * The warnings for operators in game (the mods show them in chat): all of them, except
+     * that links are named only when they are new or changed since the snapshot before.
+     */
+    public final List<String> alerts = new ArrayList<>();
 
     /** .mcc files stored with their oversized chunks, so not again as files. */
     private final List<String> consumedMcc = new ArrayList<>();
@@ -1573,7 +1594,23 @@ public final class SnapshotCreator {
 
     private void warn(String warning) {
         warnings.add(warning);
+        alerts.add(warning);
         Log.warning(warning);
+    }
+
+    /** The symbolic links the snapshot before recorded (none if there is none, or it cannot be read). */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> previousLinks(Integer prevVersion) {
+        if (prevVersion == null || opt.privatePart) {
+            return java.util.Collections.emptyMap();
+        }
+        try {
+            Object meta = Manifests.loadMain(store, prevVersion).get("metadata");
+            Object links = meta instanceof Map ? ((Map<String, Object>) meta).get(Manifests.SYMLINKS_KEY) : null;
+            return links instanceof Map ? (Map<String, Object>) links : java.util.Collections.emptyMap();
+        } catch (IOException | RuntimeException e) {
+            return java.util.Collections.emptyMap();
+        }
     }
 
     /**

@@ -53,7 +53,11 @@ Commands need a Dragon Backup permission level:
 | 3 | Restores of a range of chunks, of at most 32 chunks a side; the schedule and quiet scheduled backups | 4 |
 | 4 | Restores of the world or the game folder, pruning | 4 |
 
-- **Servers:** the console can use everything. Players get the levels their op level
+- **Servers:** the console can use everything. Over RCON, a command that answers after a
+  moment (`list`, `info`, `note`, restore checks) first replies that it is working, so RCON
+  tools that wait for each reply do not hang. The answer itself does not reach RCON, which
+  returns only what a command writes at once: use the console or the
+  [command line](command-line.md) for these. Players get the levels their op level
   reaches (`minecraftOpLevels` in the [settings](install.md#configuration); `-1` or `5`
   there means no op level reaches that level, as in `[2, 3, 3, 4, -1]`), unless
   `/dragonbackup op` gave them another (below). On Bukkit servers (Spigot, Paper), which
@@ -407,16 +411,22 @@ Rule files from versions before 0.1.0 (`.dragonbackupignore` and its variants) a
 these names once.
 
 Symbolic links (and Windows junctions) are backed up as links, not followed: what a link
-points to is not in the backup, and each backup with links names them. The links are kept
+points to is not in the backup. Each backup with links names them in its log, and operators
+see a link in chat when it first appears or changes, so a folder kept elsewhere through a
+link (a world's `region/` on another drive, say) is noticed. The links are kept
 in the store's private part, since they often name folders on this computer by full path.
-A restore makes a link again only if it points inside the restored folder (`../region` from
-a subfolder, say). One pointing elsewhere is named in the log, to be made again by hand: a
-link from someone else's store could point the game at any file, which it would then write
-into (a region file linked to a document, say). If your own links point elsewhere, such as
-to worlds or a mods folder on another drive, set `restoreOutsideLinks` to `true` in the
-[settings](install.md#configuration). Windows makes links only in developer mode or for an
-administrator; a junction comes back as a link. A folder that cannot be read (no
-permission) is named in a warning too, and is not in that backup.
+A restore makes a link again if it points inside the restored folder (`../region` from a
+subfolder, say). Links pointing elsewhere need a choice, since a link from someone else's
+store could point the game at any file, which it would then write into (a region file
+linked to a document, say): by default, a restore of a snapshot with such links is refused
+before anything changes, and names them. Set `restoreOutsideLinks` in the
+[settings](install.md#configuration) to `"ignore"` to restore without them (they are named
+in the log, to be made again by hand), or, if they are your own, such as links to worlds
+or a mods folder on another drive, to `"on"` to make them again. Windows makes links only
+in developer mode or for an administrator; a junction comes back as a link (its target is
+a full path, so it counts as pointing elsewhere). A world folder that is itself a link is
+backed up through it, as the world. A folder that cannot be read (no permission) is named
+in a warning too, and is not in that backup.
 
 Nothing Dragon Backup deletes or moves follows a link or junction: deleting a folder with a
 junction in it removes the junction, never what it leads to. Folders and files Windows marks

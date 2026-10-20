@@ -82,11 +82,36 @@ public final class Restorer {
      * only cost time and space.
      */
     public java.util.function.Predicate<String> leaveOut;
+    /** What a full restore does with links that point outside the restored folder (see OutsideLinks). */
+    public OutsideLinks outsideLinks = OutsideLinks.REFUSE;
+
     /**
-     * Also make again links that point outside the restored folder (--outside-links, the
-     * mods' restoreOutsideLinks): for links of your own, to folders elsewhere on this computer.
+     * Symbolic links pointing outside the restored folder (--outside-links, the mods'
+     * restoreOutsideLinks): links of your own, to folders elsewhere on this computer, or from
+     * a store made by someone else, pointing the game at a file it would then write into.
      */
-    public boolean outsideLinks;
+    public enum OutsideLinks {
+        /** "off": refuse the restore before writing anything, naming the links (the default). */
+        REFUSE,
+        /** "ignore": restore without them, naming them in a warning. */
+        IGNORE,
+        /** "on": make them again too, named in a warning. */
+        MAKE;
+
+        /** off, ignore or on (null: off). */
+        public static OutsideLinks parse(String value) {
+            if (value == null || value.equalsIgnoreCase("off")) {
+                return REFUSE;
+            }
+            if (value.equalsIgnoreCase("ignore")) {
+                return IGNORE;
+            }
+            if (value.equalsIgnoreCase("on")) {
+                return MAKE;
+            }
+            throw new IllegalArgumentException("not off, ignore or on: " + value);
+        }
+    }
 
     public Restorer(BackupStore store, int threads, Consumer<String> log) {
         this.store = store;
@@ -181,6 +206,15 @@ public final class Restorer {
                 });
             }
         }
+        if (sink == null && onlyRegions == null && onlyFiles == null && outsideLinks == OutsideLinks.REFUSE) {
+            List<String> outside = outsideLinks(manifest, output.toAbsolutePath().normalize());
+            if (!outside.isEmpty()) {
+                throw new IOException("Nothing was restored: snapshot " + version + " has " + outside.size() + " symbolic link(s)"
+                        + " pointing outside the restored folder: " + String.join(", ", outside) + ". Restore without them with"
+                        + " --outside-links ignore (the mods' restoreOutsideLinks: \"ignore\"), or, if they are your own, make them"
+                        + " again with --outside-links on (\"on\")");
+            }
+        }
         if (sink == null && PortableNames.WINDOWS) {
             refuseWindowsNames(regions, result, true);
             refuseWindowsNames(files, result, false);
@@ -272,7 +306,7 @@ public final class Restorer {
                 continue;
             }
             boolean inside = linkStaysInside(root, link, target);
-            if (!inside && !(outsideLinks && linkPlaceInside(root, link))) {
+            if (!inside && !(outsideLinks == OutsideLinks.MAKE && linkPlaceInside(root, link))) {
                 outside.add(key + " -> " + target);
                 continue;
             }
@@ -293,8 +327,8 @@ public final class Restorer {
         }
         if (!outside.isEmpty()) {
             result.warnings.add(outside.size() + " symbolic link(s) pointing outside the folder were not made again (make them by hand"
-                    + " if they are yours, or allow them with " + (outsideLinks ? "a place inside the folder" : "--outside-links or the"
-                    + " mods' restoreOutsideLinks") + "): " + String.join(", ", outside));
+                    + " if they are yours, or allow them with " + (outsideLinks == OutsideLinks.MAKE ? "a place inside the folder"
+                    : "--outside-links on or the mods' restoreOutsideLinks") + "): " + String.join(", ", outside));
         }
         if (!madeOutside.isEmpty()) {
             result.warnings.add(madeOutside.size() + " symbolic link(s) pointing outside the folder were made again, as allowed: "
@@ -303,6 +337,27 @@ public final class Restorer {
         if (!failed.isEmpty()) {
             result.warnings.add(failed.size() + " symbolic link(s) could not be made again: " + String.join(", ", failed));
         }
+    }
+
+    /** The snapshot's links (as "path -> target") that restoreLinks would not count as staying inside root. */
+    @SuppressWarnings("unchecked")
+    private List<String> outsideLinks(Map<String, Object> manifest, Path root) {
+        List<String> outside = new ArrayList<>();
+        Object meta = manifest.get("metadata");
+        Object links = meta instanceof Map ? ((Map<String, Object>) meta).get(Manifests.SYMLINKS_KEY) : null;
+        if (links instanceof Map) {
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) links).entrySet()) {
+                String key = e.getKey();
+                if (leaveOut != null && leaveOut.test(key)) {
+                    continue;
+                }
+                Path link = root.resolve(key).normalize();
+                if (!linkStaysInside(root, link, String.valueOf(e.getValue()))) {
+                    outside.add(key + " -> " + e.getValue());
+                }
+            }
+        }
+        return outside;
     }
 
     /** See restoreLinks: whether a link at link (inside root) to target cannot lead outside root. */
@@ -433,6 +488,7 @@ public final class Restorer {
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;
             part.leaveOut = leaveOut;
+            part.outsideLinks = outsideLinks;
             result.add(part.run(((Number) version).intValue(), output, onlyRegions, onlyFiles, sink, null));
         }
     }

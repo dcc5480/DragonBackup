@@ -129,7 +129,7 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--private", "--environment-private");
+            "--swap-into", "--private", "--environment-private", "--outside-links");
     /** Options taking every following value up to the next option ("-" and "" are values). */
     private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 

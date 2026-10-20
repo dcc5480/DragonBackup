@@ -33,6 +33,20 @@ class DragonBackupCommandsTest {
     }
 
     @Test
+    void restoreOutsideLinksTakesThreeModesAndTrueOrFalse() {
+        DragonBackupConfig cfg = new DragonBackupConfig();
+        assertEquals("off", cfg.outsideLinksMode());
+        String[][] cases = {{"ignore", "ignore"}, {" ON ", "on"}, {"true", "on"}, {"false", "off"}, {"yes", "off"}, {null, "off"}};
+        for (String[] c : cases) {
+            cfg.restoreOutsideLinks = c[0];
+            assertEquals(c[1], cfg.outsideLinksMode(), String.valueOf(c[0]));
+        }
+        // A boolean from a config written before the modes is read as a string.
+        DragonBackupConfig old = new com.google.gson.Gson().fromJson("{\"restoreOutsideLinks\": true}", DragonBackupConfig.class);
+        assertEquals("on", old.outsideLinksMode());
+    }
+
+    @Test
     void chatRowsFollowTheGamesWrapping() {
         assertEquals(1, ChatPages.rows("§e/dragonbackup status"));
         assertEquals(1, ChatPages.rows(repeat('a', ChatPages.ROW_CHARS)));

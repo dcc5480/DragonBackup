@@ -1,6 +1,7 @@
 """Symbolic links in a world (store format 11): backed up as links, not followed, in the
 snapshot's private data; a restore makes again only those that cannot lead outside the
-restored folder, whatever a store from someone else says."""
+restored folder, whatever a store from someone else says. A snapshot with links that do is
+refused unless --outside-links says to leave them out (ignore) or make them too (on)."""
 import json
 import os
 
@@ -58,8 +59,13 @@ def test_links_are_kept_as_links_and_made_again_when_they_stay_inside(tmp_path, 
     assert 'absolute-link.dat' not in json.dumps(manifest)
     assert cli('--store', str(store), 'validate', '0', str(linked_world)).returncode == 0
 
+    # Refused by default, before anything is written, naming the links.
     out = tmp_path / 'out' / 'world'
     proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode != 0
+    assert 'Nothing was restored' in proc.stderr and 'up-link -> ../elsewhere' in proc.stderr
+    assert not any(out.iterdir())
+    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links', 'ignore')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert os.readlink(out / 'data' / 'notes-link.txt') == 'notes.txt'
     assert os.readlink(out / 'data-link') == 'data'
@@ -90,6 +96,8 @@ def test_a_crafted_store_makes_no_link_that_leads_outside(tmp_path, linked_world
     private.write_text(json.dumps(data))
     out = tmp_path / 'out' / 'world'
     proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode != 0 and 'Nothing was restored' in proc.stderr
+    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links', 'ignore')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     for key in links:
         assert key == 'up' or not os.path.lexists(out / key), key
@@ -129,7 +137,7 @@ def test_outside_links_are_made_again_only_when_allowed(tmp_path, linked_world):
     store = tmp_path / 'store'
     assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
     out = tmp_path / 'out' / 'world'
-    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links')
+    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links', 'on')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     target = os.readlink(out / 'absolute-link.dat')
     target = target[4:] if target.startswith('\\\\?\\') else target  # Windows reports '\\?\C:\...'
@@ -143,7 +151,7 @@ def test_outside_links_are_made_again_only_when_allowed(tmp_path, linked_world):
     data['symlinks'] = {'../escaped': '/etc', 'up': '.', 'up/x': '/etc'}
     private.write_text(json.dumps(data))
     out = tmp_path / 'out2' / 'world'
-    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links')
+    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links', 'on')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not os.path.lexists(tmp_path / 'out2' / 'escaped') and not os.path.lexists(out / 'x')
 
@@ -165,8 +173,34 @@ def test_a_windows_junction_is_kept_as_a_link_and_never_followed(tmp_path):
     assert 'big.dat' not in json.dumps(json.loads(sorted((store / 'snapshots').glob('*.json'))[-1].read_text()))
     assert os.path.samefile(_private_snapshot(store)['symlinks']['linked'], outside)
     assert cli('--store', str(store), 'validate', '0', str(world)).returncode == 0
+    # Its target, as where it leads, is a full path: a link pointing outside.
     out = tmp_path / 'out' / 'world'
-    proc = cli('--store', str(store), 'restore', '0', str(out))
+    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links', 'ignore')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not os.path.lexists(out / 'linked')
     assert (outside / 'big.dat').read_bytes() == b'x' * 1000
+
+
+def test_an_unknown_outside_links_mode_is_a_usage_error(tmp_path, linked_world):
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    proc = cli('--store', str(store), 'restore', '0', str(tmp_path / 'out'), '--outside-links', 'yes')
+    assert proc.returncode != 0 and 'not off, ignore or on' in proc.stderr
+
+
+def test_the_mods_hear_of_a_link_when_it_first_appears(tmp_path, linked_world):
+    """mod-backup prints "Warning: world: " lines, which the mods show to operators in chat."""
+    store = tmp_path / 'store'
+
+    def backup():
+        proc = cli('mod-backup', '--world-path', str(linked_world), '--store-path', str(store))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return [line for line in (proc.stdout + proc.stderr).splitlines() if line.startswith('Warning: world: ')]
+
+    first = backup()
+    assert len(first) == 1 and '4 new symbolic link(s)' in first[0] and 'up-link -> ../elsewhere' in first[0]
+    assert backup() == []  # the same links: in the log, not in chat again
+    os.remove(linked_world / 'up-link')
+    os.symlink('../somewhere-else', linked_world / 'up-link')
+    changed = backup()
+    assert len(changed) == 1 and '1 new symbolic link(s)' in changed[0] and 'somewhere-else' in changed[0]

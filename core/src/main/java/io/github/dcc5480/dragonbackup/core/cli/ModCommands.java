@@ -534,7 +534,7 @@ final class ModCommands {
                     SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
                     environmentVersion = envCreator.create(environmentBackupSource);
                     // Also in the log; the mod shows these to operators after the backup.
-                    for (String warning : envCreator.warnings) {
+                    for (String warning : envCreator.alerts) {
                         err.println("Warning: environment: " + warning);
                     }
                     environmentManifest = Manifests.load(environmentStore, environmentVersion);
@@ -604,10 +604,9 @@ final class ModCommands {
                 }
                 SnapshotCreator creator = new SnapshotCreator(store, opt);
                 version = creator.create(backupSource);
-                if (verbose) {  // already in the log, as emitWarnings does
-                    for (String warning : creator.warnings) {
-                        err.println("Warning: " + warning);
-                    }
+                // Already in the log; the mod shows these to operators after the backup.
+                for (String warning : creator.alerts) {
+                    err.println("Warning: world: " + warning);
                 }
                 manifest = Manifests.load(store, version);
                 if (progress != null && validate) {
@@ -897,7 +896,7 @@ final class ModCommands {
             }
             SnapshotCreator creator = new SnapshotCreator(store, opt);
             int version = creator.create(source);
-            for (String warning : creator.warnings) {  // also in the log; the mod shows these to operators
+            for (String warning : creator.alerts) {  // also in the log; the mod shows these to operators
                 err.println("Warning: environment: " + warning);
             }
             Map<String, Object> manifest = Manifests.load(store, version);
@@ -1018,7 +1017,11 @@ final class ModCommands {
             restorer.onRegionProcessed = restoreProgress(progress, meter, true);
             restorer.onFileProcessed = restoreProgress(progress, meter, false);
             restorer.leaveOut = replacedOnSwap(a, Manifests.load(store, version));
-            restorer.outsideLinks = a.flag("--outside-links");
+            try {
+                restorer.outsideLinks = Restorer.OutsideLinks.parse(a.one("--outside-links"));
+            } catch (IllegalArgumentException e) {
+                throw new Main.UsageException("--outside-links: " + e.getMessage());
+            }
             Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
             if (meter != null) {
                 meter.finish();

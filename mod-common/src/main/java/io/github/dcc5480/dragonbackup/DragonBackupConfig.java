@@ -254,10 +254,12 @@ public class DragonBackupConfig {
     // whether a player, the console or the schedule did. The name and UUID are recorded
     // either way, in the store's private/ folder.
     public boolean showInitiator = true;
-    // Restores make again symbolic links (and junctions, as links) that point outside the
-    // restored folder. Off: only links that stay inside it, so a store from someone else
-    // cannot point the game at a file elsewhere; the others are named in the restore's log.
-    public boolean restoreOutsideLinks = false;
+    // Symbolic links (and junctions, as links) in a backup that point outside the restored
+    // folder. "off": the restore is refused, naming them, so none is lost unnoticed; "ignore":
+    // restored without them; "on": made again too. Links that stay inside it are always made
+    // again; "on" only for your own backups, as a store from someone else could point the
+    // game at a file elsewhere.
+    public String restoreOutsideLinks = "off";
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;
@@ -565,6 +567,21 @@ public class DragonBackupConfig {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** restoreOutsideLinks as the engine takes it: off, ignore or on (true and false as on and off; anything else, off). */
+    public String outsideLinksMode() {
+        String mode = restoreOutsideLinks == null ? "off" : restoreOutsideLinks.trim().toLowerCase(java.util.Locale.ROOT);
+        if (mode.equals("true")) {
+            return "on";
+        }
+        if (mode.equals("ignore") || mode.equals("on")) {
+            return mode;
+        }
+        if (!mode.equals("off") && !mode.equals("false")) {
+            Log.warn("restoreOutsideLinks is \"{}\", not off, ignore or on: taken as off", restoreOutsideLinks);
+        }
+        return "off";
     }
 
     /** The loader's config directory; the mod's files go in its dragonbackup/ subfolder. */

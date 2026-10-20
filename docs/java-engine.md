@@ -580,10 +580,12 @@ read.
 
 A whole-snapshot restore makes a link again only when it cannot lead outside the restored
 folder: a relative target whose `..` steps all come first and stay inside, in a folder that
-is not itself a link, after every file is written. Other links are named in a warning, so a
-store from someone else cannot point the game at a file elsewhere; `--outside-links` (the
-mods' `restoreOutsideLinks`) makes those too, still only at a place inside the folder that
-is not under another link. `validate` checks that
+is not itself a link, after every file is written. So that a store from someone else
+cannot point the game at a file elsewhere, and none of your own links is lost unnoticed,
+a snapshot with other links is refused before anything is written (`Restorer.OutsideLinks`):
+`--outside-links ignore` (the mods' `restoreOutsideLinks`) restores it without them, named
+in a warning, and `--outside-links on` makes them too, still only at a place inside the
+folder that is not under another link. `validate` checks that
 each recorded link is still the same link in the source. Format 10 stores need no change; a
 format 10 engine refuses a format 11 store, which it would restore without its links.
 
