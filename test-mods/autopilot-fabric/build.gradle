@@ -27,7 +27,7 @@ def mcVersionParts = project.minecraft_version.tokenize('.').collect { it.isInte
 while (mcVersionParts.size() < 3) { mcVersionParts << 0 }
 def mcAtLeast = { int minor, int patch -> mcVersionParts[1] > minor || (mcVersionParts[1] == minor && mcVersionParts[2] >= patch) }
 def compatVariants = [
-    'command': mcAtLeast(21, 2) ? 'v1212' : mcAtLeast(19, 0) ? 'v119' : 'v114',
+    'command': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(21, 2) ? 'v1212' : mcAtLeast(19, 0) ? 'v119' : 'v114',
     'screenshot': mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114',
 ]
 // Opening and leaving worlds: the mod's own variant (same rule as fabric-mod/build.gradle).

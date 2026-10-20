@@ -3,7 +3,7 @@ package io.github.dcc5480.dragonbackup.autopilot.compat;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.world.GameMode;
 
-/** Runs a command as the player, sent to the server like typed chat: Minecraft 1.21.2+. */
+/** Runs a command as the player, sent to the server like typed chat: Minecraft 1.21.2-1.21.5. */
 final class CommandCompat {
     private CommandCompat() {
     }
@@ -23,6 +23,6 @@ final class CommandCompat {
 
     /** Runs a command as the server itself (permission level 4), as a server console would. */
     static void serverCommand(MinecraftClient client, String command) {
-        client.getServer().getCommandManager().parseAndExecute(client.getServer().getCommandSource(), command);
+        client.getServer().getCommandManager().executeWithPrefix(client.getServer().getCommandSource(), command);
     }
 }
