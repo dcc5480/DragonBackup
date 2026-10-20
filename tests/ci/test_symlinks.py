@@ -123,3 +123,48 @@ def test_a_folder_that_cannot_be_read_is_named(tmp_path):
         locked.chmod(0o755)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert '1 path(s) could not be read and are not in this backup: data/locked' in proc.stdout + proc.stderr
+
+
+def test_outside_links_are_made_again_only_when_allowed(tmp_path, linked_world):
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert os.readlink(out / 'absolute-link.dat') == str(tmp_path / 'elsewhere' / 'big.dat')
+    assert os.readlink(out / 'up-link') == '../elsewhere'
+    assert '2 symbolic link(s) pointing outside the folder were made again' in proc.stdout + proc.stderr
+
+    # Still never in a place outside the folder, or inside another link.
+    private = sorted((store / 'private' / 'snapshots').glob('*.json'))[-1]
+    data = json.loads(private.read_text())
+    data['symlinks'] = {'../escaped': '/etc', 'up': '.', 'up/x': '/etc'}
+    private.write_text(json.dumps(data))
+    out = tmp_path / 'out2' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not os.path.lexists(tmp_path / 'out2' / 'escaped') and not os.path.lexists(out / 'x')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='junctions are a Windows feature')
+def test_a_windows_junction_is_kept_as_a_link_and_never_followed(tmp_path):
+    import subprocess
+    world = tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    outside = tmp_path / 'elsewhere'
+    outside.mkdir()
+    (outside / 'big.dat').write_bytes(b'x' * 1000)
+    # mklink /J needs no special rights, unlike symbolic links.
+    subprocess.run(['cmd', '/c', 'mklink', '/J', str(world / 'linked'), str(outside)], check=True, capture_output=True)
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert '1 symbolic link(s) kept as links' in proc.stdout + proc.stderr
+    assert 'big.dat' not in json.dumps(json.loads(sorted((store / 'snapshots').glob('*.json'))[-1].read_text()))
+    assert os.path.samefile(_private_snapshot(store)['symlinks']['linked'], outside)
+    assert cli('--store', str(store), 'validate', '0', str(world)).returncode == 0
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not os.path.lexists(out / 'linked')
+    assert (outside / 'big.dat').read_bytes() == b'x' * 1000

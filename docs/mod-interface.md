@@ -61,7 +61,7 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--notify-failure-path` | Where to write the notification file (below), on success too. |
 | `--progress-file` | Where to write progress (below). |
 | `--project-root`, `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |
-| `--initiated-by K`, `--initiated-by-name N`, `--initiated-by-uuid U`, `--note T` | Who asked for the backup (`player`, `console`, `command` or `schedule`; the name and UUID unless `recordInitiator` is off) and their note: metadata `initiated_by` and `note`. The mods pass them as `--option=value`, so a value may start with `-`. |
+| `--initiated-by K`, `--initiated-by-name N`, `--initiated-by-uuid U`, `--note T` | Who asked for the backup (`player`, `console`, `command` or `schedule`; the name and UUID) and their note: metadata `initiated_by` and `note`. The mods pass them as `--option=value`, so a value may start with `-`. |
 | `--from X,Z --to X,Z --dimension DIR` | A chunk range backup (chunk coordinates; `DIR` is the region folder as the store names it). `--restore-path` then holds copies of only the range's chunks, at their store paths; there is no environment. |
 | `--verbose`, `-v` | Print each step. |
 

@@ -26,6 +26,46 @@ public final class FileOps {
     /** Attempts made by the retrying helpers; the waits between them add up to about 5 s. */
     private static final int ATTEMPTS = 10;
 
+    private static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+
+    /**
+     * Whether a folder, its attributes read without following links, leads somewhere else:
+     * a Windows junction or mounted drive, which Java walks into as a folder. Windows marks
+     * other folders as reparse points too (OneDrive's, for one) that are where they seem;
+     * those are walked as folders.
+     */
+    public static boolean redirects(Path dir, BasicFileAttributes attrs) {
+        if (!attrs.isOther() || !attrs.isDirectory()) {
+            return false;
+        }
+        try {
+            Path parent = dir.toAbsolutePath().getParent();
+            return parent == null || !dir.toRealPath().equals(parent.toRealPath().resolve(dir.getFileName().toString()));
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    /** Whether a path is a folder walked as one: not a link, junction or mounted drive. */
+    public static boolean isRealDirectory(Path p) {
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return attrs.isDirectory() && !redirects(p, attrs);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a path, its attributes read without following links, is read as a file:
+     * regular files, and on Windows the files Java calls neither regular nor links because
+     * they are reparse points (OneDrive's files, deduplicated files). Elsewhere what is
+     * neither is a device, pipe or socket, never read.
+     */
+    public static boolean isFile(BasicFileAttributes attrs) {
+        return attrs.isRegularFile() || (WINDOWS && attrs.isOther() && !attrs.isDirectory() && !attrs.isSymbolicLink());
+    }
+
     /**
      * Deletes a file or directory tree, retrying. Other programs can briefly get in the way:
      * on Windows, antivirus, search indexing or sync tools hold files open; on macOS,
@@ -140,6 +180,15 @@ public final class FileOps {
         }
         Files.walkFileTree(path, new SimpleFileVisitor<Path>() {
             @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                if (redirects(dir, attrs)) {
+                    Files.deleteIfExists(dir);  // the junction itself, never what it leads to
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 makeWritable(file);
                 Files.deleteIfExists(file);
@@ -168,16 +217,18 @@ public final class FileOps {
     public static long treeSize(Path root) {
         final long[] total = {0};
         try {
-            if (Files.isRegularFile(root)) {
+            if (Files.isRegularFile(root, LinkOption.NOFOLLOW_LINKS)) {
                 return Files.size(root);
             }
-            if (!Files.isDirectory(root)) {
+            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)
+                    || redirects(root, Files.readAttributes(root, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS))) {
                 return 0;
             }
             Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    return ScanPolicy.warnsAgainstSharing(dir) && !dir.equals(root) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                    return (ScanPolicy.warnsAgainstSharing(dir) || redirects(dir, attrs)) && !dir.equals(root)
+                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
                 }
 
                 @Override
@@ -216,7 +267,7 @@ public final class FileOps {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 all.add(dir);
-                return FileVisitResult.CONTINUE;
+                return redirects(dir, attrs) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
             }
 
             @Override
@@ -231,7 +282,8 @@ public final class FileOps {
             }
         });
         for (Path p : all) {
-            boolean dir = Files.isDirectory(p);
+            BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            boolean dir = attrs.isDirectory() && !redirects(p, attrs);
             String rel = SourceScan.relative(source, p);
             if (compiled.excludes(dir ? rel + "/" : rel)) {
                 continue;
@@ -241,7 +293,17 @@ public final class FileOps {
                 Files.createDirectories(target);
                 continue;
             }
-            if (!Files.isRegularFile(p)) {
+            if (attrs.isSymbolicLink() || attrs.isDirectory()) {
+                // A link or junction: the link itself, as backups keep it, not what it leads to.
+                Files.createDirectories(target.getParent());
+                try {
+                    Files.createSymbolicLink(target, attrs.isSymbolicLink() ? Files.readSymbolicLink(p) : p.toRealPath());
+                } catch (IOException | UnsupportedOperationException | SecurityException e) {
+                    // Windows makes links only in developer mode or for an administrator
+                }
+                continue;
+            }
+            if (!isFile(attrs)) {
                 continue;
             }
             Files.createDirectories(target.getParent());

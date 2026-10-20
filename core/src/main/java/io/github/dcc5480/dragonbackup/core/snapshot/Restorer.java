@@ -4,6 +4,7 @@ import io.github.dcc5480.dragonbackup.core.io.RegionWriter;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PortableNames;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -81,6 +82,11 @@ public final class Restorer {
      * only cost time and space.
      */
     public java.util.function.Predicate<String> leaveOut;
+    /**
+     * Also make again links that point outside the restored folder (--outside-links, the
+     * mods' restoreOutsideLinks): for links of your own, to folders elsewhere on this computer.
+     */
+    public boolean outsideLinks;
 
     public Restorer(BackupStore store, int threads, Consumer<String> log) {
         this.store = store;
@@ -237,7 +243,8 @@ public final class Restorer {
      * cannot lead outside the restored folder: a relative target whose ".." steps all come
      * first and stay inside it, in a folder that is not itself a link. A store from someone
      * else could otherwise aim a link at any file the game would then write into; the others
-     * are listed in a warning, to be made again by hand.
+     * are listed in a warning, to be made again by hand. With outsideLinks those are made
+     * too, still only in a place inside the folder, and named in a warning.
      */
     @SuppressWarnings("unchecked")
     void restoreLinks(Map<String, Object> manifest, Path output, Result result) {
@@ -248,6 +255,7 @@ public final class Restorer {
         }
         Path root = output.toAbsolutePath().normalize();
         List<String> outside = new ArrayList<>();
+        List<String> madeOutside = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         for (Map.Entry<String, Object> e : ((Map<String, Object>) links).entrySet()) {
             String key = e.getKey();
@@ -263,7 +271,8 @@ public final class Restorer {
                 failed.add(key + " (not a path inside the folder)");
                 continue;
             }
-            if (!linkStaysInside(root, link, target)) {
+            boolean inside = linkStaysInside(root, link, target);
+            if (!inside && !(outsideLinks && linkPlaceInside(root, link))) {
                 outside.add(key + " -> " + target);
                 continue;
             }
@@ -274,6 +283,9 @@ public final class Restorer {
                 }
                 Files.createDirectories(link.getParent());
                 Files.createSymbolicLink(link, Paths.get(target));
+                if (!inside) {
+                    madeOutside.add(key + " -> " + target);
+                }
             } catch (IOException | UnsupportedOperationException | SecurityException ex) {
                 // Windows makes links only in developer mode or for an administrator.
                 failed.add(key + " -> " + target + " (" + ex.getClass().getSimpleName() + ")");
@@ -281,7 +293,12 @@ public final class Restorer {
         }
         if (!outside.isEmpty()) {
             result.warnings.add(outside.size() + " symbolic link(s) pointing outside the folder were not made again (make them by hand"
-                    + " if they are yours): " + String.join(", ", outside));
+                    + " if they are yours, or allow them with " + (outsideLinks ? "a place inside the folder" : "--outside-links or the"
+                    + " mods' restoreOutsideLinks") + "): " + String.join(", ", outside));
+        }
+        if (!madeOutside.isEmpty()) {
+            result.warnings.add(madeOutside.size() + " symbolic link(s) pointing outside the folder were made again, as allowed: "
+                    + String.join(", ", madeOutside));
         }
         if (!failed.isEmpty()) {
             result.warnings.add(failed.size() + " symbolic link(s) could not be made again: " + String.join(", ", failed));
@@ -290,13 +307,8 @@ public final class Restorer {
 
     /** See restoreLinks: whether a link at link (inside root) to target cannot lead outside root. */
     static boolean linkStaysInside(Path root, Path link, String target) {
-        if (!link.startsWith(root) || link.equals(root)) {
+        if (!linkPlaceInside(root, link)) {
             return false;
-        }
-        for (Path p = link.getParent(); p != null && p.startsWith(root) && !p.equals(root); p = p.getParent()) {
-            if (Files.isSymbolicLink(p)) {
-                return false;
-            }
         }
         String t = target.replace('\\', '/');
         if (t.isEmpty() || t.startsWith("/") || (t.length() > 1 && t.charAt(1) == ':')) {
@@ -314,6 +326,19 @@ public final class Restorer {
         }
         Path resolved = link.getParent().resolve(t).normalize();
         return resolved.startsWith(root);
+    }
+
+    /** Whether link is a place inside root, not root itself, in no folder that is a link. */
+    static boolean linkPlaceInside(Path root, Path link) {
+        if (!link.startsWith(root) || link.equals(root)) {
+            return false;
+        }
+        for (Path p = link.getParent(); p != null && p.startsWith(root) && !p.equals(root); p = p.getParent()) {
+            if (Files.isSymbolicLink(p) || !FileOps.isRealDirectory(p) && Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

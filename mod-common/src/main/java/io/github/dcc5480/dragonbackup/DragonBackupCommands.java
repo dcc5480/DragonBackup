@@ -795,7 +795,7 @@ public final class DragonBackupCommands {
         }
     }
 
-    /** "Alex (uuid)", "the server console", "the schedule", or null if not recorded. */
+    /** "Alex (UUID recorded)", "the server console", "the schedule", or null if not recorded. */
     private static String describeInitiator(com.google.gson.JsonObject by) {
         if (by == null) {
             return null;
@@ -809,10 +809,10 @@ public final class DragonBackupCommands {
         if (kind.equals("console")) {
             return "the server console";
         }
-        if (name == null) {
+        if (name == null || !DragonBackupConfig.load().showInitiator) {
             return kind.equals("player") ? "a player" : null;
         }
-        return name + (uuid != null ? " (" + uuid + ")" : "");
+        return name + (uuid != null ? " (UUID recorded)" : "");
     }
 
     private static int setNote(ServerPlatform server, CommandSender source, boolean environment, int version, String note) {

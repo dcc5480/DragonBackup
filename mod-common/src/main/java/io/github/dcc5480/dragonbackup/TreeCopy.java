@@ -28,6 +28,24 @@ final class TreeCopy {
     private TreeCopy() {
     }
 
+    /**
+     * Whether a folder, its attributes read without following links, leads somewhere else:
+     * a Windows junction or mounted drive, which Java walks into as a folder. Windows marks
+     * other folders as reparse points too (OneDrive's, for one) that are where they seem;
+     * those are walked as folders. (The engine's FileOps.redirects.)
+     */
+    static boolean redirects(Path dir, BasicFileAttributes attrs) {
+        if (!attrs.isOther() || !attrs.isDirectory()) {
+            return false;
+        }
+        try {
+            Path parent = dir.toAbsolutePath().getParent();
+            return parent == null || !dir.toRealPath().equals(parent.toRealPath().resolve(dir.getFileName().toString()));
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
     /** Whether a copy leaves this file out: the lock file a running game holds. */
     static boolean skipped(Path file) {
         return file.getFileName() != null
@@ -78,7 +96,7 @@ final class TreeCopy {
                     leftOut.add(relative(source, dir, true));
                     return FileVisitResult.SKIP_SUBTREE;
                 }
-                if (attrs.isOther() && !dir.equals(source)) {
+                if (!dir.equals(source) && redirects(dir, attrs)) {
                     // A junction, which Java walks into as a folder and cannot make: backups
                     // keep links, not what they lead to, so the copy has neither.
                     linksMissed.add(relative(source, dir, true));

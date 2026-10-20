@@ -2856,6 +2856,9 @@ public class BackupProcess {
                 Collections.addAll(command, "--swap-into", liveWorldRoot.toAbsolutePath().toString(), "--snapshot-kind", "world",
                     "--backup-policy-file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString(),
                     "--restore-policy-file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
+                if (cfg.restoreOutsideLinks) {
+                    command.add("--outside-links");
+                }
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -2904,6 +2907,9 @@ public class BackupProcess {
                     "--restore-policy-file", DragonBackupConfig.getEnvironmentRestorePolicyFile().toAbsolutePath().toString());
                 for (com.google.gson.JsonElement relative : environmentPreserveExcludes(liveWorldRoot, liveEnvironmentRoot)) {
                     Collections.addAll(command, "--exclude-path", relative.getAsString());
+                }
+                if (cfg.restoreOutsideLinks) {
+                    command.add("--outside-links");
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(command);
@@ -3788,21 +3794,37 @@ public class BackupProcess {
     }
 
     private static void deleteTreeOnce(Path root) throws IOException {
-        try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
-            List<Path> paths = new ArrayList<Path>();
-            stream.forEach(paths::add);
-            Collections.sort(paths, new Comparator<Path>() {
-                @Override
-                public int compare(Path left, Path right) {
-                    return right.compareTo(left);
-                }
-            });
-            for (Path path : paths) {
-                Files.deleteIfExists(path);
-            }
-        } catch (java.io.UncheckedIOException e) {
-            throw e.getCause();
+        if (!Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Files.deleteIfExists(root);  // a file or a link itself
+            return;
         }
+        Files.walkFileTree(root, new java.nio.file.SimpleFileVisitor<Path>() {
+            @Override
+            public java.nio.file.FileVisitResult preVisitDirectory(Path dir, java.nio.file.attribute.BasicFileAttributes attrs)
+                    throws IOException {
+                if (TreeCopy.redirects(dir, attrs)) {
+                    Files.deleteIfExists(dir);  // a junction itself, never what it leads to
+                    return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs)
+                    throws IOException {
+                Files.deleteIfExists(file);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult postVisitDirectory(Path dir, IOException e) throws IOException {
+                if (e != null) {
+                    throw e;
+                }
+                Files.deleteIfExists(dir);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     /** Renames a file or folder, retrying while another program holds a file in it open (Windows). */

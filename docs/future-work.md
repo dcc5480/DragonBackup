@@ -165,3 +165,13 @@ restores need the merge.
 - **Backups outside launcher folders by default.** A per-user folder (by platform) as the
   default store, so deleting a pack in a launcher never deletes its backups; for now the
   store stays in the game folder, with a note in chat and `backupStore` to move it.
+- **A backup when a world closes or a server stops.** Backups now start only from commands
+  and the schedule. One on exit would catch the last stretch of play, but it holds up
+  closing the game or stopping the server (a world copy, at least), and a server stopped by
+  its host may be killed before it ends.
+- **Starting the server again after a restore that needs it stopped.** World restores on
+  Bukkit and environment restores finish in a helper after the game or server exits; the
+  player or host then starts it again. The helper could run a command the host sets (as
+  a panel's or script's own restart), but should never start Java itself: servers run under
+  scripts, panels and services that would lose track of it, and a game started by a
+  launcher has a login token and files the launcher sets up and removes for each start.

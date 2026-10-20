@@ -8,6 +8,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
 import java.io.BufferedInputStream;
@@ -949,6 +950,15 @@ final class ImportSources {
             return;
         }
         Files.walkFileTree(p, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                if (FileOps.redirects(dir, attrs)) {
+                    Files.delete(dir);  // a junction itself, never what it leads to
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 Files.delete(file);

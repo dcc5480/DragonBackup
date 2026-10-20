@@ -581,9 +581,20 @@ read.
 A whole-snapshot restore makes a link again only when it cannot lead outside the restored
 folder: a relative target whose `..` steps all come first and stay inside, in a folder that
 is not itself a link, after every file is written. Other links are named in a warning, so a
-store from someone else cannot point the game at a file elsewhere. `validate` checks that
+store from someone else cannot point the game at a file elsewhere; `--outside-links` (the
+mods' `restoreOutsideLinks`) makes those too, still only at a place inside the folder that
+is not under another link. `validate` checks that
 each recorded link is still the same link in the source. Format 10 stores need no change; a
 format 10 engine refuses a format 11 store, which it would restore without its links.
+
+Windows marks some folders and files as reparse points: junctions and mounted drives, which
+lead elsewhere, but also OneDrive's files and folders and deduplicated files, which do not.
+Java reports all of them as "other", and walks into junctions as folders. A folder counts as
+a link only when its real path is not where it sits (`FileOps.redirects`), and a Windows
+"other" file is read as a file (`FileOps.isFile`); elsewhere "other" is a device, pipe or
+socket, never read. Every delete, move and copy treats a junction as a single entry: before
+2026-10-19 deleting a folder with a junction in it (a replaced world, a temp copy) deleted
+what the junction led to.
 
 ## Store format 10: the private part
 

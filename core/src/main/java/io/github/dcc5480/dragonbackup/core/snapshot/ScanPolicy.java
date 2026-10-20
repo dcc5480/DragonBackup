@@ -75,8 +75,10 @@ public final class ScanPolicy {
         // folders. The mods pass them as exclude paths (environment_preserve_exclude_relpaths).
         // Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
-        // which it recreates) and saved logins of account mods (ReAuth's .ReAuth.cfg).
-        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/launcher_*", ".ReAuth.cfg"));
+        // which it recreates) and saved logins of account mods (ReAuth's .ReAuth.cfg, OAuth's
+        // config/oauth.cfg).
+        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/launcher_*", ".ReAuth.cfg",
+                "/config/oauth.cfg"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 

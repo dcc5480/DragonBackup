@@ -80,7 +80,8 @@ singleplayer the game folder.
 | `minecraftOpLevels` | `[2, 3, 3, 4, 4]` | The lowest Minecraft op level for each Dragon Backup level, 0 to 4. `-1` or `5` means no op level reaches that level (nor those above it), so only `/dragonbackup op` gives it. Not used in singleplayer (see `lanGuestLevel`). |
 | `lanGuestLevel` | `0` | The Dragon Backup level of players who join a singleplayer world opened to LAN with cheats allowed (`-1`: none). Without cheats they have none. |
 | `chunkRangeBackupLimit`, `chunkRangeRestoreLimit` | `32`, `32` | The most chunks a side of a chunk range backup by a level 1 player, or a chunk range restore by a level 3 player, may cover (`-1`: no limit). |
-| `recordInitiator` | `true` | Record the name and UUID of the player who asks for each backup or restore, for `/dragonbackup info`. `false`: only whether a player, the console or the schedule did. |
+| `showInitiator` | `true` | `/dragonbackup info` names the player who asked for each backup or restore. `false`: only whether a player, the console or the schedule did. The name and UUID are recorded either way, in the store's `private/` folder. |
+| `restoreOutsideLinks` | `false` | Restores also make again symbolic links that point outside the restored folder, such as a link to worlds or a mods folder kept elsewhere. Off: only links that stay inside it; the others are named in the log. Turn on only if you restore no stores from others: such a link could point the game at any file. |
 | `verbose` | `true` | Write the engine's output to the game log. |
 | `autoPruneTempCopies` | `true` | Delete the copies kept from failed backups automatically, after later backups. |
 | `backupAllWorldsBeforeEnvironmentRestore` | `true` | Back up every world in `saves/` before an environment restore. |

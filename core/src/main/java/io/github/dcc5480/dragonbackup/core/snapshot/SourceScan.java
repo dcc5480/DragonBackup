@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
@@ -118,7 +119,7 @@ public final class SourceScan {
                 if (compiled != null && compiled.excludes(relative(root, dir) + "/") && (canPrune || ScanPolicy.warnsAgainstSharing(dir))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
-                if (attrs.isOther()) {
+                if (FileOps.redirects(dir, attrs)) {
                     // A Windows junction (Java walks into them as folders): kept as a link.
                     if (compiled == null || !compiled.excludes(relative(root, dir) + "/")) {
                         scan.links.put(relative(root, dir), linkTarget(dir));
@@ -140,7 +141,7 @@ public final class SourceScan {
                     scan.links.put(relative(root, file), linkTarget(file));
                     return FileVisitResult.CONTINUE;
                 }
-                if (!attrs.isRegularFile()) {
+                if (!FileOps.isFile(attrs)) {
                     return FileVisitResult.CONTINUE;  // devices, sockets: not part of a world
                 }
                 scan.sizes.put(file, attrs.size());

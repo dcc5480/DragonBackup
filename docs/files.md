@@ -3,7 +3,8 @@
 Where Dragon Backup keeps its settings, rules, backups and logs. Paths are relative to the
 **game folder**: for singleplayer the folder that holds `saves/` and `mods/` (`.minecraft`,
 or an instance's folder in a launcher such as Prism or the CurseForge app), and for a server
-the server folder.
+the server folder. An **environment** backup, restore or store is that of the game folder
+itself (mods, configs, resource packs), without its worlds, which have their own.
 
 ## Singleplayer
 
@@ -17,8 +18,8 @@ the server folder.
 │   ├── rules/
 │   │   ├── world-backup.txt             what world backups leave out, every world
 │   │   ├── world-restore.txt            what world restores keep, every world
-│   │   ├── environment-backup.txt       what game folder backups leave out
-│   │   └── environment-restore.txt      what game folder restores keep
+│   │   ├── environment-backup.txt       what environment backups leave out
+│   │   └── environment-restore.txt      what environment restores keep
 │   └── cli/dragonbackup-cli-<id>.jar    the backup engine, unpacked from the mod jar
 ├── saves/<world>/
 │   └── dragonbackup/                    backed up with the world, kept as it is by restores
@@ -27,7 +28,7 @@ the server folder.
 │       └── dragonbackup-ops.json        permission levels in this world (LAN guests)
 ├── dragon_backups/                      the backups (setting backupStore)
 │   ├── <world>/                         one store per world, named after its folder
-│   ├── _environments/<game folder>/     the game folder's store (mods, configs)
+│   ├── _environments/<game folder>/     the environment store (the game folder: mods, configs)
 │   ├── .temp-copies/                    short-lived copies made during backups and restores (tempCopyBase)
 │   └── orphaned-data.json               what the next backup starts delete (leftovers, replaced folders)
 └── logs/latest.log                      the game's log, with Dragon Backup's lines
@@ -106,8 +107,8 @@ folders:
 |---|---|
 | `dragonbackup_restore_state_<game folder>.json` | a restore prepared, swapped or failed: read when the game or server starts again |
 | `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in after the game exits; a server started meanwhile waits |
-| `dragonbackup_env_restore_<time>/` | a game folder restore being prepared |
-| `<game folder>__dragonbackup_old_<time>/` | the game folder as it was before a game folder restore; deleted at the second backup after it |
+| `dragonbackup_env_restore_<time>/` | an environment restore being prepared |
+| `<game folder>__dragonbackup_old_<time>/` | the game folder as it was before an environment restore; deleted at the second backup after it |
 
 A world restore keeps what it replaced in `dragon_backups/.temp-copies/restore-sessions/`
 until the second backup after it. Chat names each of these when it matters.

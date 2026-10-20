@@ -96,7 +96,8 @@ def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
     write(env, {name: 'x' for name in (
         '_SOMEMOD_ACCOUNTS_DO_NOT_SEND_TO_ANYONE/accounts.dat', 'config/x/do_not_share.json', 'launcher_accounts.json',
         'launcher_accounts_microsoft_store.json', 'launcher_msa_credentials.bin', 'launcher_profiles.json',
-        'launcher_ui_state.json', 'launcher_log.txt', '.ReAuth.cfg', 'config/launcher_x.json', 'options.txt')})
+        'launcher_ui_state.json', 'launcher_log.txt', '.ReAuth.cfg', 'config/oauth.cfg', 'config/launcher_x.json',
+        'options.txt')})
     store = tmp_path / 'dragon_backups' / 'world'
     proc = cli('--store', str(store), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
                '--environment-name', 'game')

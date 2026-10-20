@@ -55,7 +55,7 @@ public final class Preserve {
     static {
         List<String> env = new ArrayList<>(SHARED_KEPT_ON_RESTORE);
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/",
-                "/launcher_*", ".ReAuth.cfg",
+                "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg",
                 "/config/dragonbackup/", "/plugins/DragonBackup/"));
         ENVIRONMENT_KEPT_ON_RESTORE = Collections.unmodifiableList(env);
         DEFAULT_RESTORE_PATTERNS = withDropped(SHARED_KEPT_ON_RESTORE);
@@ -219,8 +219,8 @@ public final class Preserve {
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 if (!dir.equals(root)) {
                     all.add(dir);
-                    if (ScanPolicy.warnsAgainstSharing(dir)) {
-                        return FileVisitResult.SKIP_SUBTREE;
+                    if (ScanPolicy.warnsAgainstSharing(dir) || FileOps.redirects(dir, attrs)) {
+                        return FileVisitResult.SKIP_SUBTREE;  // a junction moves as itself
                     }
                 }
                 return FileVisitResult.CONTINUE;
@@ -264,7 +264,8 @@ public final class Preserve {
                     found[0] = true;
                     return FileVisitResult.TERMINATE;
                 }
-                return ScanPolicy.warnsAgainstSharing(d) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                return ScanPolicy.warnsAgainstSharing(d) || FileOps.redirects(d, attrs) ? FileVisitResult.SKIP_SUBTREE
+                        : FileVisitResult.CONTINUE;
             }
 
             @Override
@@ -282,7 +283,7 @@ public final class Preserve {
     private static void moveReplacing(Path sourceRoot, Path source, Path destRoot, Rules rules, Map<String, Object> stats)
             throws IOException {
         Path dest = destRoot.resolve(sourceRoot.relativize(source).toString());
-        boolean dir = Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS);
+        boolean dir = FileOps.isRealDirectory(source);  // a junction moves as itself
         if (dir && hasDroppedDescendant(sourceRoot, source, rules)) {
             // Move it piece by piece, leaving what is dropped behind.
             Files.createDirectories(dest);

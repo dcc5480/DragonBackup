@@ -36,7 +36,7 @@ final class CommandHelp {
                 + "alone and is kept.");
         topic("list",
             "/dragonbackup list [page]: this world's backups, newest first: number, date and note.",
-            "/dragonbackup list environment [page]: the game folder's backups.",
+            "/dragonbackup list environment [page]: the environment backups (the game folder).",
             "The numbers are what info, note and restore take.");
         topic("info",
             DragonBackupCommands.INFO_USAGE + ": one backup's date, size, note and who made it.");

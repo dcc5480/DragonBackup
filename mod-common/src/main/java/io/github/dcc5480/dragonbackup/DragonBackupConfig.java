@@ -103,7 +103,8 @@ public class DragonBackupConfig {
         "/world_nether/",
         "/world_the_end/",
         "/launcher_*",
-        ".ReAuth.cfg"
+        ".ReAuth.cfg",
+        "/config/oauth.cfg"
     };
     // Restore rules (see core's Preserve.java): kept through a restore, then dropped ("!").
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
@@ -139,6 +140,7 @@ public class DragonBackupConfig {
         "/world_the_end/",
         "/launcher_*",
         ".ReAuth.cfg",
+        "/config/oauth.cfg",
         "/config/dragonbackup/",
         "/plugins/DragonBackup/",
         "!.temp-copies/",
@@ -164,7 +166,7 @@ public class DragonBackupConfig {
         SYNTAX + PRIVATE_SYNTAX
             + "#\n"
             + "# Each world also has its own rules, which come after these and can override them:\n"
-            + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Game folder backups use\n"
+            + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Environment backups use\n"
             + "# environment-backup.txt; what a restore keeps is in the *-restore.txt files.",
         DEFAULT_WORLD_PATTERNS,
         "# logs/"
@@ -248,10 +250,14 @@ public class DragonBackupConfig {
     public int chunkRangeBackupLimit = 32;
     // Largest side, in chunks, of a chunk range restore by a level 3 player (-1: no limit).
     public int chunkRangeRestoreLimit = 32;
-    // Record the name and UUID of the player who asked for each backup or restore in the
-    // backup (shown by /dragonbackup info). Off: only whether a player, the console or the
-    // schedule did.
-    public boolean recordInitiator = true;
+    // /dragonbackup info names the player who asked for each backup or restore. Off: only
+    // whether a player, the console or the schedule did. The name and UUID are recorded
+    // either way, in the store's private/ folder.
+    public boolean showInitiator = true;
+    // Restores make again symbolic links (and junctions, as links) that point outside the
+    // restored folder. Off: only links that stay inside it, so a store from someone else
+    // cannot point the game at a file elsewhere; the others are named in the restore's log.
+    public boolean restoreOutsideLinks = false;
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;

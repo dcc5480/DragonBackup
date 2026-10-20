@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.hash.XXHash;
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -289,8 +290,8 @@ public final class Validator {
             Path p = source.resolve(e.getKey());
             boolean link = Files.isSymbolicLink(p);
             try {
-                link |= Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class,
-                        java.nio.file.LinkOption.NOFOLLOW_LINKS).isOther();  // a Windows junction
+                link |= FileOps.redirects(p, Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS));  // a Windows junction
             } catch (IOException ignored) {
                 // missing: not a link
             }

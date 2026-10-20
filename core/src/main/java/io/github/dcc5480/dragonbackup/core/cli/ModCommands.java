@@ -1018,6 +1018,7 @@ final class ModCommands {
             restorer.onRegionProcessed = restoreProgress(progress, meter, true);
             restorer.onFileProcessed = restoreProgress(progress, meter, false);
             restorer.leaveOut = replacedOnSwap(a, Manifests.load(store, version));
+            restorer.outsideLinks = a.flag("--outside-links");
             Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
             if (meter != null) {
                 meter.finish();
@@ -1056,6 +1057,7 @@ final class ModCommands {
                     Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
                     envRestorer.onRegionProcessed = restoreProgress(progress, meter, true);
                     envRestorer.onFileProcessed = restoreProgress(progress, meter, false);
+                    envRestorer.outsideLinks = restorer.outsideLinks;
                     Restorer.Result er = envRestorer.restore((Integer) linked.get("version"), envOutput, null);
                     if (meter != null) {
                         meter.finish();

@@ -246,12 +246,12 @@ much each snapshot added.
 /dragonbackup note 42                    remove it
 ```
 
-`info` shows a snapshot's name, when it was made and by whom (a player's name and UUID,
-the console or the schedule), its note, the snapshot made with it in the other store, the
-chunks of a chunk backup, the Minecraft version, the size of what it backed up and how much
-it added to the store. Set `recordInitiator` to `false` in the
-[settings](install.md#configuration) to keep only whether a player, the console or the
-schedule made each backup.
+`info` shows a snapshot's name, when it was made and by whom (a player's name, the console
+or the schedule), its note, the snapshot made with it in the other store, the chunks of a
+chunk backup, the Minecraft version, the size of what it backed up and how much it added to
+the store. The player's UUID is recorded too, in the store's `private/` folder, but not
+shown. Set `showInitiator` to `false` in the [settings](install.md#configuration) to show
+only whether a player, the console or the schedule made each backup.
 
 ## Restoring
 
@@ -349,7 +349,7 @@ Saved logins are left out too: files and folders whose name says not to send or 
 them (`DO_NOT_SEND`, `DO_NOT_SHARE`), as an account-switcher mod names its folder, and the
 official launcher's files at the top of the game folder (`launcher_*`: its accounts and
 tokens, and `launcher_profiles.json`, where older launchers kept them), and an account
-mod's saved login (`.ReAuth.cfg`). A restore leaves the current ones as they are; losing the game folder loses only
+mods' saved logins (`.ReAuth.cfg`, `config/oauth.cfg`). A restore leaves the current ones as they are; losing the game folder loses only
 the launcher's list of installations, which the launcher recreates with its defaults. Mods can
 keep other secrets, such as tokens or passwords in their configs, which backups cannot
 recognize: leave those out with a rule (below) if the backups may be shared.
@@ -371,7 +371,7 @@ with explanations and the defaults listed:
 | File | Applies to |
 |---|---|
 | `config/dragonbackup/rules/world-backup.txt` | Every world's backups |
-| `config/dragonbackup/rules/environment-backup.txt` | Game folder backups |
+| `config/dragonbackup/rules/environment-backup.txt` | Environment backups |
 | `<world>/dragonbackup/rules/backup.txt` | That world's backups (after the file above, so it can override it) |
 
 On Bukkit servers the first two are in `plugins/DragonBackup/rules/`. A world's own rules are
@@ -396,11 +396,11 @@ config/somemod/cache/
 Paths left out of a backup are left as they are by a restore of it: the current ones are
 kept. More paths a restore should keep, even though backups keep them, go in
 `config/dragonbackup/rules/world-restore.txt` (world restores, and a world's own
-`<world>/dragonbackup/rules/restore.txt`) and `environment-restore.txt` (game folder
+`<world>/dragonbackup/rules/restore.txt`) and `environment-restore.txt` (environment
 restores); a rule there starting with `!`, such as `!cache/`, makes the restore drop a path
 backups leave out instead of keeping it. By default caches are dropped, and the backup
 stores, other mods' `backup/` and `backups/` folders, saved logins, Dragon Backup's settings
-and a world's `dragonbackup/` folder (its rules and levels), and (for game folder restores)
+and a world's `dragonbackup/` folder (its rules and levels), and (for environment restores)
 every world are kept, even if a rule lets them into backups.
 
 Rule files from versions before 0.1.0 (`.dragonbackupignore` and its variants) are moved to
@@ -410,10 +410,17 @@ Symbolic links (and Windows junctions) are backed up as links, not followed: wha
 points to is not in the backup, and each backup with links names them. The links are kept
 in the store's private part, since they often name folders on this computer by full path.
 A restore makes a link again only if it points inside the restored folder (`../region` from
-a subfolder, say); one pointing elsewhere is named in a warning, to be made again by hand,
-so a store from someone else can never point the game at a file outside the world. Windows
-makes links only in developer mode or for an administrator. A folder that cannot be read
-(no permission) is named in a warning too, and is not in that backup.
+a subfolder, say). One pointing elsewhere is named in the log, to be made again by hand: a
+link from someone else's store could point the game at any file, which it would then write
+into (a region file linked to a document, say). If your own links point elsewhere, such as
+to worlds or a mods folder on another drive, set `restoreOutsideLinks` to `true` in the
+[settings](install.md#configuration). Windows makes links only in developer mode or for an
+administrator; a junction comes back as a link. A folder that cannot be read (no
+permission) is named in a warning too, and is not in that backup.
+
+Nothing Dragon Backup deletes or moves follows a link or junction: deleting a folder with a
+junction in it removes the junction, never what it leads to. Folders and files Windows marks
+specially but that are where they seem, such as OneDrive's, are backed up like any other.
 
 ## Where backups are kept, and how much space they take
 
@@ -485,7 +492,7 @@ settings (which can name folders by full path; restores keep the current ones an
 They are backed up and restored like the rest. To
 give someone a world's history, copy its store without `private`: it restores the same,
 without the private files (a restore says they are missing), and its links between a
-world's backups and its game folder's backups still work if you share both stores in the
+world's backups and its environment backups still work if you share both stores in the
 same layout.
 
 What a backup holds is still yours to judge before sharing:
@@ -495,7 +502,7 @@ What a backup holds is still yours to judge before sharing:
   players wrote on signs, in books and in item names, and mods' own records. A
   singleplayer world keeps its player (inventory, position) in `level.dat`. Those are
   minor details, but `rewrite` (below) can replace them before sharing.
-- **A game folder's backups are not for sharing.** Besides mods and configs, they hold
+- **Environment backups are not for sharing.** Besides mods and configs, they hold
   whatever mods keep in their configs, such as tokens or passwords, and `server.properties`
   (with an RCON password, if one is set). Saved logins are left out by default
   ([what is backed up](#what-is-backed-up)), but no rule can recognise every secret.
