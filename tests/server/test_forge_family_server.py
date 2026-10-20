@@ -92,7 +92,8 @@ def test_backup_and_in_game_restore(tmp_path, loader, mc_version):
         # Restore snapshot 0 in game: the server stops, and the world is swapped once
         # the loader reports the server stopped (worlds saved and closed).
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
-        server.command('dragonbackup restore 0')
+        # Over RCON a command answered later replies at once (Forge 1.20.6 sends no reply otherwise).
+        assert 'Checking the snapshot' in server.command('dragonbackup restore 0')
         server.command('dragonbackup restore confirm')
         server.wait_for_exit(900)
         state = wait_for_restore_state(server.root, {'swapped', 'swapped_preserve_failed', 'swap_failed'})

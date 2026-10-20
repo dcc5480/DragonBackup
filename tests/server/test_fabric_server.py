@@ -55,6 +55,8 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
         result = start_backup(server)
         assert 'succeeded' in result, result
         server.wait_for_log(r'Spawning backup process: .* --diff-threshold 0\.4 ', timeout=1)
+        # Over RCON a command answered later replies at once (some servers send no reply otherwise).
+        assert 'Reading the backups' in server.command('dragonbackup list')
         # Changes after the backup must not appear in the restored snapshot.
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
 

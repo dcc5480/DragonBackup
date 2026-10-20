@@ -662,6 +662,18 @@ public final class DragonBackupCommands {
         return 1;
     }
 
+    /**
+     * A first line for the console and RCON before a reply that comes later, from another
+     * thread: an RCON client waits for a reply to each command, and some servers (Forge
+     * 1.20.6) send none for a command that wrote nothing while it ran. Players get none, as
+     * the answer follows within moments.
+     */
+    private static void acknowledge(CommandSender source, String what) {
+        if (source.isConsole()) {
+            source.sendMessage("§7[DragonBackup] " + what);
+        }
+    }
+
     private static int listSnapshots(ServerPlatform server, CommandSender source, boolean environment, int requestedPage) {
 
         String envIssue = BackupProcess.getEnvironmentIssue();
@@ -670,6 +682,7 @@ public final class DragonBackupCommands {
             return 0;
         }
 
+        acknowledge(source, "Reading the backups...");
         Thread worker = new Thread(() -> {
             List<String> lines = new ArrayList<String>();
             String failure = null;
@@ -728,6 +741,7 @@ public final class DragonBackupCommands {
             sendEnvironmentIssueMessages(source, envIssue);
             return 0;
         }
+        acknowledge(source, "Reading the backups...");
         Thread worker = new Thread(() -> {
             List<String> lines = new ArrayList<String>();
             try {
@@ -795,7 +809,7 @@ public final class DragonBackupCommands {
         }
     }
 
-    /** "Alex (UUID recorded)", "the server console", "the schedule", or null if not recorded. */
+    /** "Alex (UUID stored)", "the server console", "the schedule", or null if not recorded. */
     private static String describeInitiator(com.google.gson.JsonObject by) {
         if (by == null) {
             return null;
@@ -812,7 +826,7 @@ public final class DragonBackupCommands {
         if (name == null || !DragonBackupConfig.load().showInitiator) {
             return kind.equals("player") ? "a player" : null;
         }
-        return name + (uuid != null ? " (UUID recorded)" : "");
+        return name + (uuid != null ? " (UUID stored)" : "");
     }
 
     private static int setNote(ServerPlatform server, CommandSender source, boolean environment, int version, String note) {
@@ -821,6 +835,7 @@ public final class DragonBackupCommands {
             sendEnvironmentIssueMessages(source, envIssue);
             return 0;
         }
+        acknowledge(source, "Changing the note...");
         Thread worker = new Thread(() -> {
             String message;
             try {
@@ -872,6 +887,7 @@ public final class DragonBackupCommands {
         request.note = note;
         request.checking = true;
         pendingRestoreRequest = request;
+        acknowledge(source, "Checking the snapshot...");
         Thread check = new Thread(() -> {
             String missing;
             try {
@@ -1053,6 +1069,7 @@ public final class DragonBackupCommands {
             return 0;
         }
         final boolean forced = force;
+        acknowledge(source, "Checking snapshot #" + snapshot + "...");
         Thread check = new Thread(() -> {
             com.google.gson.JsonObject range = null;
             String problem = null;
@@ -1144,6 +1161,7 @@ public final class DragonBackupCommands {
         if (request.checking) {
             // Its snapshots are still being looked up: confirm once that is done.
             final PendingRestoreRequest waiting = request;
+            acknowledge(source, "Confirming once the snapshot check is done...");
             Thread wait = new Thread(() -> {
                 try {
                     waiting.checked.await(2, java.util.concurrent.TimeUnit.MINUTES);
