@@ -1,0 +1,14 @@
+# Monthly pull requests for new sqlite-jdbc releases (the engine's one runtime dependency,
+# which bundles SQLite itself), so its fixes reach a release soon after they come out. The
+# pull request runs the usual CI. Other dependencies stay pinned until updated by hand.
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /core
+    schedule:
+      interval: monthly
+    allow:
+      - dependency-name: org.xerial:sqlite-jdbc
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: core

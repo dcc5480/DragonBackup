@@ -19,6 +19,7 @@ def _run(*paths):
     (['mod-common/src/A.java'], {'bukkit', 'fabric', 'neoforge', 'forge'}),
     (['core/src/main/java/A.java'], set(AREAS)),
     (['.github/workflows/build.yml'], set(AREAS)),
+    (['.github/dependabot.yml'], set()),
     (['tools/ci_areas.py'], set(AREAS)),
     (['somewhere-new/file.txt'], set(AREAS)),
 ])

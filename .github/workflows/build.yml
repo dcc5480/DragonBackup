@@ -4,10 +4,10 @@ on:
   # A push or pull request that changes only docs does not start the workflow.
   push:
     branches: [ main ]
-    paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore' ]
+    paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore', '.github/dependabot.yml' ]
   pull_request:
     branches: [ main ]
-    paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore' ]
+    paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore', '.github/dependabot.yml' ]
   # Run by hand (gh workflow run build.yml): every job, including the macOS one.
   workflow_dispatch:
 

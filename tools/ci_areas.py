@@ -16,8 +16,9 @@ import sys
 AREAS = ('engine', 'bukkit', 'fabric', 'neoforge', 'forge')
 
 # Changes that build or test nothing in CI (docs-only pushes do not start the workflow at
-# all; tests/server and tests/singleplayer start real games and run only locally).
-NOTHING = ('docs/', 'LICENSE', '.gitignore', 'tests/server/', 'tests/singleplayer/')
+# all; tests/server and tests/singleplayer start real games and run only locally; Dependabot
+# reads its settings itself).
+NOTHING = ('docs/', 'LICENSE', '.gitignore', 'tests/server/', 'tests/singleplayer/', '.github/dependabot.yml')
 ENGINE = ('core/', 'tests/', 'tools/', 'requirements', 'pytest.ini')
 # Sources every mod build compiles.
 SHARED = ('core/', 'mod-common/', 'mojang-compat/', 'test-mods/')
@@ -31,10 +32,10 @@ def areas(paths):
     """The job groups a set of changed files needs. A path no rule knows runs everything."""
     need = dict.fromkeys(AREAS, False)
     for path in paths:
-        if path.startswith(EVERYTHING):
-            return dict.fromkeys(AREAS, True)
         if path.endswith('.md') or path.startswith(NOTHING):
             continue
+        if path.startswith(EVERYTHING):
+            return dict.fromkeys(AREAS, True)
         known = False
         if path.startswith(ENGINE):
             need['engine'] = known = True
