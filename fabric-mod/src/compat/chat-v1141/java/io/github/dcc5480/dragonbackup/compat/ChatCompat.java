@@ -32,6 +32,22 @@ public final class ChatCompat {
     }
 
     /**
+     * The format a § code names, or null. ChatFormat.bySectionSignCode(char) is missing in
+     * these versions' servers (a server crashed on the first coloured reply), and each
+     * format's toString() is its code.
+     */
+    static ChatFormat format(char code) {
+        char lower = Character.toLowerCase(code);
+        for (ChatFormat f : ChatFormat.values()) {
+            String s = f.toString();
+            if (s.length() == 2 && s.charAt(1) == lower) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    /**
      * The message with its § codes turned into styles: this version's chat keeps a code's
      * color only on the first line when a message wraps, but a style on every line.
      */
@@ -41,7 +57,7 @@ public final class ChatCompat {
         StringBuilder run = new StringBuilder();
         for (int i = 0; i < message.length(); i++) {
             char c = message.charAt(i);
-            ChatFormat f = c == '\u00a7' && i + 1 < message.length() ? ChatFormat.bySectionSignCode(message.charAt(i + 1)) : null;
+            ChatFormat f = c == '\u00a7' && i + 1 < message.length() ? format(message.charAt(i + 1)) : null;
             if (f == null) {
                 run.append(c);
                 continue;
