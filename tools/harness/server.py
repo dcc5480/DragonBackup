@@ -369,6 +369,7 @@ class TestServer:
         else:
             cmd = [str(self.java()), f'-Xmx{self.memory}', *extra, '-jar', jar, 'nogui']
         log = open(self.root / 'harness-server.log', 'w', encoding='utf-8', errors='replace')
+        mark = self.line_count()  # a restart's lines follow the earlier run's, which say the same
         self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                                         start_new_session=True)
@@ -390,9 +391,12 @@ class TestServer:
 
         threading.Thread(target=pump, daemon=True).start()
         if self.uses_console:
-            self.wait_for_log(r'Done \(', timeout=timeout)
+            self.wait_for_log(r'Done \(', timeout=timeout, start=mark)
             return
-        self.wait_for_log(r'RCON running on', timeout=timeout)  # logged just after "Done (...)" 
+        # Vanilla logs RCON just after "Done (...)"; Paper starts it before its worlds and
+        # plugins have finished starting, so wait for both.
+        self.wait_for_log(r'RCON running on', timeout=timeout, start=mark)
+        self.wait_for_log(r'Done \(', timeout=timeout, start=mark)
         for attempt in range(10):
             try:
                 self._rcon = RconClient('127.0.0.1', int(self.properties['rcon.port']), RCON_PASSWORD, timeout=600)
