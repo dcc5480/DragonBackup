@@ -5,6 +5,7 @@ Implements the Source RCON protocol used by Minecraft servers.
 See: https://wiki.vg/RCON
 """
 
+import select
 import socket
 import struct
 from typing import Optional
@@ -34,6 +35,8 @@ class RconClient:
     PACKET_TYPE_AUTH = 3
     PACKET_TYPE_RESPONSE = 0
     PACKET_TYPE_AUTH_RESPONSE = 2
+    # How long a command's reply is waited for before it is taken to be missing (see command).
+    REPLY_WAIT = 2.0
     
     def __init__(self, host: str = 'localhost', port: int = 25575, 
                  password: str = '', timeout: float = 60.0):
@@ -84,24 +87,37 @@ class RconClient:
         """
         if not self._socket:
             raise RconError("Not connected")
-        
-        response = self._send_packet(self.PACKET_TYPE_COMMAND, cmd)
-        return response['body']
+
+        self._request_id += 1
+        command_id = self._request_id
+        self._send(command_id, self.PACKET_TYPE_COMMAND, cmd)
+        if select.select([self._socket], [], [], self.REPLY_WAIT)[0]:
+            return self._recv_packet()['body']
+        # Some servers send no reply at all to some commands (Forge 1.20.6: /say, and commands
+        # whose output comes later from another thread). A request of a type the server does
+        # not handle always gets one, and a connection's requests are handled in order, so
+        # whatever comes before that answer belongs to the command.
+        self._request_id += 1
+        marker = self._request_id
+        self._send(marker, self.PACKET_TYPE_RESPONSE, '')
+        body = []
+        while True:
+            packet = self._recv_packet()
+            if packet['id'] == marker:
+                return ''.join(body)
+            if packet['id'] == command_id:
+                body.append(packet['body'])
     
     def _send_packet(self, packet_type: int, body: str) -> dict:
         """Send a packet and receive the response."""
         self._request_id += 1
-        request_id = self._request_id
-        
-        # Build packet: length (4) + request_id (4) + type (4) + body + \0\0
-        body_bytes = body.encode('utf-8')
-        packet_data = struct.pack('<ii', request_id, packet_type) + body_bytes + b'\x00\x00'
-        packet = struct.pack('<i', len(packet_data)) + packet_data
-        
-        self._socket.sendall(packet)
-        
-        # Receive response
+        self._send(self._request_id, packet_type, body)
         return self._recv_packet()
+
+    def _send(self, request_id: int, packet_type: int, body: str) -> None:
+        # Packet: length (4) + request_id (4) + type (4) + body + \0\0
+        packet_data = struct.pack('<ii', request_id, packet_type) + body.encode('utf-8') + b'\x00\x00'
+        self._socket.sendall(struct.pack('<i', len(packet_data)) + packet_data)
     
     def _recv_packet(self) -> dict:
         """Receive a single packet from the server."""
