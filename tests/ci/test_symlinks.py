@@ -134,7 +134,7 @@ def test_outside_links_are_made_again_only_when_allowed(tmp_path, linked_world):
     target = os.readlink(out / 'absolute-link.dat')
     target = target[4:] if target.startswith('\\\\?\\') else target  # Windows reports '\\?\C:\...'
     assert target == str(tmp_path / 'elsewhere' / 'big.dat')
-    assert os.readlink(out / 'up-link') == '../elsewhere'
+    assert os.readlink(out / 'up-link').replace('\\', '/') == '../elsewhere'
     assert '2 symbolic link(s) pointing outside the folder were made again' in proc.stdout + proc.stderr
 
     # Still never in a place outside the folder, or inside another link.
