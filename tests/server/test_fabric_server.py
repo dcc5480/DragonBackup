@@ -5,6 +5,7 @@ mod for that version, and drives the server over RCON. Run with:
 
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server -v
 """
+import json
 import os
 import shutil
 import tempfile
@@ -110,7 +111,7 @@ def test_start_all_backs_up_the_environment_and_every_world(tmp_path, mc_version
     for store in (dragon / 'world', dragon / 'Other', *(dragon / '_environments').iterdir()):
         proc = dragonbackup_cli('--store', str(store), 'info', '0')
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert 'Name: All-world backup' in proc.stdout, (store, proc.stdout)
+        assert json.loads(proc.stdout)['name'] == 'All-world backup', (store, proc.stdout[:500])
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
