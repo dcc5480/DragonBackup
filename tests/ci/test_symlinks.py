@@ -33,9 +33,10 @@ def linked_world(tmp_path):
     outside.mkdir()
     (outside / 'big.dat').write_bytes(b'x' * 1000)
     os.symlink('notes.txt', world / 'data' / 'notes-link.txt')          # inside, a file
-    os.symlink('data', world / 'data-link')                             # inside, a folder
+    # (Windows makes a file link unless told the target is a folder.)
+    os.symlink('data', world / 'data-link', target_is_directory=True)   # inside, a folder
     os.symlink(str(outside / 'big.dat'), world / 'absolute-link.dat')   # outside, absolute
-    os.symlink('../elsewhere', world / 'up-link')                       # outside, relative
+    os.symlink('../elsewhere', world / 'up-link', target_is_directory=True)  # outside, relative
     return world
 
 
@@ -75,7 +76,7 @@ def test_links_are_kept_as_links_and_made_again_when_they_stay_inside(tmp_path, 
 
     # A link changed in the source fails validation.
     os.remove(linked_world / 'data-link')
-    os.symlink('region', linked_world / 'data-link')
+    os.symlink('region', linked_world / 'data-link', target_is_directory=True)
     proc = cli('--store', str(store), 'validate', '0', str(linked_world))
     assert proc.returncode != 0 and 'data-link' in proc.stdout + proc.stderr
 
@@ -208,7 +209,7 @@ def test_the_mods_hear_of_a_link_when_it_first_appears(tmp_path, linked_world):
 
 def test_links_a_rule_names_are_backed_up_through_and_restored_as_folders(tmp_path, linked_world):
     """">" rules: what the link leads to is backed up in its place; a loop stays a link."""
-    os.symlink('.', linked_world / 'loop')
+    os.symlink('.', linked_world / 'loop', target_is_directory=True)
     (linked_world / 'dragonbackup' / 'rules').mkdir(parents=True)
     (linked_world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>up-link\n>absolute-link.dat\n>loop\n')
     store = tmp_path / 'store'
