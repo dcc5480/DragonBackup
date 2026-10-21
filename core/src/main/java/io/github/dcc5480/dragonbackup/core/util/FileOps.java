@@ -48,13 +48,16 @@ public final class FileOps {
 
     /**
      * Whether to go through a symbolic link (or junction) that a ">" rule names: what it
-     * leads to exists, and is not a folder that holds the link or a folder already in seen
-     * (the real paths of the root and of each folder gone through, which this adds to), so a
-     * loop of links is never walked and no folder is walked twice.
+     * leads to exists and is a file, or a folder that neither holds the link nor holds a
+     * folder in seen (the real paths of the root and of each folder gone through, which this
+     * adds to), so a loop of links is never walked and no folder is walked twice.
      */
     public static boolean followable(Path link, java.util.Set<Path> seen) {
         try {
             Path target = link.toRealPath();
+            if (!Files.isDirectory(target)) {
+                return true;  // a file: no loop, and other links may lead to its folder
+            }
             Path parent = link.toAbsolutePath().getParent();
             if (parent != null && parent.toRealPath().startsWith(target)) {
                 return false;

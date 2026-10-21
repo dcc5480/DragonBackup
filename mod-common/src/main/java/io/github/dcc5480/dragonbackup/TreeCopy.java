@@ -92,6 +92,9 @@ final class TreeCopy {
     static boolean followable(Path link, Set<Path> seen) {
         try {
             Path target = link.toRealPath();
+            if (!Files.isDirectory(target)) {
+                return true;  // a file: no loop, and other links may lead to its folder
+            }
             Path parent = link.toAbsolutePath().getParent();
             if (parent != null && parent.toRealPath().startsWith(target)) {
                 return false;

@@ -33,6 +33,22 @@ class FileOpsTest {
     }
 
     @Test
+    void aLinkToAFileDoesNotStopALinkToItsFolder() throws IOException {
+        Path elsewhere = dir.resolve("elsewhere");
+        Files.createDirectories(elsewhere);
+        Files.write(elsewhere.resolve("big.dat"), new byte[] {1});
+        Path world = dir.resolve("world");
+        Files.createDirectories(world);
+        assumeTrue(link(world.resolve("file-link"), elsewhere.resolve("big.dat")), "this system makes no symbolic links");
+        assertTrue(link(world.resolve("folder-link"), elsewhere));
+        assertTrue(link(world.resolve("again"), elsewhere));
+        java.util.Set<Path> seen = FileOps.seenFrom(world);
+        assertTrue(FileOps.followable(world.resolve("file-link"), seen));
+        assertTrue(FileOps.followable(world.resolve("folder-link"), seen), "whichever the walk meets first");
+        assertFalse(FileOps.followable(world.resolve("again"), seen), "a folder already gone through");
+    }
+
+    @Test
     void aFilteredCopyGoesThroughTheLinksItsRulesName() throws IOException {
         Path shared = dir.resolve("shared-mods");
         Files.createDirectories(shared.resolve("sub"));
