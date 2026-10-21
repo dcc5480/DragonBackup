@@ -154,8 +154,22 @@ public final class EmbeddedEngine {
      * in their own class loader (parent: the platform's, as for the command line), so they
      * never meet the game's or other mods' copies of the same libraries.
      */
-    @SuppressWarnings("unchecked")
     static synchronized java.util.function.Predicate<String> worldCopyFilter(Path configDir, Path root, Path policyFile, Path store) {
+        return worldCopyRule("worldCopyFilter", configDir, root, policyFile, store);
+    }
+
+    /**
+     * The links a world's backup goes through (its ">" rules; the engine's
+     * ScanPolicy.worldCopyFollows), whose folder or file the copy takes in their place; null
+     * as for worldCopyFilter, and then the copy takes links as links.
+     */
+    static synchronized java.util.function.Predicate<String> worldCopyFollows(Path configDir, Path root, Path policyFile, Path store) {
+        return worldCopyRule("worldCopyFollows", configDir, root, policyFile, store);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.function.Predicate<String> worldCopyRule(String method, Path configDir, Path root, Path policyFile,
+                                                                     Path store) {
         if (engineClassesFailed) {
             return null;
         }
@@ -166,7 +180,7 @@ public final class EmbeddedEngine {
                     ClassLoader.getSystemClassLoader().getParent());
             }
             Class<?> policy = Class.forName("io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy", true, engineClasses);
-            return (java.util.function.Predicate<String>) policy.getMethod("worldCopyFilter", Path.class, Path.class, Path.class)
+            return (java.util.function.Predicate<String>) policy.getMethod(method, Path.class, Path.class, Path.class)
                 .invoke(null, root, policyFile, store);
         } catch (java.lang.reflect.InvocationTargetException e) {
             // This world's rules could not be read (the backup will say why): this copy takes everything.

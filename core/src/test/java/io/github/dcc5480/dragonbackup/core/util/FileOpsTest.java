@@ -15,11 +15,50 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Moving a folder to another drive, where it can only be copied (FileOps.copyThenDelete). */
 class FileOpsTest {
     @TempDir
     Path dir;
+
+    /** Makes a symbolic link; false where the system makes none (Windows without developer mode). */
+    static boolean link(Path link, Path target) {
+        try {
+            Files.createSymbolicLink(link, target);
+            return true;
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            return false;
+        }
+    }
+
+    @Test
+    void aFilteredCopyGoesThroughTheLinksItsRulesName() throws IOException {
+        Path shared = dir.resolve("shared-mods");
+        Files.createDirectories(shared.resolve("sub"));
+        Files.write(shared.resolve("sub/b.jar"), new byte[] {2});
+        Path elsewhere = dir.resolve("options-elsewhere.txt");
+        Files.write(elsewhere, new byte[] {3});
+        Path game = dir.resolve("game");
+        Files.createDirectories(game);
+        assumeTrue(link(game.resolve("mods"), shared), "this system makes no symbolic links");
+        assertTrue(link(game.resolve("options.txt"), elsewhere));
+        assertTrue(link(game.resolve("loop"), game));
+        assertTrue(link(game.resolve("other"), shared));  // named by no rule
+        io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy policy = new io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy(
+                java.util.Collections.<String>emptyList(), java.util.Arrays.asList(">/mods", ">options.txt", ">loop"),
+                java.util.Collections.<Path>emptyList(), java.util.Collections.<Path>emptyList());
+        for (boolean hardLinks : new boolean[] {false, true}) {
+            Path out = dir.resolve("out-" + hardLinks);
+            FileOps.copyFiltered(game, out, policy, hardLinks);
+            assertFalse(Files.isSymbolicLink(out.resolve("mods")));
+            assertArrayEquals(new byte[] {2}, Files.readAllBytes(out.resolve("mods/sub/b.jar")));
+            assertFalse(Files.isSymbolicLink(out.resolve("options.txt")));
+            assertArrayEquals(new byte[] {3}, Files.readAllBytes(out.resolve("options.txt")));
+            assertTrue(Files.isSymbolicLink(out.resolve("loop")), "a link to a folder holding it stays a link");
+            assertTrue(Files.isSymbolicLink(out.resolve("other")));
+        }
+    }
 
     @Test
     void aFolderMovedByCopyingArrivesWholeAndLeavesNothingBehind() throws IOException {

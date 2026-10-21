@@ -295,7 +295,7 @@ deleted at the second backup after that (the first says so). Move it elsewhere t
 replaced. Anything the backup left
 out on purpose (such as a mod's own `backups/` folder) is moved over from it whole,
 replacing any copy an older backup held, so old and new files are never mixed; only
-caches are dropped. Dragon Backup's own settings (`config/dragonbackup/`, on Bukkit
+temporary copies and CoreTweaks' class caches are dropped. Dragon Backup's own settings (`config/dragonbackup/`, on Bukkit
 `plugins/DragonBackup/`) and permission levels (`dragonbackup-ops.json`) are backed up, so
 older ones can be looked at, but a restore keeps the current ones the same way.
 
@@ -343,9 +343,13 @@ rest: see [the command-line guide](command-line.md#restoring-single-files).
 - **Environment backups** hold the game folder: `mods/`, `config/`, resource packs,
   shader packs, scripts, `server.properties`, whitelists, and so on.
 
-Both leave out caches, other backup folders (`backup/`, `backups/`) and Dragon Backup's
-own files. Environment backups also leave out the worlds (`saves/`, and a
-server's world folders), which have their own backups. A world found anywhere else in the
+Both leave out other backup folders (`backup/`, `backups/`) and Dragon Backup's own files.
+Environment backups also leave out the worlds (`saves/`, and a server's world folders),
+which have their own backups, a launcher's download cache at the top of the game folder
+(`cache/`: copies of the pack's mods and of the game) and CoreTweaks' class caches
+(`coretweaks/cache/`), which are rebuilt. Other folders named `cache` are backed up, as
+some hold what cannot be made again, such as JourneyMap's and VoxelMap's explored maps;
+VoxelMap's goes to the private part, as it names servers by address. A world found anywhere else in the
 game folder, such as an old copy, is backed up with the environment, and operators get a
 warning naming it so it can be left out.
 
@@ -401,8 +405,9 @@ Paths left out of a backup are left as they are by a restore of it: the current 
 kept. More paths a restore should keep, even though backups keep them, go in
 `config/dragonbackup/rules/world-restore.txt` (world restores, and a world's own
 `<world>/dragonbackup/rules/restore.txt`) and `environment-restore.txt` (environment
-restores); a rule there starting with `!`, such as `!cache/`, makes the restore drop a path
-backups leave out instead of keeping it. By default caches are dropped, and the backup
+restores); a rule there starting with `!`, such as `!mods/somemod/cache/`, makes the restore
+drop a path backups leave out instead of keeping it. By default temporary copies and
+CoreTweaks' class caches (which describe the mods they were built from) are dropped, and the backup
 stores, other mods' `backup/` and `backups/` folders, saved logins, Dragon Backup's settings
 and a world's `dragonbackup/` folder (its rules and levels), and (for environment restores)
 every world are kept, even if a rule lets them into backups.
@@ -428,9 +433,26 @@ a full path, so it counts as pointing elsewhere). A world folder that is itself 
 backed up through it, as the world. A folder that cannot be read (no permission) is named
 in a warning too, and is not in that backup.
 
+To back up what a link leads to instead, name the link in a rule starting with `>`, in
+`world-backup.txt` or `environment-backup.txt` (or a world's own rules): `>region` for a
+world whose `region/` folder is on a faster drive, `>/mods` for a game folder whose mods
+are shared with another. What the link leads to is then backed up as if it were in the
+link's place, and a restore makes **a new folder (or file) in the link's place, not the
+link**: the link is gone after the restore, and what it led to is left as it was. Make the
+link again by hand if you want it back. A link that leads to a folder holding it (a loop),
+or to a folder already backed up through another link, stays a link.
+
 Nothing Dragon Backup deletes or moves follows a link or junction: deleting a folder with a
 junction in it removes the junction, never what it leads to. Folders and files Windows marks
 specially but that are where they seem, such as OneDrive's, are backed up like any other.
+
+A macOS Finder alias is not a link but a small file that only Finder can follow (Java,
+Minecraft and mods see a plain file), so it is backed up as a file: byte for byte, but
+without the extended attribute that marks it as an alias, so Finder shows a restored one as a
+document. No extended attributes are kept for any file (on macOS: Finder tags and colors,
+download quarantine flags; on Windows: alternate data streams, such as the mark on a
+downloaded file), nor modification times, ownership or access lists; permission bits (such
+as a server script being executable) are kept.
 
 ## Where backups are kept, and how much space they take
 
@@ -452,6 +474,16 @@ after the instance), so several packs can share one path: `D:/Minecraft backups/
 holds what `dragon_backups/` would. A pack deleted and installed again under the same
 name finds its backups there; a different game folder with the same name gets
 `My pack (2)`.
+
+Keep the store on a local drive, not in a cloud-synced folder (OneDrive, iCloud Drive,
+Google Drive, Dropbox) or on a network drive (SMB, NFS, sshfs). A store is an SQLite
+database with a journal beside it (`store.db-wal`) that must stay in step with it: sync tools
+copy the two files at different times, and SQLite's makers advise against network file
+systems, whose locking it cannot rely on. For a copy elsewhere, copy the whole store folder
+while no backup or restore is running. A game folder in a synced folder works, but each
+backup's temporary copy and each restore are uploaded too, and a sync tool holding a file
+open can make a restore's folder swap wait or fail (see
+[install.md](install.md#a-restore-or-cleanup-fails-with-access-denied-or-directory-not-empty)).
 
 When `backupStore` changes, the backups move the next time a world opens: renamed on the
 same drive, or on another drive copied, checked, and the old folder kept until the second

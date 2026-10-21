@@ -67,16 +67,37 @@ def test_world_rules_and_defaults(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = backed_up_files(store)
     assert {'level.dat', 'data/raids.dat', 'dragonbackup/rules/backup.txt'} <= files, 'the rules travel with the world'
-    assert not {'cache/chunk-cache.bin', 'backups/other-mod.zip', 'keep.tmp'} & files
+    assert 'cache/chunk-cache.bin' in files, 'a folder named cache can hold what cannot be rebuilt'
+    assert not {'backups/other-mod.zip', 'keep.tmp'} & files
+
+
+def test_cache_folders_are_backed_up_except_a_launchers_and_class_caches(tmp_path):
+    env = tmp_path / 'game'
+    write(env, {
+        'cache/somepack-1.0.zip': 'a copy of the pack',              # a launcher's download cache
+        'coretweaks/cache/classTransformerLite.cache': 'rebuilt',
+        'config/somemod/cache/settings.bin': 'kept',
+        'mods/VoxelMods/voxelMap/cache/10.0.0.1~colon~25565/Overworld/0,0.zip': 'explored map',
+        'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip': 'explored map',
+    })
+    stores = tmp_path / 'dragon_backups'
+    proc = cli('--store', str(stores / 'world'), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
+               '--environment-name', 'game')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert backed_up_files(stores / '_environments' / 'game') == {'config/somemod/cache/settings.bin'}
+    # VoxelMap's explored map names servers by address: all of it in the private part.
+    assert backed_up_files(stores / '_environments' / 'game' / 'private' / 'store') == {
+        'mods/VoxelMods/voxelMap/cache/10.0.0.1~colon~25565/Overworld/0,0.zip',
+        'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip'}
 
 
 def test_a_negated_rule_overrides_a_default(tmp_path):
     """(In the name rule files had before they moved into dragonbackup/rules/, still read.)"""
     root = world(tmp_path / 'world')
-    write(root, {'.dragonbackupignore': '!cache/\n', 'cache/chunk-cache.bin': 'keep me'})
+    write(root, {'.dragonbackupignore': '!backups/\n', 'backups/old.zip': 'keep me'})
     store = tmp_path / 'store'
     assert cli('--store', str(store), 'backup', str(root), '--no-environment').returncode == 0
-    assert 'cache/chunk-cache.bin' in backed_up_files(store)
+    assert 'backups/old.zip' in backed_up_files(store)
 
 
 def test_a_worlds_own_rules_override_the_shared_ones(tmp_path):
@@ -107,13 +128,13 @@ def test_saved_logins_are_left_out_of_environment_backups(tmp_path):
 
 def test_estimated_size_follows_the_rules(tmp_path):
     root = tmp_path / 'world'
-    write(root, {'level.dat': 'abc', 'cache/chunk-cache.bin': 'ignored-data'})
+    write(root, {'level.dat': 'abc', 'backups/old.zip': 'ignored-data'})
     proc = cli('estimate-size', '--source-path', str(root), '--snapshot-kind', 'world', '--store-path', str(tmp_path / 'store'))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stdout.strip() == '3'
 
 
-def test_a_restore_carries_over_what_backups_leave_out_except_dropped_caches(tmp_path):
+def test_a_restore_carries_over_what_backups_leave_out_except_what_it_drops(tmp_path):
     old, restored = tmp_path / 'old', tmp_path / 'restored'
     write(old, {
         'cache/session.bin': 'cache',
@@ -129,7 +150,8 @@ def test_a_restore_carries_over_what_backups_leave_out_except_dropped_caches(tmp
     assert (restored / 'backups' / 'other-mod.zip').exists() and not (old / 'backups').exists()
     assert (restored / 'dragon_backups' / 'store.db').exists()
     assert not (restored / 'dragon_backups' / '.temp-copies').exists(), 'dropped inside a folder that is kept'
-    assert not (restored / 'cache').exists() and (old / 'cache' / 'session.bin').exists()
+    assert not (restored / 'cache').exists(), 'backed up, so the snapshot has its own'
+    assert (old / 'cache' / 'session.bin').exists()
     assert not (restored / 'notes.txt').exists()
     assert (restored / 'dragonbackup' / 'rules' / 'backup.txt').read_text() == 'current rules', \
         "a world's own rules and levels stay current"

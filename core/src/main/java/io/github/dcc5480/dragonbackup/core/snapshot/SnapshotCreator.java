@@ -321,6 +321,10 @@ public final class SnapshotCreator {
                         + " backup (" + some(changed, 5) + ")");
             }
         }
+        if (!scan.followed.isEmpty()) {
+            Log.info(scan.followed.size() + " symbolic link(s) backed up through, as rules say (a restore makes folders and files"
+                    + " in their place): " + some(scan.followed, 5));
+        }
         if (!scan.unreadable.isEmpty()) {
             warn(scan.unreadable.size() + " path(s) could not be read and are not in this backup: " + some(scan.unreadable, 5));
         }

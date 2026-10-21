@@ -91,8 +91,8 @@ class TreeCopyTest {
 
     private Path worldWithLeftOuts() throws IOException {
         Path world = world();
-        Files.createDirectories(world.resolve("cache"));
-        Files.write(world.resolve("cache/big.bin"), new byte[4096]);
+        Files.createDirectories(world.resolve("backups"));
+        Files.write(world.resolve("backups/big.zip"), new byte[4096]);
         Files.createDirectories(world.resolve("data/somemod_cache"));
         Files.write(world.resolve("data/somemod_cache/x"), new byte[1]);
         Files.write(world.resolve("data/villages.dat"), new byte[1]);
@@ -107,7 +107,7 @@ class TreeCopyTest {
     void theEngineFilterLeavesOutWhatTheBackupDoes() throws IOException {
         Path world = worldWithLeftOuts();
         Predicate<String> leaveOut = engineFilter(world);
-        assertTrue(leaveOut.test("cache/"));
+        assertTrue(leaveOut.test("backups/"));
         assertTrue(leaveOut.test("data/somemod_cache/"));
         assertTrue(leaveOut.test("keys_DO_NOT_SEND/"));
         assertFalse(leaveOut.test("playerdata/"), "private files are backed up, privately");
@@ -122,12 +122,36 @@ class TreeCopyTest {
         Path world = worldWithLeftOuts();
         Path copy = dir.resolve("copy");
         assertTrue(TreeCopy.copy(world, copy, new BackupProcess.Canceller(), engineFilter(world)));
-        assertFalse(Files.exists(copy.resolve("cache")));
+        assertFalse(Files.exists(copy.resolve("backups")));
         assertFalse(Files.exists(copy.resolve("data/somemod_cache")));
         assertFalse(Files.exists(copy.resolve("keys_DO_NOT_SEND")));
         assertTrue(Files.isRegularFile(copy.resolve("data/villages.dat")));
         assertTrue(Files.isRegularFile(copy.resolve("playerdata/u.dat")));
         assertTrue(Files.isRegularFile(copy.resolve("region/r.0.0.mca")));
+    }
+
+    @Test
+    void theJavaCopyGoesThroughTheLinksTheBackupDoes() throws IOException {
+        Path world = world();
+        Path shared = dir.resolve("fast-drive/region");
+        Files.createDirectories(shared);
+        Files.write(shared.resolve("r.1.1.mca"), new byte[] {7});
+        Files.delete(world.resolve("region/r.0.0.mca"));
+        Files.delete(world.resolve("region"));
+        try {
+            Files.createSymbolicLink(world.resolve("region"), shared);
+        } catch (IOException | UnsupportedOperationException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "this system makes no symbolic links");
+        }
+        Files.createSymbolicLink(world.resolve("loop"), world);
+        Predicate<String> follows = rel -> rel.equals("region") || rel.equals("loop");
+        assertEquals(new java.util.HashSet<String>(java.util.Arrays.asList("loop", "region")),
+            new java.util.HashSet<String>(TreeCopy.followedLinks(world, follows, null)));
+        Path copy = dir.resolve("copy");
+        assertTrue(TreeCopy.copy(world, copy, new BackupProcess.Canceller(), null, follows));
+        assertFalse(Files.isSymbolicLink(copy.resolve("region")));
+        assertArrayEquals(new byte[] {7}, Files.readAllBytes(copy.resolve("region/r.1.1.mca")));
+        assertTrue(Files.isSymbolicLink(copy.resolve("loop")), "a loop stays a link");
     }
 
     @Test
@@ -137,7 +161,7 @@ class TreeCopyTest {
         assertEquals(new ArrayList<String>(java.util.Arrays.asList("", "data/")), new ArrayList<String>(plan.keySet()));
         List<String> top = names(plan.get(""));
         assertTrue(top.contains("region") && top.contains("playerdata") && top.contains("level.dat"), top.toString());
-        assertFalse(top.contains("cache") || top.contains("keys_DO_NOT_SEND") || top.contains("data"), top.toString());
+        assertFalse(top.contains("backups") || top.contains("keys_DO_NOT_SEND") || top.contains("data"), top.toString());
         assertEquals(java.util.Arrays.asList("empty", "villages.dat"), names(plan.get("data/")));
         assertNull(TreeCopy.plan(world, rel -> false), "nothing left out: one copy of the whole folder");
     }

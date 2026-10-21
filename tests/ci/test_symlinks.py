@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from conftest import cli
+from conftest import cli, payload
 from test_chunk_restore import VERSION
 from test_end_to_end import write_world
 
@@ -204,3 +204,26 @@ def test_the_mods_hear_of_a_link_when_it_first_appears(tmp_path, linked_world):
     os.symlink('../somewhere-else', linked_world / 'up-link')
     changed = backup()
     assert len(changed) == 1 and '1 new symbolic link(s)' in changed[0] and 'somewhere-else' in changed[0]
+
+
+def test_links_a_rule_names_are_backed_up_through_and_restored_as_folders(tmp_path, linked_world):
+    """">" rules: what the link leads to is backed up in its place; a loop stays a link."""
+    os.symlink('.', linked_world / 'loop')
+    (linked_world / 'dragonbackup' / 'rules').mkdir(parents=True)
+    (linked_world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>up-link\n>absolute-link.dat\n>loop\n')
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    files = set(payload(store, 0)['other_files'])
+    assert {'up-link/big.dat', 'absolute-link.dat'} <= files
+    assert set(_private_snapshot(store)['symlinks']) == {'data-link', 'data/notes-link.txt', 'loop'}
+    assert cli('--store', str(store), 'validate', '0', str(linked_world)).returncode == 0
+
+    # No link left pointing outside: restored without --outside-links, as folders and files.
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not os.path.islink(out / 'up-link') and (out / 'up-link' / 'big.dat').read_bytes() == b'x' * 1000
+    assert not os.path.islink(out / 'absolute-link.dat') and (out / 'absolute-link.dat').read_bytes() == b'x' * 1000
+    assert os.readlink(out / 'loop') == '.'
+    assert (tmp_path / 'elsewhere' / 'big.dat').read_bytes() == b'x' * 1000

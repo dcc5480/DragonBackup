@@ -4184,13 +4184,22 @@ public class BackupProcess {
         private boolean copyTree(Path sourceDir, Path dest) throws IOException, InterruptedException {
             // A world folder that is itself a link: its contents, not the link (as the engine reads it).
             sourceDir = sourceDir.toRealPath();
-            String os = System.getProperty("os.name").toLowerCase();
-            // What the backup will leave out is not copied either (the same rules, read by the engine).
+            // What the backup will leave out is not copied either, and the links it goes through
+            // are copied as what they lead to (the same rules, read by the engine).
+            Path store = new File(DragonBackupConfig.getBackupStore()).toPath();
             java.util.function.Predicate<String> leaveOut = EmbeddedEngine.worldCopyFilter(DragonBackupConfig.getModDirectory(),
-                sourceDir, DragonBackupConfig.getWorldPolicyFile(), new File(DragonBackupConfig.getBackupStore()).toPath());
+                sourceDir, DragonBackupConfig.getWorldPolicyFile(), store);
+            java.util.function.Predicate<String> follows = EmbeddedEngine.worldCopyFollows(DragonBackupConfig.getModDirectory(),
+                sourceDir, DragonBackupConfig.getWorldPolicyFile(), store);
+            return copyTree(sourceDir, dest, leaveOut, follows, TreeCopy.seenFrom(sourceDir));
+        }
+
+        private boolean copyTree(Path sourceDir, Path dest, java.util.function.Predicate<String> leaveOut,
+                                 java.util.function.Predicate<String> follows, Set<Path> seen) throws IOException, InterruptedException {
+            String os = System.getProperty("os.name").toLowerCase();
             if (os.contains("win")) {
                 try {
-                    return TreeCopy.copy(sourceDir, dest, canceller, leaveOut);
+                    return TreeCopy.copy(sourceDir, dest, canceller, leaveOut, follows);
                 } catch (IOException e) {
                     Log.error("World copy failed: {}", e.getMessage());
                     return false;
@@ -4207,7 +4216,7 @@ public class BackupProcess {
             for (int i = 0; i < attempts.size(); i++) {
                 boolean last = i == attempts.size() - 1;
                 if (runCopyPlan(attempts.get(i), sourceDir, dest, plan, last)) {
-                    return true;
+                    return copyThroughLinks(sourceDir, dest, leaveOut, follows, seen);
                 }
                 if (canceller.cancelled()) {
                     return false;
@@ -4217,6 +4226,37 @@ public class BackupProcess {
                 }
             }
             return false;
+        }
+
+        /**
+         * cp copies links as links: puts what the links a backup goes through (">" rules) lead
+         * to in their place, each folder copied as a world is (and the links in it likewise).
+         */
+        private boolean copyThroughLinks(Path sourceDir, Path dest, java.util.function.Predicate<String> leaveOut,
+                                         java.util.function.Predicate<String> follows, Set<Path> seen)
+                throws IOException, InterruptedException {
+            if (follows == null) {
+                return true;
+            }
+            for (String rel : TreeCopy.followedLinks(sourceDir, follows, leaveOut)) {
+                Path link = sourceDir.resolve(rel);
+                if (!TreeCopy.followable(link, seen)) {
+                    continue;  // a loop, or leads nowhere: the link stays, as the backup keeps it
+                }
+                Path into = dest.resolve(rel);
+                Files.deleteIfExists(into);
+                if (Files.isDirectory(link)) {
+                    Files.createDirectories(into);
+                    final String prefix = rel + "/";
+                    java.util.function.Predicate<String> inLeaveOut = leaveOut == null ? null : r -> leaveOut.test(prefix + r);
+                    if (!copyTree(link.toRealPath(), into, inLeaveOut, r -> follows.test(prefix + r), seen)) {
+                        return false;
+                    }
+                } else {
+                    Files.copy(link, into, StandardCopyOption.COPY_ATTRIBUTES);
+                }
+            }
+            return true;
         }
 
         /**

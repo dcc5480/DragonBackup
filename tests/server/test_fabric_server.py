@@ -164,7 +164,7 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
     after the game folder, a world restore
     works (staged in the store's temporary folder, so on that drive), and the game folder
     gets no dragon_backups. engineMemoryMB reaches the engine, and the world's copy leaves out
-    what its backup does."""
+    what its backup does, and goes through the link a ">" rule names (restored as a folder)."""
     other = os.environ.get('DRAGONBACKUP_OTHER_DRIVE')
     outside = Path(tempfile.mkdtemp(dir=other)) if other else tmp_path / 'elsewhere'
     store_root = outside / 'Dragon Backup store'
@@ -182,13 +182,19 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
             server.command('forceload add 0 0')
             server.command(f'setblock {x} {y} {z} minecraft:gold_block')
             # What the backup leaves out is not copied either.
-            (server.world / 'cache').mkdir()
-            (server.world / 'cache' / 'big.bin').write_bytes(b'0' * 4096)
+            (server.world / 'backups').mkdir()
+            (server.world / 'backups' / 'big.zip').write_bytes(b'0' * 4096)
             (server.world / 'keys_DO_NOT_SEND').mkdir()
             (server.world / 'keys_DO_NOT_SEND' / 'k').write_text('secret')
+            shared = tmp_path / 'shared-data'
+            shared.mkdir()
+            (shared / 'notes.txt').write_text('through the link\n')
+            os.symlink(shared, server.world / 'linked')
+            (server.world / 'dragonbackup' / 'rules').mkdir(parents=True, exist_ok=True)
+            (server.world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>linked\n')
             assert 'succeeded' in start_backup(server)
             server.wait_for_log(r'Spawning backup process: \S+ (--enable-native-access=ALL-UNNAMED )?-Xmx768m -jar ', timeout=1)
-            server.wait_for_log(r'The world copy leaves out 2 path\(s\) its backup leaves out: cache/, keys_DO_NOT_SEND/', timeout=1)
+            server.wait_for_log(r'The world copy leaves out 2 path\(s\) its backup leaves out: backups/, keys_DO_NOT_SEND/', timeout=1)
             server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
             (root / 'config' / 'marker_a.txt').write_text('v2\n')
             server.command('dragonbackup restore 0')
@@ -201,6 +207,9 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
         assert state['status'] == 'swapped', state
         assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
+        assert not (server.world / 'linked').is_symlink(), 'backed up through, restored as a folder'
+        assert (server.world / 'linked' / 'notes.txt').read_text() == 'through the link\n'
+        assert (tmp_path / 'shared-data' / 'notes.txt').is_file()
         assert (root / 'config' / 'marker_a.txt').read_text() == 'v2\n', 'a world restore leaves the environment'
         assert not (root / 'dragon_backups').exists()
         pack = store_root / 'server'  # a folder per game folder, named after it

@@ -18,6 +18,22 @@ See [size-ideas.md](size-ideas.md): lossless improvements (files other than chun
 by content, compressed, and as appended bytes) and opt-in lossy ones (dropping light data,
 dropping rarely visited chunks).
 
+## File metadata
+
+Backups keep each file's bytes and permission bits, symbolic links as links, and nothing
+else a file system records. Worth keeping, with care:
+
+- **Extended attributes** (macOS, Linux) and **alternate data streams** (Windows). Most are
+  noise or private (download quarantine flags and "where from" addresses, Windows' mark on a
+  downloaded file), so a list of the useful ones rather than all: a Finder alias's flag
+  (`com.apple.FinderInfo`, without which a restored alias is a plain file to Finder), Finder
+  tags. Java reads them on Linux and Windows, and on macOS only in newer Java versions than
+  older Minecraft runs on. An alias also holds its target's full path, so it would belong in
+  the private part, as links do.
+- **Modification times**, which some tools compare (a restored file has the time of the
+  restore).
+- **Ownership and access lists**, for servers restored as another user.
+
 ## Removing backups (pruning)
 
 Never on by default. Removing chosen files from snapshots and deleting whole snapshots are

@@ -2,7 +2,7 @@
 mods run after swapping a restored world or game folder into place): paths the restore
 rules match keep their current version, even where backups keep them (Dragon Backup's own
 settings and dragonbackup-ops.json by default), and paths backups leave out are carried
-over unless a negated restore rule ("!cache/") drops them. Saved logins are left out of
+over unless a negated restore rule ("!/coretweaks/cache/") drops them. Saved logins are left out of
 backups by default, so a restore carries the current ones over."""
 import pytest
 
@@ -28,6 +28,7 @@ def test_environment_restore_keeps_dragon_backup_settings(tmp_path):
         'plugins/DragonBackup/config.yml': 'current plugin settings',
         'dragon_backups/store.db': 'store',
         'cache/index.bin': 'cache',
+        'coretweaks/cache/classes.cache': 'stale',
         'logs/latest.log': 'current log',
         '_SOMEMOD_ACCOUNTS_DO_NOT_SEND_TO_ANYONE/accounts.dat': 'logins',
         'config/somemod/token_do_not_share.txt': 'token',
@@ -49,12 +50,13 @@ def test_environment_restore_keeps_dragon_backup_settings(tmp_path):
         'config/othermod.json': 'old other',          # backed up: from the snapshot
         'plugins/DragonBackup/config.yml': 'current plugin settings',
         'dragon_backups/store.db': 'store',           # left out of backups: carried over
+        'cache/index.bin': 'cache',                   # a launcher's download cache, carried over
         'logs/latest.log': 'old log',
         '_SOMEMOD_ACCOUNTS_DO_NOT_SEND_TO_ANYONE/accounts.dat': 'logins',  # left out of backups
         'config/somemod/token_do_not_share.txt': 'token',
         'launcher_accounts.json': 'launcher logins',
         'launcher_msa_credentials.bin': 'launcher tokens',
-    }, 'cache/ is left out of backups but dropped on restore (!cache/)'
+    }, 'coretweaks/cache/ is left out of backups but dropped on restore (!/coretweaks/cache/)'
 
 
 def test_world_restore_keeps_the_worlds_levels(tmp_path):

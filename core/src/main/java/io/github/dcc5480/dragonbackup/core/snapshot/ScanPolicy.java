@@ -25,7 +25,7 @@ public final class ScanPolicy {
     public static final String DEFAULT_POLICY_FILE = ".dragonbackupignore";
     public static final List<String> DEFAULT_SHARED_PATTERNS = Collections.unmodifiableList(Arrays.asList(
             "dragon_backups/", ".temp-copies/", "_environments/", "__pycache__/", ".pytest_cache/",
-            "[Cc]ache/", "[Bb]ackup/", "[Bb]ackups/",
+            "[Bb]ackup/", "[Bb]ackups/",
             // Saved logins: folders and files whose name warns against sending them (such as
             // an account-switcher mod's), and the official launcher's account files.
             "*DO_NOT_SEND*", "*DO_NOT_SHARE*", "*do_not_send*", "*do_not_share*"));
@@ -35,8 +35,8 @@ public final class ScanPolicy {
     /**
      * What goes to the private part by default ("?"): files that name players, hold their
      * addresses or describe the computer, and that a world or game folder works without.
-     * They come first, so the rules after them (caches, other backups, the stores and their
-     * own logs) still leave paths out. Logs anywhere (a mod's own, the JVM's hs_err_pid*.log).
+     * They come first, so the rules after them (other backups, the stores and their own
+     * logs) still leave paths out. Logs anywhere (a mod's own, the JVM's hs_err_pid*.log).
      */
     public static final List<String> DEFAULT_SHARED_PRIVATE_PATTERNS = Collections.unmodifiableList(Arrays.asList(
             "?*.log", "?*.log.gz"));
@@ -53,7 +53,8 @@ public final class ScanPolicy {
         // Logs and crash reports (names, IP addresses, chat, the computer's paths); the names
         // and UUIDs of players who joined, ops, the whitelist and bans (with IP addresses);
         // the client's server list, command history, screenshots and debug reports; map
-        // mods' waypoints and maps of servers (in folders named by address); two plugins'
+        // mods' waypoints and maps of servers (in folders named by address; VoxelMap's
+        // explored map, all of it, as its cache folder mixes servers and worlds); two plugins'
         // player data (Essentials: addresses; AuthMe: password hashes); and Dragon Backup's own
         // settings, which can name folders by full path (a store elsewhere, where the backups
         // are now) and which restores keep as they are anyway.
@@ -65,6 +66,7 @@ public final class ScanPolicy {
                 "?/servers.dat", "?/servers.dat_old", "?/command_history.txt", "?/screenshots/",
                 "?/journeymap/data/mp/", "?/XaeroWaypoints/Multiplayer_*", "?/XaeroWorldMap/Multiplayer_*",
                 "?/xaero/minimap/Multiplayer_*", "?/xaero/world-map/Multiplayer_*",
+                "?/mods/VoxelMods/voxelMap/cache/", "?/voxelmap/cache/",
                 "?/plugins/Essentials/userdata/", "?/plugins/AuthMe/", "?/config/dragonbackup/", "?/plugins/DragonBackup/"));
         env.addAll(DEFAULT_SHARED_PATTERNS);
         // World folders at the top of the environment only: a mod's own "world" folder (for
@@ -73,12 +75,15 @@ public final class ScanPolicy {
         // backups (and kept through environment restores) whatever they are called, such as a
         // custom level-name, Bukkit's <level>_nether and plugin worlds or modded dimension
         // folders. The mods pass them as exclude paths (environment_preserve_exclude_relpaths).
-        // Then the official launcher's files (its accounts and tokens; old launchers kept
+        // Then a launcher's download cache at the top (copies of the pack's mods and of the
+        // game, which a restore never needs) and CoreTweaks' class caches (rebuilt at start);
+        // other folders named cache are backed up, as some hold what cannot be rebuilt, such
+        // as map mods' explored maps. Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
         // which it recreates) and saved logins of account mods (ReAuth's .ReAuth.cfg, OAuth's
         // config/oauth.cfg).
-        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/launcher_*", ".ReAuth.cfg",
-                "/config/oauth.cfg"));
+        env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/cache/", "/coretweaks/cache/",
+                "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 
@@ -171,6 +176,16 @@ public final class ScanPolicy {
                 : compiled.excludes(rel);
     }
 
+    /**
+     * For the same copy: whether a symbolic link (or junction) at a path (relative,
+     * '/'-separated, no trailing '/') is one the backup goes through (a ">" rule), so the copy
+     * must hold what it leads to, not the link. JDK types only, as worldCopyFilter.
+     */
+    public static java.util.function.Predicate<String> worldCopyFollows(Path root, Path policyFile, Path storePath) throws IOException {
+        Compiled compiled = build(root, DEFAULT_WORLD_PATTERNS, storePath, null, null, policyFile, null).compile(root);
+        return compiled::follows;
+    }
+
     static Path realPath(Path p) {
         try {
             return p.toRealPath();
@@ -182,6 +197,9 @@ public final class ScanPolicy {
     private static void append(List<String> out, String pattern) {
         out.add(pattern);
         String stripped = pattern.trim();
+        if (stripped.startsWith(">")) {
+            return;  // a link itself, not what is inside it
+        }
         String mark = stripped.startsWith("!?") ? "!?" : stripped.startsWith("!") || stripped.startsWith("?") ? stripped.substring(0, 1) : "";
         String body = stripped.substring(mark.length());
         if (!body.endsWith("/")) {
@@ -194,12 +212,19 @@ public final class ScanPolicy {
      * A rule file's line: gitignore syntax, plus a leading "?" for "back this up in the
      * private store" (which also un-ignores it, as "!" does) and "!?" for "back it up in
      * the main store"; a literal leading "?" is written "\?". "?!" is refused (null, as for
-     * a comment), so that the two orders cannot be mistaken for each other.
+     * a comment), so that the two orders cannot be mistaken for each other. A leading ">"
+     * names symbolic links (and junctions) to back up through, as if what they lead to were
+     * there ("\>" for a literal one); it leaves out or takes back nothing.
      */
     static Compiled.Rule compileRule(String pattern) {
         String p = pattern.trim();
         Boolean privately = null;
-        if (p.startsWith("?!")) {
+        if (p.startsWith(">")) {
+            Compiled.Rule rule = GitWildMatch.compile(p.substring(1));
+            return rule == null || !rule.include ? null : new Compiled.Rule(rule.regex, true, null, true);
+        } else if (p.startsWith("\\>")) {
+            p = "[>]" + p.substring(2);
+        } else if (p.startsWith("?!")) {
             return null;
         } else if (p.startsWith("!?")) {
             privately = Boolean.FALSE;
@@ -308,22 +333,50 @@ public final class ScanPolicy {
             final boolean include;
             /** "?" rules: true; "!?" rules: false; others: null (privacy unchanged). */
             final Boolean privately;
+            /** ">" rules: links to back up through. */
+            final boolean follow;
 
             Rule(Pattern regex, boolean include) {
                 this(regex, include, null);
             }
 
             Rule(Pattern regex, boolean include, Boolean privately) {
+                this(regex, include, privately, false);
+            }
+
+            Rule(Pattern regex, boolean include, Boolean privately, boolean follow) {
                 this.regex = regex;
                 this.include = include;
                 this.privately = privately;
+                this.follow = follow;
             }
         }
 
-        private final List<Rule> rules;
+        private final List<Rule> rules = new ArrayList<>();
+        private final List<Rule> follows = new ArrayList<>();
 
         Compiled(List<Rule> rules) {
-            this.rules = rules;
+            for (Rule rule : rules) {
+                (rule.follow ? follows : this.rules).add(rule);
+            }
+        }
+
+        /**
+         * Whether a symbolic link (or junction) at a path (relative, '/'-separated, no
+         * trailing '/') is to be backed up through: a ">" rule names it, as a file or folder.
+         */
+        public boolean follows(String relative) {
+            for (Rule rule : follows) {
+                if (rule.regex.matcher(relative).matches() || rule.regex.matcher(relative + "/").matches()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Whether any ">" rule names links to back up through. */
+        public boolean hasFollows() {
+            return !follows.isEmpty();
         }
 
         /** Whether a path (relative, '/'-separated; directories end with '/') is excluded. */
@@ -373,7 +426,7 @@ public final class ScanPolicy {
 
         /** These rules without "?" and "!?" ones (restore rules have no private store to choose). */
         public Compiled withoutPrivate() {
-            List<Rule> kept = new ArrayList<>();
+            List<Rule> kept = new ArrayList<>(follows);
             for (Rule rule : rules) {
                 if (rule.privately == null) {
                     kept.add(rule);

@@ -58,7 +58,7 @@ final class TreeCopy {
      * file, if one cannot be copied.
      */
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller) throws IOException {
-        return copy(source, dest, canceller, true, null);
+        return copy(source, dest, canceller, true, null, null);
     }
 
     /**
@@ -66,12 +66,120 @@ final class TreeCopy {
      * '/'-separated, folders ending in '/'; see EmbeddedEngine.worldCopyFilter), when not null.
      */
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut) throws IOException {
-        return copy(source, dest, canceller, true, leaveOut);
+        return copy(source, dest, canceller, true, leaveOut, null);
+    }
+
+    /**
+     * As above, also copying what the links {@code follows} names lead to in their place
+     * (paths relative to source, no trailing '/'; see EmbeddedEngine.worldCopyFollows), as the
+     * backup goes through them.
+     */
+    static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut,
+                        Predicate<String> follows) throws IOException {
+        return copy(source, dest, canceller, true, leaveOut, follows);
     }
 
     /** Copies everything in {@code source} into {@code dest}, session.lock included (a closed world). */
     static void copyAll(Path source, Path dest) throws IOException {
-        copy(source, dest, null, false, null);
+        copy(source, dest, null, false, null, null);
+    }
+
+    /**
+     * Whether to go through a link a ">" rule names: what it leads to exists and is neither a
+     * folder holding the link nor one in seen (real paths of the root and of each folder gone
+     * through, which this adds to). (The engine's FileOps.followable.)
+     */
+    static boolean followable(Path link, Set<Path> seen) {
+        try {
+            Path target = link.toRealPath();
+            Path parent = link.toAbsolutePath().getParent();
+            if (parent != null && parent.toRealPath().startsWith(target)) {
+                return false;
+            }
+            for (Path s : seen) {
+                if (s.startsWith(target)) {
+                    return false;
+                }
+            }
+            return seen.add(target);
+        } catch (IOException | SecurityException e) {
+            return false;
+        }
+    }
+
+    /** A new set for followable, holding the root's real path. */
+    static Set<Path> seenFrom(Path root) {
+        Set<Path> seen = new HashSet<Path>();
+        try {
+            seen.add(root.toRealPath());
+        } catch (IOException e) {
+            seen.add(root.toAbsolutePath().normalize());
+        }
+        return seen;
+    }
+
+    /** Walks the folder a link leads to through the link's own path (the engine's FileOps.walkThrough). */
+    static void walkThrough(Path link, java.nio.file.FileVisitor<Path> visitor) throws IOException {
+        if (visitor.preVisitDirectory(link, Files.readAttributes(link, BasicFileAttributes.class)) != FileVisitResult.CONTINUE) {
+            return;
+        }
+        List<Path> children = new ArrayList<Path>();
+        try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(link)) {
+            for (Path child : stream) {
+                children.add(child);
+            }
+        } catch (IOException e) {
+            visitor.visitFileFailed(link, e);
+            return;
+        }
+        java.util.Collections.sort(children);
+        for (Path child : children) {
+            Files.walkFileTree(child, visitor);
+        }
+        visitor.postVisitDirectory(link, null);
+    }
+
+    /**
+     * The links (and junctions) in {@code source} that {@code follows} names, outside what
+     * {@code leaveOut} leaves out, not looking inside them: a cp copy takes them as links,
+     * and BackupProcess then copies what they lead to in their place.
+     */
+    static List<String> followedLinks(final Path source, final Predicate<String> follows, final Predicate<String> leaveOut)
+            throws IOException {
+        final List<String> found = new ArrayList<String>();
+        Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (dir.equals(source)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                if (leaveOut != null && leaveOut.test(relative(source, dir, true))) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                if (redirects(dir, attrs)) {
+                    if (follows.test(relative(source, dir, false))) {
+                        found.add(relative(source, dir, false));
+                    }
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                String rel = relative(source, file, false);
+                if (attrs.isSymbolicLink() && follows.test(rel) && (leaveOut == null || !leaveOut.test(rel))) {
+                    found.add(rel);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException e) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return found;
     }
 
     /** A path as the filter takes it: relative to root, '/'-separated, a folder ending in '/'. */
@@ -81,11 +189,18 @@ final class TreeCopy {
     }
 
     private static boolean copy(final Path source, final Path dest, final BackupProcess.Canceller canceller,
-                                final boolean skipLock, final Predicate<String> leaveOut) throws IOException {
+                                final boolean skipLock, final Predicate<String> leaveOut, final Predicate<String> follows)
+            throws IOException {
         final boolean[] stopped = {false};
         final Set<String> leftOut = new HashSet<String>();
         final Set<String> linksMissed = new java.util.TreeSet<String>();
+        final Set<Path> seen = follows != null ? seenFrom(source) : null;
         Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+            /** A link a ">" rule names, leading to a folder or file not gone through yet. */
+            private boolean follow(Path link) {
+                return follows != null && follows.test(relative(source, link, false)) && followable(link, seen);
+            }
+
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 if (canceller != null && canceller.cancelled()) {
@@ -96,7 +211,7 @@ final class TreeCopy {
                     leftOut.add(relative(source, dir, true));
                     return FileVisitResult.SKIP_SUBTREE;
                 }
-                if (!dir.equals(source) && redirects(dir, attrs)) {
+                if (!dir.equals(source) && redirects(dir, attrs) && !follow(dir)) {
                     // A junction, which Java walks into as a folder and cannot make: backups
                     // keep links, not what they lead to, so the copy has neither.
                     linksMissed.add(relative(source, dir, true));
@@ -117,6 +232,16 @@ final class TreeCopy {
                 }
                 if (leaveOut != null && leaveOut.test(relative(source, file, false))) {
                     leftOut.add(relative(source, file, false));
+                    return FileVisitResult.CONTINUE;
+                }
+                if (attrs.isSymbolicLink() && follow(file)) {
+                    // What the link leads to, in its place, as the backup goes through it.
+                    if (Files.isDirectory(file)) {
+                        walkThrough(file, this);
+                    } else {
+                        Files.copy(file, dest.resolve(source.relativize(file).toString()), StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.COPY_ATTRIBUTES);
+                    }
                     return FileVisitResult.CONTINUE;
                 }
                 if (attrs.isSymbolicLink()) {

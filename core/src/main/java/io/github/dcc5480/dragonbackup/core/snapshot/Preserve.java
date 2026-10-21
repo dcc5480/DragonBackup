@@ -24,7 +24,7 @@ import java.util.Set;
  * restore is written to a new folder and swapped in when the game has closed; then what
  * persists is moved over from the old folder whole, replacing any copy the snapshot had, so
  * the two are never merged: what backups leave out, unless a negated restore rule drops it
- * ("!cache/"), and what the restore rules keep (paths that persist although backups keep
+ * ("!.temp-copies/"), and what the restore rules keep (paths that persist although backups keep
  * them, or must persist even if a rule lets them into backups).
  */
 public final class Preserve {
@@ -48,7 +48,12 @@ public final class Preserve {
     public static final List<String> ENVIRONMENT_KEPT_ON_RESTORE;
     /** Left out of backups and not worth keeping: rebuilt as needed. Dropped even inside what is kept. */
     public static final List<String> SHARED_DROPPED_ON_RESTORE = Collections.unmodifiableList(Arrays.asList(
-            ".temp-copies/", "__pycache__/", ".pytest_cache/", "[Cc]ache/"));
+            ".temp-copies/", "__pycache__/", ".pytest_cache/"));
+    /**
+     * Also CoreTweaks' class caches, which describe the mods they were built from. (A
+     * launcher's download cache, /cache/, is kept: it is the launcher's.)
+     */
+    public static final List<String> ENVIRONMENT_DROPPED_ON_RESTORE = Collections.unmodifiableList(Arrays.asList("/coretweaks/cache/"));
     public static final List<String> DEFAULT_RESTORE_PATTERNS;
     public static final List<String> DEFAULT_ENVIRONMENT_RESTORE_PATTERNS;
 
@@ -58,13 +63,16 @@ public final class Preserve {
                 "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg",
                 "/config/dragonbackup/", "/plugins/DragonBackup/"));
         ENVIRONMENT_KEPT_ON_RESTORE = Collections.unmodifiableList(env);
-        DEFAULT_RESTORE_PATTERNS = withDropped(SHARED_KEPT_ON_RESTORE);
-        DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = withDropped(ENVIRONMENT_KEPT_ON_RESTORE);
+        DEFAULT_RESTORE_PATTERNS = withDropped(SHARED_KEPT_ON_RESTORE, Collections.<String>emptyList());
+        DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = withDropped(ENVIRONMENT_KEPT_ON_RESTORE, ENVIRONMENT_DROPPED_ON_RESTORE);
     }
 
-    private static List<String> withDropped(List<String> kept) {
+    private static List<String> withDropped(List<String> kept, List<String> alsoDropped) {
         List<String> patterns = new ArrayList<>(kept);
         for (String p : SHARED_DROPPED_ON_RESTORE) {
+            patterns.add("!" + p);
+        }
+        for (String p : alsoDropped) {
             patterns.add("!" + p);
         }
         return Collections.unmodifiableList(patterns);

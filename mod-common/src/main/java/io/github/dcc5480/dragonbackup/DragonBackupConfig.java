@@ -49,7 +49,6 @@ public class DragonBackupConfig {
         "_environments/",
         "__pycache__/",
         ".pytest_cache/",
-        "[Cc]ache/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -82,6 +81,8 @@ public class DragonBackupConfig {
         "?/XaeroWorldMap/Multiplayer_*",
         "?/xaero/minimap/Multiplayer_*",
         "?/xaero/world-map/Multiplayer_*",
+        "?/mods/VoxelMods/voxelMap/cache/",
+        "?/voxelmap/cache/",
         "?/plugins/Essentials/userdata/",
         "?/plugins/AuthMe/",
         "?/config/dragonbackup/",
@@ -91,7 +92,6 @@ public class DragonBackupConfig {
         "_environments/",
         "__pycache__/",
         ".pytest_cache/",
-        "[Cc]ache/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -102,6 +102,8 @@ public class DragonBackupConfig {
         "/world/",
         "/world_nether/",
         "/world_the_end/",
+        "/cache/",
+        "/coretweaks/cache/",
         "/launcher_*",
         ".ReAuth.cfg",
         "/config/oauth.cfg"
@@ -120,8 +122,7 @@ public class DragonBackupConfig {
         "/dragonbackup/",
         "!.temp-copies/",
         "!__pycache__/",
-        "!.pytest_cache/",
-        "![Cc]ache/"
+        "!.pytest_cache/"
     };
     private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
         "dragon_backups/",
@@ -146,7 +147,7 @@ public class DragonBackupConfig {
         "!.temp-copies/",
         "!__pycache__/",
         "!.pytest_cache/",
-        "![Cc]ache/"
+        "!/coretweaks/cache/"
     };
     private static final String SYNTAX =
         "# One pattern per line, as in a .gitignore file: \"cache/\" is a folder of that name anywhere,\n"
@@ -161,9 +162,14 @@ public class DragonBackupConfig {
         + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n"
         + "# Chunks and level.dat stay in the store itself and can hold player names and UUIDs\n"
         + "# (signs, books, item names, pets' owners); the command-line tool's rewrite replaces them.\n";
+    private static final String FOLLOW_SYNTAX =
+        "# Symbolic links (and Windows junctions) are backed up as links, not what they lead to.\n"
+        + "# A line starting with \">\" names links to back up through instead, as if what they lead\n"
+        + "# to were here (\">region\", \">/mods\"); a restore then makes a folder or file in the link's\n"
+        + "# place, not through the link. Write \"\\>\" for a name starting with \">\".\n";
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# What Dragon Backup leaves out of world backups, in every world.",
-        SYNTAX + PRIVATE_SYNTAX
+        SYNTAX + PRIVATE_SYNTAX + FOLLOW_SYNTAX
             + "#\n"
             + "# Each world also has its own rules, which come after these and can override them:\n"
             + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Environment backups use\n"
@@ -175,7 +181,7 @@ public class DragonBackupConfig {
         "# What Dragon Backup leaves out of game folder (environment) backups: the folder holding\n"
             + "# mods/ and config/, or the server folder. World folders are always left out (worlds\n"
             + "# have their own backups).",
-        SYNTAX + PRIVATE_SYNTAX
+        SYNTAX + PRIVATE_SYNTAX + FOLLOW_SYNTAX
             + "#\n"
             + "# World backups use world-backup.txt; what a restore keeps is in environment-restore.txt.",
         DEFAULT_ENVIRONMENT_PATTERNS,

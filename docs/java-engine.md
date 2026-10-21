@@ -589,6 +589,17 @@ folder that is not under another link. `validate` checks that
 each recorded link is still the same link in the source. Format 10 stores need no change; a
 format 10 engine refuses a format 11 store, which it would restore without its links.
 
+A rule starting with `>` names links (and junctions) to back up through instead
+(`ScanPolicy.Compiled.follows`; it leaves out or takes back nothing). `SourceScan` walks what
+such a link leads to through the link's own path (`FileOps.walkThrough`, as `walkFileTree`
+visits a link as a file), so every path stays under the link's, and the snapshot holds folders
+and files there, not a link: a restore makes them in the link's place. `FileOps.followable`
+refuses a link that leads to a folder holding it or to one already walked (real paths), so
+no loop is walked and nothing twice; such a link stays a link. The engine's filtered
+environment copy (`copyFiltered`) and the mods' world copy (`ScanPolicy.worldCopyFollows`:
+Java's copy on Windows, cp elsewhere, then what each such link leads to in its place) go
+through the same links, so a backup of the copy holds what a backup of the folder would.
+
 Windows marks some folders and files as reparse points: junctions and mounted drives, which
 lead elsewhere, but also OneDrive's files and folders and deduplicated files, which do not.
 Java reports all of them as "other", and walks into junctions as folders. A folder counts as

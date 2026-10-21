@@ -38,6 +38,8 @@ public final class SourceScan {
      * Manifests.SYMLINKS_KEY).
      */
     public final Map<String, String> links = new java.util.TreeMap<>();
+    /** Links backed up through, as ">" rules ask: what they lead to is backed up in their place. */
+    public final List<String> followed = new ArrayList<>();
     /** Paths that could not be read ("path: why"), so not backed up. */
     public final List<String> unreadable = new ArrayList<>();
     public final Path root;
@@ -102,6 +104,7 @@ public final class SourceScan {
             (privately.test(relative(root, p)) ? priv : main).otherFiles.add(p);
         }
         main.links.putAll(links);  // links are in the snapshot's private data whatever the rules say
+        main.followed.addAll(followed);
         main.unreadable.addAll(unreadable);
         return new SourceScan[]{main, priv};
     }
@@ -110,7 +113,17 @@ public final class SourceScan {
         SourceScan scan = new SourceScan(root, new HashMap<>());
         ScanPolicy.Compiled compiled = policy == null ? null : policy.compile(root);
         boolean canPrune = compiled == null || compiled.canPrune();
+        Set<Path> seen = compiled != null && compiled.hasFollows() ? FileOps.seenFrom(root) : null;
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            /** A link or junction a ">" rule names, which leads to a folder or file not yet walked. */
+            private boolean follow(Path link) {
+                if (seen != null && compiled.follows(relative(root, link)) && FileOps.followable(link, seen)) {
+                    scan.followed.add(relative(root, link));
+                    return true;
+                }
+                return false;
+            }
+
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 if (dir.equals(root)) {
@@ -119,7 +132,7 @@ public final class SourceScan {
                 if (compiled != null && compiled.excludes(relative(root, dir) + "/") && (canPrune || ScanPolicy.warnsAgainstSharing(dir))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
-                if (FileOps.redirects(dir, attrs)) {
+                if (FileOps.redirects(dir, attrs) && !(compiled != null && !compiled.excludes(relative(root, dir) + "/") && follow(dir))) {
                     // A Windows junction (Java walks into them as folders): kept as a link.
                     if (compiled == null || !compiled.excludes(relative(root, dir) + "/")) {
                         scan.links.put(relative(root, dir), linkTarget(dir));
@@ -130,12 +143,22 @@ public final class SourceScan {
             }
 
             @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (compiled != null && compiled.excludes(relative(root, file))) {
                     return FileVisitResult.CONTINUE;
                 }
                 if (EXCLUDED_NAMES.contains(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
+                }
+                if (attrs.isSymbolicLink() && follow(file)) {
+                    BasicFileAttributes target = Files.readAttributes(file, BasicFileAttributes.class);
+                    if (target.isDirectory()) {
+                        if (!compiled.excludes(relative(root, file) + "/")) {
+                            FileOps.walkThrough(file, this);
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+                    attrs = target;  // a file: backed up as the file it leads to
                 }
                 if (attrs.isSymbolicLink()) {
                     scan.links.put(relative(root, file), linkTarget(file));

@@ -307,7 +307,7 @@ saving and copy the world before backing it up.)
 
 With --environment, the game folder around the world (mods, configs, scripts, server
 files) is backed up too, as a snapshot in a separate environment store, linked to the
-world snapshot. Its default rules leave out world folders, backups and caches.
+world snapshot. Its default rules leave out world folders, backups and a launcher's cache.
 
 Options:
   --environment DIR        Also back up this game folder (the one holding mods/, config/)

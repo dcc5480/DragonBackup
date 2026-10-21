@@ -46,6 +46,66 @@ public final class FileOps {
         }
     }
 
+    /**
+     * Whether to go through a symbolic link (or junction) that a ">" rule names: what it
+     * leads to exists, and is not a folder that holds the link or a folder already in seen
+     * (the real paths of the root and of each folder gone through, which this adds to), so a
+     * loop of links is never walked and no folder is walked twice.
+     */
+    public static boolean followable(Path link, java.util.Set<Path> seen) {
+        try {
+            Path target = link.toRealPath();
+            Path parent = link.toAbsolutePath().getParent();
+            if (parent != null && parent.toRealPath().startsWith(target)) {
+                return false;
+            }
+            for (Path s : seen) {
+                if (s.startsWith(target)) {
+                    return false;
+                }
+            }
+            return seen.add(target);
+        } catch (IOException | SecurityException e) {
+            return false;  // leads nowhere: kept as a link
+        }
+    }
+
+    /** A new set for followable, holding the root's real path. */
+    public static java.util.Set<Path> seenFrom(Path root) {
+        java.util.Set<Path> seen = new java.util.HashSet<>();
+        try {
+            seen.add(root.toRealPath());
+        } catch (IOException e) {
+            seen.add(root.toAbsolutePath().normalize());
+        }
+        return seen;
+    }
+
+    /**
+     * Walks the folder a symbolic link leads to through the link's own path, so every path
+     * stays under it, as walkFileTree walks a folder (it visits a link as a file).
+     */
+    public static void walkThrough(Path link, java.nio.file.FileVisitor<Path> visitor) throws IOException {
+        FileVisitResult start = visitor.preVisitDirectory(link, Files.readAttributes(link, BasicFileAttributes.class));
+        if (start != FileVisitResult.CONTINUE) {
+            return;
+        }
+        List<Path> children = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(link)) {
+            for (Path child : stream) {
+                children.add(child);
+            }
+        } catch (IOException e) {
+            visitor.visitFileFailed(link, e);
+            return;
+        }
+        children.sort(null);
+        for (Path child : children) {
+            Files.walkFileTree(child, visitor);
+        }
+        visitor.postVisitDirectory(link, null);
+    }
+
     /** Whether a path is a folder walked as one: not a link, junction or mounted drive. */
     public static boolean isRealDirectory(Path p) {
         try {
@@ -250,14 +310,28 @@ public final class FileOps {
         return total[0];
     }
 
-    /** Copies the files a policy includes (copy_filtered_tree); link=true hard-links when possible. */
+    /**
+     * Copies the files a policy includes (copy_filtered_tree); link=true hard-links when
+     * possible. Links are copied as links, except those its ">" rules go through (as
+     * SourceScan does), whose folder or file is copied in their place.
+     */
     public static long[] copyFiltered(Path source, Path dest, ScanPolicy policy, boolean link) throws IOException {
         ScanPolicy.Compiled compiled = policy.compile(source);
         boolean canPrune = compiled.canPrune();
         long[] stats = {0, 0};
         Files.createDirectories(dest);
         List<Path> all = new ArrayList<>();
+        java.util.Set<Path> followed = new java.util.HashSet<>();
+        java.util.Set<Path> seen = compiled.hasFollows() ? seenFrom(source) : null;
         Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+            private boolean follow(Path p) {
+                if (seen != null && compiled.follows(SourceScan.relative(source, p)) && followable(p, seen)) {
+                    followed.add(p);
+                    return true;
+                }
+                return false;
+            }
+
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 if (dir.equals(source)) {
@@ -267,11 +341,15 @@ public final class FileOps {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 all.add(dir);
-                return redirects(dir, attrs) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                return redirects(dir, attrs) && !follow(dir) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
             }
 
             @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (attrs.isSymbolicLink() && follow(file) && Files.isDirectory(file)) {
+                    walkThrough(file, this);  // adds the link itself as a folder, then what is in it
+                    return FileVisitResult.CONTINUE;
+                }
                 all.add(file);
                 return FileVisitResult.CONTINUE;
             }
@@ -282,7 +360,8 @@ public final class FileOps {
             }
         });
         for (Path p : all) {
-            BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            BasicFileAttributes attrs = followed.contains(p) ? Files.readAttributes(p, BasicFileAttributes.class)
+                    : Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             boolean dir = attrs.isDirectory() && !redirects(p, attrs);
             String rel = SourceScan.relative(source, p);
             if (compiled.excludes(dir ? rel + "/" : rel)) {
@@ -310,7 +389,7 @@ public final class FileOps {
             boolean linked = false;
             if (link) {
                 try {
-                    Files.createLink(target, p);
+                    Files.createLink(target, followed.contains(p) ? p.toRealPath() : p);
                     linked = true;
                 } catch (IOException | UnsupportedOperationException e) {
                     linked = false;
