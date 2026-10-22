@@ -436,7 +436,8 @@ public class BackupProcess {
                 return false;
             }
             JsonObject state = new JsonParser().parse(new String(Files.readAllBytes(path), StandardCharsets.UTF_8)).getAsJsonObject();
-            return state.has("status") && state.get("status").getAsString().startsWith("prepared");
+            String status = state.has("status") ? state.get("status").getAsString() : "";
+            return status.startsWith("prepared") || status.equals("swapping");
         } catch (Exception e) {
             return true;
         }
@@ -1484,6 +1485,10 @@ public class BackupProcess {
         if (!"swapped".equals(status)) {
             return;
         }
+        if (jsonString(state, "swap_resumed_at") != null) {
+            enqueueStartupNotification("The last restore was cut short while it swapped folders (the game or the computer stopped);"
+                + " it was finished at this start.");
+        }
 
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
         Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
@@ -1554,59 +1559,16 @@ public class BackupProcess {
         if (!"prepared".equals(status)) {
             return false;
         }
-
-        Path liveWorldRoot = pathFromJson(state, "live_world_path");
-        Path restoredWorldRoot = pathFromJson(state, "restored_world_path");
-        Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
         try {
-            if (liveWorldRoot == null || restoredWorldRoot == null || rollbackWorldRoot == null) {
-                throw new IOException("Deferred restore state is missing required paths");
-            }
-
-            if (!Files.exists(restoredWorldRoot)) {
-                throw new IOException("Prepared restored world is missing: " + restoredWorldRoot);
-            }
-            if (!Files.exists(liveWorldRoot)) {
-                throw new IOException("Live world path is missing before deferred swap: " + liveWorldRoot);
-            }
-
-            List<WorldSwapEntry> swapEntries = worldRestoreSwapEntries(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot);
-            for (WorldSwapEntry entry : swapEntries) {
-                if (!Files.exists(entry.restoredRoot)) {
-                    throw new IOException("Prepared restored world is missing: " + entry.restoredRoot);
-                }
-                if (!Files.exists(entry.liveRoot)) {
-                    throw new IOException("Live world path is missing before deferred swap: " + entry.liveRoot);
-                }
-                if (Files.exists(entry.rollbackRoot)) {
-                    deleteRecursively(entry.rollbackRoot);
-                }
-
-                Path rollbackParent = entry.rollbackRoot.getParent();
-                if (rollbackParent != null) {
-                    Files.createDirectories(rollbackParent);
-                }
-                moveWithRetries(entry.liveRoot, entry.rollbackRoot);
-                moveWithRetries(entry.restoredRoot, entry.liveRoot);
-            }
-            try {
-                for (WorldSwapEntry entry : swapEntries) {
-                    preserveIgnoredWorldPaths(server, entry.rollbackRoot, entry.liveRoot);
-                }
-            } catch (Exception e) {
-                state.addProperty("status", "swapped_preserve_failed");
-                state.addProperty("swapped_at", Instant.now().toString());
-                state.addProperty("ignored_preserve_error", e.getMessage());
-                writeRestoreState(server, state);
-                throw new IOException("Deferred restore swap completed, but ignored-path preservation failed: " + e.getMessage(), e);
-            }
-            state.addProperty("status", "swapped");
-            state.addProperty("swapped_at", Instant.now().toString());
-            writeRestoreState(server, state);
-            Log.info("Deferred restore swap completed: {} -> {}", rollbackWorldRoot, liveWorldRoot);
+            applyEngineSwap(server, "swap the restored world in");
+            Log.info("Deferred restore swap completed: {} -> {}", jsonString(state, "rollback_world_path"),
+                jsonString(state, "live_world_path"));
             return true;
         } catch (IOException e) {
-            markDeferredRestoreSwapFailed(server, state, e.getMessage());
+            JsonObject after = readRestoreState(server);
+            if (after != null && "prepared".equals(jsonString(after, "status"))) {
+                markDeferredRestoreSwapFailed(server, after, e.getMessage());  // never applied later by surprise
+            }
             throw e;
         }
     }
@@ -1617,6 +1579,15 @@ public class BackupProcess {
      * reported at the next start).
      */
     private static boolean applyPreparedChunkRestore(ServerPlatform server) throws IOException {
+        return applyEngineSwap(server, "put the chunks back");
+    }
+
+    /**
+     * Swaps a prepared restore in with the engine's complete-restore-swap, which records each
+     * step in the state file, so a swap cut short (the game or the computer stopping) is
+     * finished at the next start (resumeInterruptedSwap). True once the state says swapped.
+     */
+    private static boolean applyEngineSwap(ServerPlatform server, String action) throws IOException {
         DragonBackupConfig cfg = DragonBackupConfig.load();
         AbstractBackupTask helper = new AbstractBackupTask(server);
         String output;
@@ -1625,15 +1596,15 @@ public class BackupProcess {
             command.add("complete-restore-swap");
             command.add("--state-file");
             command.add(getRestoreStatePath(server).toAbsolutePath().normalize().toString());
-            output = runStructuredMaintenanceCommand(command, 30L, "put the chunks back");
+            output = runStructuredMaintenanceCommand(command, 30L, action);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while putting the chunks back", e);
+            throw new IOException("Interrupted while trying to " + action, e);
         }
-        Log.info("Chunk restore: {}", output.trim());
+        Log.info("Restore swap: {}", output.trim());
         JsonObject after = readRestoreState(server);
         if (after == null || !"swapped".equals(jsonString(after, "status"))) {
-            throw new IOException("The chunk restore did not complete: " + output.trim());
+            throw new IOException("Could not " + action + ": " + output.trim());
         }
         return true;
     }
@@ -1719,7 +1690,8 @@ public class BackupProcess {
      * folder restores, which happen after the process exits). A script that starts the
      * server again at once would otherwise open the world, or the game folder, mid-swap.
      * Waits while the helper holds its lock, or for a minute after it was started for it to
-     * take it; at most half an hour.
+     * take it; at most half an hour. Then a swap that was cut short (the game, the helper or
+     * the computer stopped during it) is finished, still before any world opens.
      */
     public static void waitForRestoreHelper(Path gameRoot) {
         Path root = gameRoot.toAbsolutePath().normalize();
@@ -1737,7 +1709,7 @@ public class BackupProcess {
             } catch (IOException ignored) {
             }
             if (!held && !starting) {
-                return;  // finished, or died: startup handles what the state file says
+                break;  // finished, or died: what the state file says is handled below and at startup
             }
             if (System.currentTimeMillis() >= nextNote) {
                 Log.info("Waiting for the restore helper to finish swapping in the restore before opening the world");
@@ -1750,13 +1722,39 @@ public class BackupProcess {
                 return;
             }
         }
+        resumeInterruptedSwap(stateFile);
+    }
+
+    /**
+     * Finishes a restore swap the last run left half done (state "swapping": the engine
+     * records each step before taking it), so no world opens half moved and no later
+     * shutdown swaps again: the engine's complete-restore-swap goes on from the step it was
+     * at, or puts everything back if it cannot. Operators hear which at startup.
+     */
+    private static void resumeInterruptedSwap(Path stateFile) {
+        try {
+            String status = Files.isRegularFile(stateFile) ? jsonString(new JsonParser().parse(
+                new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8)).getAsJsonObject(), "status") : null;
+            if (!"swapping".equals(status) || helperHolds(helperLock(stateFile))) {
+                return;
+            }
+            Log.warn("The last restore was cut short while it swapped folders; finishing it before any world opens");
+            DragonBackupConfig cfg = DragonBackupConfig.load();
+            List<String> command = new ArrayList<String>(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads,
+                cfg.engineMemoryMB));
+            Collections.addAll(command, "complete-restore-swap", "--state-file", stateFile.toAbsolutePath().normalize().toString());
+            String output = runStructuredMaintenanceCommand(command, 30L, "finish the restore swap");
+            Log.info("Restore swap: {}", output.trim());
+        } catch (Exception e) {
+            Log.error("Could not finish the restore swap the last run left half done (see the state file " + stateFile + ")", e);
+        }
     }
 
     private static boolean pendingSwap(Path stateFile) {
         try {
             String status = jsonString(new JsonParser().parse(new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8))
                 .getAsJsonObject(), "status");
-            return status != null && status.startsWith("prepared");
+            return status != null && (status.startsWith("prepared") || status.equals("swapping"));
         } catch (IOException | RuntimeException e) {
             return false;
         }
@@ -1860,100 +1858,6 @@ public class BackupProcess {
                 deleteRecursively(staleDir);
             }
         }
-    }
-
-    private static void preserveIgnoredWorldPaths(ServerPlatform server, Path sourceRoot, Path destRoot) throws IOException, InterruptedException {
-        DragonBackupConfig cfg = DragonBackupConfig.load();
-        AbstractBackupTask helper = new AbstractBackupTask(server);
-        List<String> enginePrefix = helper.engineCommand(cfg);
-        if (enginePrefix == null || enginePrefix.isEmpty()) {
-            throw new IOException("The backup engine is unavailable for ignored-path preservation");
-        }
-
-        List<String> command = new ArrayList<String>();
-        command.addAll(enginePrefix);
-        command.add("restore-preserve-ignored");
-        command.add("--source-path");
-        command.add(sourceRoot.toAbsolutePath().toString());
-        command.add("--dest-path");
-        command.add(destRoot.toAbsolutePath().toString());
-        command.add("--snapshot-kind");
-        command.add("world");
-        command.add("--backup-policy-file");
-        command.add(DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString());
-        command.add("--restore-policy-file");
-        command.add(DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
-
-        List<String> outputLines = runMaintenanceCommand(
-            command,
-            2,
-            "preserve ignored world paths during restore"
-        );
-        for (String line : outputLines) {
-            Log.info("Restore ignored-path preservation: {}", line);
-        }
-    }
-
-    private static final class WorldSwapEntry {
-        private final Path liveRoot;
-        private final Path restoredRoot;
-        private final Path rollbackRoot;
-
-        private WorldSwapEntry(Path liveRoot, Path restoredRoot, Path rollbackRoot) {
-            this.liveRoot = liveRoot;
-            this.restoredRoot = restoredRoot;
-            this.rollbackRoot = rollbackRoot;
-        }
-    }
-
-    private static boolean looksLikeWorldRoot(Path candidate) {
-        if (candidate == null || !Files.isDirectory(candidate)) {
-            return false;
-        }
-        return Files.exists(candidate.resolve("level.dat"))
-            || Files.isDirectory(candidate.resolve("region"))
-            || Files.isDirectory(candidate.resolve("DIM-1"))
-            || Files.isDirectory(candidate.resolve("DIM1"));
-    }
-
-    private static List<WorldSwapEntry> worldRestoreSwapEntries(Path liveWorldRoot, Path restoredWorldRoot, Path rollbackWorldRoot) throws IOException {
-        if (liveWorldRoot == null || restoredWorldRoot == null || rollbackWorldRoot == null) {
-            return Collections.emptyList();
-        }
-
-        if (!looksLikeWorldRoot(restoredWorldRoot) && Files.isDirectory(restoredWorldRoot)) {
-            List<Path> children = new ArrayList<Path>();
-            try (java.util.stream.Stream<Path> stream = Files.list(restoredWorldRoot)) {
-                stream.filter(Files::isDirectory).forEach(children::add);
-            }
-            boolean hasPrimaryChild = false;
-            for (Path child : children) {
-                if (liveWorldRoot.getFileName() != null && liveWorldRoot.getFileName().equals(child.getFileName())) {
-                    hasPrimaryChild = true;
-                    break;
-                }
-            }
-            if (hasPrimaryChild) {
-                List<WorldSwapEntry> entries = new ArrayList<WorldSwapEntry>();
-                Path liveParent = liveWorldRoot.getParent();
-                Path rollbackParent = rollbackWorldRoot.getParent();
-                for (Path child : children) {
-                    if (liveParent == null || rollbackParent == null) {
-                        continue;
-                    }
-                    entries.add(new WorldSwapEntry(
-                        liveParent.resolve(child.getFileName()),
-                        child,
-                        rollbackParent.resolve(child.getFileName())
-                    ));
-                }
-                if (!entries.isEmpty()) {
-                    return entries;
-                }
-            }
-        }
-
-        return Collections.singletonList(new WorldSwapEntry(liveWorldRoot, restoredWorldRoot, rollbackWorldRoot));
     }
 
     private static JsonObject readRestoreState(ServerPlatform server) throws IOException {

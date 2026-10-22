@@ -224,3 +224,16 @@ def test_prepared_chunk_restore_is_applied_to_the_closed_world(tmp_path):
         for coord in set(now) | set(a) | set(before[name]):
             assert now.get(coord) == (a if in_range(coord, name) else before[name]).get(coord), (name, coord)
     assert (tmp_path / 'rollback' / 'region' / 'r.1.0.mca').exists(), 'the original region files are kept'
+
+    # Cut short and run again at the next start: the copies of the originals stay the originals.
+    original = (tmp_path / 'rollback' / 'region' / 'r.1.0.mca').read_bytes()
+    data = json.loads(state.read_text())
+    state.write_text(json.dumps(dict(data, status='swapping', swap_of='prepared_chunks', swap_entry=0, swap_step='preserve')))
+    proc = cli('complete-restore-swap', '--state-file', str(state))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(state.read_text())['status'] == 'swapped'
+    assert (tmp_path / 'rollback' / 'region' / 'r.1.0.mca').read_bytes() == original
+    for name in ('r.0.0.mca', 'r.1.0.mca'):
+        now, a = _chunks(world / 'region' / name), _chunks(reference / 'region' / name)
+        for coord in set(now) | set(a) | set(before[name]):
+            assert now.get(coord) == (a if in_range(coord, name) else before[name]).get(coord), (name, coord)

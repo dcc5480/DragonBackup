@@ -287,7 +287,11 @@ can always be undone by restoring that one. Then:
   the environment snapshot holds an old copy of one because a rule let it in; restoring a
   world together with the environment gives exactly the restored world.
 
-The restore is written to a new folder and swapped in once the game has closed. What it
+The restore is written to a new folder and swapped in once the game has closed. If the
+game, the server or the computer stops during that swap (killed, or a power cut), the next
+start finishes it before it opens a world, and chat says so; if it cannot be finished (a
+folder it needs was deleted meanwhile), everything is put back as it was before the
+restore, and chat says where the restored copy is. What it
 replaced (the world, or for an environment restore the game folder) is kept, in case
 something went wrong: chat names where once the restored world has started, and it is
 deleted at the second backup after that (the first says so). Move it elsewhere to keep it;

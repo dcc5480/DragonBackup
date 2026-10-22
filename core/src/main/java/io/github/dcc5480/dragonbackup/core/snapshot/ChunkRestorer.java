@@ -473,9 +473,7 @@ public final class ChunkRestorer {
             LinkedHashMap<Integer, byte[]> existing = new LinkedHashMap<>();
             LinkedHashMap<Integer, Integer> existingTs = new LinkedHashMap<>();
             if (Files.exists(path)) {
-                Path copy = backupDir.resolve(key);
-                Files.createDirectories(copy.getParent());
-                Files.copy(path, copy, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                keepCopy(path, backupDir.resolve(key));
                 report.backupDir = backupDir;
                 RegionFile region = new RegionFile(path);
                 for (int x = 0; x < 32; x++) {
@@ -531,6 +529,21 @@ public final class ChunkRestorer {
     }
 
     /**
+     * Copies a file before the restore changes it, unless a copy is already there: that one
+     * is the original, from a run of the same restore that was cut short (the mods run it
+     * again at the next start), and the file now holds what that run wrote.
+     */
+    private static void keepCopy(Path file, Path copy) throws IOException {
+        if (Files.exists(copy)) {
+            return;
+        }
+        Files.createDirectories(copy.getParent());
+        Path tmp = copy.resolveSibling(copy.getFileName() + ".tmp");
+        Files.copy(file, tmp, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+        Files.move(tmp, copy, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /**
      * Puts each restored chunk's .mcc file in place (or removes a stale one, as Minecraft
      * does when it writes a chunk back into the region file). Existing files are backed up.
      * The contents come from the chunk itself (store format 5) or, in older stores, from the
@@ -547,9 +560,7 @@ public final class ChunkRestorer {
             Path mcc = world.resolve(mccKey);
             boolean external = isExternal(c.getValue());
             if (Files.exists(mcc)) {
-                Path copy = backupDir.resolve(mccKey);
-                Files.createDirectories(copy.getParent());
-                Files.copy(mcc, copy, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                keepCopy(mcc, backupDir.resolve(mccKey));
                 report.backupDir = backupDir;
                 if (!external) {
                     Files.delete(mcc);

@@ -3,6 +3,7 @@
 (advance-tempcopy-queue, prune orphaned)."""
 import json
 import os
+from pathlib import Path
 
 import pytest
 from conftest import cli
@@ -147,3 +148,124 @@ def test_prune_deletes_leftover_temporary_copies(tmp_path):
     assert not leftover.exists()
     manifest = json.loads((tmp_path / 'dragon_backups' / 'orphaned-data.json').read_text())
     assert manifest['entries'] == []
+
+
+def _two_folder_restore(tmp_path):
+    """The layout of test_world_swap_of_several_folders, as entries the engine records."""
+    saves, session = tmp_path / 'server', tmp_path / 'session'
+    live, nether = saves / 'World1', saves / 'World1_nether'
+    bundle, rollback = session / 'bundle', session / 'rollback' / 'World1__old'
+    write(live, {'level.dat': 'old', 'backups/world-backup.zip': 'world current'})
+    write(nether, {'level.dat': 'old nether', 'backups/nether-backup.zip': 'nether current'})
+    write(bundle, {'World1/level.dat': 'new', 'World1_nether/level.dat': 'new nether'})
+    entries = [[str(live), str(bundle / 'World1'), str(rollback)],
+               [str(nether), str(bundle / 'World1_nether'), str(rollback.parent / 'World1_nether')]]
+    state = {'live_world_path': str(live), 'restored_world_path': str(bundle), 'rollback_world_path': str(rollback)}
+    return state, [[Path(p) for p in e] for e in entries], entries
+
+
+def _cut_short(tmp_path, state, entries, entry, step, kind='prepared'):
+    path = tmp_path / 'restore-state.json'
+    path.write_text(json.dumps(dict(state, status='swapping', swap_of=kind, swap_entries=entries, swap_entry=entry,
+                                    swap_step=step)))
+    return path, cli('complete-restore-swap', '--state-file', str(path))
+
+
+def _mv(a, b):
+    b.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(a, b)
+
+
+def _copy(a, b):
+    import shutil
+    shutil.copytree(a, b)
+
+
+# Where a swap of two folders can be cut short, and what is on disk then. (live, restored,
+# rollback) are the first folder's; the second's are untouched unless the step is its own.
+@pytest.mark.parametrize('entry, step, done', [
+    (0, 'clear_rollback', lambda l, r, b: (b.mkdir(parents=True), (b / 'stale.dat').write_text('from before'))),
+    (0, 'move_live', lambda l, r, b: None),
+    (0, 'move_live', lambda l, r, b: _mv(l, b)),
+    (0, 'move_live', lambda l, r, b: (_copy(l, b), (l / 'level.dat').unlink())),  # across drives, deleting the source
+    (0, 'move_restored', lambda l, r, b: _mv(l, b)),
+    (0, 'move_restored', lambda l, r, b: (_mv(l, b), _copy(r, l.with_name(l.name + '.dragonbackup-moving')))),
+    (0, 'move_restored', lambda l, r, b: (_mv(l, b), _mv(r, l))),
+    (0, 'preserve', lambda l, r, b: (_mv(l, b), _mv(r, l))),
+    # What was carried over already must not be taken for a restored copy and removed.
+    (0, 'preserve_moves', lambda l, r, b: (_mv(l, b), _mv(r, l), _mv(b / 'backups', l / 'backups'))),
+    (1, 'move_live', lambda l, r, b: (_mv(l, b), _mv(r, l), _mv(b / 'backups', l / 'backups'))),
+])
+def test_a_swap_cut_short_is_finished_from_its_step(tmp_path, entry, step, done):
+    """The engine records each step before taking it; the mods run complete-restore-swap at
+    startup on a state still "swapping", which goes on from there."""
+    state, paths, entries = _two_folder_restore(tmp_path)
+    done(*paths[0])
+    path, proc = _cut_short(tmp_path, state, entries, entry, step)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swapped' and 'swap_resumed_at' in after, after
+    live, nether = paths[0][0], paths[1][0]
+    assert (live / 'level.dat').read_text() == 'new'
+    assert (nether / 'level.dat').read_text() == 'new nether'
+    assert (live / 'backups' / 'world-backup.zip').read_text() == 'world current'
+    assert (nether / 'backups' / 'nether-backup.zip').read_text() == 'nether current'
+    assert (paths[0][2] / 'level.dat').read_text() == 'old' and (paths[1][2] / 'level.dat').read_text() == 'old nether'
+    assert not list(tmp_path.rglob('*.dragonbackup-moving'))
+
+
+def test_a_swap_that_cannot_be_finished_puts_everything_back(tmp_path):
+    """The nether's restored copy is gone (deleted by hand, say) after the world was swapped:
+    the world goes back too, so no folder is left half restored."""
+    import shutil
+    state, paths, entries = _two_folder_restore(tmp_path)
+    (live, restored, rollback), (nether, restored_nether, rollback_nether) = paths
+    _mv(live, rollback)
+    _mv(restored, live)
+    _mv(nether, rollback_nether)
+    shutil.rmtree(restored_nether)
+    path, proc = _cut_short(tmp_path, state, entries, 1, 'move_restored')
+    assert proc.returncode != 0
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swap_failed' and 'put back as it was' in after['swap_failure_reason'], after
+    assert (live / 'level.dat').read_text() == 'old' and (nether / 'level.dat').read_text() == 'old nether'
+    assert (restored / 'level.dat').read_text() == 'new', 'the restored copy, back where it was prepared'
+    assert not rollback.exists() and not rollback_nether.exists()
+
+
+def test_a_game_folder_swap_cut_short_is_finished(tmp_path):
+    live, restored = tmp_path / 'server', tmp_path / 'session' / 'server'
+    rollback = tmp_path / 'server__old'
+    write(live, {'world/level.dat': 'current world', 'config/mod.cfg': 'current config'})
+    write(restored, {'config/mod.cfg': 'old config'})
+    state = {'live_environment_path': str(live), 'restored_environment_path': str(restored),
+             'rollback_environment_path': str(rollback), 'live_world_path': str(live / 'world'),
+             'rollback_world_path': str(rollback / 'world'), 'environment_only_restore': True,
+             'environment_preserve_exclude_relpaths': ['world']}
+    _mv(live, rollback)  # cut short after moving the current game folder away
+    path, proc = _cut_short(tmp_path, state, [[str(live), str(restored), str(rollback)]], 0, 'move_restored',
+                            kind='prepared_external_swap')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(path.read_text())['status'] == 'swapped'
+    assert (live / 'config' / 'mod.cfg').read_text() == 'old config'
+    assert (live / 'world' / 'level.dat').read_text() == 'current world', 'the world kept whole'
+
+
+def test_a_game_folder_swap_cut_short_while_carrying_over_keeps_what_it_moved(tmp_path):
+    live, restored = tmp_path / 'server', tmp_path / 'session' / 'server'
+    rollback = tmp_path / 'server__old'
+    write(live, {'world/level.dat': 'current world', 'world2/level.dat': 'current world2', 'config/mod.cfg': 'current'})
+    write(restored, {'config/mod.cfg': 'old config'})
+    state = {'live_environment_path': str(live), 'restored_environment_path': str(restored),
+             'rollback_environment_path': str(rollback), 'live_world_path': str(live / 'world'),
+             'rollback_world_path': str(rollback / 'world'), 'environment_only_restore': True,
+             'environment_preserve_exclude_relpaths': ['world', 'world2']}
+    _mv(live, rollback)
+    _mv(restored, live)
+    _mv(rollback / 'world', live / 'world')  # carried over before the cut
+    path, proc = _cut_short(tmp_path, state, [[str(live), str(restored), str(rollback)]], 0, 'preserve_env_moves',
+                            kind='prepared_external_swap')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (live / 'world' / 'level.dat').read_text() == 'current world'
+    assert (live / 'world2' / 'level.dat').read_text() == 'current world2'
+    assert (live / 'config' / 'mod.cfg').read_text() == 'old config'

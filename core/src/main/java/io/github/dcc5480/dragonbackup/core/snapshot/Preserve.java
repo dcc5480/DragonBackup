@@ -179,6 +179,23 @@ public final class Preserve {
 
     public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
                                                     List<String> skip) throws IOException {
+        return movePreserved(source, dest, backup, restore, keep, skip, false, null);
+    }
+
+    /** Called between a movePreserved's removals and its moves: a swap records that it got there. */
+    public interface Checkpoint {
+        void reached() throws IOException;
+    }
+
+    /**
+     * As above, in two halves a swap cut short can resume: first the restored copies of what
+     * persists but is gone from the old folder are removed, then what persists is moved over.
+     * The first half must not run again once the second has begun (what it moved is gone
+     * from the old folder, so it would be removed): movesBegun skips it. beforeMoves (may be
+     * null) is called between the two.
+     */
+    public static Map<String, Object> movePreserved(Path source, Path dest, ScanPolicy backup, ScanPolicy restore, List<String> keep,
+                                                    List<String> skip, boolean movesBegun, Checkpoint beforeMoves) throws IOException {
         Rules sourceRules = new Rules(restore.compile(source).withoutPrivate(), backup.compile(source), keep, skip);
         Rules destRules = new Rules(restore.compile(dest).withoutPrivate(), backup.compile(dest), keep, skip);
         Map<String, Object> stats = new LinkedHashMap<>();
@@ -192,7 +209,7 @@ public final class Preserve {
         Files.createDirectories(dest);
         // Restored copies of what persists but is gone from the old folder.
         Set<Path> removed = new java.util.TreeSet<>();
-        for (Path p : sortedTree(dest)) {
+        for (Path p : movesBegun ? Collections.<Path>emptyList() : sortedTree(dest)) {
             Path relative = dest.relativize(p);
             if (!underAny(relative, removed) && destRules.persists(rel(dest, p, Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)))
                     && !Files.exists(source.resolve(relative.toString()), LinkOption.NOFOLLOW_LINKS)) {
@@ -202,6 +219,9 @@ public final class Preserve {
         for (Path relative : removed) {
             FileOps.deleteWithRetries(dest.resolve(relative.toString()));
             add(stats, "paths_removed", 1);
+        }
+        if (beforeMoves != null) {
+            beforeMoves.reached();
         }
         List<Path> candidates = new ArrayList<>();
         Set<Path> selected = new HashSet<>();

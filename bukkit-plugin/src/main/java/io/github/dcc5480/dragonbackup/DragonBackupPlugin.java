@@ -18,10 +18,12 @@ public class DragonBackupPlugin extends JavaPlugin {
 
     /**
      * Runs before the worlds load (onEnable runs after): a restore helper still swapping in a
-     * restore (the server started again at once by a script) is waited for first.
+     * restore (the server started again at once by a script) is waited for first, and a
+     * swap cut short is finished (which needs the plugin's folder, for the engine).
      */
     @Override
     public void onLoad() {
+        DragonBackupConfig.setModDirectory(getDataFolder().toPath());
         BackupProcess.waitForRestoreHelper(StoreLocation.gameDirectory());
     }
 

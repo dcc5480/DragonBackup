@@ -342,3 +342,37 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
         assert 'nknown' not in restarted.command('dbackup list'), 'the /dbackup alias is missing'
     finally:
         restarted.stop()
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_restore_swap_cut_short_is_finished_before_the_world_opens(tmp_path, mc_version):
+    """The server (or the computer) stopped while a restore swapped folders: the state file
+    still says "swapping". At the next start the mod finishes the swap before the world
+    opens, and tells the operators."""
+    import json
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    with server:
+        server.command('save-all flush')
+    world = server.world
+    session = tmp_path / 'session'
+    restored, rollback = session / 'restored' / 'world', session / 'rollback' / 'world'
+    shutil.copytree(world, restored)
+    (restored / 'restored-marker.txt').write_text('restored\n')
+    (world / 'backups').mkdir()
+    (world / 'backups' / 'other-mod.zip').write_text('kept through restores\n')
+    rollback.parent.mkdir(parents=True)
+    os.rename(world, rollback)  # cut short after moving the live world away
+    state_file = tmp_path / 'dragonbackup_restore_state_server.json'
+    state_file.write_text(json.dumps({
+        'status': 'swapping', 'swap_of': 'prepared', 'swap_entry': 0, 'swap_step': 'move_restored',
+        'swap_entries': [[str(world), str(restored), str(rollback)]],
+        'live_world_path': str(world), 'restored_world_path': str(restored), 'rollback_world_path': str(rollback),
+        'restore_session_root': str(session), 'snapshot_version': 0}))
+    mark = server.line_count()
+    with server:
+        server.wait_for_log(r'finishing it before any world opens', timeout=1, start=mark)
+        server.wait_for_log(r'Deferred restore cleanup completed', timeout=60, start=mark)
+    assert (world / 'restored-marker.txt').read_text() == 'restored\n'
+    assert (world / 'backups' / 'other-mod.zip').read_text() == 'kept through restores\n'
+    assert not state_file.exists(), 'cleaned up once the world started'

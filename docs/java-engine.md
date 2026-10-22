@@ -836,6 +836,24 @@ that is absolute, names a drive or has a `..` part: a store copied from someone 
 not write outside the restore's target. `restore-chunks` checks its region folder the same
 way.
 
+## Restore swaps that are cut short
+
+`complete-restore-swap` (which the mods run as a world closes, or as a helper once the
+game has exited) records each step in the restore's state file before taking it, the file
+flushed to disk first (`ModCommands.SwapJournal`): status `swapping`, the folders swapped
+(`swap_entries`), which one (`swap_entry`) and the step (`swap_step`): delete a rollback
+copy left from before, move the live folder to the rollback place, move the restored
+folder into place, then carry over what persists. At startup, before any world opens, the
+mods run it again on a state still `swapping` (`BackupProcess.resumeInterruptedSwap`), and it
+goes on from that step: a move cut short is finished (a target that exists is complete, as
+moves across drives copy beside it and rename; what is left of the source is deleted), and
+carrying over runs in two recorded halves (`Preserve.movePreserved`): removing restored
+copies of what persists but is gone from the old folder must not run again once moving has
+begun, or it would remove what was just moved. A chunk restore simply runs again: each
+region file is replaced whole, and the copies of the originals already made are kept
+(`ChunkRestorer.keepCopy`). If a step fails before every folder is in place, each folder
+goes back (`putBack`), and the state says `swap_failed` with why.
+
 ## Snapshot metadata kept for people
 
 Besides what the engine needs, a snapshot's metadata records `source_size` (the bytes the

@@ -1441,12 +1441,25 @@ final class ModCommands {
         return real(Paths.get((String) v));
     }
 
+    /** Writes a restore state whole: on disk (flushed) before it replaces the old one, as swaps go by it. */
     private static void writeState(Path stateFile, Map<String, Object> state) throws IOException {
         Files.createDirectories(stateFile.toAbsolutePath().getParent());
         Path tmp = stateFile.resolveSibling(stateFile.getFileName() + ".tmp");
         Map<String, Object> sorted = new TreeMap<>(state);
-        Files.write(tmp, (Json.write(sorted, true) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING);
+        byte[] bytes = (Json.write(sorted, true) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try (FileChannel ch = FileChannel.open(tmp, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(bytes);
+            while (buffer.hasRemaining()) {
+                ch.write(buffer);
+            }
+            ch.force(true);
+        }
+        try {
+            Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     private static void waitForProcessExit(long pid) {
@@ -1648,50 +1661,165 @@ final class ModCommands {
         return FileOps.moveWithRetries(from, to);
     }
 
-    private Map<String, Object> applyWorldSwap(Map<String, Object> state) throws IOException {
+    /**
+     * A swap's progress, in its state file: before each step the state says "swapping", which
+     * folder (swap_entry) and which step (swap_step), so a swap cut short by the game or the
+     * computer stopping is finished from there by the next complete-restore-swap (the mods
+     * run one at startup, before any world opens). Steps, in order, for each folder swapped:
+     * delete a rollback copy left from before, move the live folder to the rollback place,
+     * move the restored folder into place, then carry over what persists, in two halves
+     * (preserve, preserve_moves; see Preserve.movePreserved), for each folder carried over
+     * from (a game folder swap carries over into its worlds too: preserve_world_N...).
+     */
+    static final class SwapJournal {
+        static final List<String> MOVES = Collections.unmodifiableList(java.util.Arrays.asList(
+                "clear_rollback", "move_live", "move_restored"));
+        private List<String> steps = new ArrayList<>(MOVES);
+        private final Path stateFile;
+        private final Map<String, Object> state;
+        /** Where a swap that was cut short got to (-1 and null for a new swap). */
+        private final int entry;
+        private final String step;
+
+        SwapJournal(Path stateFile, Map<String, Object> state) {
+            this.stateFile = stateFile;
+            this.state = state;
+            boolean resuming = "swapping".equals(state.get("status"));
+            this.entry = resuming && state.get("swap_entry") instanceof Number ? ((Number) state.get("swap_entry")).intValue() : -1;
+            this.step = resuming ? String.valueOf(state.get("swap_step")) : null;
+        }
+
+        boolean resumed() {
+            return step != null;
+        }
+
+        /** The steps for each folder, in order: MOVES, then the preserve steps of this kind of swap. */
+        void steps(String... preserves) {
+            steps = new ArrayList<>(MOVES);
+            steps.addAll(java.util.Arrays.asList(preserves));
+        }
+
+        /** Whether this step of this folder was done before the swap was cut short. */
+        boolean done(int i, String s) {
+            return step != null && (i < entry || (i == entry && steps.indexOf(s) < steps.indexOf(step)));
+        }
+
+        /** Whether the swap was cut short during this step of this folder. */
+        boolean cutShort(int i, String s) {
+            return step != null && i == entry && s.equals(step);
+        }
+
+        /** Whether some step of this folder was begun before. */
+        boolean begun(int i) {
+            return step != null && i <= entry;
+        }
+
+        /** Records the step about to be taken (and the folders, at the first). */
+        void begin(int i, String s, List<Path[]> entries) throws IOException {
+            if (!"swapping".equals(state.get("status"))) {
+                state.put("swap_of", state.get("status"));
+                state.put("swap_started_at", Orphans.now());
+                state.put("status", "swapping");
+                List<Object> list = new ArrayList<>();
+                for (Path[] e : entries) {
+                    List<Object> paths = new ArrayList<>();
+                    for (Path p : e) {
+                        paths.add(p.toString());
+                    }
+                    list.add(paths);
+                }
+                state.put("swap_entries", list);
+            }
+            state.put("swap_entry", (long) i);
+            state.put("swap_step", s);
+            writeState(stateFile, state);
+        }
+
+        /** The folders a swap that was cut short recorded (a world's parts move out of their bundle), or null. */
+        @SuppressWarnings("unchecked")
+        List<Path[]> recordedEntries() {
+            Object raw = state.get("swap_entries");
+            if (step == null || !(raw instanceof List)) {
+                return null;
+            }
+            List<Path[]> out = new ArrayList<>();
+            for (Object e : (List<Object>) raw) {
+                List<Object> paths = (List<Object>) e;
+                Path[] p = new Path[paths.size()];
+                for (int k = 0; k < p.length; k++) {
+                    p[k] = Paths.get(String.valueOf(paths.get(k)));
+                }
+                out.add(p);
+            }
+            return out;
+        }
+    }
+
+    /**
+     * One move of a swap. Cut short, it is finished: FileOps.moveWithRetries renames (all or
+     * nothing) or, across drives, copies beside the target, renames the copy into place once
+     * complete and only then deletes the source, so a target that exists is complete and a
+     * source still beside it is what was left to delete.
+     */
+    private static void swapMove(Path from, Path to, boolean cutShort) throws IOException {
+        if (cutShort) {
+            FileOps.deleteWithRetries(to.resolveSibling(to.getFileName() + ".dragonbackup-moving"));
+            if (Files.exists(to, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                FileOps.deleteWithRetries(from);
+                return;
+            }
+        }
+        move(from, to);
+    }
+
+    private Map<String, Object> applyWorldSwap(Map<String, Object> state, SwapJournal journal) throws IOException {
+        journal.steps("preserve", "preserve_moves");
         Path live = requireStatePath(state, "live_world_path");
         Path restored = requireStatePath(state, "restored_world_path");
         Path rollback = requireStatePath(state, "rollback_world_path");
-        if (!Files.exists(restored)) {
-            throw new IOException("Prepared restored world is missing: " + restored);
-        }
-        if (!Files.exists(live)) {
-            throw new IOException("Live world path is missing before deferred swap: " + live);
-        }
         Path backupPolicyFile = existingOrNull(state.get("world_backup_policy_file"));
         Path restorePolicyFile = existingOrNull(state.get("world_restore_policy_file"));
         Map<String, Object> total = zeroPreserve();
-        List<Path[]> entries = new ArrayList<>();
-        if (isMultiRootBundle(restored, live.getFileName().toString())) {
-            for (String name : bundleChildNames(restored)) {
-                Path child = restored.resolve(name);
-                Path rollbackChild = name.equals(live.getFileName().toString()) ? rollback : rollback.getParent().resolve(name);
-                entries.add(new Path[]{live.getParent().resolve(name), child, rollbackChild});
+        List<Path[]> entries = journal.recordedEntries();
+        if (entries == null) {
+            if (!Files.exists(restored)) {
+                throw new IOException("Prepared restored world is missing: " + restored);
+            }
+            if (!Files.exists(live)) {
+                throw new IOException("Live world path is missing before deferred swap: " + live);
+            }
+            entries = new ArrayList<>();
+            if (isMultiRootBundle(restored, live.getFileName().toString())) {
+                for (String name : bundleChildNames(restored)) {
+                    Path child = restored.resolve(name);
+                    Path rollbackChild = name.equals(live.getFileName().toString()) ? rollback : rollback.getParent().resolve(name);
+                    entries.add(new Path[]{live.getParent().resolve(name), child, rollbackChild});
+                }
+            }
+            if (entries.isEmpty()) {
+                entries.add(new Path[]{live, restored, rollback});
             }
         }
-        if (entries.isEmpty()) {
-            entries.add(new Path[]{live, restored, rollback});
-        }
-        for (Path[] e : entries) {
-            Path liveRoot = e[0];
-            Path restoredRoot = e[1];
-            Path rollbackRoot = e[2];
-            if (!Files.exists(restoredRoot)) {
-                throw new IOException("Prepared restored world is missing: " + restoredRoot);
+        for (int i = 0; i < entries.size(); i++) {
+            Path liveRoot = entries.get(i)[0];
+            Path restoredRoot = entries.get(i)[1];
+            Path rollbackRoot = entries.get(i)[2];
+            if (!journal.begun(i)) {
+                if (!Files.exists(restoredRoot)) {
+                    throw new IOException("Prepared restored world is missing: " + restoredRoot);
+                }
+                if (!Files.exists(liveRoot)) {
+                    throw new IOException("Live world path is missing before deferred swap: " + liveRoot);
+                }
             }
-            if (!Files.exists(liveRoot)) {
-                throw new IOException("Live world path is missing before deferred swap: " + liveRoot);
-            }
-            if (Files.exists(rollbackRoot)) {
-                FileOps.deleteWithRetries(rollbackRoot);
-            }
-            helperDiagnostic("World swap starting: live=" + describe(liveRoot) + "; restored=" + describe(restoredRoot) + "; rollback=" + describe(rollbackRoot));
-            move(liveRoot, rollbackRoot);
-            move(restoredRoot, liveRoot);
+            helperDiagnostic("World swap " + (journal.begun(i) ? "resuming" : "starting") + ": live=" + describe(liveRoot) + "; restored="
+                    + describe(restoredRoot) + "; rollback=" + describe(rollbackRoot));
+            moveIntoPlace(journal, i, entries, liveRoot, restoredRoot, rollbackRoot);
             helperDiagnostic("World swap moved into place: live=" + describe(liveRoot) + "; rollback=" + describe(rollbackRoot));
-            Map<String, Object> stats = Preserve.movePreserved(rollbackRoot, liveRoot,
+            Map<String, Object> stats = preserveStep(journal, i, entries, "preserve", rollbackRoot, liveRoot,
                     Preserve.backupPolicy(rollbackRoot, "world", backupPolicyFile, null),
-                    Preserve.restorePolicy(rollbackRoot, "world", restorePolicyFile));
+                    Preserve.restorePolicy(rollbackRoot, "world", restorePolicyFile),
+                    Collections.<String>emptyList(), Collections.<String>emptyList());
             addStats(total, stats);
             helperDiagnostic("World preserve complete for " + liveRoot.getFileName() + ": " + stats);
         }
@@ -1701,13 +1829,95 @@ final class ModCommands {
     }
 
     /**
+     * After a swap failed before every folder was in place: each folder swapped already goes
+     * back to the restored place and its rollback copy back into place, and a live folder
+     * moved away but not replaced comes back, so the world (or game folder) is as it was.
+     * Returns what to add to the failure's reason.
+     */
+    @SuppressWarnings("unchecked")
+    private String putBack(Map<String, Object> state) {
+        Object raw = state.get("swap_entries");
+        int failed = state.get("swap_entry") instanceof Number ? ((Number) state.get("swap_entry")).intValue() : 0;
+        if (!(raw instanceof List)) {
+            return "";
+        }
+        List<Object> entries = (List<Object>) raw;
+        try {
+            for (int i = Math.min(failed, entries.size() - 1); i >= 0; i--) {
+                List<Object> e = (List<Object>) entries.get(i);
+                Path live = Paths.get(String.valueOf(e.get(0)));
+                Path restored = Paths.get(String.valueOf(e.get(1)));
+                Path rollback = Paths.get(String.valueOf(e.get(2)));
+                boolean liveThere = Files.exists(live, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                boolean rollbackThere = Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if (liveThere && rollbackThere && !Files.exists(restored, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    move(live, restored);  // the restored copy, swapped in: back where it was prepared
+                    liveThere = false;
+                }
+                if (!liveThere && rollbackThere) {
+                    move(rollback, live);
+                }
+                if (!Files.exists(live, java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    return "; it could not all be put back: the world as it was is in " + rollback;
+                }
+            }
+            return "; everything was put back as it was before the restore";
+        } catch (IOException | RuntimeException e) {
+            return "; putting things back failed too (" + e.getMessage() + "): the world as it was is in the rollback folder";
+        }
+    }
+
+    /**
+     * One movePreserved of a swap, as two journal steps (step, then step + "_moves"): done
+     * before the swap was cut short, it is skipped; cut short in its second half, only that
+     * half runs again.
+     */
+    private static Map<String, Object> preserveStep(SwapJournal journal, int i, List<Path[]> entries, String step, Path source, Path dest,
+                                                    ScanPolicy backup, ScanPolicy restore, List<String> keep, List<String> skip)
+            throws IOException {
+        if (journal.done(i, step + "_moves")) {
+            return zeroPreserve();
+        }
+        boolean movesBegun = journal.cutShort(i, step + "_moves");
+        if (!movesBegun) {
+            journal.begin(i, step, entries);
+        }
+        return Preserve.movePreserved(source, dest, backup, restore, keep, skip, movesBegun, () -> journal.begin(i, step + "_moves", entries));
+    }
+
+    /** The journal's first three steps for one folder: the rollback place cleared, live there, restored in place. */
+    private static void moveIntoPlace(SwapJournal journal, int i, List<Path[]> entries, Path live, Path restored, Path rollback)
+            throws IOException {
+        if (!journal.done(i, "clear_rollback")) {
+            journal.begin(i, "clear_rollback", entries);
+            if (Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                FileOps.deleteWithRetries(rollback);
+            }
+        }
+        if (!journal.done(i, "move_live")) {
+            boolean cutShort = journal.cutShort(i, "move_live");
+            journal.begin(i, "move_live", entries);
+            swapMove(live, rollback, cutShort);
+        }
+        if (!journal.done(i, "move_restored")) {
+            boolean cutShort = journal.cutShort(i, "move_restored");
+            journal.begin(i, "move_restored", entries);
+            swapMove(restored, live, cutShort);
+        }
+    }
+
+    /**
      * A chunk restore prepared by the mods ("prepared_chunks"): once the world is closed, the
      * snapshot's chunks are put into the live world's region files, so everything outside the
      * range keeps what was saved up to the shutdown. The original region files are copied to
      * rollback_world_path first.
      */
     @SuppressWarnings("unchecked")
-    private Map<String, Object> applyChunkRestore(Map<String, Object> state) throws IOException {
+    private Map<String, Object> applyChunkRestore(Map<String, Object> state, SwapJournal journal) throws IOException {
+        // Cut short, it is simply run again: each region file is replaced whole, and the
+        // copies of the originals already made are kept (ChunkRestorer.keepCopy).
+        journal.steps("preserve");
+        journal.begin(0, "preserve", Collections.<Path[]>emptyList());
         Path target = requireStatePath(state, "chunk_restore_target");
         Path store = requireStatePath(state, "store_path");
         Path rollback = requireStatePath(state, "rollback_world_path");
@@ -1734,21 +1944,20 @@ final class ModCommands {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> applyEnvironmentSwap(Map<String, Object> state) throws IOException {
+    private Map<String, Object> applyEnvironmentSwap(Map<String, Object> state, SwapJournal journal) throws IOException {
         Path liveEnv = requireStatePath(state, "live_environment_path");
         Path restoredEnv = requireStatePath(state, "restored_environment_path");
         Path rollbackEnv = requireStatePath(state, "rollback_environment_path");
         boolean environmentOnly = Boolean.TRUE.equals(state.get("environment_only_restore"));
         Path liveWorld = requireStatePath(state, "live_world_path");
         Path rollbackWorld = requireStatePath(state, "rollback_world_path");
-        if (!Files.exists(restoredEnv)) {
-            throw new IOException("Prepared restored environment is missing: " + restoredEnv);
-        }
-        if (!Files.exists(liveEnv)) {
-            throw new IOException("Live environment path is missing before deferred swap: " + liveEnv);
-        }
-        if (Files.exists(rollbackEnv)) {
-            FileOps.deleteWithRetries(rollbackEnv);
+        if (!journal.resumed()) {
+            if (!Files.exists(restoredEnv)) {
+                throw new IOException("Prepared restored environment is missing: " + restoredEnv);
+            }
+            if (!Files.exists(liveEnv)) {
+                throw new IOException("Live environment path is missing before deferred swap: " + liveEnv);
+            }
         }
         // The current rule files (the mod names them), where they are once the current game
         // folder has become rollbackEnv.
@@ -1759,19 +1968,11 @@ final class ModCommands {
                 liveEnv, rollbackEnv);
         Path envRestoreRules = currentRuleFile(state, "environment_restore_policy_file",
                 Preserve.DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE, liveEnv, rollbackEnv);
-        move(liveEnv, rollbackEnv);
-        move(restoredEnv, liveEnv);
-        worldRules = ifExists(worldRules);
-        worldRestoreRules = ifExists(worldRestoreRules);
-        envRules = ifExists(envRules);
-        envRestoreRules = ifExists(envRestoreRules);
-        Map<String, Object> worldPreserve = zeroPreserve();
         // Worlds restored together with the environment: their own restore handled them, so
         // the environment's must not carry the old world's files into them.
-        List<String> restoredWorlds = new ArrayList<>();
+        List<Path[]> worlds = new ArrayList<>();
         if (!environmentOnly) {
-            List<Path[]> entries = new ArrayList<>();
-            entries.add(new Path[]{liveWorld, rollbackWorld});
+            worlds.add(new Path[]{liveWorld, rollbackWorld});
             // The other folders the world restore wrote (Bukkit's <level>_nether and the
             // like), as the mod lists them.
             Object others = state.get("restored_world_relpaths");
@@ -1779,18 +1980,36 @@ final class ModCommands {
                 for (Object r : (List<Object>) others) {
                     Path live = insideRelpath(r) ? liveEnv.resolve((String) r).normalize() : null;
                     if (live != null && !live.equals(liveWorld.normalize())) {
-                        entries.add(new Path[]{live, rollbackEnv.resolve((String) r).normalize()});
+                        worlds.add(new Path[]{live, rollbackEnv.resolve((String) r).normalize()});
                     }
                 }
             }
-            for (Path[] e : entries) {
-                restoredWorlds.add(SourceScan.relative(liveEnv.toAbsolutePath().normalize(), e[0].toAbsolutePath().normalize()));
-                if (!Files.isDirectory(e[1]) || !Files.isDirectory(e[0])) {
-                    continue;
-                }
-                addStats(worldPreserve, Preserve.movePreserved(e[1], e[0], Preserve.backupPolicy(e[1], "world", worldRules, null),
-                        Preserve.restorePolicy(e[1], "world", worldRestoreRules)));
+        }
+        List<String> preserveSteps = new ArrayList<>();
+        for (int w = 0; w < worlds.size(); w++) {
+            preserveSteps.add("preserve_world_" + w);
+            preserveSteps.add("preserve_world_" + w + "_moves");
+        }
+        preserveSteps.add("preserve_env");
+        preserveSteps.add("preserve_env_moves");
+        journal.steps(preserveSteps.toArray(new String[0]));
+        List<Path[]> swapped = Collections.singletonList(new Path[]{liveEnv, restoredEnv, rollbackEnv});
+        moveIntoPlace(journal, 0, swapped, liveEnv, restoredEnv, rollbackEnv);
+        worldRules = ifExists(worldRules);
+        worldRestoreRules = ifExists(worldRestoreRules);
+        envRules = ifExists(envRules);
+        envRestoreRules = ifExists(envRestoreRules);
+        Map<String, Object> worldPreserve = zeroPreserve();
+        List<String> restoredWorlds = new ArrayList<>();
+        for (int w = 0; w < worlds.size(); w++) {
+            Path[] e = worlds.get(w);
+            restoredWorlds.add(SourceScan.relative(liveEnv.toAbsolutePath().normalize(), e[0].toAbsolutePath().normalize()));
+            if (!Files.isDirectory(e[1]) || !Files.isDirectory(e[0])) {
+                continue;
             }
+            addStats(worldPreserve, preserveStep(journal, 0, swapped, "preserve_world_" + w, e[1], e[0],
+                    Preserve.backupPolicy(e[1], "world", worldRules, null), Preserve.restorePolicy(e[1], "world", worldRestoreRules),
+                    Collections.<String>emptyList(), Collections.<String>emptyList()));
         }
         // What environment backups left out (world folders the server named, the stores):
         // kept as it is.
@@ -1805,7 +2024,7 @@ final class ModCommands {
                 }
             }
         }
-        Map<String, Object> envPreserve = Preserve.movePreserved(rollbackEnv, liveEnv,
+        Map<String, Object> envPreserve = preserveStep(journal, 0, swapped, "preserve_env", rollbackEnv, liveEnv,
                 Preserve.backupPolicy(rollbackEnv, "environment", envRules, envExcludes),
                 Preserve.restorePolicy(rollbackEnv, "environment", envRestoreRules), kept, restoredWorlds);
         Map<String, Object> out = new LinkedHashMap<>();
@@ -1868,22 +2087,34 @@ final class ModCommands {
                 }
                 return 0;
             }
+            SwapJournal journal = new SwapJournal(stateFile, state);
+            Object kind = journal.resumed() ? state.get("swap_of") : status;
+            if (journal.resumed()) {
+                helperDiagnostic("Resuming a swap cut short at " + state.get("swap_step") + " of folder " + state.get("swap_entry"));
+            }
             Map<String, Object> preserveStats;
-            if ("prepared".equals(status)) {
+            if ("prepared".equals(kind)) {
                 Path liveWorld = requireStatePath(state, "live_world_path");
-                helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
-                waitForWorldUnlock(liveWorld, 120);
-                helperDiagnostic("Session lock released: " + describe(liveWorld));
-                preserveStats = applyWorldSwap(state);
-            } else if ("prepared_chunks".equals(status)) {
+                if (!journal.resumed()) {
+                    helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
+                    waitForWorldUnlock(liveWorld, 120);
+                    helperDiagnostic("Session lock released: " + describe(liveWorld));
+                }
+                preserveStats = applyWorldSwap(state, journal);
+            } else if ("prepared_chunks".equals(kind)) {
                 Path liveWorld = requireStatePath(state, "live_world_path");
-                helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
-                waitForWorldUnlock(liveWorld, 120);
-                preserveStats = applyChunkRestore(state);
-            } else if ("prepared_external_swap".equals(status) || "prepared_environment_swap".equals(status)) {
-                preserveStats = applyEnvironmentSwap(state);
+                if (!journal.resumed()) {
+                    helperDiagnostic("Waiting for session lock release: " + describe(liveWorld));
+                    waitForWorldUnlock(liveWorld, 120);
+                }
+                preserveStats = applyChunkRestore(state, journal);
+            } else if ("prepared_external_swap".equals(kind) || "prepared_environment_swap".equals(kind)) {
+                preserveStats = applyEnvironmentSwap(state, journal);
             } else {
                 throw new IOException("Restore state is not ready for external completion: " + status);
+            }
+            if (journal.resumed()) {
+                state.put("swap_resumed_at", Orphans.now());  // the mods tell the operators
             }
             state.put("status", "swapped");
             state.put("swapped_at", Orphans.now());
@@ -1903,10 +2134,14 @@ final class ModCommands {
         } catch (IOException | RuntimeException e) {
             try {
                 Map<String, Object> state = FileOps.readJsonObject(stateFile);
-                if ("prepared".equals(state.get("status")) || "prepared_chunks".equals(state.get("status"))) {
+                Object status = state.get("status");
+                boolean moving = "swapping".equals(status) && !String.valueOf(state.get("swap_step")).startsWith("preserve");
+                if ("prepared".equals(status) || "prepared_chunks".equals(status) || moving
+                        || "swapping".equals(status) && "prepared_chunks".equals(state.get("swap_of"))) {
+                    String putBack = moving ? putBack(state) : "";
                     state.put("status", "swap_failed");
                     state.put("swap_failed_at", Orphans.now());
-                    state.put("swap_failure_reason", String.valueOf(e.getMessage()));
+                    state.put("swap_failure_reason", String.valueOf(e.getMessage()) + putBack);
                 } else {
                     state.put("status", "swapped_preserve_failed");
                     state.put("swapped_at", Orphans.now());
