@@ -12,6 +12,11 @@ from test_chunk_restore import VERSION
 from test_end_to_end import write_world
 
 
+# A relative target in the system's own separator: Windows does not take "/" as one inside
+# a link, so "../elsewhere" made there leads nowhere.
+UP = os.path.join('..', 'elsewhere')
+
+
 def _can_link(tmp_path):
     try:
         os.symlink('x', tmp_path / 'probe')
@@ -36,7 +41,7 @@ def linked_world(tmp_path):
     # (Windows makes a file link unless told the target is a folder.)
     os.symlink('data', world / 'data-link', target_is_directory=True)   # inside, a folder
     os.symlink(str(outside / 'big.dat'), world / 'absolute-link.dat')   # outside, absolute
-    os.symlink('../elsewhere', world / 'up-link', target_is_directory=True)  # outside, relative
+    os.symlink(UP, world / 'up-link', target_is_directory=True)        # outside, relative
     return world
 
 
@@ -55,7 +60,7 @@ def test_links_are_kept_as_links_and_made_again_when_they_stay_inside(tmp_path, 
     assert 'symlinks' not in manifest['metadata']
     assert _private_snapshot(store)['symlinks'] == {
         'absolute-link.dat': str(tmp_path / 'elsewhere' / 'big.dat'), 'data-link': 'data',
-        'data/notes-link.txt': 'notes.txt', 'up-link': '../elsewhere'}
+        'data/notes-link.txt': 'notes.txt', 'up-link': UP}
     # Not followed: what an outside link points to is not stored.
     assert 'absolute-link.dat' not in json.dumps(manifest)
     assert cli('--store', str(store), 'validate', '0', str(linked_world)).returncode == 0
@@ -64,7 +69,7 @@ def test_links_are_kept_as_links_and_made_again_when_they_stay_inside(tmp_path, 
     out = tmp_path / 'out' / 'world'
     proc = cli('--store', str(store), 'restore', '0', str(out))
     assert proc.returncode != 0
-    assert 'Nothing was restored' in proc.stderr and 'up-link -> ../elsewhere' in proc.stderr
+    assert 'Nothing was restored' in proc.stderr and 'up-link -> ' + UP in proc.stderr
     assert not any(out.iterdir())
     proc = cli('--store', str(store), 'restore', '0', str(out), '--outside-links', 'ignore')
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -199,7 +204,7 @@ def test_the_mods_hear_of_a_link_when_it_first_appears(tmp_path, linked_world):
         return [line for line in (proc.stdout + proc.stderr).splitlines() if line.startswith('Warning: world: ')]
 
     first = backup()
-    assert len(first) == 1 and '4 new symbolic link(s)' in first[0] and 'up-link -> ../elsewhere' in first[0]
+    assert len(first) == 1 and '4 new symbolic link(s)' in first[0] and 'up-link -> ' + UP in first[0]
     assert backup() == []  # the same links: in the log, not in chat again
     os.remove(linked_world / 'up-link')
     os.symlink('../somewhere-else', linked_world / 'up-link')
@@ -216,7 +221,9 @@ def test_links_a_rule_names_are_backed_up_through_and_restored_as_folders(tmp_pa
     proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = set(payload(store, 0)['other_files'])
-    assert {'up-link/big.dat', 'absolute-link.dat'} <= files
+    assert {'up-link/big.dat', 'absolute-link.dat'} <= files, proc.stdout + proc.stderr
+    assert '1 symbolic link(s) a rule says to back up through were kept as links: loop: leads to a folder holding it' \
+        in proc.stdout + proc.stderr
     assert set(_private_snapshot(store)['symlinks']) == {'data-link', 'data/notes-link.txt', 'loop'}
     assert cli('--store', str(store), 'validate', '0', str(linked_world)).returncode == 0
 

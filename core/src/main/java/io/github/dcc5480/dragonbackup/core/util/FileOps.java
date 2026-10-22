@@ -53,23 +53,29 @@ public final class FileOps {
      * adds to), so a loop of links is never walked and no folder is walked twice.
      */
     public static boolean followable(Path link, java.util.Set<Path> seen) {
+        return whyNotFollowed(link, seen) == null;
+    }
+
+    /** As followable, but why not (null: followable, and its folder added to seen). */
+    public static String whyNotFollowed(Path link, java.util.Set<Path> seen) {
         try {
             Path target = link.toRealPath();
             if (!Files.isDirectory(target)) {
-                return true;  // a file: no loop, and other links may lead to its folder
+                return null;  // a file: no loop, and other links may lead to its folder
             }
             Path parent = link.toAbsolutePath().getParent();
             if (parent != null && parent.toRealPath().startsWith(target)) {
-                return false;
+                return "leads to a folder holding it";
             }
             for (Path s : seen) {
                 if (s.startsWith(target)) {
-                    return false;
+                    return "leads to a folder holding one already backed up";
                 }
             }
-            return seen.add(target);
+            seen.add(target);
+            return null;
         } catch (IOException | SecurityException e) {
-            return false;  // leads nowhere: kept as a link
+            return "leads nowhere (" + e + ")";
         }
     }
 

@@ -40,6 +40,8 @@ public final class SourceScan {
     public final Map<String, String> links = new java.util.TreeMap<>();
     /** Links backed up through, as ">" rules ask: what they lead to is backed up in their place. */
     public final List<String> followed = new ArrayList<>();
+    /** Links a ">" rule names that stay links ("path: why"). */
+    public final List<String> notFollowed = new ArrayList<>();
     /** Paths that could not be read ("path: why"), so not backed up. */
     public final List<String> unreadable = new ArrayList<>();
     public final Path root;
@@ -105,6 +107,7 @@ public final class SourceScan {
         }
         main.links.putAll(links);  // links are in the snapshot's private data whatever the rules say
         main.followed.addAll(followed);
+        main.notFollowed.addAll(notFollowed);
         main.unreadable.addAll(unreadable);
         return new SourceScan[]{main, priv};
     }
@@ -117,11 +120,16 @@ public final class SourceScan {
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
             /** A link or junction a ">" rule names, which leads to a folder or file not yet walked. */
             private boolean follow(Path link) {
-                if (seen != null && compiled.follows(relative(root, link)) && FileOps.followable(link, seen)) {
-                    scan.followed.add(relative(root, link));
-                    return true;
+                if (seen == null || !compiled.follows(relative(root, link))) {
+                    return false;
                 }
-                return false;
+                String why = FileOps.whyNotFollowed(link, seen);
+                if (why != null) {
+                    scan.notFollowed.add(relative(root, link) + ": " + why);
+                    return false;
+                }
+                scan.followed.add(relative(root, link));
+                return true;
             }
 
             @Override

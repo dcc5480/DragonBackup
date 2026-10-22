@@ -444,7 +444,8 @@ are shared with another. What the link leads to is then backed up as if it were 
 link's place, and a restore makes **a new folder (or file) in the link's place, not the
 link**: the link is gone after the restore, and what it led to is left as it was. Make the
 link again by hand if you want it back. A link that leads to a folder holding it (a loop),
-or to a folder already backed up through another link, stays a link.
+to a folder already backed up through another link, or nowhere stays a link, and the
+backup's warnings say which and why.
 
 Nothing Dragon Backup deletes or moves follows a link or junction: deleting a folder with a
 junction in it removes the junction, never what it leads to. Folders and files Windows marks
