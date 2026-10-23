@@ -426,7 +426,7 @@ public final class Restorer {
         Object version = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
         Path privateStore = PrivateData.store(store.root);
         if (version instanceof Number && Files.isDirectory(privateStore)) {
-            try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+            try (BackupStore priv = PrivateData.openReadOnly(store)) {
                 addSize(priv, Manifests.load(priv, ((Number) version).intValue()), size);
             }
         }
@@ -464,7 +464,7 @@ public final class Restorer {
         if (!(version instanceof Number) || !Files.isDirectory(privateStore)) {
             return null;
         }
-        try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+        try (BackupStore priv = PrivateData.openReadOnly(store)) {
             return Manifests.load(priv, ((Number) version).intValue());
         }
     }
@@ -483,7 +483,7 @@ public final class Restorer {
                     + PrivateData.DIR + "/store), as when it was copied without " + PrivateData.DIR + "/");
             return;
         }
-        try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+        try (BackupStore priv = PrivateData.openReadOnly(store)) {
             Restorer part = new Restorer(priv, threads, log);
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;

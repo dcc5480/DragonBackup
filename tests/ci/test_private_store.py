@@ -297,3 +297,66 @@ def test_several_world_folders_use_each_folders_private_rules(tmp_path):
     out = tmp_path / 'out'
     assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
     assert tree(out) == tree(server)
+    # Each folder's rules are recorded under its name, and apply-private-rules uses them so:
+    # moving world_nether's notes.txt out and back by them changes nothing.
+    recorded = json.loads(next((store / 'private' / 'snapshots').glob('*_0.json')).read_text())['policy_rules']
+    assert sorted(recorded) == ['world', 'world_nether'] and '?notes.txt' in recorded['world_nether']
+    assert '?notes.txt' not in recorded['world']
+    assert cli('--store', str(store), 'move-main', '--path', 'world_nether/notes.txt').returncode == 0
+    assert 'world_nether/notes.txt' not in private_keys(store)
+    result = json.loads(cli('--store', str(store), 'apply-private-rules', '--last-backup-rules', '--json').stdout)
+    assert result['to_private']['moved'] == {'0': ['world_nether/notes.txt']} and result['to_main']['moved'] == {}
+    again = tmp_path / 'again'
+    assert cli('--store', str(store), 'restore', '0', str(again)).returncode == 0
+    assert tree(again) == tree(server)
+
+
+def test_a_private_part_belongs_to_its_store(tmp_path):
+    """Both parts carry the store's identity. A store made again beside an old private/
+    folder (or a private part from another store) is refused before anything is written,
+    so its snapshots never number over the old private ones; a private part from before
+    identities takes its store's."""
+    import sqlite3
+    env, copies = backed_up(tmp_path, steps=2)
+    ids = [sqlite3.connect(db).execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()
+           for db in (env / 'store.db', env / 'private' / 'store' / 'store.db')]
+    assert ids[0] and ids[0] == ids[1]
+    old_private = tmp_path / 'old-private'
+    shutil.copytree(env / 'private' / 'store', old_private)
+
+    # Made again beside the old private part: refused, and the old part is untouched.
+    fresh = tmp_path / 'fresh'
+    shutil.copytree(env, fresh)
+    for name in ('store.db', 'store.db-wal', 'store.db-shm'):
+        (fresh / name).unlink(missing_ok=True)
+    shutil.rmtree(fresh / 'snapshots')
+    before = bytes_tree(fresh / 'private' / 'store')
+    proc = cli('--store', str(fresh), 'backup', str(tmp_path / 'game'), '--no-environment')
+    assert proc.returncode != 0 and 'belongs to another store' in proc.stdout + proc.stderr
+    assert not list((fresh / 'snapshots').glob('*.json'))
+    after = bytes_tree(fresh / 'private' / 'store')
+    assert {k: v for k, v in after.items() if not k.startswith('store.db')} == \
+        {k: v for k, v in before.items() if not k.startswith('store.db')}
+
+    # The other way round: this store with another store's private part.
+    other, _ = backed_up(tmp_path / 'other', steps=1)
+    shutil.rmtree(env / 'private' / 'store')
+    shutil.copytree(other / 'private' / 'store', env / 'private' / 'store')
+    for args in (('restore', '1', str(tmp_path / 'out')), ('verify', 'all', '--deep'), ('find', NAME)):
+        proc = cli('--store', str(env), *args)
+        assert proc.returncode != 0 and 'belongs to another store' in proc.stdout + proc.stderr, args
+
+    # A private part from before identities takes its store's.
+    shutil.rmtree(env / 'private' / 'store')
+    shutil.copytree(old_private, env / 'private' / 'store')
+    conn = sqlite3.connect(env / 'private' / 'store' / 'store.db')
+    conn.execute("DELETE FROM store_meta WHERE key = 'store_id'")
+    conn.commit()
+    conn.close()
+    for index in (0, 1):
+        out, _ = restored(env, tmp_path, index, f'adopted-{index}')
+        assert tree(out) == tree(copies[index])
+    proc = cli('--store', str(env), 'move-private', '--path', 'keep/a.txt')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert sqlite3.connect(env / 'private' / 'store' / 'store.db').execute(
+        "SELECT value FROM store_meta WHERE key = 'store_id'").fetchone() == ids[0]

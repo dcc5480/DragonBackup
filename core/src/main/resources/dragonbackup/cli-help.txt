@@ -24,6 +24,7 @@ Edit a store:
   remove           Remove files or folders from snapshots and erase them from the store
   move-private     Move files or folders into the store's private part, in every snapshot
   move-main        Move files or folders out of the private part, into the store itself
+  apply-private-rules  Put every stored path in the part the rules choose, in every snapshot
   rewrite          Replace a player's UUID or a text in every stored version
   delete           Delete snapshots and what only they hold
 
@@ -105,6 +106,16 @@ you might want the data back, and run "find" afterwards to check that nothing is
 The store's logs (in private/logs) still name the removed paths. Backups of the store
 wait until removing is done.
 
+Patterns (as in a rules file or .gitignore), matched against paths in the world or game
+folder; a folder always takes everything inside it:
+  logs/            every folder named logs, anywhere, with all it holds
+  /logs/           only the logs folder at the top
+  logs             every file or folder named logs, anywhere
+  config/a.toml    only that file: a "/" before the end ties a pattern to the top
+  *.log            files by name, anywhere ("**/" for any depth in the middle of a path)
+  !logs/keep.txt   keeps a path that an earlier pattern took
+--dry-run lists every path it would take, snapshot by snapshot: use it first.
+
 Options:
   --path PATTERN   What to remove (repeat for more)
   --snapshots S    Which snapshots: all (the default), latest, a number, a range A-B, or a
@@ -122,16 +133,24 @@ Examples:
   PROG --store dragon_backups/_environments/server remove --path config/secrets.toml
 
 @@ move-private
-Usage: PROG --store STORE move-private --path PATTERN [--path PATTERN ...] [--note TEXT]
-       [--dry-run] [--no-compact] [--json]
-       PROG --store STORE move-main --path PATTERN [--path PATTERN ...] [--note TEXT]
-       [--dry-run] [--no-compact] [--json]
+Usage: PROG --store STORE move-private --path PATTERN [--path PATTERN ...] [--leave-copies]
+       [--note TEXT] [--dry-run] [--no-compact] [--json]
+       PROG --store STORE move-main --path PATTERN [--path PATTERN ...] [--leave-copies]
+       [--note TEXT] [--dry-run] [--no-compact] [--json]
 
 move-private moves the files and folders the patterns select (as in a rules file: "logs/",
 "config/somemod/accounts.json", "!" to keep one) from the store itself into its private
 part (private/store), in every snapshot that holds them; move-main moves them back. For a
 file that belonged in the private part but was backed up before a "?" rule named it, or
 the other way round. Region files move whole.
+
+move-private is refused, before anything changes, when a path that stays in the store
+itself holds what is moving: a copy with the same content, or a log renamed with lines
+added (one is stored built on the other). Moving one would leave the content shareable.
+The refusal lists every such version (so does --dry-run); move those paths too, or add
+--leave-copies to move anyway, which leaves the copies where they are. Files are compared,
+not chunks; empty files do not count. (move-main does not check: a copy left private
+keeps nothing from anyone.)
 
 The stored versions move as they are, so nothing is computed again and every snapshot
 restores exactly as before. They are checked where they now are before anything is taken
@@ -146,8 +165,19 @@ move-private), or the next backup stores it in the old part again. move-private 
 store's private part when its snapshots name one (it refuses a store copied without
 private/).
 
+Patterns (as in a rules file or .gitignore), matched against paths in the world or game
+folder; a folder always takes everything inside it:
+  logs/            every folder named logs, anywhere, with all it holds
+  /logs/           only the logs folder at the top
+  logs             every file or folder named logs, anywhere
+  config/a.toml    only that file: a "/" before the end ties a pattern to the top
+  *.log            files by name, anywhere ("**/" for any depth in the middle of a path)
+  !logs/keep.txt   keeps a path that an earlier pattern took
+--dry-run lists every path it would take, snapshot by snapshot: use it first.
+
 Options:
   --path PATTERN   What to move (repeat for more)
+  --leave-copies   move-private even when paths that stay hold the same content (see above)
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only show what would be moved
   --no-compact     Do not rebuild the part moved from afterwards (see remove)
@@ -157,6 +187,41 @@ Examples:
   PROG --store dragon_backups/_environments/server move-private --path config/chatbridge.toml
   PROG --store dragon_backups/MyWorld move-private --path 'data/somemod_players/' --dry-run
   PROG --store dragon_backups/MyWorld move-main --path 'stats/'
+
+@@ apply-private-rules
+Usage: PROG --store STORE apply-private-rules [--last-backup-rules] [--rules FILE ...]
+       [--private PATTERN ...] [--leave-copies] [--note TEXT] [--dry-run] [--no-compact]
+       [--json]
+
+Puts every path the store holds in the part the rules choose, in every snapshot: paths a
+"?" rule names into the private part, the others out of it, as move-private and move-main
+do (stored versions move as they are, are checked where they now are, and only then leave
+the part they were in). For after a change of rules, so that earlier backups follow them.
+
+The rules, in order (later ones win), at least one of:
+  --last-backup-rules  the rules the latest snapshot was backed up with (each backup records
+                       them in its private data, with the defaults of its version)
+  --rules FILE         a rule file, such as config/dragonbackup/rules/world-backup.txt or a
+                       world's dragonbackup/rules/backup.txt (repeat for more)
+  --private PATTERN    a path for the private part, as a "?" rule (repeat for more)
+Without --last-backup-rules, the defaults of this version for the store's kind come first.
+Only "?" and "!?" rules matter here; rules that leave paths out change nothing (nothing is
+removed). Moving into the private part is refused when a path that stays holds what would
+move (see move-private), unless --leave-copies.
+
+Later backups use the rules they are given: make the rule files say the same.
+
+Options:
+  --leave-copies   Move into the private part even when paths that stay hold the same content
+  --note TEXT      Why, recorded with each changed snapshot
+  --dry-run        Only show what would be moved
+  --no-compact     Do not rebuild the parts moved from afterwards (see remove)
+  --json           Print both moves' results as JSON
+
+Examples:
+  PROG --store dragon_backups/MyWorld apply-private-rules --last-backup-rules --dry-run
+  PROG --store dragon_backups/MyWorld apply-private-rules --last-backup-rules --private 'data/somemod/'
+  PROG --store dragon_backups/_environments/server apply-private-rules --rules config/dragonbackup/rules/environment-backup.txt
 
 @@ rewrite
 Usage: PROG --store STORE rewrite OLD (NEW | --random) [--regex] [--ignore-case]

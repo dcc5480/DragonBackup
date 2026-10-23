@@ -176,7 +176,7 @@ public final class Verifier {
                 result.notes.add("private files not checked: the store has no private part");
                 return;
             }
-            privateStore = BackupStore.openReadOnly(path);
+            privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store);
             privatePart = new Verifier(privateStore, threads);
         }
         Result r;

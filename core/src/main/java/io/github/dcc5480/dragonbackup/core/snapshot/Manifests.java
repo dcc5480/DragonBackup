@@ -68,6 +68,14 @@ public final class Manifests {
      */
     public static final String SYMLINKS_KEY = "symlinks";
 
+    /**
+     * Metadata, in the snapshot's private data: {folder: [rule, ...]}, the rules the backup
+     * applied, in order (ScanPolicy.rules), under "" for the whole folder or under each
+     * folder's name for a snapshot of several (Bukkit's). apply-private-rules can apply them
+     * again. Kept private: rules can name players and paths.
+     */
+    public static final String POLICY_RULES_KEY = "policy_rules";
+
     /** Files a snapshot's edits changed or removed. */
     @SuppressWarnings("unchecked")
     public static java.util.Set<String> editedFiles(Map<String, Object> manifest) {

@@ -98,7 +98,7 @@ public final class StoreEditor {
         }
         Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         if (java.nio.file.Files.isDirectory(privateStore)) {
-            try (BackupStore priv = BackupStore.open(privateStore)) {
+            try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.open(store)) {
                 Result r = new StoreEditor(priv, patternList, selected, note, compact).remove(dryRun);
                 for (Map.Entry<Integer, List<String>> e : r.removed.entrySet()) {
                     result.removed.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).addAll(e.getValue());

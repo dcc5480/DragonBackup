@@ -93,8 +93,23 @@ dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.d
 dragonbackup --store dragon_backups/world remove --path DIM-1/ --snapshots 0-20
 ```
 
-`remove` takes the files and folders its patterns select (written as in a rules file:
-`logs/`, `DIM-1/` for a dimension's region files, `!` to keep one) out of the chosen
+Patterns for `remove`, `move-private` and `move-main` are written as in a rules file (the
+syntax of `.gitignore`) and matched against paths in the world or game folder. A folder
+always takes everything inside it:
+
+| Pattern | Takes |
+|---|---|
+| `logs/` | every folder named `logs`, anywhere, with all it holds |
+| `/logs/` | only the `logs` folder at the top |
+| `logs` | every file or folder named `logs`, anywhere |
+| `config/a.toml` | only that file: a `/` before the end ties a pattern to the top |
+| `*.log` | files by name, anywhere (`**/` for any depth inside a path) |
+| `!logs/keep.txt` | keeps a path an earlier pattern took |
+
+`--dry-run` lists every path a command would take, snapshot by snapshot.
+
+`remove` takes the files and folders its patterns select (`DIM-1/` for a dimension's
+region files, say) out of the chosen
 snapshots, all of them unless `--snapshots` says otherwise (`latest`, `5`, `0-20`,
 `3,7`). It then deletes every stored version of those paths that no snapshot names any
 more. Where a version that stays was built on a deleted one (a diff of it), the deleted one
@@ -140,10 +155,61 @@ chunk range backup) gets its own. Interrupted, the store stays consistent (at wo
 is in both parts, with the same content), and running the same command again finishes the
 job. A backup that starts meanwhile waits until it is done.
 
+A chunk range backup lists the files and untouched region files of the snapshot it was
+based on, and so shares that snapshot's private part. After a move it goes on sharing it
+when it lists the same versions of what moved; only when it lists other ones (a region
+file whose chunks the range changed, say) does it get a private part of its own, listing
+what the shared one does plus its own versions. Either way no stored data is copied: a
+private part only lists versions.
+
+`move-private` is refused, before anything changes, when a path staying in the store
+itself holds what is moving: a copy with the same content (also a small one stored on its
+own), or a log renamed with lines added, which is stored built on the old name's version.
+Moving one would leave the content in what a copy of the store without `private/` shares.
+The refusal (and `--dry-run`) lists every such version; move those paths too, or add
+`--leave-copies` to move anyway. A moved version stored built on a path that stays is then
+stored whole where it goes (or as a reference to the same content there). Files are
+compared, not region files' chunks, and empty files do not count. `move-main` does not
+check: a copy left in the private part keeps nothing from anyone.
+
 Later backups put each path where the rules say, so change them too: add a `?` rule after
 `move-private`, or the next backup stores the file in the store itself again (its earlier
 versions stay private). A store copied without `private/` whose snapshots name a private
 part is refused.
+
+### Putting everything where the rules say
+
+```bash
+dragonbackup --store dragon_backups/world apply-private-rules --last-backup-rules --dry-run
+dragonbackup --store dragon_backups/world apply-private-rules --last-backup-rules --private 'data/somemod/'
+dragonbackup --store dragon_backups/_environments/server apply-private-rules --rules config/dragonbackup/rules/environment-backup.txt
+```
+
+`apply-private-rules` moves every path a store holds to the part the rules choose, in every
+snapshot: paths a `?` rule names into the private part, the others out of it, as
+`move-private` and `move-main` do. It is for after a change of rules, so that earlier
+backups follow them. The rules come in this order, later ones winning, and at least one
+must be given:
+
+- `--last-backup-rules`: the rules the latest snapshot was backed up with. Each backup
+  records the rules it applied (the defaults of its version, the rule files, a world's own
+  rules) in its private data, so this is exactly what that backup did.
+- `--rules FILE` (repeatable): a rule file, such as `config/dragonbackup/rules/world-backup.txt`.
+- `--private PATTERN` (repeatable): a path for the private part, as a `?` rule.
+
+Without `--last-backup-rules`, this version's defaults for the store's kind come first. Only
+`?` and `!?` rules matter; nothing is removed. Moving into the private part is refused when
+copies would stay behind, as for `move-private`, unless `--leave-copies`. Later backups use
+the rules they are given, so make the rule files say the same.
+
+### A private part belongs to its store
+
+Each store records an identity (a random number) when it is made, and its private part
+takes the same one. A store made again beside an old `private/` folder (its `store.db` and
+`snapshots/` deleted, say) would number its snapshots over the old private ones, so every
+backup, restore and edit refuses a private part with another store's identity, naming it:
+move `private/store` elsewhere or delete it. A private part from before identities takes
+its store's.
 
 ## Deleting snapshots
 

@@ -594,12 +594,15 @@ example a player's files when they ask, or a config that held a password; `rewri
 replaces a player's UUID or name everywhere in a store
 ([command line](command-line.md#removing-files-from-backups)); and `move-private` moves
 files backed up before a `?` rule named them into the private part, in every backup
-(`move-main` moves them back; [command line](command-line.md#moving-files-into-or-out-of-the-private-part)).
+(`move-main` moves them back, and `apply-private-rules` puts every path where the rules
+now say; [command line](command-line.md#moving-files-into-or-out-of-the-private-part)).
 
 ### Deleting backups
 
 Dragon Backup keeps every backup; there is no automatic deletion. Deleting a world's
-folder in `dragon_backups/` deletes all of that world's backups. The
+folder in `dragon_backups/` deletes all of that world's backups. Delete the whole folder,
+`private/` with it: a store made again beside an old `private/` folder refuses to back up,
+since that private part belongs to the old store. The
 [command-line tool](command-line.md) deletes chosen backups (`delete`) or chosen files from
 backups (`remove`).
 

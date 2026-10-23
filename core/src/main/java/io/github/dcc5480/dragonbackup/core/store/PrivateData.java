@@ -34,7 +34,7 @@ public final class PrivateData {
     public static final List<String> KEYS = Collections.unmodifiableList(Arrays.asList(
             "world_root", "environment_root", "linked_world_root", "linked_world_roots", "linked_environment_root",
             "environment_store", "linked_world_store", "linked_environment_store", "policy_files", "initiated_by",
-            "import_source", "symlinks"));
+            "import_source", "symlinks", "policy_rules"));
     /** Links to other stores: also in the manifest, relative to the backup folder, when inside it. */
     public static final List<String> STORE_LINKS = Collections.unmodifiableList(Arrays.asList(
             "environment_store", "linked_world_store", "linked_environment_store"));
@@ -52,6 +52,46 @@ public final class PrivateData {
      */
     public static Path store(Path storeRoot) {
         return dir(storeRoot).resolve("store");
+    }
+
+    /**
+     * A store's private part, opened for writing (made if missing), once it is known to be
+     * this store's: a private part takes its store's identity (BackupStore.storeId) when first
+     * opened, and one with another's is refused. A store made again beside an old private/
+     * folder would otherwise number its snapshots over the old private ones.
+     */
+    public static BackupStore open(BackupStore main) throws IOException {
+        BackupStore priv = BackupStore.open(store(main.root));
+        try {
+            String mine = main.storeId();
+            String theirs = priv.storeId();
+            if (theirs == null && mine != null) {
+                priv.setStoreId(mine);
+            } else if (theirs != null && !theirs.equals(mine)) {
+                throw notOurs(main);
+            }
+            return priv;
+        } catch (IOException | RuntimeException e) {
+            priv.close();
+            throw e;
+        }
+    }
+
+    /** A store's private part, opened only to read it, refused as open() refuses it. */
+    public static BackupStore openReadOnly(BackupStore main) throws IOException {
+        BackupStore priv = BackupStore.openReadOnly(store(main.root));
+        String theirs = priv.storeId();
+        if (theirs != null && !theirs.equals(main.storeId())) {
+            priv.close();
+            throw notOurs(main);
+        }
+        return priv;
+    }
+
+    private static IOException notOurs(BackupStore main) {
+        return new IOException("The private part in " + store(main.root) + " belongs to another store: it was not made with this"
+                + " one's snapshots (as when a store is made again beside an old " + DIR + "/ folder). Move " + DIR
+                + "/store elsewhere or delete it, then try again");
     }
 
     /** Whether a store's root is a private part (as store(storeRoot) names it). */

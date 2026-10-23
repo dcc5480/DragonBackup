@@ -137,12 +137,20 @@ def test_a_snapshot_sharing_a_private_part_gets_its_own(tmp_path):
     assert metadata(store, 1)['private_snapshot'] == 0
     before = restore_all(store, tmp_path, 'before')
 
+    # Snapshot 1 lists snapshot 0's notes.txt and untouched r.1.0: it goes on sharing 0's part.
     result = move(store, 'move-private', '--path', 'notes.txt', '--path', 'region/r.1.0.mca')
-    assert sorted(result['moved']) == ['0', '1'] and result['private_snapshots_made'] == 1
-    assert metadata(store, 1)['private_snapshot'] == 1
-    shared = payload(private(store), 1)['other_files']
-    assert 'logs/latest.log' in shared and 'notes.txt' in shared
+    assert sorted(result['moved']) == ['0', '1'] and result['private_snapshots_made'] == 0
+    assert metadata(store, 1)['private_snapshot'] == 0
+    assert {'notes.txt', 'logs/latest.log'} <= set(payload(private(store), 0)['other_files'])
     assert restore_all(store, tmp_path, 'after') == before
+    # The range changed r.0.0's chunks, so snapshot 1's r.0.0 differs from 0's: its own part,
+    # starting as a copy of 0's.
+    result = move(store, 'move-private', '--path', 'region/r.0.0.mca')
+    assert result['private_snapshots_made'] == 1 and metadata(store, 1)['private_snapshot'] == 1
+    shared = payload(private(store), 1)
+    assert {'notes.txt', 'logs/latest.log'} <= set(shared['other_files'])
+    assert {'region/r.0.0.mca', 'region/r.1.0.mca'} <= set(shared['regions'])
+    assert restore_all(store, tmp_path, 'own') == before
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     # The region file is the private part's now, so a chunk range backup there takes one there.
     proc = cli('--store', str(store), 'backup', str(world), '--from', '32,0', '--to', '33,1')
@@ -172,10 +180,12 @@ def test_moving_needs_the_private_part_the_snapshots_name(tmp_path):
     assert move(store, 'move-main', '--path', 'notes.txt')['moved'] == {}
 
 
-def test_versions_referring_to_a_path_that_stays_are_stored_whole(tmp_path):
+def test_a_move_leaving_copies_behind_is_refused_unless_asked(tmp_path):
     """A copied file is stored as a reference to the original, and a log renamed with lines
-    added as an append diff of the old name's version: moving one without the other stores
-    the moved version whole, and moving the other leaves the one that stays to remove's rules."""
+    added as an append diff of the old name's version: moving one without the other would
+    leave its content where it was, so the move is refused, listing them, before anything
+    changes. With --leave-copies, the moved version is stored whole, and one that stays and
+    was built on a moved one is left to remove's rules."""
     content = os.urandom(8192)
     lines = b''.join(b'[12:00:00] line %d of a long log\n' % i for i in range(40000))
 
@@ -191,18 +201,28 @@ def test_versions_referring_to_a_path_that_stays_are_stored_whole(tmp_path):
             (world / 'logs' / 'server-1.log').write_bytes(lines + b'[12:00:01] stopping\n')
 
     store, copies = backed_up_public(tmp_path, steps=2, write=write)
+    before = store_state(store)
+    for paths in (['maps/original.bin', 'logs/server.log'], ['maps/copy.bin', 'logs/server-1.log']):
+        args = [a for p in paths for a in ('--path', p)]
+        dry = move(store, 'move-private', *args, '--dry-run')
+        assert len(dry['copies_left']) == 2 and all(any(p in c for p in paths) for c in dry['copies_left']), dry
+        proc = move(store, 'move-private', *args, ok=False)
+        out = proc.stdout + proc.stderr
+        assert proc.returncode != 0 and '--leave-copies' in out and 'Nothing was moved' in out, out
+        assert 'maps/copy.bin' in out and 'maps/original.bin' in out and 'server-1.log' in out
+        assert store_state(store) == before
     other = tmp_path / 'other'
     shutil.copytree(store, other)
-    result = move(other, 'move-private', '--path', 'maps/original.bin', '--path', 'logs/server.log')
+    result = move(other, 'move-private', '--path', 'maps/original.bin', '--path', 'logs/server.log', '--leave-copies')
     assert result['stored_whole_moved'] == 0 and result['stored_whole'] == 2, 'the versions that stay, as remove does'
     restores_as(other, tmp_path, copies, lambda i, rel: False)
 
-    result = move(store, 'move-private', '--path', 'maps/copy.bin', '--path', 'logs/server-1.log')
+    result = move(store, 'move-private', '--path', 'maps/copy.bin', '--path', 'logs/server-1.log', '--leave-copies')
     assert result['stored_whole_moved'] == 2, result
     restores_as(store, tmp_path, copies, lambda i, rel: False)
 
     result = move(store, 'move-private', '--path', 'maps/', '--path', 'logs/')
-    assert result['stored_whole_moved'] == 0, 'what they referred to moves with them'
+    assert result['stored_whole_moved'] == 0 and result['copies_left'] == [], 'what they referred to moves with them'
     restores_as(store, tmp_path, copies, lambda i, rel: False)
     result = move(store, 'move-main', '--path', 'maps/original.bin', '--path', 'logs/server.log')
     assert result['stored_whole_moved'] == 0, 'nothing moving refers to a path that stays'
@@ -260,3 +280,83 @@ def test_a_dry_run_changes_nothing_and_usage(tmp_path):
     assert move(store, 'move-private', '--path', 'no-such-file')['moved'] == {}
     assert move(store, 'move-private', ok=False).returncode == 2
     assert move(store, 'move-main', 'logs/', ok=False).returncode == 2
+
+
+def test_a_small_copy_with_the_same_content_counts_too(tmp_path):
+    """Files under 4 KiB are not stored as references, but one with the same content as a
+    moving file still holds it: the move is refused. Empty files do not count."""
+    def write(world, step):
+        write_world(world, step)
+        (world / 'config').mkdir(exist_ok=True)
+        (world / 'config' / 'token.txt').write_text('secret-token-1234')
+        (world / 'config' / 'token-backup.txt').write_text('secret-token-1234')
+        (world / 'config' / 'empty-a').write_text('')
+        (world / 'empty-b').write_text('')
+
+    store, copies = backed_up_public(tmp_path, steps=1, write=write)
+    proc = move(store, 'move-private', '--path', 'config/token.txt', '--path', 'config/empty-a', ok=False)
+    assert proc.returncode != 0 and 'config/token-backup.txt v0 stays' in proc.stdout + proc.stderr
+    assert 'empty-b' not in proc.stdout + proc.stderr
+    assert move(store, 'move-private', '--path', 'config/')['copies_left'] == []
+    restores_as(store, tmp_path, copies, lambda i, rel: False)
+
+
+def test_apply_private_rules(tmp_path):
+    """Each backup records the rules it applied in its private data. The rules changed: the
+    first two backups kept the logs and the player's file in the store itself, the third
+    used the defaults (private). apply-private-rules with the last backup's rules moves the
+    earlier ones too; more rules (a file, --private) come after them; and with a rule file
+    keeping them in the store itself, they move back."""
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    public = tmp_path / 'public.txt'
+    public.write_text(PUBLIC)
+    copies = []
+    for step in range(3):
+        write_world(world, step)
+        args = ['--store', str(store), 'backup', str(world), '--no-environment'] + (['--policy-file', str(public)] if step < 2 else [])
+        assert cli(*args).returncode == 0
+        copies.append(tmp_path / f'step-{step}')
+        shutil.copytree(world, copies[-1])
+    recorded = json.loads(next((store / 'private' / 'snapshots').glob('*_2.json')).read_text())['policy_rules']
+    assert '?/playerdata/' in recorded[''] and '!?*.log' not in recorded['']
+    assert '!?*.log' in json.loads(next((store / 'private' / 'snapshots').glob('*_0.json')).read_text())['policy_rules']['']
+    assert 'policy_rules' not in manifest(store, 2)['metadata'], 'kept private'
+
+    def apply(*args, ok=True):
+        proc = cli('--store', str(store), 'apply-private-rules', *map(str, args), '--json')
+        if ok:
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            return json.loads(proc.stdout)
+        return proc
+
+    dry = apply('--last-backup-rules', '--dry-run')
+    assert sorted(dry['to_private']['moved']) == ['0', '1', '2'], 'snapshot 2 lists them as removed: the markers move too'
+    assert dry['to_main']['moved'] == {}
+    result = apply('--last-backup-rules')
+    assert sorted(result['to_private']['moved']['0']) == ['logs/2026-10-01-1.log.gz', 'logs/latest.log', PLAYER_FILE]
+    assert not {'logs/latest.log', PLAYER_FILE} & stored_paths(store / 'store.db')
+    restores_as(store, tmp_path, copies, lambda i, rel: False)
+    assert apply('--last-backup-rules')['to_private']['moved'] == {}, 'nothing left to move'
+
+    notes = tmp_path / 'notes.txt'
+    notes.write_text('?notes.txt\n')
+    result = apply('--last-backup-rules', '--rules', notes, '--private', 'level.dat')
+    assert all(sorted(paths) == ['level.dat', 'notes.txt'] for paths in result['to_private']['moved'].values())
+    restores_as(store, tmp_path, copies, lambda i, rel: False)
+
+    # The defaults with the public rules after them: logs and the player's file come back,
+    # and so do notes.txt and level.dat (no "?" rule names them now).
+    result = apply('--rules', public)
+    assert sorted(result['to_main']['moved']['2']) == sorted(['logs/2026-10-01-1.log.gz', 'logs/latest.log', PLAYER_FILE,
+                                                             'level.dat', 'notes.txt'])
+    assert not {'logs/latest.log', 'level.dat'} & stored_paths(private(store) / 'store.db')
+    restores_as(store, tmp_path, copies, lambda i, rel: False)
+
+    assert apply(ok=False).returncode == 2
+    for path in (store / 'private' / 'snapshots').glob('*_2.json'):
+        data = json.loads(path.read_text())
+        del data['policy_rules']
+        path.write_text(json.dumps(data))
+    proc = apply('--last-backup-rules', ok=False)
+    assert proc.returncode != 0 and 'recorded no rules' in proc.stdout + proc.stderr

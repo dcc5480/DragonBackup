@@ -68,7 +68,7 @@ public final class ChunkRestorer {
                 privateMissing = true;
                 return;
             }
-            BackupStore priv = BackupStore.openReadOnly(path);
+            BackupStore priv = PrivateData.openReadOnly(store);
             try {
                 Map<String, Object> part = Manifests.load(priv, ((Number) version).intValue());
                 for (String listing : new String[]{"regions", "other_files"}) {

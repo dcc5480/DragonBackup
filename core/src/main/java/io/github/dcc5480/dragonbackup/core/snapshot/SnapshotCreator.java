@@ -206,7 +206,7 @@ public final class SnapshotCreator {
                 throw new IOException("snapshot " + prevVersion + " has a private part, but the store's (" + PrivateData.DIR
                         + "/store) is missing; a chunk range backup lists the rest of the world as in that snapshot");
             }
-            try (BackupStore priv = BackupStore.openReadOnly(path)) {
+            try (BackupStore priv = PrivateData.openReadOnly(store)) {
                 privateRegions = (Map<String, Object>) Manifests.load(priv, previousPart).get("regions");
             }
         }
@@ -227,7 +227,7 @@ public final class SnapshotCreator {
             createPrivatePart(source, split[1], previousPart == null ? -1 : previousPart);
         } else if (previousPart != null) {
             opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) previousPart);
-            try (BackupStore priv = BackupStore.open(PrivateData.store(store.root))) {
+            try (BackupStore priv = PrivateData.open(store)) {
                 deleteOrphan(priv, store.nextVersion());
             }
         }
@@ -269,7 +269,7 @@ public final class SnapshotCreator {
         p.previous = previous;
         p.privatePart = true;
         p.version = store.nextVersion();
-        try (BackupStore priv = BackupStore.open(PrivateData.store(store.root))) {
+        try (BackupStore priv = PrivateData.open(store)) {
             deleteOrphan(priv, p.version);
             SnapshotCreator creator = new SnapshotCreator(priv, p);
             int privateVersion = creator.create(source);
@@ -299,6 +299,14 @@ public final class SnapshotCreator {
         }
         // Environments too: a world left in a server folder keeps chunk-level storage.
         SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
+        if (opt.policy != null && !opt.privatePart && (opt.metadata == null || !opt.metadata.containsKey(Manifests.POLICY_RULES_KEY))) {
+            if (opt.metadata == null) {
+                opt.metadata = new LinkedHashMap<>();
+            }
+            Map<String, Object> rules = new LinkedHashMap<>();
+            rules.put("", new ArrayList<Object>(opt.policy.rules(source)));
+            opt.metadata.put(Manifests.POLICY_RULES_KEY, rules);
+        }
         if (!scan.links.isEmpty()) {
             if (opt.metadata == null) {
                 opt.metadata = new LinkedHashMap<>();

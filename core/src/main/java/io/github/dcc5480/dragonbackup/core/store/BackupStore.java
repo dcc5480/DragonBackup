@@ -269,6 +269,10 @@ public final class BackupStore implements AutoCloseable {
                 formatBefore = hasData ? 1 : 0;
             }
             st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
+            if (!PrivateData.isPrivateStore(root)) {
+                // A private part takes its store's (PrivateData.open).
+                st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('store_id', '" + java.util.UUID.randomUUID() + "')");
+            }
         }
     }
 
@@ -642,6 +646,31 @@ public final class BackupStore implements AutoCloseable {
         holdCommits = hold;
         if (!hold) {
             flush();
+        }
+    }
+
+    /**
+     * The store's identity, a random UUID set when it is made or first written to by a
+     * version that records one; a private part has its store's (PrivateData.open). Null if
+     * none (a store last written by an older version, or a private part not yet opened by it).
+     */
+    public String storeId() {
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'store_id'")) {
+            return rs.next() ? rs.getString(1) : null;
+        } catch (SQLException e) {
+            return null;  // no store_meta: a store from before formats were recorded
+        }
+    }
+
+    /** Records the store's identity (a private part's: its store's). */
+    public void setStoreId(String id) {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('store_id', ?)")) {
+            ps.setString(1, id);
+            ps.executeUpdate();
+            afterWrite();
+            flush();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot record the store's identity", e);
         }
     }
 
@@ -1049,6 +1078,23 @@ public final class BackupStore implements AutoCloseable {
             return out;
         } catch (SQLException e) {
             throw new StoreException("Cannot list stored file references", e);
+        }
+    }
+
+    /** A stored file version's key (as stored), version and content hash. */
+    public interface FileHashConsumer {
+        void accept(String path, int version, byte[] contentHash);
+    }
+
+    /** Every stored file version's content hash (those that have one), in one pass. */
+    public void forEachFileHash(FileHashConsumer consumer) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT path, version, content_hash FROM files WHERE content_hash IS NOT NULL")) {
+            while (rs.next()) {
+                consumer.accept(rs.getString(1), rs.getInt(2), rs.getBytes(3));
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored file hashes", e);
         }
     }
 

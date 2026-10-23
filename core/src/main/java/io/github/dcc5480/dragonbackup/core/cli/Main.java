@@ -129,7 +129,7 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--private", "--environment-private", "--outside-links");
+            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules");
     /** Options taking every following value up to the next option ("-" and "" are values). */
     private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 
@@ -279,6 +279,8 @@ public final class Main {
                 return move(a, true);
             case "move-main":
                 return move(a, false);
+            case "apply-private-rules":
+                return applyPrivateRules(a);
             case "rewrite":
                 return rewrite(a);
             case "delete":
@@ -290,7 +292,7 @@ public final class Main {
 
     /** Commands that read or edit an existing store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
-            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "move-private", "move-main", "rewrite", "delete");
+            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "move-private", "move-main", "apply-private-rules", "rewrite", "delete");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -816,7 +818,7 @@ public final class Main {
                     a.flag("--json"));
             Path privatePath = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(storePath);
             if (Files.isDirectory(privatePath)) {
-                try (BackupStore priv = BackupStore.openReadOnly(privatePath)) {
+                try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store)) {
                     io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Result p = search(priv, query, pattern, a.flag("--ignore-case"), a.flag("--json"));
                     for (io.github.dcc5480.dragonbackup.core.edit.StoreSearch.Match match : p.matches) {
                         match.privatePart = true;
@@ -936,13 +938,15 @@ public final class Main {
         String command = toPrivate ? "move-private" : "move-main";
         List<String> patterns = a.all("--path");
         if (patterns.isEmpty() || !a.positional().isEmpty()) {
-            throw new UsageException("usage: " + command + " --path PATTERN [--path PATTERN ...] [--note TEXT] [--dry-run] [--no-compact] [--json]");
+            throw new UsageException("usage: " + command + " --path PATTERN [--path PATTERN ...] [--leave-copies] [--note TEXT] [--dry-run]"
+                    + " [--no-compact] [--json]");
         }
         boolean dryRun = a.flag("--dry-run");
         Log.setup(storePath, command);
         try (BackupStore store = BackupStore.open(storePath)) {
             io.github.dcc5480.dragonbackup.core.edit.PartMover mover = new io.github.dcc5480.dragonbackup.core.edit.PartMover(
                     store, toPrivate, patterns, a.one("--note"), !a.flag("--no-compact"), threads);
+            mover.leaveCopies = a.flag("--leave-copies");
             TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
             if (meter != null) {
                 mover.progress = meter;
@@ -955,33 +959,105 @@ public final class Main {
                     meter.finish();
                 }
             }
-            String where = toPrivate ? "the private part" : "the store itself";
-            for (Map.Entry<Integer, List<String>> e : r.moved.entrySet()) {
-                Log.info((dryRun ? "Would move to " : "Moved to ") + where + " in snapshot " + e.getKey() + ": " + String.join(", ", e.getValue()));
-            }
+            logMove(r, toPrivate, dryRun);
             if (a.flag("--json")) {
                 out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
             } else {
-                if (r.moved.isEmpty()) {
-                    out.println("Nothing to move: no snapshot holds a path the patterns select in "
-                            + (toPrivate ? "the store itself." : "the private part."));
+                printMove(r, toPrivate, dryRun, mover.leaveCopies, true);
+            }
+            return 0;
+        }
+    }
+
+    /** Each snapshot's moved paths, into the store's log. */
+    private static void logMove(io.github.dcc5480.dragonbackup.core.edit.PartMover.Result r, boolean toPrivate, boolean dryRun) {
+        for (Map.Entry<Integer, List<String>> e : r.moved.entrySet()) {
+            Log.info((dryRun ? "Would move to " : "Moved to ") + (toPrivate ? "the private part" : "the store itself") + " in snapshot "
+                    + e.getKey() + ": " + String.join(", ", e.getValue()));
+        }
+        for (String c : r.copiesLeft) {
+            Log.info("Holds what moves, and stays: " + c);
+        }
+    }
+
+    /** What a move did (or would do), for people; with rulesHint, how to keep later backups from undoing it. */
+    private void printMove(io.github.dcc5480.dragonbackup.core.edit.PartMover.Result r, boolean toPrivate, boolean dryRun, boolean leaveCopies,
+                           boolean rulesHint) {
+        String where = toPrivate ? "the private part" : "the store itself";
+        if (r.moved.isEmpty()) {
+            out.println("Nothing to move " + (toPrivate ? "into the private part." : "out of the private part."));
+        }
+        for (Map.Entry<Integer, List<String>> e : r.moved.entrySet()) {
+            out.println("Snapshot " + e.getKey() + ": " + (dryRun ? "would move " : "moved ") + e.getValue().size() + " path(s) to "
+                    + where + (e.getValue().size() <= 5 ? ": " + String.join(", ", e.getValue()) : ""));
+        }
+        for (String w : r.warnings) {
+            err.println("Warning: " + w);
+        }
+        if (!r.copiesLeft.isEmpty()) {
+            err.println((dryRun && !leaveCopies ? "It would be refused: " : "Left where they are: ") + r.copiesLeft.size()
+                    + " version(s) of paths that stay hold what moves (move those too, or use --leave-copies):");
+            for (String c : r.copiesLeft) {
+                err.println("  " + c);
+            }
+        }
+        if (!quiet && !dryRun && !r.moved.isEmpty()) {
+            out.println("Copied " + r.rowsCopied + " stored version(s)" + (r.storedWhole > 0 ? ", " + r.storedWhole
+                    + " of them stored whole (they referred to a path that stayed)" : "")
+                    + (r.privateSnapshotsMade > 0 ? "; " + r.privateSnapshotsMade + " snapshot(s) got a private part of their own" : "")
+                    + ". " + r.collected.describe(false));
+            out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
+            if (rulesHint) {
+                out.println("Later backups put these paths where the rules say: " + (toPrivate
+                        ? "add a rule starting with ? for them, or the next backup stores them in the store itself again."
+                        : "take back the ? rule that names them, or the next backup stores them in the private part again."));
+            }
+        }
+    }
+
+    /** Puts every stored path in the part the rules choose, in every snapshot (edit.PartMover.applyRules). */
+    private int applyPrivateRules(Args a) throws IOException {
+        boolean last = a.flag("--last-backup-rules");
+        List<Path> files = new ArrayList<>();
+        for (String f : a.all("--rules")) {
+            Path file = Paths.get(f);
+            if (!Files.isRegularFile(file)) {
+                throw new UsageException("no rule file " + f);
+            }
+            files.add(file);
+        }
+        List<String> privately = a.all("--private");
+        if ((!last && files.isEmpty() && privately.isEmpty()) || !a.positional().isEmpty()) {
+            throw new UsageException("usage: apply-private-rules [--last-backup-rules] [--rules FILE ...] [--private PATTERN ...]"
+                    + " [--leave-copies] [--note TEXT] [--dry-run] [--no-compact] [--json] (at least one of the first three)");
+        }
+        boolean dryRun = a.flag("--dry-run");
+        Log.setup(storePath, "apply-private-rules");
+        try (BackupStore store = BackupStore.open(storePath)) {
+            java.util.function.Predicate<String> rules = io.github.dcc5480.dragonbackup.core.edit.PartMover.privateRules(store, last, files, privately);
+            TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
+            io.github.dcc5480.dragonbackup.core.edit.PartMover.Result[] r;
+            try {
+                r = io.github.dcc5480.dragonbackup.core.edit.PartMover.applyRules(store, rules, a.one("--note"), !a.flag("--no-compact"), threads,
+                        a.flag("--leave-copies"), dryRun, meter != null ? meter : io.github.dcc5480.dragonbackup.core.edit.EditProgress.NONE);
+            } finally {
+                if (meter != null) {
+                    meter.finish();
                 }
-                for (Map.Entry<Integer, List<String>> e : r.moved.entrySet()) {
-                    out.println("Snapshot " + e.getKey() + ": " + (dryRun ? "would move " : "moved ") + e.getValue().size() + " path(s) to "
-                            + where + (e.getValue().size() <= 5 ? ": " + String.join(", ", e.getValue()) : ""));
-                }
-                for (String w : r.warnings) {
-                    err.println("Warning: " + w);
-                }
-                if (!quiet && !dryRun && !r.moved.isEmpty()) {
-                    out.println("Copied " + r.rowsCopied + " stored version(s)" + (r.storedWhole > 0 ? ", " + r.storedWhole
-                            + " of them stored whole (they referred to a path that stayed)" : "")
-                            + (r.privateSnapshotsMade > 0 ? "; " + r.privateSnapshotsMade + " snapshot(s) got a private part of their own" : "")
-                            + ". " + r.collected.describe(false));
-                    out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
-                    out.println("Later backups put these paths where the rules say: " + (toPrivate
-                            ? "add a rule starting with ? for them, or the next backup stores them in the store itself again."
-                            : "take back the ? rule that names them, or the next backup stores them in the private part again."));
+            }
+            logMove(r[0], true, dryRun);
+            logMove(r[1], false, dryRun);
+            if (a.flag("--json")) {
+                Map<String, Object> both = new java.util.LinkedHashMap<>();
+                both.put("to_private", r[0].toMap());
+                both.put("to_main", r[1].toMap());
+                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(both, true));
+            } else {
+                printMove(r[0], true, dryRun, a.flag("--leave-copies"), false);
+                printMove(r[1], false, dryRun, a.flag("--leave-copies"), false);
+                if (!dryRun && !last && !(r[0].moved.isEmpty() && r[1].moved.isEmpty())) {
+                    out.println("Later backups put paths where their own rules say: make the rule files say the same, or the next"
+                            + " backup puts paths back where those rules choose.");
                 }
             }
             return 0;

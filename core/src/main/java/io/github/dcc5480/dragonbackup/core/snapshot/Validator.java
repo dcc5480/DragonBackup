@@ -269,7 +269,7 @@ public final class Validator {
                 || (onlyChunkRange && ((Number) version).longValue() != ((Number) manifest.get("version")).longValue())) {
             return;
         }
-        try (BackupStore priv = BackupStore.openReadOnly(path)) {
+        try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store)) {
             Validator part = new Validator(priv, threads, full);
             part.onlyChunkRange = onlyChunkRange;
             part.onRegionProcessed = onRegionProcessed;

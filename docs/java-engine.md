@@ -829,6 +829,35 @@ says `"from"`). Interrupted anywhere, a path is at worst in both parts with the 
 content, which restores the same, and moving again finishes. A store with legacy keys
 (before `keys_exact`) is refused, since its stored keys may differ from the manifests'.
 
+A snapshot sharing an earlier one's private part (a chunk range backup names its base's)
+goes on sharing it when the entries it moves are exactly those the earlier snapshot moves
+into it (`sameAsShared`): a range backup lists its base's files and untouched region files
+as they were. Otherwise (a region file the range changed) it gets a private snapshot of its
+own, starting as a copy of the shared one's listing.
+
+`move-private` is refused before anything is written when versions of paths that stay in
+the store itself hold what moves (`copiesLeftBehind`): stored references either way
+(`SAME_AS`, a renamed log's append diff: `BackupStore.crossFileReferences`), and versions
+with the same content hash as a moving version (also small files, stored on their own), in
+one pass over the files table. Empty files do not count; region files are not compared.
+`--leave-copies` moves anyway; a moved version stored on a path that stays is then stored
+as a reference to the same content in the target part where there is one
+(`findSameContent`), else whole.
+
+`apply-private-rules` decides each path by `Compiled.isPrivate` of the rules
+`PartMover.privateRules` assembles: the latest snapshot's recorded rules
+(`Manifests.POLICY_RULES_KEY`: every backup records `ScanPolicy.rules`, the deduplicated
+list it compiled, in its private data, per folder for a snapshot of several folders) or
+this version's defaults, then rule files, then `--private` patterns as `?` rules. It runs
+the move into the private part first, then the one out of it.
+
+Each main store records a random identity in `store_meta` (`store_id`) when made or first
+written to, and a private part takes its store's when first opened through
+`PrivateData.open`/`openReadOnly`, which every reader and writer uses; one with another
+identity is refused. Without it, a store made again beside an old `private/` folder took
+the old private snapshots for ones a failed backup left (`deleteOrphan`) and numbered its
+own over them.
+
 A backup and an edit never run at once: both take the store's write lock (`write.lock` in
 the store folder, an OS file lock). A backup waits for an edit to finish; an edit refuses
 to start while a backup runs, since it may delete a version the backup is diffing against.

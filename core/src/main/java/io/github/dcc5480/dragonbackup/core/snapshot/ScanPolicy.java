@@ -254,6 +254,15 @@ public final class ScanPolicy {
     }
 
     public Compiled compile(Path root) throws IOException {
+        return compileRules(rules(root));
+    }
+
+    /**
+     * The rules this policy applies to a folder, in order (defaults, rule files, patterns, the
+     * folders it leaves out by path), each once: what compile uses, and what a snapshot
+     * records (Manifests.POLICY_RULES_KEY) so the same rules can be applied again later.
+     */
+    public List<String> rules(Path root) throws IOException {
         List<String> all = new ArrayList<>();
         for (String p : basePatterns) {
             append(all, p);
@@ -304,8 +313,13 @@ public final class ScanPolicy {
             }
         }
         Collections.reverse(last);
+        return last;
+    }
+
+    /** Compiles rules as rules() lists them (a snapshot's recorded ones). */
+    public static Compiled compileRules(List<String> lines) {
         List<Compiled.Rule> rules = new ArrayList<>();
-        for (String p : last) {
+        for (String p : lines) {
             Compiled.Rule rule = compileRule(p);
             if (rule != null) {
                 rules.add(rule);

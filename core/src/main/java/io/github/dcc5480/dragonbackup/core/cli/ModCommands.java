@@ -170,7 +170,7 @@ final class ModCommands {
         }
         Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         if (Files.isDirectory(privateStore)) {
-            try (BackupStore priv = BackupStore.openReadOnly(privateStore)) {
+            try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store)) {
                 total += storeTotalSize(priv);
             }
         }
@@ -307,6 +307,17 @@ final class ModCommands {
             ScanPolicy.Compiled compiled = slash < 0 ? null : rules.get(key.substring(0, slash));
             return compiled != null && compiled.isPrivate(key.substring(slash + 1));
         };
+    }
+
+    /** The rules of each folder of a several-folder world snapshot, by folder name (Manifests.POLICY_RULES_KEY). */
+    static Map<String, Object> bundleRules(Path bundle, List<String> names, Path store, Path policyFile) throws IOException {
+        Map<String, Object> rules = new LinkedHashMap<>();
+        for (String name : names) {
+            Path root = bundle.resolve(name);
+            rules.put(name, new ArrayList<Object>(ScanPolicy.build(root, ScanPolicy.DEFAULT_WORLD_PATTERNS, store, null, null, policyFile, null)
+                    .rules(root)));
+        }
+        return rules;
     }
 
     private Path stageMultiRootBundle(List<Path> roots, Path store, Path policyFile, boolean verbose) throws IOException {
@@ -594,6 +605,7 @@ final class ModCommands {
                 opt.range = Main.chunkRangeArgs(a, store, backupSource);
                 if (rootNames.size() > 1) {
                     opt.privately = bundlePrivacy(backupSource, rootNames, storePath, policyFile);
+                    meta.put(Manifests.POLICY_RULES_KEY, bundleRules(backupSource, rootNames, storePath, policyFile));
                 }
                 if (progress != null) {
                     opt.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);

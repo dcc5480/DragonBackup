@@ -138,7 +138,7 @@ public final class StoreRewriter {
         }
         java.nio.file.Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         if (java.nio.file.Files.isDirectory(privateStore)) {
-            try (BackupStore priv = BackupStore.open(privateStore)) {
+            try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.open(store)) {
                 Result r = new StoreRewriter(priv, replacement, note, compact, threads).rewrite(dryRun);
                 result.chunkVersionsRewritten += r.chunkVersionsRewritten;
                 result.fileVersionsRewritten += r.fileVersionsRewritten;

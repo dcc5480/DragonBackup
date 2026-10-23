@@ -153,7 +153,7 @@ public final class SnapshotDeleter {
         if (!Files.isDirectory(path)) {
             return;
         }
-        try (BackupStore priv = BackupStore.open(path)) {
+        try (BackupStore priv = PrivateData.open(store)) {
             Set<Integer> unnamed = new java.util.TreeSet<>(priv.manifestFiles().keySet());
             unnamed.removeAll(named);
             if (unnamed.isEmpty()) {
