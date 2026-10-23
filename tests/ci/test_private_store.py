@@ -317,9 +317,16 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
     so its snapshots never number over the old private ones; a private part from before
     identities takes its store's."""
     import sqlite3
+
+    def store_id(db):
+        conn = sqlite3.connect(db)  # closed again: Windows cannot delete a file held open
+        try:
+            return conn.execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()
+        finally:
+            conn.close()
+
     env, copies = backed_up(tmp_path, steps=2)
-    ids = [sqlite3.connect(db).execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()
-           for db in (env / 'store.db', env / 'private' / 'store' / 'store.db')]
+    ids = [store_id(db) for db in (env / 'store.db', env / 'private' / 'store' / 'store.db')]
     assert ids[0] and ids[0] == ids[1]
     old_private = tmp_path / 'old-private'
     shutil.copytree(env / 'private' / 'store', old_private)
@@ -358,5 +365,4 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
         assert tree(out) == tree(copies[index])
     proc = cli('--store', str(env), 'move-private', '--path', 'keep/a.txt')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert sqlite3.connect(env / 'private' / 'store' / 'store.db').execute(
-        "SELECT value FROM store_meta WHERE key = 'store_id'").fetchone() == ids[0]
+    assert store_id(env / 'private' / 'store' / 'store.db') == ids[0]
