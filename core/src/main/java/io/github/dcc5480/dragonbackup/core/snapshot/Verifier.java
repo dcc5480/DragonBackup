@@ -95,8 +95,20 @@ public final class Verifier {
         }
     }
 
-    @SuppressWarnings("unchecked")
     public Result verify(int version, boolean deep) throws IOException {
+        return verify(version, deep, null);
+    }
+
+    /**
+     * Checks only the paths a predicate accepts, deep, and not the snapshot's private part:
+     * what the store editing tools wrote (edit.PartMover).
+     */
+    public Result verifyPaths(int version, java.util.function.Predicate<String> paths) throws IOException {
+        return verify(version, true, paths);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Result verify(int version, boolean deep, java.util.function.Predicate<String> paths) throws IOException {
         Map<String, Object> manifest = Manifests.load(store, version);
         Result result = new Result(version);
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
@@ -108,7 +120,7 @@ public final class Verifier {
             List<Future<?>> futures = new ArrayList<>();
             java.util.function.LongConsumer done = onEntryChecked;
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("regions")).entrySet()) {
-                if (!(e.getValue() instanceof Map)) {
+                if (!(e.getValue() instanceof Map) || (paths != null && !paths.test(e.getKey()))) {
                     continue;
                 }
                 futures.add(pool.submit(() -> {
@@ -120,6 +132,9 @@ public final class Verifier {
                 }));
             }
             for (Map.Entry<String, Object> e : ((Map<String, Object>) manifest.get("other_files")).entrySet()) {
+                if (paths != null && !paths.test(e.getKey())) {
+                    continue;
+                }
                 futures.add(pool.submit(() -> {
                     verifyFile(e.getKey(), e.getValue(), deep, result);
                     if (done != null) {
@@ -142,7 +157,9 @@ public final class Verifier {
         } finally {
             pool.shutdownNow();
         }
-        verifyPrivatePart(manifest, deep, result);
+        if (paths == null) {
+            verifyPrivatePart(manifest, deep, result);
+        }
         return result;
     }
 

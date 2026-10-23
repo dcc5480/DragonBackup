@@ -26,7 +26,7 @@ final class Help {
 
     /** The help page of a command ("" for the overview), or null if there is none. */
     static String page(String command) {
-        String key = MOD_COMMANDS.contains(command) ? "mod-commands" : command;
+        String key = MOD_COMMANDS.contains(command) ? "mod-commands" : command.equals("move-main") ? "move-private" : command;
         String text = pages().get(key);
         return text == null ? null : text.replace("PROG", program());
     }

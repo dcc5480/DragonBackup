@@ -895,6 +895,106 @@ public final class BackupStore implements AutoCloseable {
         return table;
     }
 
+    /**
+     * Copies every stored version of a file (with the large-file parts its versions name) or
+     * of a region file (its chunks, timestamp tables and re-saved values) from another store,
+     * as stored: same versions, same bytes (the other part of the same store, whose versions
+     * are numbered by the same snapshots). A row this store has already must hold the same
+     * data (one copied by an interrupted move), else nothing more is copied. One transaction.
+     * Returns the rows copied.
+     */
+    public long copyRowsFrom(BackupStore source, String key, boolean region) throws IOException {
+        long copied = 0;
+        flush();
+        holdCommits(true);
+        try {
+            if (region) {
+                int from = source.regionId(key, false);
+                if (from >= 0) {
+                    int to = regionId(key, true);
+                    copied += copyRows(source, "chunks", "region_id", from, to,
+                            new String[]{"cx", "cz", "version"}, new String[]{"is_diff", "data", "content_hash", "blob_hash", "compression"});
+                    for (String table : new String[]{"region_timestamps", "chunk_volatile"}) {
+                        copied += copyRows(source, table, "region_id", from, to, new String[]{"version"}, new String[]{"data"});
+                    }
+                }
+            } else {
+                copied += copyRows(source, "files", "path", key, key, new String[]{"version"},
+                        new String[]{"is_diff", "data", "content_hash", "parts", "encoding", "size"});
+                try (PreparedStatement ps = source.conn.prepareStatement("SELECT data FROM files WHERE path = ? AND parts = 1")) {
+                    ps.setString(1, key);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            byte[] keys = rs.getBytes(1);
+                            for (int i = 0; i + 16 <= keys.length; i += 16) {
+                                byte[] part = Arrays.copyOfRange(keys, i, i + 16);
+                                copied += copyRows(source, "file_parts", "key", part, part, new String[0], new String[]{"data", "encoding"});
+                            }
+                        }
+                    }
+                }
+            }
+            holdCommits(false);
+            return copied;
+        } catch (SQLException e) {
+            throw new IOException("Cannot copy " + key + " from " + source.root + ": " + e.getMessage(), e);
+        } finally {
+            if (holdCommits) {
+                holdCommits = false;
+                try {
+                    conn.rollback();
+                    pendingWrites = 0;
+                } catch (SQLException ignored) {
+                    // the connection reports the original failure
+                }
+            }
+        }
+    }
+
+    /** copyRowsFrom's rows of one table: those whose owner column is from there, as to here. */
+    private long copyRows(BackupStore source, String table, String owner, Object from, Object to, String[] keyColumns, String[] dataColumns)
+            throws SQLException, IOException {
+        String keys = keyColumns.length == 0 ? "" : ", " + String.join(", ", keyColumns);
+        String match = owner + " = ?";
+        for (String k : keyColumns) {
+            match += " AND " + k + " = ?";
+        }
+        long copied = 0;
+        try (PreparedStatement read = source.conn.prepareStatement("SELECT " + String.join(", ", dataColumns) + keys + " FROM " + table
+                + " WHERE " + owner + " = ?");
+             PreparedStatement existing = conn.prepareStatement("SELECT data FROM " + table + " WHERE " + match);
+             PreparedStatement insert = conn.prepareStatement("INSERT INTO " + table + " (" + owner + ", " + String.join(", ", dataColumns)
+                     + keys + ") VALUES (?" + new String(new char[dataColumns.length + keyColumns.length]).replace("\0", ", ?") + ")")) {
+            read.setObject(1, from);
+            try (ResultSet rs = read.executeQuery()) {
+                while (rs.next()) {
+                    existing.setObject(1, to);
+                    for (int i = 0; i < keyColumns.length; i++) {
+                        existing.setObject(i + 2, rs.getObject(dataColumns.length + i + 1));
+                    }
+                    try (ResultSet here = existing.executeQuery()) {
+                        if (here.next()) {
+                            // A part is named by its raw bytes' hash: the same, however each store keeps it.
+                            if (!table.equals("file_parts") && !Arrays.equals(here.getBytes(1), rs.getBytes("data"))) {
+                                throw new IOException(table + " row of " + from + " (" + rs.getObject(dataColumns.length + 1)
+                                        + ") is already here with other data");
+                            }
+                            continue;
+                        }
+                    }
+                    insert.setObject(1, to);
+                    for (int i = 0; i < dataColumns.length + keyColumns.length; i++) {
+                        insert.setObject(i + 2, rs.getObject(i + 1));
+                    }
+                    insert.executeUpdate();
+                    copied++;
+                    afterWrite();
+                }
+            }
+        }
+        return copied;
+    }
+
     /** Deletes a region's entry (its path) once nothing is stored for it; true if it did. */
     public boolean deleteRegionIfUnused(String region) {
         try {

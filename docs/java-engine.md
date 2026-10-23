@@ -801,6 +801,35 @@ they stream (byte for byte; a stored entry rewritten that way becomes deflated, 
 stored entry needs its checksum before its bytes). A rewritten zip or region file keeps
 its entries, their order, times and methods (a region file gets fresh sectors).
 
+### Moving between the parts
+
+`move-private` and `move-main` (`PartMover`) move paths between the store itself and its
+private part in every snapshot. Both parts number a version by the snapshot that stored it
+(a private snapshot takes its snapshot's number), and a snapshot keeps a path in one part
+only, so a path's versions in the two parts never share a number: its rows move as they
+are (`BackupStore.copyRowsFrom`: files with the large-file parts they name, region files
+with their chunks, timestamp tables and re-saved values), diffs and chains unchanged, and
+nothing is computed or verified again. Where a path's history alternates between the parts
+(the rules changed), its versions from both end up side by side in one, each still built on
+its own base, and later backups' jump bases work on that sequence like any other. The one
+exception is a moved version stored as a reference to another path that stays behind (the
+same content, `SAME_AS`; a renamed log's append diff): it is stored whole where it goes.
+Versions that stay and refer to a moved one are the source part's to settle, as `remove`
+does.
+
+The order keeps the store consistent at every step: the rows are copied (one transaction
+per path; a row already there must be the same, as an interrupted move leaves it); the
+target part's snapshots name them (a main snapshot that had no private part, or shared an
+earlier one's, gets a private snapshot under its own number, starting as a copy of the
+shared one; payload rewrites as for `remove`, merging each entry: a live entry wins over a
+removal marker, and the same entry in both parts is fine); the moved entries are checked
+deep where they now are (`Verifier.verifyPaths`); a main snapshot with a new private
+snapshot is made to name it; and only then does the source part lose the paths, through
+`StoreEditor` and `Collector` with the edit note `"moved"` (`"to"`; the target part's note
+says `"from"`). Interrupted anywhere, a path is at worst in both parts with the same
+content, which restores the same, and moving again finishes. A store with legacy keys
+(before `keys_exact`) is refused, since its stored keys may differ from the manifests'.
+
 A backup and an edit never run at once: both take the store's write lock (`write.lock` in
 the store folder, an OS file lock). A backup waits for an edit to finish; an edit refuses
 to start while a backup runs, since it may delete a version the backup is diffing against.

@@ -275,6 +275,10 @@ public final class Main {
                 return find(a);
             case "remove":
                 return remove(a);
+            case "move-private":
+                return move(a, true);
+            case "move-main":
+                return move(a, false);
             case "rewrite":
                 return rewrite(a);
             case "delete":
@@ -286,7 +290,7 @@ public final class Main {
 
     /** Commands that read or edit an existing store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
-            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "rewrite", "delete");
+            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "move-private", "move-main", "rewrite", "delete");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -921,6 +925,63 @@ public final class Main {
                     if (!dryRun) {
                         out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
                     }
+                }
+            }
+            return 0;
+        }
+    }
+
+    /** Moves files and folders (gitignore patterns) into the private part or out of it, in every snapshot (edit.PartMover). */
+    private int move(Args a, boolean toPrivate) throws IOException {
+        String command = toPrivate ? "move-private" : "move-main";
+        List<String> patterns = a.all("--path");
+        if (patterns.isEmpty() || !a.positional().isEmpty()) {
+            throw new UsageException("usage: " + command + " --path PATTERN [--path PATTERN ...] [--note TEXT] [--dry-run] [--no-compact] [--json]");
+        }
+        boolean dryRun = a.flag("--dry-run");
+        Log.setup(storePath, command);
+        try (BackupStore store = BackupStore.open(storePath)) {
+            io.github.dcc5480.dragonbackup.core.edit.PartMover mover = new io.github.dcc5480.dragonbackup.core.edit.PartMover(
+                    store, toPrivate, patterns, a.one("--note"), !a.flag("--no-compact"), threads);
+            TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
+            if (meter != null) {
+                mover.progress = meter;
+            }
+            io.github.dcc5480.dragonbackup.core.edit.PartMover.Result r;
+            try {
+                r = mover.move(dryRun);
+            } finally {
+                if (meter != null) {
+                    meter.finish();
+                }
+            }
+            String where = toPrivate ? "the private part" : "the store itself";
+            for (Map.Entry<Integer, List<String>> e : r.moved.entrySet()) {
+                Log.info((dryRun ? "Would move to " : "Moved to ") + where + " in snapshot " + e.getKey() + ": " + String.join(", ", e.getValue()));
+            }
+            if (a.flag("--json")) {
+                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
+            } else {
+                if (r.moved.isEmpty()) {
+                    out.println("Nothing to move: no snapshot holds a path the patterns select in "
+                            + (toPrivate ? "the store itself." : "the private part."));
+                }
+                for (Map.Entry<Integer, List<String>> e : r.moved.entrySet()) {
+                    out.println("Snapshot " + e.getKey() + ": " + (dryRun ? "would move " : "moved ") + e.getValue().size() + " path(s) to "
+                            + where + (e.getValue().size() <= 5 ? ": " + String.join(", ", e.getValue()) : ""));
+                }
+                for (String w : r.warnings) {
+                    err.println("Warning: " + w);
+                }
+                if (!quiet && !dryRun && !r.moved.isEmpty()) {
+                    out.println("Copied " + r.rowsCopied + " stored version(s)" + (r.storedWhole > 0 ? ", " + r.storedWhole
+                            + " of them stored whole (they referred to a path that stayed)" : "")
+                            + (r.privateSnapshotsMade > 0 ? "; " + r.privateSnapshotsMade + " snapshot(s) got a private part of their own" : "")
+                            + ". " + r.collected.describe(false));
+                    out.println("Store: " + FileOps.formatBytes(r.sizeBefore) + " before, " + FileOps.formatBytes(r.sizeAfter) + " after.");
+                    out.println("Later backups put these paths where the rules say: " + (toPrivate
+                            ? "add a rule starting with ? for them, or the next backup stores them in the store itself again."
+                            : "take back the ? rule that names them, or the next backup stores them in the private part again."));
                 }
             }
             return 0;

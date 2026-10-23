@@ -13,7 +13,7 @@ java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar help restore-files
 `help` lists the commands, and `help COMMAND` (or `COMMAND --help`) shows a command's
 options and examples. The examples below write `dragonbackup` for
 `java -jar <your Dragon Backup jar>`. In a terminal, `backup`, `restore`, `restore-chunks`,
-`validate`, `verify`, `import`, `find`, `remove`, `rewrite` and `delete` show a progress line
+`validate`, `verify`, `import`, `find`, `remove`, `move-private`, `move-main`, `rewrite` and `delete` show a progress line
 (the share done and, after a few seconds, the time left; the editing commands show one per
 stage, such as `Searching`, `Deleting` and `Compacting`); `-q` turns it off, and it is not
 written when the output goes to a file or another program.
@@ -116,6 +116,34 @@ the disk: the store is written anew beside the old one, which its progress line 
 (on an SSD, about a gigabyte a second). That needs free space on its disk about the size
 of what the store holds; if there is less, they skip it with a warning (later backups reuse
 the space). `--no-compact` skips it.
+
+## Moving files into or out of the private part
+
+```bash
+dragonbackup --store dragon_backups/_environments/server move-private --path config/chatbridge.toml --dry-run
+dragonbackup --store dragon_backups/world move-private --path 'data/somemod_players/'
+dragonbackup --store dragon_backups/world move-main --path stats/
+```
+
+`move-private` moves the files and folders its patterns select (written as in a rules file)
+from the store itself into its private part (`private/store`, see
+[sharing backups](guide.md#sharing-backups)), in every snapshot that holds them; `move-main`
+moves them back. It is for a file that should have been private but was backed up before a
+`?` rule named it, or the other way round. Region files move whole.
+
+Every snapshot restores exactly as before: the stored versions move as they are, without
+being computed again. They are checked where they now are before anything is taken out of
+the part they were in, which then loses them as with `remove` (overwritten, and compacted
+if its disk has room; `--no-compact` skips that). Each changed snapshot records that paths
+were moved, how many, and `--note`. A snapshot that shared an earlier one's private part (a
+chunk range backup) gets its own. Interrupted, the store stays consistent (at worst a file
+is in both parts, with the same content), and running the same command again finishes the
+job. A backup that starts meanwhile waits until it is done.
+
+Later backups put each path where the rules say, so change them too: add a `?` rule after
+`move-private`, or the next backup stores the file in the store itself again (its earlier
+versions stay private). A store copied without `private/` whose snapshots name a private
+part is refused.
 
 ## Deleting snapshots
 

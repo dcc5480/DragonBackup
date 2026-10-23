@@ -1,0 +1,457 @@
+package io.github.dcc5480.dragonbackup.core.edit;
+
+import io.github.dcc5480.dragonbackup.core.snapshot.Chains;
+import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
+import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
+import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
+import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
+import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+
+import java.io.Closeable;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.function.Predicate;
+
+/**
+ * Moves files and region files between a store's two parts (move-private, move-main), in
+ * every snapshot that holds them: for paths that belonged in the private part but were
+ * backed up in the store itself, or the other way round.
+ *
+ * <p>Both parts number a version by the snapshot that stored it, and a snapshot keeps a path
+ * in one part only, so a path's stored versions move as they are, numbers, diffs and all
+ * (BackupStore.copyRowsFrom): chains stay as long as they were, and nothing is computed
+ * again. Only a version stored as a reference to another path that stays behind (the same
+ * content, a renamed log's added lines) is stored whole instead. Then each snapshot's entry
+ * moves: a main snapshot sharing an earlier one's private part (a chunk range backup) gets
+ * its own, a copy of that one. The moved versions are checked where they now are; only
+ * then do the source part's snapshots stop naming them, and its versions go as they do
+ * for remove (StoreEditor, Collector).
+ *
+ * <p>Interrupted, the store stays consistent (at worst a path is in both parts, with the same
+ * content), and moving again finishes the job. The store's write lock keeps backups out.
+ * Later backups put a path where the rules say: change the rules too, or the next backup
+ * stores it in the old part again.
+ */
+public final class PartMover {
+    public static final class Result {
+        /** Paths moved, by snapshot. */
+        public final Map<Integer, List<String>> moved = new TreeMap<>();
+        public long rowsCopied;
+        /** Versions stored whole where they are now, as they referred to a path that stayed behind. */
+        public long storedWhole;
+        /** Private snapshots made for snapshots that had none, or shared another's. */
+        public long privateSnapshotsMade;
+        public Collector.Stats collected = new Collector.Stats();
+        public long sizeBefore;
+        public long sizeAfter;
+        public boolean dryRun;
+        public final List<String> warnings = new ArrayList<>();
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            Map<String, Object> bySnapshot = new LinkedHashMap<>();
+            for (Map.Entry<Integer, List<String>> e : moved.entrySet()) {
+                bySnapshot.put(String.valueOf(e.getKey()), new ArrayList<Object>(e.getValue()));
+            }
+            m.put("moved", bySnapshot);
+            m.put("rows_copied", rowsCopied);
+            m.put("stored_whole_moved", storedWhole);
+            m.put("private_snapshots_made", privateSnapshotsMade);
+            EditFinish.put(m, collected);
+            m.put("store_size_before", sizeBefore);
+            m.put("store_size_after", sizeAfter);
+            m.put("warnings", new ArrayList<Object>(warnings));
+            m.put("dry_run", dryRun);
+            return m;
+        }
+    }
+
+    private final BackupStore store;
+    private final boolean toPrivate;
+    private final ScanPolicy.Compiled patterns;
+    private final List<String> patternList;
+    private final String note;
+    private final boolean compact;
+    private final int threads;
+    /** Told how far the move has got (the command line's progress meter). */
+    public EditProgress progress = EditProgress.NONE;
+
+    /**
+     * @param store     the store (its main part)
+     * @param toPrivate move into the private part (else into the store itself)
+     * @param compact   rebuild the part moved from afterwards if the disk has room (EditFinish)
+     */
+    public PartMover(BackupStore store, boolean toPrivate, List<String> patterns, String note, boolean compact, int threads) {
+        this.store = store;
+        this.toPrivate = toPrivate;
+        this.patternList = patterns;
+        this.patterns = ScanPolicy.compilePatterns(patterns);
+        this.note = note == null || note.trim().isEmpty() ? null : note.trim();
+        this.compact = compact;
+        this.threads = Math.max(1, threads);
+    }
+
+    private String target() {
+        return toPrivate ? "the private part" : "the store itself";
+    }
+
+    private String source() {
+        return toPrivate ? "the store itself" : "the private part";
+    }
+
+    public Result move(boolean dryRun) throws IOException {
+        Result result = new Result();
+        result.dryRun = dryRun;
+        Path privatePath = PrivateData.store(store.root);
+        try (Closeable lock = store.writeLock(false)) {
+            if (lock == null) {
+                throw new IOException("A backup is writing to the store: move once it is done");
+            }
+            TreeMap<Integer, Path> manifests = store.manifestFiles();
+            // Which private snapshot each snapshot names.
+            Map<Integer, Integer> parts = new TreeMap<>();
+            for (int v : manifests.keySet()) {
+                Object meta = Manifests.loadMain(store, v).get("metadata");
+                Object named = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+                if (named instanceof Number) {
+                    parts.put(v, ((Number) named).intValue());
+                }
+            }
+            if (!Files.isDirectory(privatePath)) {
+                if (!parts.isEmpty()) {
+                    throw new IOException("The snapshots name private parts, but the store's (" + PrivateData.DIR + "/store) is missing,"
+                            + " as when it was copied without " + PrivateData.DIR + "/: nothing was moved");
+                }
+                if (!toPrivate) {
+                    return result;
+                }
+                if (dryRun) {
+                    plan(null, manifests, parts, result, new TreeMap<>(), new TreeSet<>(), new TreeSet<>());
+                    return result;
+                }
+            }
+            result.sizeBefore = EditFinish.storeSize(store);
+            try (BackupStore priv = BackupStore.open(privatePath); Closeable privateLock = priv.writeLock(false)) {
+                if (privateLock == null) {
+                    throw new IOException("Another edit is writing to the store's private part: move once it is done");
+                }
+                result.sizeBefore += EditFinish.storeSize(priv);
+                moveLocked(priv, manifests, parts, dryRun, result);
+                result.sizeAfter = EditFinish.storeSize(store) + EditFinish.storeSize(priv);
+            }
+        }
+        if (dryRun) {
+            result.sizeAfter = result.sizeBefore;
+        }
+        return result;
+    }
+
+    private void moveLocked(BackupStore priv, TreeMap<Integer, Path> manifests, Map<Integer, Integer> parts, boolean dryRun, Result result)
+            throws IOException {
+        BackupStore source = toPrivate ? store : priv;
+        BackupStore target = toPrivate ? priv : store;
+        // Entries moving, by snapshot: {regions, files}.
+        Map<Integer, Map<String, Object>[]> plan = new TreeMap<>();
+        Set<String> regionKeys = new TreeSet<>();
+        Set<String> fileKeys = new TreeSet<>();
+        plan(priv, manifests, parts, result, plan, regionKeys, fileKeys);
+        if (plan.isEmpty() || dryRun) {
+            return;
+        }
+        if (EditFinish.legacyKeys(source, source.manifestFiles())) {
+            throw new IOException("The store has snapshots from before keys_exact (made by an early version on Windows), whose"
+                    + " paths may be stored with backslashes: moving their files is not supported. Nothing was moved");
+        }
+        Predicate<String> moving = key -> regionKeys.contains(key) || fileKeys.contains(key);
+
+        // 1. The versions, where they go.
+        progress.stage("Copying", regionKeys.size() + fileKeys.size(), 0);
+        for (String key : regionKeys) {
+            result.rowsCopied += target.copyRowsFrom(source, key, true);
+            progress.items(1);
+        }
+        for (String key : fileKeys) {
+            result.rowsCopied += target.copyRowsFrom(source, key, false);
+            result.storedWhole += storeWholeWhatStaysBehind(source, target, key, fileKeys);
+            progress.items(1);
+        }
+        target.flush();
+
+        // 2. The snapshots there name them.
+        Set<Integer> changed = new TreeSet<>(plan.keySet());
+        Set<Integer> made = new TreeSet<>();
+        if (toPrivate) {
+            for (int v : changed) {
+                Integer shared = parts.get(v);
+                if (shared != null && shared == v && priv.manifestFiles().containsKey(v)) {
+                    continue;
+                }
+                makePrivateSnapshot(priv, v, Manifests.loadMain(store, v), shared);
+                made.add(v);
+            }
+        }
+        result.privateSnapshotsMade = made.size();
+        PayloadEdits.rewrite(target, target.manifestFiles(), changed, (v, regions, files) -> {
+            for (Map.Entry<String, Object> e : plan.get(v)[0].entrySet()) {
+                regions.put(e.getKey(), mergeRegion(v, e.getKey(), regions.get(e.getKey()), e.getValue()));
+            }
+            for (Map.Entry<String, Object> e : plan.get(v)[1].entrySet()) {
+                files.put(e.getKey(), mergeFile(v, e.getKey(), files.get(e.getKey()), e.getValue()));
+            }
+        }, v -> {
+            Map<String, Object> edit = PayloadEdits.note("moved", note);
+            edit.put("paths_moved", (long) result.moved.get(v).size());
+            edit.put("from", toPrivate ? "main" : "private");
+            return edit;
+        }, null);
+
+        // 3. Checked where they are now, before anything goes from where they were.
+        progress.stage("Checking", changed.size(), 0);
+        Verifier verifier = new Verifier(target, threads);
+        try {
+            for (int v : changed) {
+                Verifier.Result r = verifier.verifyPaths(v, moving);
+                if (!r.valid()) {
+                    List<String> problems = new ArrayList<>(r.missing);
+                    problems.addAll(r.mismatches);
+                    throw new IOException("The moved versions in " + target() + " did not check out (snapshot " + v + ": "
+                            + String.join("; ", problems.subList(0, Math.min(5, problems.size())))
+                            + "). Nothing was taken out of " + source() + ", which still holds them");
+                }
+                progress.items(1);
+            }
+        } finally {
+            verifier.close();
+        }
+        // A snapshot that shared another's private part names its own from now on.
+        for (int v : made) {
+            Map<String, Object> main = Manifests.loadMain(store, v);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> meta = main.get("metadata") instanceof Map ? (Map<String, Object>) main.get("metadata") : new LinkedHashMap<>();
+            meta.put(SnapshotCreator.PRIVATE_SNAPSHOT_KEY, (long) v);
+            main.put("metadata", meta);
+            Manifests.writeMain(store, manifests.get(v), main);
+        }
+
+        // 4. Out of the part they were in, as remove does it.
+        StoreEditor editor = new StoreEditor(source, moving, patternList, source.manifestFiles().keySet(), note, compact);
+        editor.action = "moved";
+        editor.noteDetails.put("to", toPrivate ? "private" : "main");
+        editor.progress = progress;
+        StoreEditor.Result removed = editor.removeLocked(false);
+        result.collected = removed.collected;
+        for (String w : removed.warnings) {
+            result.warnings.add(w);
+        }
+    }
+
+    /** The entries moving, by snapshot, from the main snapshots' payloads or the private ones they name. */
+    @SuppressWarnings("unchecked")
+    private void plan(BackupStore priv, TreeMap<Integer, Path> manifests, Map<Integer, Integer> parts, Result result,
+                      Map<Integer, Map<String, Object>[]> plan, Set<String> regionKeys, Set<String> fileKeys) throws IOException {
+        Map<Integer, Map<String, Object>> privateManifests = new HashMap<>();
+        Set<Integer> privateSnapshots = priv == null ? new TreeSet<>() : priv.manifestFiles().keySet();
+        for (int v : manifests.keySet()) {
+            Map<String, Object> m;
+            if (toPrivate) {
+                m = Manifests.load(store, v);
+            } else {
+                Integer pv = parts.get(v);
+                if (pv == null || !privateSnapshots.contains(pv)) {
+                    continue;
+                }
+                m = privateManifests.get(pv);
+                if (m == null) {
+                    m = Manifests.load(priv, pv);
+                    privateManifests.put(pv, m);
+                }
+            }
+            Map<String, Object> regions = new LinkedHashMap<>();
+            Map<String, Object> files = new LinkedHashMap<>();
+            Set<String> keys = new TreeSet<>();
+            for (Map.Entry<String, Object> e : PayloadEdits.section(m, "regions").entrySet()) {
+                if (patterns.excludes(e.getKey())) {
+                    regions.put(e.getKey(), e.getValue());
+                    regionKeys.add(e.getKey());
+                    keys.add(e.getKey());
+                }
+            }
+            for (Map.Entry<String, Object> e : PayloadEdits.section(m, "other_files").entrySet()) {
+                if (patterns.excludes(e.getKey())) {
+                    files.put(e.getKey(), e.getValue());
+                    fileKeys.add(e.getKey());
+                    keys.add(e.getKey());
+                }
+            }
+            if (!keys.isEmpty()) {
+                plan.put(v, new Map[]{regions, files});
+                result.moved.put(v, new ArrayList<>(keys));
+            }
+        }
+    }
+
+    /**
+     * A moved file's versions that refer to another path staying behind (the same content as
+     * its version, or a renamed log's added lines on it), stored whole where they are now.
+     * Returns how many.
+     */
+    private static long storeWholeWhatStaysBehind(BackupStore source, BackupStore target, String key, Set<String> moving) throws IOException {
+        long stored = 0;
+        for (int[] row : source.fileRows(key)) {
+            int version = row[0];
+            Object[] raw = target.rawFileRow(key, version);
+            if (raw == null) {
+                continue;
+            }
+            byte[] data = (byte[]) raw[0];
+            String other = null;
+            if ((int) raw[1] == FileEncoding.SAME_AS) {
+                other = FileEncoding.decodeSameAs(data).path;
+            } else if ((boolean) raw[2] && FileEncoding.isAppend(data)) {
+                other = FileEncoding.appendBasePath(data, key);
+            }
+            if (other == null || other.equals(key) || moving.contains(other)) {
+                continue;
+            }
+            byte[] content = (int) raw[1] == FileEncoding.SAME_AS ? fullData(source, key, version) : Chains.fileData(source, key, version);
+            if (content == null) {
+                throw new IOException(key + " v" + version + " cannot be read where it is: nothing was taken out of where it was");
+            }
+            FileEncoding.Encoded encoded = FileEncoding.encodeFull(content);
+            target.putFile(key, version, encoded.data, false, source.getFileHash(key, version), false, encoded.encoding, (long) content.length);
+            stored++;
+        }
+        target.flush();
+        return stored;
+    }
+
+    private static byte[] fullData(BackupStore store, String key, int version) {
+        BackupStore.Row row = store.getFile(key, version);
+        return row == null ? null : row.data;
+    }
+
+    /**
+     * A private snapshot under a snapshot's number, for one that had none or shared an
+     * earlier one's (whose payload it starts with). One left there by an interrupted move,
+     * which no snapshot names yet, is made again.
+     */
+    private static void makePrivateSnapshot(BackupStore priv, int version, Map<String, Object> main, Integer shared) throws IOException {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (shared != null && priv.manifestFiles().containsKey(shared)) {
+            Map<String, Object> m = Manifests.load(priv, shared);
+            payload.put("regions", new LinkedHashMap<>(PayloadEdits.section(m, "regions")));
+            payload.put("other_files", new LinkedHashMap<>(PayloadEdits.section(m, "other_files")));
+        } else {
+            payload.put("regions", new LinkedHashMap<>());
+            payload.put("other_files", new LinkedHashMap<>());
+        }
+        Path existing = priv.manifestFiles().get(version);
+        if (existing != null) {
+            dropUnnamed(priv, version, existing);
+        }
+        Path path = priv.newManifestPath(version);
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (String k : new String[]{"version", "name", "snapshot_kind", "minecraft_version", "data_version", "world_name", "created_at",
+                "enable_diffs", "keys_exact"}) {
+            if (main.containsKey(k)) {
+                m.put(k, main.get(k));
+            }
+        }
+        m.put("metadata", new LinkedHashMap<>());
+        m.put("engine", "java");
+        Path payloadPath = priv.payloadPath(path);
+        Integer previous = priv.manifestFiles().lowerKey(version);
+        String deltaOf = Manifests.writePayload(priv, payloadPath, payload, previous == null ? null : Manifests.payloadBaseForNext(priv, previous));
+        m.put("payload_file", priv.snapshotsDir.relativize(payloadPath).toString().replace('\\', '/'));
+        m.put("payload_format", "json.gz");
+        if (deltaOf != null) {
+            m.put("payload_delta_of", deltaOf);
+        }
+        Manifests.writeMain(priv, path, m);
+    }
+
+    /** Deletes a private snapshot no snapshot names (its manifest, and its payload unless another names it); its versions stay. */
+    private static void dropUnnamed(BackupStore priv, int version, Path manifest) throws IOException {
+        Map<String, Object> main = Manifests.loadMain(priv, version);
+        Object file = main.get("payload_file");
+        Files.deleteIfExists(PrivateData.snapshotFile(priv.root, manifest));
+        Files.delete(manifest);
+        if (file instanceof String) {
+            for (int v : priv.manifestFiles().keySet()) {
+                Map<String, Object> other = Manifests.loadMain(priv, v);
+                if (file.equals(other.get("payload_file")) || file.equals(other.get("payload_delta_of"))) {
+                    return;
+                }
+            }
+            Files.deleteIfExists(priv.snapshotsDir.resolve((String) file));
+        }
+    }
+
+    /**
+     * A file's entry where it moves: the moved one, unless only it is a removal marker (a path
+     * kept in the other part from that snapshot on); the same entry in both (an interrupted
+     * move) is fine, two different ones are not.
+     */
+    private static Object mergeFile(int snapshot, String key, Object here, Object moved) throws IOException {
+        if (here == null || (!live(here) && live(moved))) {
+            return moved;
+        }
+        if (!live(moved) || Manifests.jsonEquals(here, moved)) {
+            return here;
+        }
+        throw new IOException("Snapshot " + snapshot + " holds " + key + " in both parts, with different versions: nothing more was moved");
+    }
+
+    private static boolean live(Object fileEntry) {
+        Manifests.Ref ref = Manifests.parseFileRef(fileEntry);
+        return ref.version != null && !ref.removed;
+    }
+
+    /** A region file's entry where it moves: as for files, by whether either holds a chunk (a region file is never split). */
+    @SuppressWarnings("unchecked")
+    private static Object mergeRegion(int snapshot, String key, Object here, Object moved) throws IOException {
+        if (!(here instanceof Map) || !(moved instanceof Map)) {
+            return moved;
+        }
+        Map<String, Object> h = (Map<String, Object>) here;
+        Map<String, Object> m = (Map<String, Object>) moved;
+        boolean hereLive = holdsChunks(h);
+        boolean movedLive = holdsChunks(m);
+        if (hereLive && movedLive && !Manifests.jsonEquals(h, m)) {
+            throw new IOException("Snapshot " + snapshot + " holds region file " + key + " in both parts: nothing more was moved");
+        }
+        Map<String, Object> kept = hereLive ? h : m;
+        Map<String, Object> other = hereLive ? m : h;
+        Map<String, Object> out = new LinkedHashMap<>(kept);
+        // The other's removal markers for chunks this one does not list.
+        for (Map.Entry<String, Object> c : other.entrySet()) {
+            if (!c.getKey().startsWith("_") && !out.containsKey(c.getKey())) {
+                out.put(c.getKey(), c.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static boolean holdsChunks(Map<String, Object> region) {
+        for (Map.Entry<String, Object> c : region.entrySet()) {
+            if (!c.getKey().startsWith("_")) {
+                Manifests.Ref ref = Manifests.parseChunkRef(c.getValue());
+                if (ref.version != null && !ref.removed) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

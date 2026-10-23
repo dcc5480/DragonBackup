@@ -590,9 +590,11 @@ What a backup holds is still yours to judge before sharing:
 
 The command-line tool's `find` lists every stored version that holds a text or a player's
 UUID; `remove` takes files or folders out of backups and erases them from the store, for
-example a player's files when they ask, or a config that held a password; and `rewrite`
+example a player's files when they ask, or a config that held a password; `rewrite`
 replaces a player's UUID or name everywhere in a store
-([command line](command-line.md#removing-files-from-backups)).
+([command line](command-line.md#removing-files-from-backups)); and `move-private` moves
+files backed up before a `?` rule named them into the private part, in every backup
+(`move-main` moves them back; [command line](command-line.md#moving-files-into-or-out-of-the-private-part)).
 
 ### Deleting backups
 

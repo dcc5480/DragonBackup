@@ -56,7 +56,7 @@ public final class StoreEditor {
     }
 
     private final BackupStore store;
-    private final ScanPolicy.Compiled patterns;
+    private final java.util.function.Predicate<String> selects;
     private final List<String> patternList;
     private final Set<Integer> selected;
     private final String note;
@@ -69,13 +69,23 @@ public final class StoreEditor {
      * @param compact  rebuild the database afterwards if the disk has room (EditFinish)
      */
     public StoreEditor(BackupStore store, List<String> patterns, Set<Integer> selected, String note, boolean compact) {
+        this(store, ScanPolicy.compilePatterns(patterns)::excludes, patterns, selected, note, compact);
+    }
+
+    /** Removes the paths selects accepts (keys as in the manifests); PartMover's, whose edit notes it changes. */
+    StoreEditor(BackupStore store, java.util.function.Predicate<String> selects, List<String> patterns, Set<Integer> selected, String note,
+                boolean compact) {
         this.store = store;
         this.patternList = patterns;
-        this.patterns = ScanPolicy.compilePatterns(patterns);
+        this.selects = selects;
         this.selected = selected;
         this.note = note == null || note.trim().isEmpty() ? null : note.trim();
         this.compact = compact;
     }
+
+    /** The edit note's action ("removed", with "paths_removed"), and what else the note says. */
+    String action = "removed";
+    final Map<String, Object> noteDetails = new LinkedHashMap<>();
 
     /** Removes the paths from the chosen snapshots, in the store and in its private part (same numbers). */
     public Result remove(boolean dryRun) throws IOException {
@@ -105,7 +115,8 @@ public final class StoreEditor {
         return result;
     }
 
-    private Result removeLocked(boolean dryRun) throws IOException {
+    /** remove, in this store only, with its write lock already held. */
+    Result removeLocked(boolean dryRun) throws IOException {
         Result result = new Result();
         result.dryRun = dryRun;
         result.sizeBefore = EditFinish.storeSize(store);
@@ -115,7 +126,7 @@ public final class StoreEditor {
         // Snapshot keys are as Manifests.load gives them (legacy keys with '/'); stored keys
         // in a store with legacy keys may still hold backslash separators.
         Collector collector = new Collector(store, lastSnapshot, legacyKeys,
-                key -> patterns.excludes(key) || (legacyKeys && patterns.excludes(key.replace('\\', '/'))));
+                key -> selects.test(key) || (legacyKeys && selects.test(key.replace('\\', '/'))));
         collector.progress = progress;
         for (int v : manifests.keySet()) {
             Map<String, Object> m = Manifests.load(store, v);
@@ -124,12 +135,12 @@ public final class StoreEditor {
             if (selected.contains(v)) {
                 Set<String> removed = new TreeSet<>();
                 for (String key : files.keySet()) {
-                    if (patterns.excludes(key)) {
+                    if (selects.test(key)) {
                         removed.add(key);
                     }
                 }
                 for (String key : regions.keySet()) {
-                    if (patterns.excludes(key)) {
+                    if (selects.test(key)) {
                         removed.add(key);
                     }
                 }
@@ -139,7 +150,7 @@ public final class StoreEditor {
                     result.removed.put(v, new ArrayList<>(removed));
                 }
             }
-            collector.name(regions, files, patterns::excludes);
+            collector.name(regions, files, selects);
         }
         if (dryRun) {
             result.collected = collector.plan();
@@ -155,8 +166,9 @@ public final class StoreEditor {
                     files.remove(key);
                 }
             }, v -> {
-                Map<String, Object> edit = PayloadEdits.note("removed", note);
-                edit.put("paths_removed", (long) removed.get(v).size());
+                Map<String, Object> edit = PayloadEdits.note(action, note);
+                edit.put("paths_" + action, (long) removed.get(v).size());
+                edit.putAll(noteDetails);
                 return edit;
             }, null);
         }
