@@ -523,6 +523,40 @@ To keep a second copy of your backups, copy the whole `dragon_backups` folder (w
 backup is running), for example to an external drive or with a sync tool. A store copied
 between Windows, macOS and Linux keeps working.
 
+### Personal data in backups
+
+Backups keep what the world and the game folder hold about people, and keep it until you
+remove it: Dragon Backup never deletes a backup by itself. What that is:
+
+- **Names and UUIDs** of everyone who joined: the lists of players, ops, the whitelist and
+  bans, and in the world itself the owners of pets, signs, books and mods' records.
+- **What players did and where**: each player's file (inventory, position), statistics and
+  advancements, and (from the backup times and logs) when they played.
+- **Addresses, chat and commands**: a server's logs record the address each player joined
+  from, everything said in chat and every command typed, including `/login` passwords on
+  offline-mode servers with a login plugin; the ban list holds banned addresses.
+- **About this computer**: the folders each backup came from (which name your account), and
+  who asked for each backup (always recorded; `showInitiator` only hides the name from
+  `info`). Notes are whatever was typed.
+
+Most of this goes to the store's private part ([sharing backups](#sharing-backups)); a
+world's chunks and `level.dat` stay in the store itself.
+
+If you run a server, these backups are personal data you keep, and privacy laws (such as
+the GDPR in Europe) may give players a right to know what you keep and to have it deleted.
+Tell players that the server keeps backups, and for how long. To keep less:
+
+- leave out what you do not need, with rules in `environment-backup.txt`: `logs/` and
+  `*.log` leave out the logs (their chat, commands and addresses), `crash-reports/` the
+  crash reports ([leaving more out](#leaving-more-out));
+- when a player asks to be deleted, `find` lists every backed-up version that holds their
+  UUID or name, `remove` takes their files (`playerdata/<uuid>.dat`, their statistics and
+  advancements) out of every backup and erases them from the store, and `rewrite` replaces
+  their UUID or name wherever else it is (chunks, lists of players, logs)
+  ([command line](command-line.md#finding-a-players-data-or-a-secret)). A store's own logs
+  (`private/logs/`) and older stores you copied elsewhere are not changed by them;
+- delete old backups you no longer need with `delete`, or a whole store.
+
 ### Sharing backups
 
 Each store (`dragon_backups/<world>`, `dragon_backups/_environments/<game folder>`) has a

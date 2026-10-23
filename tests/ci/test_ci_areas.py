@@ -9,7 +9,7 @@ def _run(*paths):
 
 
 @pytest.mark.parametrize('paths, expected', [
-    (['docs/install.md', 'README.md', 'LICENSE'], set()),
+    (['docs/install.md', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt'], set()),
     (['tests/server/test_fabric_server.py', 'tests/singleplayer/x.py'], set()),
     (['tools/mcdata/nbt.py'], {'engine'}),
     (['tests/ci/test_end_to_end.py', 'tools/harness/server.py'], {'engine'}),

@@ -130,7 +130,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 jar {
-    from "../LICENSE"
+    from "../LICENSE", "../THIRD-PARTY-NOTICES.txt"
     // java -jar <mod jar> runs the embedded engine's command-line interface.
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'

@@ -25,7 +25,10 @@ final class CommandHelp {
                 + "screen, in any order). Every chunk the area touches is included whole. Needs level 1.",
             DragonBackupCommands.MARK_BACKUP_USAGE + ": the same, with the corners marked where you stand (/dragonbackup help mark).",
             "Words at the end are a note kept with the backup. Saving pauses only while the world is copied; /dragonbackup cancel "
-                + "stops a backup.");
+                + "stops a backup.",
+            "Backups keep what players leave behind (names, inventories, logs with chat and addresses) until removed, and "
+                + "environment backups keep mods' configs, which can hold passwords: share a store only without its private "
+                + "folder, and never an environment store.");
         topic("status",
             "/dragonbackup status: what is running, how far along it is and the time left; the last backup; the schedule; your "
                 + "level.");

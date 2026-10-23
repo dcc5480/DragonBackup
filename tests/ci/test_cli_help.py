@@ -1,18 +1,30 @@
-"""The command-line tool's help, usage errors, and its refusal to create stores when reading."""
+"""The command-line tool's help, usage errors, its refusal to create stores when reading, and
+the licenses its jar carries."""
 import os
 import re
+import zipfile
 from pathlib import Path
 
 import pytest
 
 
 from conftest import cli
+from java_cli import CLI_JAR
 
 REPO = Path(__file__).resolve().parents[2]
 MAIN = REPO / 'core' / 'src' / 'main' / 'java' / 'io' / 'github' / 'dcc5480' / 'dragonbackup' / 'core' / 'cli' / 'Main.java'
 
 
 COMMANDS = re.findall(r'case "([a-z-]+)":', MAIN.read_text())
+
+
+def test_the_jar_carries_the_licenses():
+    # sqlite-jdbc's own license comes with its files; ours and the notices for the code the
+    # engine derives from (lz4-java, LZ4, xxHash) are added by the build.
+    with zipfile.ZipFile(CLI_JAR) as jar:
+        names = set(jar.namelist())
+        assert {'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'META-INF/maven/org.xerial/sqlite-jdbc/LICENSE'} <= names
+        assert jar.read('THIRD-PARTY-NOTICES.txt') == (REPO / 'THIRD-PARTY-NOTICES.txt').read_bytes()
 
 
 def test_every_command_has_help():

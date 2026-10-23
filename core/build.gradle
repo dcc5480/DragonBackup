@@ -43,6 +43,7 @@ tasks.register('cliJar', Jar) {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED'
     }
     from sourceSets.main.output
+    from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
     from {
         configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
     }

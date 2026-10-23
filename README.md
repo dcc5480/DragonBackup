@@ -73,4 +73,9 @@ docs/
 
 ## License
 
-MIT
+MIT ([LICENSE](LICENSE)). Every jar includes sqlite-jdbc (Apache License 2.0) with SQLite
+(public domain), and the engine's LZ4 and xxHash code follows lz4-java (Apache License 2.0)
+and the LZ4 and xxHash libraries (BSD 2-Clause License): see
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which every jar also carries.
+
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.

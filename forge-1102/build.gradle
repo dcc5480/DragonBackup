@@ -126,7 +126,7 @@ processResources {
 
 // java -jar <mod jar> runs the embedded engine's command-line interface.
 jar {
-    from '../LICENSE'
+    from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
     }

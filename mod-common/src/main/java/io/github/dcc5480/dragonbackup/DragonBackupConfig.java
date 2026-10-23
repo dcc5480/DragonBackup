@@ -153,14 +153,21 @@ public class DragonBackupConfig {
         "# One pattern per line, as in a .gitignore file: \"cache/\" is a folder of that name anywhere,\n"
         + "# \"/logs/\" only at the top, \"*.zip\" files by name. A line starting with \"!\" makes an\n"
         + "# exception: it takes back what an earlier pattern (or a built-in default) said. Lines\n"
-        + "# starting with # are comments. Always left out, whatever the rules: session.lock (the\n"
-        + "# game's lock) and .DS_Store, Thumbs.db and desktop.ini (the system's folder views).\n";
+        + "# starting with # are comments.\n";
+    private static final String ALWAYS_LEFT_OUT =
+        "# Always left out, whatever the rules: session.lock (the game's lock) and .DS_Store,\n"
+        + "# Thumbs.db and desktop.ini (the system's folder views).\n";
+    private static final String NEVER_CARRIED_OVER =
+        "# Backups never hold session.lock (the game's lock) or .DS_Store, Thumbs.db and\n"
+        + "# desktop.ini (the system's folder views), and a restore does not carry them over:\n"
+        + "# the game and the system make them again.\n";
     private static final String PRIVATE_SYNTAX =
         "# A line starting with \"?\" backs a path up in the store's private part instead\n"
         + "# (private/store, beside the store's other private data): a copy of the store without\n"
         + "# private/ restores everything else. \"!?\" backs it up in the store itself again; a\n"
-        + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n"
-        + "# Chunks and level.dat stay in the store itself and can hold player names and UUIDs\n"
+        + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n";
+    private static final String CHUNK_NAMES =
+        "# Chunks and level.dat stay in the store itself and can hold player names and UUIDs\n"
         + "# (signs, books, item names, pets' owners); the command-line tool's rewrite replaces them.\n";
     private static final String FOLLOW_SYNTAX =
         "# Symbolic links (and Windows junctions) are backed up as links, not what they lead to.\n"
@@ -169,7 +176,7 @@ public class DragonBackupConfig {
         + "# place, not through the link. Write \"\\>\" for a name starting with \">\".\n";
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# What Dragon Backup leaves out of world backups, in every world.",
-        SYNTAX + PRIVATE_SYNTAX + FOLLOW_SYNTAX
+        SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + CHUNK_NAMES + FOLLOW_SYNTAX
             + "#\n"
             + "# Each world also has its own rules, which come after these and can override them:\n"
             + "# <world folder>/dragonbackup/rules/backup.txt (and restore.txt). Environment backups use\n"
@@ -181,7 +188,7 @@ public class DragonBackupConfig {
         "# What Dragon Backup leaves out of game folder (environment) backups: the folder holding\n"
             + "# mods/ and config/, or the server folder. World folders are always left out (worlds\n"
             + "# have their own backups).",
-        SYNTAX + PRIVATE_SYNTAX + FOLLOW_SYNTAX
+        SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + FOLLOW_SYNTAX
             + "#\n"
             + "# World backups use world-backup.txt; what a restore keeps is in environment-restore.txt.",
         DEFAULT_ENVIRONMENT_PATTERNS,
@@ -195,7 +202,7 @@ public class DragonBackupConfig {
         + "# whole; nothing is ever merged.\n";
     private static final String WORLD_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
         "# What persists through a world restore, in every world.",
-        RESTORE_RULES + SYNTAX
+        RESTORE_RULES + SYNTAX + NEVER_CARRIED_OVER
             + "#\n"
             + "# Each world can add its own: <world folder>/dragonbackup/rules/restore.txt.",
         DEFAULT_WORLD_RESTORE_PATTERNS,
@@ -203,7 +210,7 @@ public class DragonBackupConfig {
     );
     private static final String ENVIRONMENT_RESTORE_POLICY_TEMPLATE = buildPolicyTemplate(
         "# What persists through a game folder (environment) restore.",
-        RESTORE_RULES + SYNTAX,
+        RESTORE_RULES + SYNTAX + NEVER_CARRIED_OVER,
         DEFAULT_ENVIRONMENT_RESTORE_PATTERNS,
         "# config/somemod/accounts.json"
     );
@@ -212,14 +219,14 @@ public class DragonBackupConfig {
         + "# world (world-backup.txt in Dragon Backup's config folder, config/dragonbackup/rules/ or\n"
         + "# plugins/DragonBackup/rules/), which come first: a rule here can override them. This\n"
         + "# file is backed up with the world, so the rules travel with it.\n"
-        + SYNTAX + PRIVATE_SYNTAX
+        + SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + CHUNK_NAMES + FOLLOW_SYNTAX
         + "#\n"
         + "# Example:\n"
         + "# data/somemod_cache/\n";
     private static final String WORLD_OWN_RESTORE_RULES_TEMPLATE =
         "# What persists through a restore of this world, besides the rules for every world\n"
         + "# (world-restore.txt in Dragon Backup's config folder), which come first.\n"
-        + RESTORE_RULES + SYNTAX
+        + RESTORE_RULES + SYNTAX + NEVER_CARRIED_OVER
         + "#\n"
         + "# Example:\n"
         + "# data/somemod_settings.dat\n";

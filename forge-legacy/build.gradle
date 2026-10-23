@@ -121,6 +121,7 @@ tasks.register('modJar', Jar) {
     from(coreCliJar) {
         into 'dragonbackup'
     }
+    from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
     }
