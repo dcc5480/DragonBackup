@@ -24,7 +24,7 @@ public final class ScanPolicy {
     /** The name of a folder's own rules before they moved into dragonbackup/rules/ (still read). */
     public static final String DEFAULT_POLICY_FILE = ".dragonbackupignore";
     public static final List<String> DEFAULT_SHARED_PATTERNS = Collections.unmodifiableList(Arrays.asList(
-            "dragon_backups/", ".temp-copies/", "_environments/", "__pycache__/", ".pytest_cache/",
+            "dragon_backups/", ".temp-copies/", "_environments/",
             "[Bb]ackup/", "[Bb]ackups/",
             // Saved logins: folders and files whose name warns against sending them (such as
             // an account-switcher mod's), and the official launcher's account files.

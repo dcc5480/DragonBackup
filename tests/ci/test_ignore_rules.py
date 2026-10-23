@@ -156,3 +156,19 @@ def test_a_restore_carries_over_what_backups_leave_out_except_what_it_drops(tmp_
     assert (restored / 'dragonbackup' / 'rules' / 'backup.txt').read_text() == 'current rules', \
         "a world's own rules and levels stay current"
 
+
+
+def test_the_rule_files_name_the_version_every_build_is():
+    """The mods' rule files say which version wrote them (they are never updated): that
+    version is every build's mod_version."""
+    import re
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[2]
+    config = (repo / 'mod-common' / 'src' / 'main' / 'java' / 'io' / 'github' / 'dcc5480' / 'dragonbackup'
+              / 'DragonBackupConfig.java').read_text()
+    written = re.search(r'RULES_VERSION = "([^"]+)"', config).group(1)
+    builds = sorted(repo.glob('*/gradle.properties')) + sorted(repo.glob('test-mods/*/gradle.properties'))
+    versions = {p.parent.name: re.search(r'^mod_version\s*=\s*(\S+)', p.read_text(), re.M) for p in builds}
+    versions = {name: m.group(1) for name, m in versions.items() if m}
+    assert len(versions) >= 11 and set(versions.values()) == {written}, versions
+    assert re.search(r"^version = '" + re.escape(written) + "'", (repo / 'core' / 'build.gradle').read_text(), re.M)

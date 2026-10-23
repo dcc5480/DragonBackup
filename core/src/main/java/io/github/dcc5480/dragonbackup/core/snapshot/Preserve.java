@@ -48,7 +48,7 @@ public final class Preserve {
     public static final List<String> ENVIRONMENT_KEPT_ON_RESTORE;
     /** Left out of backups and not worth keeping: rebuilt as needed. Dropped even inside what is kept. */
     public static final List<String> SHARED_DROPPED_ON_RESTORE = Collections.unmodifiableList(Arrays.asList(
-            ".temp-copies/", "__pycache__/", ".pytest_cache/"));
+            ".temp-copies/"));
     /**
      * Also CoreTweaks' class caches, which describe the mods they were built from. (A
      * launcher's download cache, /cache/, is kept: it is the launcher's.)

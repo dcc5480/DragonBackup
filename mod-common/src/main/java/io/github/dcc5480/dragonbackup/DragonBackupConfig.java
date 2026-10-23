@@ -47,8 +47,6 @@ public class DragonBackupConfig {
         "dragon_backups/",
         ".temp-copies/",
         "_environments/",
-        "__pycache__/",
-        ".pytest_cache/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -90,8 +88,6 @@ public class DragonBackupConfig {
         "dragon_backups/",
         ".temp-copies/",
         "_environments/",
-        "__pycache__/",
-        ".pytest_cache/",
         "[Bb]ackup/",
         "[Bb]ackups/",
         "*DO_NOT_SEND*",
@@ -120,9 +116,7 @@ public class DragonBackupConfig {
         "*do_not_share*",
         "dragonbackup-ops.json",
         "/dragonbackup/",
-        "!.temp-copies/",
-        "!__pycache__/",
-        "!.pytest_cache/"
+        "!.temp-copies/"
     };
     private static final String[] DEFAULT_ENVIRONMENT_RESTORE_PATTERNS = {
         "dragon_backups/",
@@ -145,10 +139,17 @@ public class DragonBackupConfig {
         "/config/dragonbackup/",
         "/plugins/DragonBackup/",
         "!.temp-copies/",
-        "!__pycache__/",
-        "!.pytest_cache/",
         "!/coretweaks/cache/"
     };
+    /**
+     * The version whose defaults and syntax the rule files' comments describe. Files are
+     * written once and never updated, so the line says which version wrote them (a test keeps
+     * this equal to every build's mod_version).
+     */
+    static final String RULES_VERSION = "0.1.0";
+    private static final String WRITTEN_BY =
+        "# Written by Dragon Backup " + RULES_VERSION + ": the comments describe that version's defaults and syntax\n"
+        + "# (this file is not updated by later versions; see the guide for the current ones).\n";
     private static final String SYNTAX =
         "# One pattern per line, as in a .gitignore file: \"cache/\" is a folder of that name anywhere,\n"
         + "# \"/logs/\" only at the top, \"*.zip\" files by name. A line starting with \"!\" makes an\n"
@@ -167,8 +168,9 @@ public class DragonBackupConfig {
         + "# private/ restores everything else. \"!?\" backs it up in the store itself again; a\n"
         + "# later \"!\" un-ignores without changing which. Write \"\\?\" for a name starting with \"?\".\n";
     private static final String CHUNK_NAMES =
-        "# Chunks and level.dat stay in the store itself and can hold player names and UUIDs\n"
-        + "# (signs, books, item names, pets' owners); the command-line tool's rewrite replaces them.\n";
+        "# Region files (also a world copy's, or a map mod's) and level.dat stay in the store itself\n"
+        + "# unless a \"?\" rule names them, and their chunks can hold player names and UUIDs (signs,\n"
+        + "# books, item names, pets' owners); the command-line tool's rewrite replaces them.\n";
     private static final String FOLLOW_SYNTAX =
         "# Symbolic links (and Windows junctions) are backed up as links, not what they lead to.\n"
         + "# A line starting with \">\" names links to back up through instead, as if what they lead\n"
@@ -188,7 +190,7 @@ public class DragonBackupConfig {
         "# What Dragon Backup leaves out of game folder (environment) backups: the folder holding\n"
             + "# mods/ and config/, or the server folder. World folders are always left out (worlds\n"
             + "# have their own backups).",
-        SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + FOLLOW_SYNTAX
+        SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + CHUNK_NAMES + FOLLOW_SYNTAX
             + "#\n"
             + "# World backups use world-backup.txt; what a restore keeps is in environment-restore.txt.",
         DEFAULT_ENVIRONMENT_PATTERNS,
@@ -219,6 +221,7 @@ public class DragonBackupConfig {
         + "# world (world-backup.txt in Dragon Backup's config folder, config/dragonbackup/rules/ or\n"
         + "# plugins/DragonBackup/rules/), which come first: a rule here can override them. This\n"
         + "# file is backed up with the world, so the rules travel with it.\n"
+        + WRITTEN_BY
         + SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + CHUNK_NAMES + FOLLOW_SYNTAX
         + "#\n"
         + "# Example:\n"
@@ -226,6 +229,7 @@ public class DragonBackupConfig {
     private static final String WORLD_OWN_RESTORE_RULES_TEMPLATE =
         "# What persists through a restore of this world, besides the rules for every world\n"
         + "# (world-restore.txt in Dragon Backup's config folder), which come first.\n"
+        + WRITTEN_BY
         + RESTORE_RULES + SYNTAX + NEVER_CARRIED_OVER
         + "#\n"
         + "# Example:\n"
@@ -407,6 +411,7 @@ public class DragonBackupConfig {
     private static String buildPolicyTemplate(String title, String description, String[] defaultPatterns, String exampleLine) {
         StringBuilder builder = new StringBuilder();
         builder.append(title).append("\n");
+        builder.append(WRITTEN_BY);
         builder.append(description.endsWith("\n") ? description : description + "\n");
         builder.append("#\n");
         builder.append("# Built-in defaults (always applied first; a \"!\" rule here can take one back):\n");

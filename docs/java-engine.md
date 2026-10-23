@@ -222,9 +222,8 @@ from 18 series covering Alpha to 1.21.11, modded and vanilla, by
 
 Both shipped dictionaries were trained only on worlds made for this project: the generated
 test series (`tools/harness/generate_series.py`) and the project authors' own vanilla and
-modded worlds. A dictionary keeps
-verbatim pieces of what it was trained on and ships in every jar, so a future dictionary
-must come from the same kind of data.
+modded worlds. A dictionary keeps verbatim pieces of what it was trained on and ships in
+every jar, so a future dictionary must come from the same kind of data.
 
 Diffs also name their base by version only (`:5`). Format 2 repeated the region and chunk
 (`region/r.-1.0.mca:26,6:5`), which the row already records.
