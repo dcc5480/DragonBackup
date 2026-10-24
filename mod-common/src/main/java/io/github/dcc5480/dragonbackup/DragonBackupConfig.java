@@ -153,8 +153,9 @@ public class DragonBackupConfig {
     private static final String SYNTAX =
         "# One pattern per line, as in a .gitignore file: \"cache/\" is a folder of that name anywhere,\n"
         + "# \"/logs/\" only at the top, \"*.zip\" files by name. A line starting with \"!\" makes an\n"
-        + "# exception: it takes back what an earlier pattern (or a built-in default) said. Lines\n"
-        + "# starting with # are comments.\n";
+        + "# exception: it takes back what an earlier pattern (or a built-in default) said. Order\n"
+        + "# matters: when several lines match a path, the last one decides, so an exception must\n"
+        + "# come after the line it overrides. Lines starting with # are comments.\n";
     private static final String ALWAYS_LEFT_OUT =
         "# Always left out, whatever the rules: session.lock (the game's lock) and .DS_Store,\n"
         + "# Thumbs.db and desktop.ini (the system's folder views).\n";

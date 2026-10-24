@@ -222,8 +222,6 @@ public final class ScanPolicy {
         if (p.startsWith(">")) {
             Compiled.Rule rule = GitWildMatch.compile(p.substring(1));
             return rule == null || !rule.include ? null : new Compiled.Rule(rule.regex, true, null, true);
-        } else if (p.startsWith("\\>")) {
-            p = "[>]" + p.substring(2);
         } else if (p.startsWith("?!")) {
             return null;
         } else if (p.startsWith("!?")) {
@@ -232,13 +230,11 @@ public final class ScanPolicy {
         } else if (p.startsWith("?")) {
             privately = Boolean.TRUE;
             p = "!" + p.substring(1);
-        } else if (p.startsWith("\\?")) {
-            p = "[?]" + p.substring(2);
         }
         if (privately != null && p.trim().length() < 2) {
             return null;
         }
-        Compiled.Rule rule = GitWildMatch.compile(p);
+        Compiled.Rule rule = GitWildMatch.compile(literalMark(p));
         return rule == null ? null : new Compiled.Rule(rule.regex, rule.include, privately);
     }
 
@@ -316,6 +312,40 @@ public final class ScanPolicy {
         return last;
     }
 
+    /**
+     * Why a pattern given to a command is refused, or null. A leading "?" or ">" (after an
+     * optional "!") marks a rule in a rule file; a command's option already says what its
+     * patterns do, and there the mark would be a wildcard or a name, or (in --exclude) turn
+     * the pattern into a rule of another kind. A "!" in --private would make a "?!" rule.
+     */
+    public static String commandPatternProblem(String option, String pattern) {
+        String t = pattern.trim();
+        boolean negated = t.startsWith("!");
+        String body = negated ? t.substring(1) : t;
+        if (body.startsWith("?")) {
+            return option + " " + pattern + ": a leading \"?\" marks a rule for the private part in a rule file, not in "
+                    + option + " (" + (option.endsWith("-private") ? "the option already means that" : option.equals("--path")
+                    ? "--path takes paths only" : "--private is for that") + "); write \\? for a name that starts with ?";
+        }
+        if (body.startsWith(">")) {
+            return option + " " + pattern + ": a leading \">\" marks links to back up through in a rule file, not in " + option
+                    + " (what was backed up through a link is stored under the link's path); write \\> for a name that starts with >";
+        }
+        if (negated && option.endsWith("-private")) {
+            return option + " " + pattern + ": a leading \"!\" has no meaning here (to keep a path in the store itself, write"
+                    + " a \"!?\" rule in a rule file)";
+        }
+        return null;
+    }
+
+    /** A leading "\\?" or "\\>" (after an optional "!") as the character itself: "[?]", "[>]". */
+    private static String literalMark(String pattern) {
+        String t = pattern.replaceAll("^\\s+", "");
+        String negation = t.startsWith("!") ? "!" : "";
+        String body = t.substring(negation.length());
+        return body.startsWith("\\?") || body.startsWith("\\>") ? negation + "[" + body.charAt(1) + "]" + body.substring(2) : pattern;
+    }
+
     /** Compiles rules as rules() lists them (a snapshot's recorded ones). */
     public static Compiled compileRules(List<String> lines) {
         List<Compiled.Rule> rules = new ArrayList<>();
@@ -328,11 +358,14 @@ public final class ScanPolicy {
         return new Compiled(rules);
     }
 
-    /** Compiles gitignore patterns exactly as given (pathspec.PathSpec.from_lines). */
+    /**
+     * Compiles gitignore patterns as given (pathspec.PathSpec.from_lines), except that a
+     * leading "\?" or "\>" is the character itself, as in a rule file.
+     */
     public static Compiled compilePatterns(List<String> patterns) {
         List<Compiled.Rule> rules = new ArrayList<>();
         for (String p : patterns) {
-            Compiled.Rule rule = GitWildMatch.compile(p);
+            Compiled.Rule rule = GitWildMatch.compile(literalMark(p));
             if (rule != null) {
                 rules.add(rule);
             }

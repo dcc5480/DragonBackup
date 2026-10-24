@@ -106,6 +106,12 @@ always takes everything inside it:
 | `*.log` | files by name, anywhere (`**/` for any depth inside a path) |
 | `!logs/keep.txt` | keeps a path an earlier pattern took |
 
+Patterns apply in the order given, the last matching one deciding: `--path logs/ --path
+'!logs/keep.txt'` keeps that file, but the other way round the `!` comes first and takes
+nothing back. A leading `?` or `>` marks a rule in a rule file and is refused here (the
+command already says what happens to the paths, and what was backed up through a link is
+stored under the link's path); write `\?` or `\>` for a name that starts with one.
+
 `--dry-run` lists every path a command would take, snapshot by snapshot.
 
 `remove` takes the files and folders its patterns select (`DIM-1/` for a dimension's
@@ -150,8 +156,7 @@ Every snapshot restores exactly as before: the stored versions move as they are,
 being computed again. They are checked where they now are before anything is taken out of
 the part they were in, which then loses them as with `remove` (overwritten, and compacted
 if its disk has room; `--no-compact` skips that). Each changed snapshot records that paths
-were moved, how many, and `--note`. A snapshot that shared an earlier one's private part (a
-chunk range backup) gets its own. Interrupted, the store stays consistent (at worst a file
+were moved, how many, and `--note`. Interrupted, the store stays consistent (at worst a file
 is in both parts, with the same content), and running the same command again finishes the
 job. A backup that starts meanwhile waits until it is done.
 
@@ -169,8 +174,10 @@ Moving one would leave the content in what a copy of the store without `private/
 The refusal (and `--dry-run`) lists every such version; move those paths too, or add
 `--leave-copies` to move anyway. A moved version stored built on a path that stays is then
 stored whole where it goes (or as a reference to the same content there). Files are
-compared, not region files' chunks, and empty files do not count. `move-main` does not
-check: a copy left in the private part keeps nothing from anyone.
+compared, not region files' chunks, and empty files do not count. `move-main` is never
+refused for this, since a copy left in the private part keeps nothing from anyone, but it
+warns, listing such versions (their content is now in the store itself too), in case they
+should go with it.
 
 Later backups put each path where the rules say, so change them too: add a `?` rule after
 `move-private`, or the next backup stores the file in the store itself again (its earlier
@@ -188,13 +195,15 @@ dragonbackup --store dragon_backups/_environments/server apply-private-rules --r
 `apply-private-rules` moves every path a store holds to the part the rules choose, in every
 snapshot: paths a `?` rule names into the private part, the others out of it, as
 `move-private` and `move-main` do. It is for after a change of rules, so that earlier
-backups follow them. The rules come in this order, later ones winning, and at least one
-must be given:
+backups follow them. The rules come in this order, the last matching one deciding,
+whatever order the options are typed in, and at least one must be given:
 
 - `--last-backup-rules`: the rules the latest snapshot was backed up with. Each backup
   records the rules it applied (the defaults of its version, the rule files, a world's own
   rules) in its private data, so this is exactly what that backup did.
-- `--rules FILE` (repeatable): a rule file, such as `config/dragonbackup/rules/world-backup.txt`.
+- `--rules FILE` (repeatable): a rule file, such as `config/dragonbackup/rules/world-backup.txt`,
+  in the order given, each from top to bottom. To repeat what the mods do, give the shared
+  file first and a world's own `dragonbackup/rules/backup.txt` after it.
 - `--private PATTERN` (repeatable): a path for the private part, as a `?` rule.
 
 Without `--last-backup-rules`, this version's defaults for the store's kind come first. Only
@@ -316,6 +325,28 @@ server's, from a script. Back up a world nothing is writing to: stop the server,
 `save-off` and `save-all flush` first and `save-on` after. `--no-environment` backs up
 only the world. The same ignore rules apply ([what is backed up](guide.md#what-is-backed-up)).
 `--note` keeps a note with the snapshot.
+
+### Rule order
+
+When several rules match a path, the last one decides. `backup` (and `import`) apply, in
+this order:
+
+1. the built-in defaults for a world or a game folder;
+2. `--policy-file` (the mods pass their shared `world-backup.txt` or
+   `environment-backup.txt` here);
+3. the folder's own rules: `.dragonbackupignore` (from before 0.1.0), then
+   `dragonbackup/rules/backup.txt`, each from top to bottom;
+4. every `--exclude`, then every `--include` (a `!` rule), then every `--private` (a `?`
+   rule), in the order given within each kind.
+
+The kinds keep this order however the options are typed: `--private logs/ --exclude logs/`
+still backs logs up privately, since `--private` comes last. Options come after every
+rule file, so `--exclude` leaves a path out even where a rule file takes it back with `!`
+or backs it up privately. The store itself is always left out, as are the four names in
+[what is backed up](guide.md#what-is-backed-up). `--environment-exclude`,
+`--environment-include`, `--environment-private` and `--environment-policy-file` work the
+same way for the game folder. Patterns given as options take no rule-file marks: a leading
+`?` or `>` is refused (`--private` is for the first; links to follow go in a rule file).
 
 ```bash
 dragonbackup --store backups/survival backup /srv/survival/world --blocks --from -200,-200 --to 150,120

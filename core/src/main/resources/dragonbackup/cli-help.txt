@@ -114,6 +114,9 @@ folder; a folder always takes everything inside it:
   config/a.toml    only that file: a "/" before the end ties a pattern to the top
   *.log            files by name, anywhere ("**/" for any depth in the middle of a path)
   !logs/keep.txt   keeps a path that an earlier pattern took
+Patterns apply in the order given and the last matching one decides, so a "!" pattern
+must come after the one it takes back from. A leading "?" or ">" (rule file marks) is
+refused; write \? or \> for a name that starts with one.
 --dry-run lists every path it would take, snapshot by snapshot: use it first.
 
 Options:
@@ -149,8 +152,9 @@ itself holds what is moving: a copy with the same content, or a log renamed with
 added (one is stored built on the other). Moving one would leave the content shareable.
 The refusal lists every such version (so does --dry-run); move those paths too, or add
 --leave-copies to move anyway, which leaves the copies where they are. Files are compared,
-not chunks; empty files do not count. (move-main does not check: a copy left private
-keeps nothing from anyone.)
+not chunks; empty files do not count. move-main is not refused for this (a copy left
+private keeps nothing from anyone) but warns, listing them, as their content is then in
+the store itself too.
 
 The stored versions move as they are, so nothing is computed again and every snapshot
 restores exactly as before. They are checked where they now are before anything is taken
@@ -173,6 +177,9 @@ folder; a folder always takes everything inside it:
   config/a.toml    only that file: a "/" before the end ties a pattern to the top
   *.log            files by name, anywhere ("**/" for any depth in the middle of a path)
   !logs/keep.txt   keeps a path that an earlier pattern took
+Patterns apply in the order given and the last matching one decides, so a "!" pattern
+must come after the one it takes back from. A leading "?" or ">" (rule file marks) is
+refused; write \? or \> for a name that starts with one.
 --dry-run lists every path it would take, snapshot by snapshot: use it first.
 
 Options:
@@ -198,11 +205,13 @@ Puts every path the store holds in the part the rules choose, in every snapshot:
 do (stored versions move as they are, are checked where they now are, and only then leave
 the part they were in). For after a change of rules, so that earlier backups follow them.
 
-The rules, in order (later ones win), at least one of:
+The rules, in this order whatever order they are typed in (the last matching rule
+decides), at least one of:
   --last-backup-rules  the rules the latest snapshot was backed up with (each backup records
                        them in its private data, with the defaults of its version)
   --rules FILE         a rule file, such as config/dragonbackup/rules/world-backup.txt or a
-                       world's dragonbackup/rules/backup.txt (repeat for more)
+                       world's dragonbackup/rules/backup.txt (repeat for more; in the
+                       order given, so give the shared file before a world's own)
   --private PATTERN    a path for the private part, as a "?" rule (repeat for more)
 Without --last-backup-rules, the defaults of this version for the store's kind come first.
 Only "?" and "!?" rules matter here; rules that leave paths out change nothing (nothing is
@@ -441,6 +450,11 @@ Options:
   --diff-threshold F       Keep a diff only if it is smaller than F times the whole
                            chunk or file (default 0.5)
 
+Rule order: when several rules match a path, the last one decides. In order: the defaults,
+--policy-file, the world's own rules, then every --exclude, every --include and every
+--private, whatever order they are typed in (so --private wins over --exclude, and the
+options over the files). A leading "?" or ">" is refused in these options.
+
 Examples:
   PROG --store backups/survival backup /srv/survival/world --environment /srv/survival
   PROG --store backups/MyWorld backup saves/MyWorld --no-environment -n "before the update"
@@ -484,7 +498,7 @@ Checks and output:
 Ignore rules:
   --exclude P, --include P, --private P, --policy-file F, --environment-exclude P,
   --environment-include P, --environment-private P, --environment-policy-file F
-                           As for backup
+                           As for backup, in the same order
 
 Examples:
   PROG --store imported/survival import /backups/*/world

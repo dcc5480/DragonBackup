@@ -130,6 +130,9 @@ public final class Main {
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
             "--swap-into", "--private", "--environment-private", "--outside-links", "--rules");
+    /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
+    private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
+            "--environment-exclude", "--environment-include", "--environment-private");
     /** Options taking every following value up to the next option ("-" and "" are values). */
     private static final List<String> LIST_OPTIONS = Arrays.asList("--environments");
 
@@ -154,6 +157,10 @@ public final class Main {
                         throw new UsageException(name + " needs a value");
                     }
                     value = argv.get(++i);
+                }
+                String problem = RULE_PATTERN_OPTIONS.contains(name) ? ScanPolicy.commandPatternProblem(name, value) : null;
+                if (problem != null) {
+                    throw new UsageException(problem);
                 }
                 a.options.computeIfAbsent(name, k -> new ArrayList<>()).add(value);
             } else if (s.startsWith("-") && s.length() > 1 && !isNumber(s)) {
@@ -886,7 +893,7 @@ public final class Main {
      * snapshot needs any more (edit.StoreEditor).
      */
     private int remove(Args a) throws IOException {
-        List<String> patterns = a.all("--path");
+        List<String> patterns = pathPatterns(a);
         if (patterns.isEmpty() || !a.positional().isEmpty()) {
             throw new UsageException("usage: remove --path PATTERN [--path PATTERN ...] [--snapshots all|N|A-B|A,B] [--note TEXT]"
                     + " [--dry-run] [--no-compact] [--json]");
@@ -933,10 +940,21 @@ public final class Main {
         }
     }
 
+    /** remove's and the moves' --path patterns, refused if one starts with a rule file's mark. */
+    private static List<String> pathPatterns(Args a) {
+        for (String p : a.all("--path")) {
+            String problem = ScanPolicy.commandPatternProblem("--path", p);
+            if (problem != null) {
+                throw new UsageException(problem);
+            }
+        }
+        return a.all("--path");
+    }
+
     /** Moves files and folders (gitignore patterns) into the private part or out of it, in every snapshot (edit.PartMover). */
     private int move(Args a, boolean toPrivate) throws IOException {
         String command = toPrivate ? "move-private" : "move-main";
-        List<String> patterns = a.all("--path");
+        List<String> patterns = pathPatterns(a);
         if (patterns.isEmpty() || !a.positional().isEmpty()) {
             throw new UsageException("usage: " + command + " --path PATTERN [--path PATTERN ...] [--leave-copies] [--note TEXT] [--dry-run]"
                     + " [--no-compact] [--json]");
@@ -994,7 +1012,14 @@ public final class Main {
         for (String w : r.warnings) {
             err.println("Warning: " + w);
         }
-        if (!r.copiesLeft.isEmpty()) {
+        if (!r.copiesLeft.isEmpty() && !toPrivate) {
+            err.println("Warning: " + r.copiesLeft.size() + " version(s) of paths staying in the private part hold what "
+                    + (dryRun ? "would move" : "moved") + " to the store itself, so their content is no longer only private"
+                    + " (move those paths as well if they should go with it):");
+            for (String c : r.copiesLeft) {
+                err.println("  " + c);
+            }
+        } else if (!r.copiesLeft.isEmpty()) {
             err.println((dryRun && !leaveCopies ? "It would be refused: " : "Left where they are: ") + r.copiesLeft.size()
                     + " version(s) of paths that stay hold what moves (move those too, or use --leave-copies):");
             for (String c : r.copiesLeft) {

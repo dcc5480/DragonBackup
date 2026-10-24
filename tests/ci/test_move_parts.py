@@ -224,8 +224,14 @@ def test_a_move_leaving_copies_behind_is_refused_unless_asked(tmp_path):
     result = move(store, 'move-private', '--path', 'maps/', '--path', 'logs/')
     assert result['stored_whole_moved'] == 0 and result['copies_left'] == [], 'what they referred to moves with them'
     restores_as(store, tmp_path, copies, lambda i, rel: False)
+    # move-main only warns: the copies staying private keep nothing from anyone. (The renamed
+    # log was stored whole by the --leave-copies move above, so only the copy is listed.)
+    args = ['--store', str(store), 'move-main', '--path', 'maps/original.bin', '--path', 'logs/server.log']
+    proc = cli(*args, '--dry-run')
+    assert proc.returncode == 0 and 'Warning: 1 version(s)' in proc.stderr and 'maps/copy.bin' in proc.stderr, proc.stderr
     result = move(store, 'move-main', '--path', 'maps/original.bin', '--path', 'logs/server.log')
     assert result['stored_whole_moved'] == 0, 'nothing moving refers to a path that stays'
+    assert len(result['copies_left']) == 1 and result['moved'], result
     restores_as(store, tmp_path, copies, lambda i, rel: False)
 
 
@@ -280,6 +286,35 @@ def test_a_dry_run_changes_nothing_and_usage(tmp_path):
     assert move(store, 'move-private', '--path', 'no-such-file')['moved'] == {}
     assert move(store, 'move-private', ok=False).returncode == 2
     assert move(store, 'move-main', 'logs/', ok=False).returncode == 2
+
+
+def test_rule_file_marks_are_refused_in_command_patterns(tmp_path):
+    """A leading "?" or ">" marks a rule in a rule file. In a command's pattern it would
+    be a wildcard or a name (and in --exclude a private rule), so it is refused with a
+    hint; "\\?" and "\\>" stand for the character itself."""
+    store, _ = backed_up_public(tmp_path)
+    world = tmp_path / 'world'
+    for args in (['move-private', '--path', '?logs/'], ['move-main', '--path', '!?logs/'],
+                 ['remove', '--path', '>logs/'], ['apply-private-rules', '--private', '?logs/'],
+                 ['apply-private-rules', '--private', '!logs/'],
+                 ['backup', str(world), '--no-environment', '--exclude', '?logs/'],
+                 ['backup', str(world), '--no-environment', '--include', '>link'],
+                 ['backup', str(world), '--environment', str(tmp_path), '--environment-private', '?x']):
+        proc = cli('--store', str(store), *args)
+        assert proc.returncode == 2 and 'rule file' in proc.stderr, (args, proc.stderr)
+    if os.name == 'nt':
+        return   # Windows file names cannot hold "?"
+    (world / '?odd').write_text('a name that starts with ?')
+    (world / 'xodd').write_text('not this one')
+    before = store_state(store)
+    assert move(store, 'remove', '--path', '\\?odd', '--dry-run')['removed'] == {}
+    assert store_state(store) == before
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment', '--exclude', '\\?odd').returncode == 0
+    latest = max(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json'))
+    files = payload(store, latest)['other_files']
+    assert '?odd' not in files and 'xodd' in files, sorted(files)
+    result = move(store, 'remove', '--path', '\\?odd', '--path', 'xodd', '--snapshots', str(latest), '--dry-run')
+    assert result['removed'] == {str(latest): ['xodd']}, result
 
 
 def test_a_small_copy_with_the_same_content_counts_too(tmp_path):

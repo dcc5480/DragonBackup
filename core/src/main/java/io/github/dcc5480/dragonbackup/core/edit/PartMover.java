@@ -60,7 +60,8 @@ public final class PartMover {
         public final List<String> warnings = new ArrayList<>();
         /**
          * Versions of paths that stay but hold what is moving (the same content, or a renamed
-         * log's earlier lines): the move is refused while there are any, unless leaveCopies.
+         * log's earlier lines): move-private is refused while there are any, unless leaveCopies;
+         * move-main only reports them (what stays private keeps nothing from anyone).
          */
         public final List<String> copiesLeft = new ArrayList<>();
 
@@ -258,13 +259,15 @@ public final class PartMover {
         if (plan.isEmpty()) {
             return;
         }
-        if (toPrivate) {
-            result.copiesLeft.addAll(copiesLeftBehind(source, fileKeys));
-        }
+        result.copiesLeft.addAll(copiesLeftBehind(source, fileKeys));
         if (dryRun) {
             return;
         }
-        if (!result.copiesLeft.isEmpty() && !leaveCopies) {
+        if (!toPrivate) {
+            for (String c : result.copiesLeft) {
+                Log.warning("Staying in the private part: " + c);
+            }
+        } else if (!result.copiesLeft.isEmpty() && !leaveCopies) {
             for (String c : result.copiesLeft) {
                 Log.warning("Not moved: " + c);
             }

@@ -842,7 +842,9 @@ with the same content hash as a moving version (also small files, stored on thei
 one pass over the files table. Empty files do not count; region files are not compared.
 `--leave-copies` moves anyway; a moved version stored on a path that stays is then stored
 as a reference to the same content in the target part where there is one
-(`findSameContent`), else whole.
+(`findSameContent`), else whole. `move-main` runs the same check the other way (versions
+staying private that hold what moves out) and only reports them: `Result.copiesLeft`, a
+warning per version in the log and one listing on the terminal.
 
 `apply-private-rules` decides each path by `Compiled.isPrivate` of the rules
 `PartMover.privateRules` assembles: the latest snapshot's recorded rules

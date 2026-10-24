@@ -386,6 +386,15 @@ with explanations and the defaults listed:
 | `config/dragonbackup/rules/environment-backup.txt` | Environment backups |
 | `<world>/dragonbackup/rules/backup.txt` | That world's backups (after the file above, so it can override it) |
 
+**Order matters.** When several rules match a path, the last one decides, so a `!` or `?`
+rule only overrides the rules before it. A backup applies, in this order: the built-in
+defaults, then the shared file (`world-backup.txt` or `environment-backup.txt`), then the
+world's own `backup.txt`, each file from top to bottom. (The command-line tool adds its
+options after these: [rule order](command-line.md#rule-order).) For example, `?logs/` near
+the top and `logs/` further down leaves logs out altogether; swapped, it backs them up
+privately. A `!` rule can take back a file inside a folder an earlier rule leaves out
+(unlike in Git).
+
 On Bukkit servers the first two are in `plugins/DragonBackup/rules/`. A world's own rules are
 backed up with it, so they travel with the world (on Bukkit, worlds whose dimensions are in
 separate folders use only the shared file). For example:
@@ -410,7 +419,8 @@ kept. More paths a restore should keep, even though backups keep them, go in
 `config/dragonbackup/rules/world-restore.txt` (world restores, and a world's own
 `<world>/dragonbackup/rules/restore.txt`) and `environment-restore.txt` (environment
 restores); a rule there starting with `!`, such as `!mods/somemod/cache/`, makes the restore
-drop a path backups leave out instead of keeping it. By default temporary copies and
+drop a path backups leave out instead of keeping it. Here too the last matching rule
+decides: the defaults below, then the shared file, then the world's own `restore.txt`. By default temporary copies and
 CoreTweaks' class caches (which describe the mods they were built from) are dropped, and the backup
 stores, other mods' `backup/` and `backups/` folders, saved logins, Dragon Backup's settings
 and a world's `dragonbackup/` folder (its rules and levels), and (for environment restores)

@@ -18,6 +18,16 @@ See [size-ideas.md](size-ideas.md): lossless improvements (files other than chun
 by content, compressed, and as appended bytes) and opt-in lossy ones (dropping light data,
 dropping rarely visited chunks).
 
+**Merging diff chains after a move between the parts.** A backup diffs a chunk or file
+only against earlier versions in the same part, so a path whose history went back and
+forth between the store itself and its private part (its rules changed) starts a new chain,
+with a whole version, at every switch. `move-private`, `move-main` and `apply-private-rules`
+move the stored versions as they are, so after a move those whole versions stay, as do the
+ones `--leave-copies` stores whole. Rebuilding each moved path's versions as one jump-diff
+chain would give that space back, but means decoding and diffing every version again
+(slow for region files), and is rarely needed: an option on the moves, or a separate
+command, if stores show it matters.
+
 ## File metadata
 
 Backups keep each file's bytes and permission bits, symbolic links as links, and nothing
