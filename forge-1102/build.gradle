@@ -128,6 +128,16 @@ processResources {
 jar {
     from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
     manifest {
-        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine', 'Enable-Native-Access': 'ALL-UNNAMED'
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
+                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version,
+                'Enable-Native-Access': 'ALL-UNNAMED'
     }
 }
+
+// The release file, named as the other loaders name theirs: dragonbackup-<version>-mc.<Minecraft version>-forge.jar.
+tasks.register('packageNamedJar', Copy) {
+    from(tasks.named('remapJar').flatMap { it.archiveFile })
+    into layout.buildDirectory.dir('dist')
+    rename { "dragonbackup-${project.mod_version}-mc.${mcVersion}-forge.jar" }
+}
+tasks.named('build') { dependsOn 'packageNamedJar' }

@@ -49,7 +49,7 @@ public final class DiffDictionaries {
         String name = "/dragonbackup/diff-dictionary-" + id + ".bin";
         try (InputStream in = DiffDictionaries.class.getResourceAsStream(name)) {
             if (in == null) {
-                throw new IOException("Diff needs dictionary " + id + ", which this version of dragonbackup does not have");
+                throw new IOException("Diff needs dictionary " + id + ", which this version of Dragon Backup does not have");
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];

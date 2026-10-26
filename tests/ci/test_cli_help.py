@@ -27,6 +27,16 @@ def test_the_jar_carries_the_licenses():
         assert jar.read('THIRD-PARTY-NOTICES.txt') == (REPO / 'THIRD-PARTY-NOTICES.txt').read_bytes()
 
 
+def test_the_version_comes_from_the_build():
+    version = re.search(r"^version = '([^']+)'", (REPO / 'core' / 'build.gradle').read_text(), re.M).group(1)
+    format_ = re.search(r'STORE_FORMAT_VERSION = (\d+);', (REPO / 'core' / 'src' / 'main' / 'java' / 'io' / 'github' / 'dcc5480'
+                        / 'dragonbackup' / 'core' / 'store' / 'BackupStore.java').read_text()).group(1)
+    proc = cli('--version')
+    assert proc.returncode == 0 and proc.stdout.strip() == f'Dragon Backup {version} (store format {format_})', proc.stdout
+    with zipfile.ZipFile(CLI_JAR) as jar:
+        assert f'Implementation-Version: {version}' in jar.read('META-INF/MANIFEST.MF').decode()
+
+
 def test_every_command_has_help():
     assert 'backup' in COMMANDS and 'restore-files' in COMMANDS
     overview = cli('help')

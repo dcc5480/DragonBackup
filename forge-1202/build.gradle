@@ -89,7 +89,8 @@ jar {
     from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
     // java -jar <mod jar> runs the embedded engine's command-line interface.
     manifest {
-        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine'
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
+                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version
     }
     if (release < 2006) {
         finalizedBy 'reobfJar'

@@ -27,6 +27,7 @@ TESTS = REPO / 'Sample Worlds' / 'Tests'
 sys.path.insert(0, str(REPO / 'tools'))
 
 from java_cli import java_command, java_env  # noqa: E402
+import sensitive  # noqa: E402
 
 PRESETS = {
     # Large heavily-played modded singleplayer world, oldest to newest.
@@ -49,10 +50,7 @@ def clone(src: Path, dest: Path):
                 raise
             time.sleep(1)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if sys.platform == 'darwin':
-        subprocess.run(['cp', '-c', '-R', str(src), str(dest)], check=True)
-    else:
-        shutil.copytree(src, dest, symlinks=True)
+    sensitive.copy_tree(src, dest)
 
 
 def main():

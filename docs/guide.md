@@ -93,6 +93,13 @@ added. Edits to the file apply at once; if it cannot be read, only the console a
 singleplayer host can use Dragon Backup until it is fixed. Backups keep the file, but a
 restore leaves the current one as it is.
 
+Two things widen who has a level, as they do for Minecraft's own commands. On an
+offline-mode server names are not checked, so anyone can join under an operator's name and
+get their level (as with `ops.json`); a name-only entry written into the file by hand also
+matches whoever has that name later. And data pack functions run at
+`function-permission-level` (2 by default): set to 4, they count as the console, with every
+Dragon Backup level.
+
 ## Backing up
 
 ```text

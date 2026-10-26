@@ -18,9 +18,13 @@ import json
 import resource
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sensitive  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / 'Sample Worlds' / 'Tests'
@@ -49,7 +53,7 @@ CPU = [0.0]  # CPU seconds of the engine processes (less sensitive to disk stall
 
 
 def dir_size(path: Path) -> int:
-    return sum(p.stat().st_size for p in path.rglob('*') if p.is_file())
+    return sum(p.stat().st_size for p in sensitive.files(path))
 
 
 def run(args, log):

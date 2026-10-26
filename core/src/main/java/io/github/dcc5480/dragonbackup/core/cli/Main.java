@@ -172,6 +172,12 @@ public final class Main {
         return a;
     }
 
+    /** The version the jar was built as (its manifest), or "(not built as a jar)". */
+    static String version() {
+        String v = Main.class.getPackage() == null ? null : Main.class.getPackage().getImplementationVersion();
+        return v == null ? "(not built as a jar)" : v;
+    }
+
     private static boolean isOption(String s) {
         return s.startsWith("-") && s.length() > 1 && !isNumber(s);
     }
@@ -203,6 +209,10 @@ public final class Main {
         }
         if (command == null && help) {
             out.print(Help.overview());
+            return 0;
+        }
+        if (command == null && list.contains("--version")) {
+            out.println("Dragon Backup " + version() + " (store format " + io.github.dcc5480.dragonbackup.core.store.BackupStore.STORE_FORMAT_VERSION + ")");
             return 0;
         }
         if (command == null) {

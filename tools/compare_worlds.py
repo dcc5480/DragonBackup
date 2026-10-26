@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO / 'tools'))
 
 from mcdata.chunks import decompress_chunk_blob  # noqa: E402
 from mcdata.region import RegionFile  # noqa: E402
+import sensitive  # noqa: E402
 
 IGNORED_NAMES = {'session.lock', '.DS_Store', 'Thumbs.db'}
 REGION_SUFFIXES = {'.mca', '.mcr'}
@@ -60,8 +61,8 @@ def compare_region(a: Path, b: Path, exact: bool = False):
 def compare(original: Path, restored: Path, max_report: int = 20, exact: bool = False, skip=None):
     """skip(path) -> bool leaves out original files the backup excluded on purpose."""
     def files(root, skip=None):
-        return {p.relative_to(root) for p in root.rglob('*')
-                if p.is_file() and p.name not in IGNORED_NAMES and not (skip and skip(p))}
+        return {p.relative_to(root) for p in sensitive.files(root)
+                if p.name not in IGNORED_NAMES and not (skip and skip(p))}
 
     files_a, files_b = files(original, skip), files(restored)
     problems = [f'missing: {p}' for p in sorted(files_a - files_b)]

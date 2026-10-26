@@ -141,7 +141,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dragonbackup-bukkit
-          path: bukkit-plugin/build/libs/*.jar
+          path: bukkit-plugin/build/dist/*.jar
 
   # ─── NeoForge mod ────────────────────────────────────────────────
   build-neoforge:
@@ -675,7 +675,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dragonbackup-forge-${{ matrix.mc_version }}
-          path: |
-            ${{ matrix.project_dir }}/build/libs/*.jar
-            !${{ matrix.project_dir }}/build/libs/*-dev.jar
+          path: ${{ matrix.project_dir }}/build/dist/*.jar
           if-no-files-found: ignore

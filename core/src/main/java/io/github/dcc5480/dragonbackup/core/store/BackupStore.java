@@ -250,8 +250,8 @@ public final class BackupStore implements AutoCloseable {
                 }
             }
             if (current != null && parseFormat(current) > STORE_FORMAT_VERSION) {
-                throw new SQLException("The store was written by a newer version of dragonbackup (store format "
-                        + current + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update dragonbackup to use it.");
+                throw new SQLException("The store was written by a newer version of Dragon Backup (store format "
+                        + current + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update Dragon Backup to use it.");
             }
             formatBefore = current != null ? parseFormat(current) : 0;
             if (current == null) {
@@ -280,8 +280,8 @@ public final class BackupStore implements AutoCloseable {
     private void checkReadableFormat() throws SQLException {
         try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'format_version'")) {
             if (rs.next() && parseFormat(rs.getString(1)) > STORE_FORMAT_VERSION) {
-                throw new SQLException("The store was written by a newer version of dragonbackup (store format " + rs.getString(1)
-                        + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update dragonbackup to use it.");
+                throw new SQLException("The store was written by a newer version of Dragon Backup (store format " + rs.getString(1)
+                        + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update Dragon Backup to use it.");
             }
         } catch (SQLException e) {
             if (e.getMessage() != null && e.getMessage().contains("newer version")) {

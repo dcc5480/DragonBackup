@@ -63,7 +63,11 @@ environment backup keeps.
   found that a dictionary built from a store's own diffs does no better than the shared
   one (see [Diff dictionary](java-engine.md#diff-dictionary)). Any dictionary would be
   built only from generated test worlds and servers and the project's own worlds: a
-  dictionary keeps verbatim pieces of its sources.
+  dictionary keeps verbatim pieces of its sources. A candidate
+  trained in 2026-10 with generated modded 1.21.1 series added made held-out modded 1.21.1
+  diffs about 5% smaller and the rest no smaller on average, so it was not added: the
+  current dictionaries come from generated diffs and real play on older versions, and a
+  real gain needs more real play on recent ones.
 
 ## Lossy (opt-in only)
 

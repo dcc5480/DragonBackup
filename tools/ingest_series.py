@@ -37,6 +37,7 @@ from compare_worlds import compare  # noqa: E402
 from java_cli import java_command, java_env  # noqa: E402
 from mcdata.nbt import parse_nbt  # noqa: E402
 from storeinfo import payload  # noqa: E402
+import sensitive  # noqa: E402
 
 ARCHIVE_SUFFIXES = ('.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')
 DRIVE_ID = re.compile(r'drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]+)')
@@ -148,7 +149,7 @@ def describe_world(world: Path) -> dict:
 
 
 def dir_size(path: Path) -> int:
-    return sum(p.stat().st_size for p in path.rglob('*') if p.is_file())
+    return sum(p.stat().st_size for p in sensitive.files(path))
 
 
 def remove(path: Path):
@@ -264,10 +265,7 @@ def main():
         remove(world)
         world.parent.mkdir(parents=True, exist_ok=True)
         if fetched.is_dir():  # leave the caller's directory in place: clone it (APFS) or copy it
-            if sys.platform == 'darwin':
-                subprocess.run(['cp', '-c', '-R', str(found), str(world)], check=True)
-            else:
-                shutil.copytree(found, world, symlinks=True)
+            sensitive.copy_tree(found, world)
         else:
             found.rename(world)
             remove(extracted)
@@ -288,8 +286,8 @@ def main():
             entries = payload(store, index)
             stored = set(entries['regions']) | set(entries['other_files'])
             # (Oversized chunks' c.<x>.<z>.mcc files are stored as chunks of their region.)
-            ignored = [p.relative_to(world).as_posix() for p in world.rglob('*')
-                       if p.is_file() and p.suffix != '.mcc' and p.relative_to(world).as_posix() not in stored]
+            ignored = [p.relative_to(world).as_posix() for p in sensitive.files(world)
+                       if p.suffix != '.mcc' and p.relative_to(world).as_posix() not in stored]
             left_out = set(ignored)
             problems, summary = compare(world, restored, exact=True,
                                         skip=lambda p: p.relative_to(world).as_posix() in left_out)

@@ -7,6 +7,7 @@ running Minecraft, back up world folders, and import existing backups.
 
 Usage: PROG [--store STORE] [-q] [--threads N] COMMAND [ARGUMENTS]
        PROG help [COMMAND]
+       PROG --version
 
 A store is the folder holding one world's backups (store.db and snapshots/). The mods
 and the plugin keep one per world in dragon_backups/<world>, and each world's

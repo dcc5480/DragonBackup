@@ -32,7 +32,8 @@ tasks.withType(JavaCompile).configureEach {
 
 jar {
     manifest {
-        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED'
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED',
+                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.version
     }
 }
 
@@ -40,7 +41,8 @@ jar {
 tasks.register('cliJar', Jar) {
     archiveFileName = 'dragonbackup-cli.jar'
     manifest {
-        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED'
+        attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.core.cli.Main', 'Enable-Native-Access': 'ALL-UNNAMED',
+                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.version
     }
     from sourceSets.main.output
     from '../LICENSE', '../THIRD-PARTY-NOTICES.txt'
@@ -53,6 +55,13 @@ tasks.register('cliJar', Jar) {
             'org/sqlite/native/Linux/armv6/**', 'org/sqlite/native/Linux/x86/**', 'org/sqlite/native/Linux-Musl/x86/**',
             'org/sqlite/native/FreeBSD/x86/**', 'org/sqlite/native/FreeBSD/aarch64/**', 'org/sqlite/native/Windows/armv7/**'
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+// The release file of the command-line tool: build/dist/dragonbackup-<version>-cli.jar.
+tasks.register('packageNamedCli', Copy) {
+    from tasks.named('cliJar')
+    into layout.buildDirectory.dir('dist')
+    rename { "dragonbackup-${project.version}-cli.jar" }
 }
 
 test {

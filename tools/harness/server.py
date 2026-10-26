@@ -19,6 +19,8 @@ from . import fetch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools'))
+# The mod's version (every build's gradle.properties has the same one; a CLI test checks).
+MOD_VERSION = re.search(r'^mod_version\s*=\s*(\S+)', (REPO / 'fabric-mod' / 'gradle.properties').read_text(), re.M).group(1)
 
 from mcdata.rcon import RconClient  # noqa: E402
 
@@ -146,7 +148,7 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     matrix, or a version in a target's tested_versions)."""
     mc_version = neoforge_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = neoforge_targets()[mc_version]
-    jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-neoforge.jar'
+    jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-neoforge.jar'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=REPO / 'neoforge-mod', check=True)
@@ -168,7 +170,7 @@ def built_forge_modern_mod_jar(mc_version: str) -> Path:
     mc_version = forge_modern_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = forge_modern_targets()[mc_version]
     project = REPO / entry.get('project', 'forge-modern')
-    jar = project / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-forge.jar'
+    jar = project / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-forge.jar'
     subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=project, env=gradle_env(entry), check=True)
@@ -248,7 +250,7 @@ def built_fabric_mod_jar(mc_version: str) -> Path:
     version in a target's tested_versions). DRAGONBACKUP_FABRIC_RANGE overrides the declared
     Minecraft range (e.g. '*' to try a jar on versions it does not claim yet)."""
     mc_version = fabric_runtime_versions().get(mc_version, mc_version)
-    jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'dragonbackup-0.1.0-mc.{mc_version}-fabric.jar'
+    jar = REPO / 'fabric-mod' / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-fabric.jar'
     extra = ['--minecraft-range', os.environ['DRAGONBACKUP_FABRIC_RANGE']] if os.environ.get('DRAGONBACKUP_FABRIC_RANGE') else []
     subprocess.run([sys.executable, str(REPO / 'tools' / 'build_fabric_matrix.py'), '--task', 'build', *extra, mc_version],
                    check=True)

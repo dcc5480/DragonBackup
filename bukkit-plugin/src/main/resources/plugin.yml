@@ -4,7 +4,7 @@ version: '${version}'
 api-version: '1.13'
 description: World and server backups with chunk-level deduplication, byte-exact restores and validation.
 author: David C. Chew (dcc5480)
-website: https://github.com/dcc5480/Minecraft-Compression
+website: https://github.com/dcc5480/DragonBackup
 commands:
   dragonbackup:
     description: Back up, list and restore the worlds and the server.

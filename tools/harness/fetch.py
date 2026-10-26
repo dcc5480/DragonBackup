@@ -28,7 +28,7 @@ CACHE = Path(os.environ.get('DRAGONBACKUP_HARNESS_CACHE', Path.home() / '.cache'
 VERSION_MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
 FABRIC_META = 'https://meta.fabricmc.net/v2'
 FABRIC_MAVEN = 'https://maven.fabricmc.net'
-USER_AGENT = 'dragonbackup-test-harness (github.com/dcc5480/Minecraft-Compression)'
+USER_AGENT = 'dragonbackup-test-harness (github.com/dcc5480/DragonBackup)'
 
 
 def release(mc_version: str) -> tuple:

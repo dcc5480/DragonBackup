@@ -93,11 +93,11 @@ RetroFuturaGradle runs only on JDK 25:
 ```bash
 cd forge-mod      # 1.7.10
 ./gradlew build
-# build/libs/dragonbackup-forge-1710-0.1.0.jar
+# build/dist/dragonbackup-0.1.0-mc.1.7.10-forge.jar
 
 cd forge-1122     # 1.12.2
 ./gradlew build
-# build/libs/dragonbackup-forge-1122-0.1.0.jar
+# build/dist/dragonbackup-0.1.0-mc.1.12.2-forge.jar
 ```
 
 ## Forge 1.10.2 and 1.8.9
@@ -106,23 +106,55 @@ cd forge-1122     # 1.12.2
 
 ```bash
 cd forge-1102
-./gradlew build                      # build/libs/dragonbackup-forge-1102-0.1.0.jar
-./gradlew build -Pmc_version=1.8.9   # build/libs/dragonbackup-forge-189-0.1.0.jar
+./gradlew build                      # build/dist/dragonbackup-0.1.0-mc.1.10.2-forge.jar
+./gradlew build -Pmc_version=1.8.9   # build/dist/dragonbackup-0.1.0-mc.1.8.9-forge.jar
 ```
 
 ## Forge 1.6.4 and 1.5.2
 
 ```bash
 cd forge-legacy
-./gradlew build                      # 1.6.4
-./gradlew build -Pmc_version=1.5.2
+./gradlew build                      # build/dist/dragonbackup-0.1.0-mc.1.6.4-forge.jar
+./gradlew build -Pmc_version=1.5.2   # build/dist/dragonbackup-0.1.0-mc.1.5.2-forge.jar
 ```
 
 ## Bukkit
 
 ```bash
 cd bukkit-plugin
-./gradlew build                      # build/libs/dragonbackup-bukkit-0.1.0.jar
+./gradlew build                      # build/dist/dragonbackup-0.1.0-bukkit.jar
+```
+
+## Versions
+
+Every jar (each loader's, the plugin and the command-line tool) has the same version: the
+code is the same. It follows [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH,
+with `-beta.1` or `-rc.1` after it for a pre-release.
+
+- **PATCH** (0.1.1): fixes only; no new settings, commands or store format.
+- **MINOR** (0.2.0): new features, settings and commands, or a new store format. Every
+  version reads stores of every earlier format; an older version refuses a store a newer
+  one has written, saying so, and never changes it.
+- **MAJOR**, from 1.0.0 on: something people rely on goes or changes: a command or a
+  setting, reading an old store format, a Minecraft version. Before 1.0.0, MINOR covers
+  these too.
+
+The first public release is 0.1.0, published as a beta. 1.0.0 comes once commands,
+settings and the upgrade path from 0.x have held up in real use for a while.
+
+The store format has its own number (`BackupStore.STORE_FORMAT_VERSION`), recorded in each
+store; `dragonbackup --version` (or `java -jar <mod jar> --version`) prints both. Rule files
+name the version that wrote them.
+
+Release files are named `dragonbackup-<version>-mc.<Minecraft version>-<loader>.jar`, the
+plugin `dragonbackup-<version>-bukkit.jar`, and the command-line tool
+`dragonbackup-<version>-cli.jar` (`./gradlew packageNamedCli` in `core/`), each in its
+project's `build/dist/`. The version also goes into each jar's metadata (`fabric.mod.json`,
+`mods.toml`, `mcmod.info`, `plugin.yml`, which Mod Menu and the mod lists show) and its
+manifest (`Implementation-Version`). To change it everywhere:
+
+```bash
+python3 tools/set_version.py 0.2.0
 ```
 
 ## Tests and tools

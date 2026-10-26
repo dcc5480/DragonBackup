@@ -167,8 +167,22 @@ def test_the_rule_files_name_the_version_every_build_is():
     config = (repo / 'mod-common' / 'src' / 'main' / 'java' / 'io' / 'github' / 'dcc5480' / 'dragonbackup'
               / 'DragonBackupConfig.java').read_text()
     written = re.search(r'RULES_VERSION = "([^"]+)"', config).group(1)
-    builds = sorted(repo.glob('*/gradle.properties')) + sorted(repo.glob('test-mods/*/gradle.properties'))
+    builds = sorted(repo.glob('*/gradle.properties'))   # the test mods keep their own (tools/set_version.py)
     versions = {p.parent.name: re.search(r'^mod_version\s*=\s*(\S+)', p.read_text(), re.M) for p in builds}
     versions = {name: m.group(1) for name, m in versions.items() if m}
     assert len(versions) >= 11 and set(versions.values()) == {written}, versions
     assert re.search(r"^version = '" + re.escape(written) + "'", (repo / 'core' / 'build.gradle').read_text(), re.M)
+
+
+def test_the_tools_never_go_into_folders_named_not_to_be_sent(tmp_path):
+    """compare_worlds, run_series, ingest_series and bench list and copy folders through
+    tools/sensitive.py, which skips DO_NOT_SEND and DO_NOT_SHARE names as backups do."""
+    import sensitive
+    (tmp_path / 'src' / 'config').mkdir(parents=True)
+    (tmp_path / 'src' / 'config' / 'a.toml').write_text('a')
+    (tmp_path / 'src' / '_LOGINS_DO_NOT_SEND_TO_ANYONE').mkdir()
+    (tmp_path / 'src' / '_LOGINS_DO_NOT_SEND_TO_ANYONE' / 'token').write_text('secret')
+    (tmp_path / 'src' / 'config' / 'keys_do_not_share.json').write_text('secret')
+    assert [p.relative_to(tmp_path / 'src').as_posix() for p in sensitive.files(tmp_path / 'src')] == ['config/a.toml']
+    sensitive.copy_tree(tmp_path / 'src', tmp_path / 'copy')
+    assert sorted(p.relative_to(tmp_path / 'copy').as_posix() for p in (tmp_path / 'copy').rglob('*')) == ['config', 'config/a.toml']
