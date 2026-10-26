@@ -70,10 +70,14 @@ jobs:
           - { os: windows-latest, java: "21", python: "3.14" }
     steps:
       - uses: actions/checkout@v4
+      # Java 8 too (runner images no longer ship it), for the Java 8 check below; the
+      # version listed last is the default.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: ${{ matrix.java }}
+          java-version: |
+            8
+            ${{ matrix.java }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -87,8 +91,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          JAVA8=$(ls -d /usr/lib/jvm/temurin-8-jdk-amd64 2>/dev/null || true)
-          if [ -z "$JAVA8" ]; then echo "no preinstalled Java 8; skipping"; exit 0; fi
+          JAVA8="$JAVA_HOME_8_X64"
           mkdir -p "$RUNNER_TEMP/world" && echo test > "$RUNNER_TEMP/world/notes.txt"
           "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" backup "$RUNNER_TEMP/world" --no-environment
           "$JAVA8/bin/java" -jar core/build/libs/dragonbackup-cli.jar --store "$RUNNER_TEMP/store" list
@@ -644,10 +647,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Java ${{ matrix.java_version }}
+      # Java 8 for the toolchain these builds compile with (runner images no longer ship
+      # it; Gradle is told where it is below), and the Java Gradle runs on, listed last.
+      - name: Set up Java 8 and ${{ matrix.java_version }}
         uses: actions/setup-java@v4
         with:
-          java-version: ${{ matrix.java_version }}
+          java-version: |
+            8
+            ${{ matrix.java_version }}
           distribution: temurin
 
       - name: Cache Gradle
@@ -668,7 +675,7 @@ jobs:
       - name: Build Forge ${{ matrix.mc_version }}
         if: ${{ matrix.implemented }}
         working-directory: ${{ matrix.project_dir }}
-        run: ./gradlew build --no-daemon ${{ matrix.gradle_args }}
+        run: ./gradlew build --no-daemon -Porg.gradle.java.installations.fromEnv=JAVA_HOME_8_X64 ${{ matrix.gradle_args }}
 
       - name: Upload artifact
         if: always()

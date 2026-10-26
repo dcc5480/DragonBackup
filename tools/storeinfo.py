@@ -48,3 +48,14 @@ def payload(store, version):
         else:
             files[key] = value
     return {'regions': regions, 'other_files': files}
+
+
+def stored_paths(store, version):
+    """Every path a snapshot holds, in the store itself and in its private part."""
+    paths = set()
+    part = manifest(store, version).get('metadata', {}).get('private_snapshot')
+    for where, number in ((store, version), (store / 'private' / 'store', part)):
+        if number is not None:
+            entries = payload(where, number)
+            paths |= set(entries['regions']) | set(entries['other_files'])
+    return paths

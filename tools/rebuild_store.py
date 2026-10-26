@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO / 'tools'))
 from compare_worlds import compare  # noqa: E402
 from java_cli import java_command, java_env  # noqa: E402
 import sensitive  # noqa: E402
-from storeinfo import manifest, payload  # noqa: E402
+from storeinfo import manifest, stored_paths  # noqa: E402
 
 
 def cli(*args) -> float:
@@ -73,12 +73,7 @@ def main():
             before = size(store)
             backup = cli('--store', store, '-q', 'backup', original, '--no-environment')
             restore_new = cli('--store', store, '-q', 'restore', i, again)
-            stored = set()
-            part = manifest(store, i).get('metadata', {}).get('private_snapshot')
-            for where, number in ((store, i), (store / 'private' / 'store', part)):
-                if number is not None:
-                    entries = payload(where, number)
-                    stored |= set(entries['regions']) | set(entries['other_files'])
+            stored = stored_paths(store, i)
             left_out = {p.relative_to(original).as_posix() for p in sensitive.files(original)
                         if p.suffix != '.mcc' and p.relative_to(original).as_posix() not in stored}
             problems, _ = compare(original, again, exact=True, skip=lambda p: p.relative_to(original).as_posix() in left_out)

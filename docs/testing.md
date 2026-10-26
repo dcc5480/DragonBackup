@@ -174,9 +174,14 @@ Two more scripts check stores across time:
 python3 tools/upgrade_series.py WORLD 1.14.1 1.16.5 1.18.2 1.21.11 --name NAME
 # A store rebuilt snapshot by snapshot with the current engine, each restored exactly
 python3 tools/rebuild_store.py STORE --out tmp/rebuilt/NAME
+# Diff thresholds compared on the same snapshots: store size, backup, restore, verify times
+python3 tools/threshold_sweep.py W0 W1 W2 ... --thresholds off 0.3 0.5 0.7 0.9 --out tmp/sweep/NAME
+# Hours of backups by the mod on a Fabric server while the world changes (large changes
+# every fifth round); then deep verify, sample restores, the newest opened again
+python3 tools/soak.py --hours 8
 ```
 
-Both only read their source and report times, sizes and exact restores. The tools never
+They only read their sources and report times, sizes and exact restores. The tools never
 list or copy folders named `*DO_NOT_SEND*` or `*DO_NOT_SHARE*` (`tools/sensitive.py`).
 
 Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.
