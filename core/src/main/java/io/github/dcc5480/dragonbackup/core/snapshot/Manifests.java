@@ -76,6 +76,19 @@ public final class Manifests {
      */
     public static final String POLICY_RULES_KEY = "policy_rules";
 
+    /**
+     * Records which Dragon Backup wrote a manifest: "dragonbackup_version" (when run from a
+     * built jar) and "store_format", the format it was written in (the store's own may be
+     * upgraded later).
+     */
+    public static void putWriter(Map<String, Object> manifest) {
+        String version = io.github.dcc5480.dragonbackup.core.util.Version.current();
+        if (version != null) {
+            manifest.put("dragonbackup_version", version);
+        }
+        manifest.put("store_format", (long) io.github.dcc5480.dragonbackup.core.store.BackupStore.STORE_FORMAT_VERSION);
+    }
+
     /** Files a snapshot's edits changed or removed. */
     @SuppressWarnings("unchecked")
     public static java.util.Set<String> editedFiles(Map<String, Object> manifest) {

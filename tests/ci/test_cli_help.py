@@ -37,6 +37,17 @@ def test_the_version_comes_from_the_build():
         assert f'Implementation-Version: {version}' in jar.read('META-INF/MANIFEST.MF').decode()
 
 
+def test_every_snapshot_records_what_wrote_it(tmp_path):
+    from conftest import manifest
+    version = re.search(r"^version = '([^']+)'", (REPO / 'core' / 'build.gradle').read_text(), re.M).group(1)
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'notes.txt').write_text('a')
+    assert cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment').returncode == 0
+    m = manifest(tmp_path / 'store', 0)
+    assert m['dragonbackup_version'] == version and m['store_format'] >= 11, m
+
+
 def test_every_command_has_help():
     assert 'backup' in COMMANDS and 'restore-files' in COMMANDS
     overview = cli('help')

@@ -174,7 +174,7 @@ public final class Main {
 
     /** The version the jar was built as (its manifest), or "(not built as a jar)". */
     static String version() {
-        String v = Main.class.getPackage() == null ? null : Main.class.getPackage().getImplementationVersion();
+        String v = io.github.dcc5480.dragonbackup.core.util.Version.current();
         return v == null ? "(not built as a jar)" : v;
     }
 

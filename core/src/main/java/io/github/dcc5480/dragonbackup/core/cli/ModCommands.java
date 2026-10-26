@@ -1326,6 +1326,12 @@ final class ModCommands {
         if (patterns.isEmpty()) {
             throw new Main.UsageException("--path is required");
         }
+        for (String p : patterns) {
+            String problem = ScanPolicy.commandPatternProblem("--path", p);
+            if (problem != null) {
+                throw new Main.UsageException(problem);
+            }
+        }
         List<String> regions;
         List<String> files;
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
@@ -1357,56 +1363,22 @@ final class ModCommands {
         }
     }
 
-    /** Keys of a manifest section matching any pattern (see keyMatches), without error entries. */
+    /**
+     * Keys of a manifest section the patterns select, without error entries: the same
+     * patterns as remove and the moves (rule-file syntax, a folder taking all inside it).
+     */
     private static List<String> matchingKeys(Map<String, Object> section, List<String> patterns) {
+        ScanPolicy.Compiled compiled = ScanPolicy.compilePatterns(patterns);
         List<String> matched = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (String pattern : patterns) {
-            for (Map.Entry<String, Object> e : new TreeMap<>(section).entrySet()) {
-                if (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY)) {
-                    continue;
-                }
-                if (!seen.contains(e.getKey()) && keyMatches(e.getKey(), pattern)) {
-                    seen.add(e.getKey());
-                    matched.add(e.getKey());
-                }
+        for (Map.Entry<String, Object> e : new TreeMap<>(section).entrySet()) {
+            if (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY)) {
+                continue;
+            }
+            if (compiled.excludes(BackupStore.normalizeKey(e.getKey()))) {
+                matched.add(e.getKey());
             }
         }
         return matched;
-    }
-
-    /** Exact key, directory prefix, or fnmatch-style glob (as Python's fnmatch). */
-    static boolean keyMatches(String key, String pattern) {
-        key = BackupStore.normalizeKey(key);
-        pattern = BackupStore.normalizeKey(pattern);
-        String trimmed = pattern.replaceAll("/+$", "");
-        if (key.equals(trimmed) || key.startsWith(trimmed + "/")) {
-            return true;
-        }
-        StringBuilder regex = new StringBuilder();
-        for (int i = 0; i < pattern.length(); i++) {
-            char c = pattern.charAt(i);
-            if (c == '*') {
-                regex.append(".*");
-            } else if (c == '?') {
-                regex.append('.');
-            } else if (c == '[') {
-                int j = pattern.indexOf(']', i + 1);
-                if (j < 0) {
-                    regex.append("\\[");
-                } else {
-                    String body = pattern.substring(i + 1, j);
-                    if (body.startsWith("!")) {
-                        body = "^" + body.substring(1);
-                    }
-                    regex.append('[').append(body.replace("\\", "\\\\")).append(']');
-                    i = j;
-                }
-            } else {
-                regex.append(java.util.regex.Pattern.quote(String.valueOf(c)));
-            }
-        }
-        return java.util.regex.Pattern.compile(regex.toString(), java.util.regex.Pattern.DOTALL).matcher(key).matches();
     }
 
     // ------------------------------------------------------------------------------

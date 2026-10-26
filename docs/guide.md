@@ -555,6 +555,11 @@ remove it: Dragon Backup never deletes a backup by itself. What that is:
 - **About this computer**: the folders each backup came from (which name your account), and
   who asked for each backup (always recorded; `showInitiator` only hides the name from
   `info`). Notes are whatever was typed.
+- **Login sessions in crash logs**: when Java itself crashes it writes `hs_err_pid<n>.log`
+  into the game folder, with the whole command the game was started with. On a client
+  that includes the account name and the session's access token, which signs in as that
+  account until it expires (usually within a day). They are logs, so backed up in the
+  private part; never share `private/` or a copy of the game folder with them in it.
 
 Most of this goes to the store's private part ([sharing backups](#sharing-backups)); a
 world's chunks and `level.dat` stay in the store itself.

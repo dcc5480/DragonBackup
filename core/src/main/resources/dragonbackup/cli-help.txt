@@ -369,16 +369,18 @@ folders. Use it to get back a player file, a config or a mod's data without rest
 everything. Region files that match are rebuilt whole. SNAPSHOT is a snapshot number or
 "latest". Exits with status 1 if nothing matched.
 
-  --path PATTERN   A file (playerdata/<uuid>.dat), a folder (config/ restores
-                   everything in it) or a pattern with * ? and [...]
-                   (stats/*.json); paths are relative to the world or game folder.
+  --path PATTERN   What to restore, as for remove ("help remove"): a file
+                   (playerdata/<uuid>.dat), a folder (config/ restores everything in
+                   it), a pattern (stats/*.json); a name without "/" matches at any
+                   depth (level.dat also restores a world copy's: /level.dat only the
+                   top one), and "!" keeps out what an earlier pattern took.
                    Repeatable.
 
 Use the world's store for world files, and the environment store
 (dragon_backups/_environments/<name>) for mods, configs and other game files.
 
 Examples:
-  PROG --store dragon_backups/MyWorld restore-files 12 out --path level.dat
+  PROG --store dragon_backups/MyWorld restore-files 12 out --path /level.dat
   PROG --store dragon_backups/_environments/server restore-files latest out --path config/
 
 @@ restore-chunks

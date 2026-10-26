@@ -331,6 +331,15 @@ public final class ScanPolicy {
             return option + " " + pattern + ": a leading \">\" marks links to back up through in a rule file, not in " + option
                     + " (what was backed up through a link is stored under the link's path); write \\> for a name that starts with >";
         }
+        if (body.startsWith("#")) {
+            return option + " " + pattern + ": a leading \"#\" makes a comment of it in a rule file, so it would match nothing;"
+                    + " write \\# for a name that starts with #";
+        }
+        try {
+            GitWildMatch.compile(literalMark(pattern));
+        } catch (IllegalArgumentException e) {
+            return option + " " + pattern + ": not a valid pattern (a \"\\\" must be followed by the character it stands for)";
+        }
         if (negated && option.endsWith("-private")) {
             return option + " " + pattern + ": a leading \"!\" has no meaning here (to keep a path in the store itself, write"
                     + " a \"!?\" rule in a rule file)";
@@ -349,13 +358,20 @@ public final class ScanPolicy {
     /** Compiles rules as rules() lists them (a snapshot's recorded ones). */
     public static Compiled compileRules(List<String> lines) {
         List<Compiled.Rule> rules = new ArrayList<>();
+        List<String> invalid = new ArrayList<>();
         for (String p : lines) {
-            Compiled.Rule rule = compileRule(p);
-            if (rule != null) {
-                rules.add(rule);
+            try {
+                Compiled.Rule rule = compileRule(p);
+                if (rule != null) {
+                    rules.add(rule);
+                }
+            } catch (IllegalArgumentException e) {
+                invalid.add(p.trim());  // a typo in a rule file must not stop every backup
             }
         }
-        return new Compiled(rules);
+        Compiled compiled = new Compiled(rules);
+        compiled.invalid.addAll(invalid);
+        return compiled;
     }
 
     /**
@@ -401,6 +417,8 @@ public final class ScanPolicy {
 
         private final List<Rule> rules = new ArrayList<>();
         private final List<Rule> follows = new ArrayList<>();
+        /** Rule lines that are not valid patterns (one ending in a backslash), left out; backups warn. */
+        public final List<String> invalid = new ArrayList<>();
 
         Compiled(List<Rule> rules) {
             for (Rule rule : rules) {

@@ -44,6 +44,14 @@ else a file system records. Worth keeping, with care:
   restore).
 - **Ownership and access lists**, for servers restored as another user.
 
+## Privacy
+
+- **A report of paths whose names suggest secrets.** Names with `token`, `secret`,
+  `password`, `credential`, `account` or `auth` in a backup, listed at backup time or by
+  `info`, so people can add rules before sharing a store. A report rather than a rule:
+  most such names are harmless (jars, key-binding configs), so it needs a careful list and
+  a way to mark a path as checked, or it becomes noise people learn to ignore.
+
 ## Removing backups (pruning)
 
 Never on by default. Removing chosen files from snapshots and deleting whole snapshots are

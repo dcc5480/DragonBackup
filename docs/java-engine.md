@@ -927,6 +927,13 @@ backup read), `initiated_by` (`{"kind": "player", "name": ..., "uuid": ...}`, or
 by `--note` or later by the `note` command, which rewrites only the manifest's main file).
 `list --json` shows them with `chunk_range`.
 
+Every manifest also says what wrote it: `dragonbackup_version` (the engine's version, from
+its jar's manifest; left out when it is not run from a built jar, as in unit tests) and
+`store_format`, the format it was written in, which the store's own may later be upgraded
+past. Backups made by the mods also record the mod's loader, version and Minecraft version
+(`dragonbackup_mod_loader`, `dragonbackup_mod_version`, `dragonbackup_mod_minecraft_version`
+in the metadata). A private snapshot made by `move-private` records the version that made it.
+
 ## Validation after mod backups
 
 `mod-backup` validates each snapshot against its source (the temporary world copy).

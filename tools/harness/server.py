@@ -268,8 +268,9 @@ class TestServer:
                  mods: Sequence[Path] = (), properties: Optional[Dict[str, str]] = None,
                  dragonbackup_config: Optional[Dict] = None, memory: str = '2G',
                  fabric_loader_version: Optional[str] = None, forge_version: Optional[str] = None,
-                 neoforge_version: Optional[str] = None):
+                 neoforge_version: Optional[str] = None, server_args: Sequence[str] = ()):
         self.root = Path(root)
+        self.server_args = list(server_args)  # after nogui, e.g. --forceUpgrade
         self.mc_version = mc_version
         self.loader = loader
         self.mods = [Path(m) for m in mods]
@@ -364,12 +365,12 @@ class TestServer:
         # Paper (and its forks) waits 20 s at startup when its build is "outdated"; skip that.
         extra = ['-DIReallyKnowWhatIAmDoingISwear=true'] if self.is_bukkit else []
         if self.loader == 'neoforge':
-            cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.neoforge_args_file(self.neoforge_version)}', 'nogui']
+            cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.neoforge_args_file(self.neoforge_version)}', 'nogui', *self.server_args]
         elif self.loader == 'forge' and (self.root / fetch.forge_args_file(self.forge_version)).exists():
             # Forge 1.17+ starts from the installer's argument file, not a jar.
-            cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.forge_args_file(self.forge_version)}', 'nogui']
+            cmd = [str(self.java()), f'-Xmx{self.memory}', f'@{fetch.forge_args_file(self.forge_version)}', 'nogui', *self.server_args]
         else:
-            cmd = [str(self.java()), f'-Xmx{self.memory}', *extra, '-jar', jar, 'nogui']
+            cmd = [str(self.java()), f'-Xmx{self.memory}', *extra, '-jar', jar, 'nogui', *self.server_args]
         log = open(self.root / 'harness-server.log', 'w', encoding='utf-8', errors='replace')
         mark = self.line_count()  # a restart's lines follow the earlier run's, which say the same
         self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,

@@ -186,3 +186,20 @@ def test_the_tools_never_go_into_folders_named_not_to_be_sent(tmp_path):
     assert [p.relative_to(tmp_path / 'src').as_posix() for p in sensitive.files(tmp_path / 'src')] == ['config/a.toml']
     sensitive.copy_tree(tmp_path / 'src', tmp_path / 'copy')
     assert sorted(p.relative_to(tmp_path / 'copy').as_posix() for p in (tmp_path / 'copy').rglob('*')) == ['config', 'config/a.toml']
+
+
+def test_a_rule_that_is_not_a_pattern_is_ignored_with_a_warning(tmp_path):
+    """A line ending in a backslash is no valid pattern: backups warn and go on with the
+    other rules (a typo must not stop every backup); a command's pattern is refused."""
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    (world / 'a.toml').write_text('a')
+    (world / 'b.txt').write_text('b')
+    rules = tmp_path / 'rules.txt'
+    rules.write_text('broken\\\n*.toml\n')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(rules))
+    assert proc.returncode == 0 and 'not valid patterns' in proc.stderr and 'broken\\' in proc.stderr, proc.stderr
+    assert sorted(payload(store, 0)['other_files']) == ['b.txt']
+    for bad in ('broken\\', '#b.txt', '[!\\/]b.txt'):
+        proc = cli('--store', str(store), 'remove', '--path', bad, '--dry-run')
+        assert proc.returncode == 2 and '--path' in proc.stderr, (bad, proc.stderr)

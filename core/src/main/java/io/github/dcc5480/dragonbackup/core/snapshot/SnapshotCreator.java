@@ -340,6 +340,10 @@ public final class SnapshotCreator {
         if (!scan.unreadable.isEmpty()) {
             warn(scan.unreadable.size() + " path(s) could not be read and are not in this backup: " + some(scan.unreadable, 5));
         }
+        if (!scan.invalidRules.isEmpty()) {
+            warn(scan.invalidRules.size() + " rule(s) are not valid patterns and were ignored (a \"\\\" must be followed by"
+                    + " the character it stands for): " + some(scan.invalidRules, 5));
+        }
         if (prevVersion != null) {
             try {
                 Map<String, Object> prev = Manifests.load(store, prevVersion, prevFull);
@@ -370,6 +374,7 @@ public final class SnapshotCreator {
         manifest.put("keys_exact", true);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
         manifest.put("engine", "java");
+        Manifests.putWriter(manifest);
 
         ChunkRange range = opt.range;
         if (range != null) {

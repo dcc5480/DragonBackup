@@ -44,6 +44,8 @@ public final class SourceScan {
     public final List<String> notFollowed = new ArrayList<>();
     /** Paths that could not be read ("path: why"), so not backed up. */
     public final List<String> unreadable = new ArrayList<>();
+    /** Rules left out as not valid patterns (ScanPolicy.Compiled.invalid). */
+    public final List<String> invalidRules = new ArrayList<>();
     public final Path root;
     /** The files' lengths as the scan found them (for progress). */
     private final Map<Path, Long> sizes;
@@ -109,12 +111,16 @@ public final class SourceScan {
         main.followed.addAll(followed);
         main.notFollowed.addAll(notFollowed);
         main.unreadable.addAll(unreadable);
+        main.invalidRules.addAll(invalidRules);
         return new SourceScan[]{main, priv};
     }
 
     public static SourceScan scan(Path root, boolean classifyRegions, ScanPolicy policy) throws IOException {
         SourceScan scan = new SourceScan(root, new HashMap<>());
         ScanPolicy.Compiled compiled = policy == null ? null : policy.compile(root);
+        if (compiled != null) {
+            scan.invalidRules.addAll(compiled.invalid);
+        }
         boolean canPrune = compiled == null || compiled.canPrune();
         Set<Path> seen = compiled != null && compiled.hasFollows() ? FileOps.seenFrom(root) : null;
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {

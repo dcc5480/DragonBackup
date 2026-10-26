@@ -166,6 +166,19 @@ python3 tools/ingest_series.py --name NAME URL_OR_ARCHIVE_OR_DIR ...   # oldest 
 python3 tools/ingest_series.py --name NAME --sources-file LINKS.txt --discard-store   # one link per line; keep only the results
 ```
 
+Two more scripts check stores across time:
+
+```bash
+# A world opened on each newer Minecraft version and backed up after each, into one store
+# (natural: only loaded chunks rewritten; forced: --forceUpgrade), against first backups
+python3 tools/upgrade_series.py WORLD 1.14.1 1.16.5 1.18.2 1.21.11 --name NAME
+# A store rebuilt snapshot by snapshot with the current engine, each restored exactly
+python3 tools/rebuild_store.py STORE --out tmp/rebuilt/NAME
+```
+
+Both only read their source and report times, sizes and exact restores. The tools never
+list or copy folders named `*DO_NOT_SEND*` or `*DO_NOT_SHARE*` (`tools/sensitive.py`).
+
 Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.
 
 ## 5. Manual testing in game

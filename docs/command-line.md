@@ -85,16 +85,12 @@ logs) and zip files of any size (a zipped world, its region files chunk by chunk
 not jars. `--json` prints the matches for scripts. It reads every
 version, so it takes about as long as `verify --deep`.
 
-## Removing files from backups
+## Patterns
 
-```bash
-dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.dat' --dry-run
-dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.dat' --note "player asked"
-dragonbackup --store dragon_backups/world remove --path DIM-1/ --snapshots 0-20
-```
-
-Patterns for `remove`, `move-private` and `move-main` are written as in a rules file (the
-syntax of `.gitignore`) and matched against paths in the world or game folder. A folder
+`--path` (for `remove`, `move-private`, `move-main` and `restore-files`) and the rule
+options (`--exclude`, `--include`, `--private` and the environment ones) take patterns
+written as in a rule file, which uses the syntax of `.gitignore`. They are matched against
+paths in the world or game folder, with `/` between folders on every system. A folder
 always takes everything inside it:
 
 | Pattern | Takes |
@@ -111,6 +107,41 @@ Patterns apply in the order given, the last matching one deciding: `--path logs/
 nothing back. A leading `?` or `>` marks a rule in a rule file and is refused here (the
 command already says what happens to the paths, and what was backed up through a link is
 stored under the link's path); write `\?` or `\>` for a name that starts with one.
+
+The finer points, for anyone writing patterns by script or porting them:
+
+- **Case matters**, on every system: `Logs/` does not take `logs/`, even on Windows and
+  macOS, whose folders ignore case.
+- **`*` stays within one folder**, `**` crosses any number: `config/*.toml` takes
+  `config/a.toml` but not `config/sub/b.toml`; `config/**/*.toml` takes both, as do
+  `**/logs` (a `logs` anywhere) and `a/**/b` (`a/b` and `a/x/y/b`). `*` alone takes
+  everything.
+- **One character**: `?` (not `/`), `[abc]`, `[a-z]`, `[!x]` or `[^x]` (anything but `x`).
+  POSIX classes such as `[[:alpha:]]` are not supported (they take nothing), and a `/`
+  cannot be inside `[...]`: it ends a folder name there, so `[!/]log` takes nothing.
+  `?` cannot come first on the command line (rule files use it as a mark): write a
+  bracket such as `[!x]log` instead.
+- **`\` makes the next character plain**: `x\[1].txt` for `x[1].txt` (without it, `[1]` is
+  a choice of one character), `\*`, `\#`, `\!`, and `\ ` for a space at the end. A pattern
+  ending in a lone `\` is not valid: refused on the command line, and in a rule file
+  ignored with a warning in every backup until it is fixed.
+- **Spaces** at the start and end are dropped, unless the last is written `\ `.
+- **`#`** starts a comment in a rule file; on the command line a leading `#` is refused
+  (write `\#`).
+- **`!` reaches into folders**: unlike Git, `!` can take back a file inside a folder an
+  earlier pattern took (`logs/` then `!logs/keep.txt`).
+- **Rule files add marks** at the start of a line: `?` (back up privately), `!?` (in the
+  store itself), `>` (back up through a link); `\?` and `\>` for names starting with those.
+
+## Removing files from backups
+
+```bash
+dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.dat' --dry-run
+dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.dat' --note "player asked"
+dragonbackup --store dragon_backups/world remove --path DIM-1/ --snapshots 0-20
+```
+
+[Patterns](#patterns) are described above.
 
 `--dry-run` lists every path a command would take, snapshot by snapshot.
 
@@ -291,8 +322,9 @@ dragonbackup --store dragon_backups/_environments/mc restore-files latest out --
 dragonbackup --store dragon_backups/world restore-files 42 out --path 'advancements/*.json'
 ```
 
-`--path` takes a file, a folder (everything in it) or a pattern with `*`, `?` and `[...]`,
-relative to the world or game folder, and can be given several times. World files are in
+`--path` takes a file, a folder (everything in it) or a [pattern](#patterns), relative to
+the world or game folder, and can be given several times: `/level.dat` is only the world's
+own, while `level.dat` would also take a copy's further down. World files are in
 the world's store; mods, configs and other game files in the environment store. Then
 copy the files from `out` into place while the server is stopped (or the world closed).
 
@@ -345,8 +377,9 @@ rule file, so `--exclude` leaves a path out even where a rule file takes it back
 or backs it up privately. The store itself is always left out, as are the four names in
 [what is backed up](guide.md#what-is-backed-up). `--environment-exclude`,
 `--environment-include`, `--environment-private` and `--environment-policy-file` work the
-same way for the game folder. Patterns given as options take no rule-file marks: a leading
-`?` or `>` is refused (`--private` is for the first; links to follow go in a rule file).
+same way for the game folder. Patterns given as options are [patterns](#patterns) without
+rule-file marks: a leading `?` or `>` is refused (`--private` is for the first; links to
+follow go in a rule file).
 
 ```bash
 dragonbackup --store backups/survival backup /srv/survival/world --blocks --from -200,-200 --to 150,120

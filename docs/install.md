@@ -122,13 +122,17 @@ covers brief interruptions. If it keeps happening, close windows showing those f
 and exclude `saves/` (or the server's world folder) and the backup folder from antivirus
 scanning and cloud sync.
 
-### The first backup after a Minecraft update is slow
+### The first backup after a Minecraft update is slow or large
 
 When Minecraft updates a world to a new version, it rewrites the chunks it loads (or every
 chunk, with "Optimize World" or `--forceUpgrade`). The next backup compares each rewritten
-chunk with its stored version and mostly finds them too different to store as small
-changes, which can take several times as long as a first backup of the world. Its
-progress keeps moving; later backups are quick again.
+chunk with its stored version, so it takes longer than usual: up to several times as long
+as a first backup of the world when every chunk was rewritten. Most updates still store
+only small changes. A few change chunks too much for that (1.13 renamed every block, 1.18
+made worlds taller): the chunks they rewrite are stored whole, as much space as a first
+backup when they are all of them. From 26.1 the region files sit in a new folder
+(`dimensions/minecraft/overworld/region/`), and the first backup after that stores the
+whole world again. Later backups are small and quick again.
 
 ### Validation failed
 

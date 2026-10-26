@@ -492,6 +492,7 @@ public final class PartMover {
         }
         m.put("metadata", new LinkedHashMap<>());
         m.put("engine", "java");
+        Manifests.putWriter(m);
         Path payloadPath = priv.payloadPath(path);
         Integer previous = priv.manifestFiles().lowerKey(version);
         String deltaOf = Manifests.writePayload(priv, payloadPath, payload, previous == null ? null : Manifests.payloadBaseForNext(priv, previous));
