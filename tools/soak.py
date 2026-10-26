@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """A long run of backups on a real server with the mod, while the world keeps changing.
 
-A Fabric server with the mod (built for VERSION) runs for --hours. Every --interval minutes
-the world is edited (as tools/harness/generate_series.py does: boxes of blocks, chests,
-mobs, new areas loaded) and a backup is started with /dragonbackup start; the mod validates
-each backup against its copy of the world. Every --extreme-every-th round makes large
+A Fabric server with the mod (built for VERSION) runs for --hours, backing up every
+--interval minutes on its own schedule (/dragonbackup schedule 0 MINUTES, as a server owner
+would set it; --manual starts each backup with /dragonbackup start instead). Between
+backups the world is edited (as tools/harness/generate_series.py does: boxes of blocks,
+chests, mobs, new areas loaded); the mod validates each backup against its copy of the
+world. Every --extreme-every-th round makes large
 changes instead: big /fill and /clone boxes, /place structure, a field of TNT, a burst of
 random ticks. At the end the store is deep-verified, a sample of snapshots is restored, and
 the newest restore is opened on a server again.
@@ -64,7 +66,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', default='1.21.11')
     parser.add_argument('--hours', type=float, default=8)
-    parser.add_argument('--interval', type=float, default=3, help='minutes between backups')
+    parser.add_argument('--interval', type=int, default=3, help='minutes between backups')
+    parser.add_argument('--manual', action='store_true', help='start each backup with /dragonbackup start')
     parser.add_argument('--extreme-every', type=int, default=5)
     parser.add_argument('--restores', type=int, default=5, help='snapshots restored at the end besides the newest')
     parser.add_argument('--seed', type=int, default=20261026)
@@ -75,7 +78,10 @@ def main():
     rng = random.Random(args.seed)
     profile = Profile(args.version)
     server = TestServer(out / 'server', args.version, mods=[built_fabric_mod_jar(args.version), fabric_api_jar_for(args.version)],
-                        dragonbackup_config=TestServer.engine_config(), memory='3G')
+                        dragonbackup_config=TestServer.engine_config(), memory='3G',
+                        # From 1.21.2 an empty server pauses after a minute: no ticks, so
+                        # no play time for the schedule and no TNT going off.
+                        properties={'pause-when-empty-seconds': '0'})
     rounds = []
     deadline = time.monotonic() + args.hours * 3600
     with server:
@@ -85,6 +91,9 @@ def main():
         surface_y = int(data.get('SpawnY', 72))
         cx, cz = center
         server.command(f'forceload add {cx - 112} {cz - 112} {cx + 111} {cz + 111}')
+        if not args.manual:
+            mark = server.line_count()
+            server.command(f'dragonbackup schedule 0 {args.interval}')
         step = 0
         while time.monotonic() < deadline:
             round_start = time.monotonic()
@@ -93,18 +102,25 @@ def main():
                 extreme(server, rng, center, surface_y, profile)
             else:
                 edit_world(server, profile, rng, step, surface_y, center)
-            mark = server.line_count()
             started = time.monotonic()
-            server.command('dragonbackup start')
-            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=1800, start=mark)
-            row = {'round': step, 'extreme': big, 'ok': 'succeeded' in result, 'backup_s': round(time.monotonic() - started, 1),
+            if args.manual:
+                mark = server.line_count()
+                server.command('dragonbackup start')
+            # A scheduled backup: the first result line after the previous one.
+            line = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=args.interval * 60 * 3 + 1800,
+                                       start=mark)
+            with server._lock:
+                mark = server.lines.index(line, mark) + 1
+            result = line
+            row = {'round': step, 'extreme': big, 'ok': 'succeeded' in result, 'waited_s': round(time.monotonic() - started, 1),
                    'store_bytes': sum(p.stat().st_size for p in sensitive.files(server.root / 'dragon_backups'))}
             if not row['ok']:
                 row['result'] = result[-300:]
             rounds.append(row)
             print(json.dumps(row), flush=True)
             step += 1
-            time.sleep(max(0.0, args.interval * 60 - (time.monotonic() - round_start)))
+            if args.manual:
+                time.sleep(max(0.0, args.interval * 60 - (time.monotonic() - round_start)))
     store = server.root / 'dragon_backups' / 'world'
     verify = cli('--store', store, '-q', 'verify', 'all', '--deep')
     numbers = sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json'))
@@ -137,7 +153,7 @@ def main():
                'extreme_rounds': sum(r['extreme'] for r in rounds), 'verify_deep_ok': verify.returncode == 0,
                'restores_ok': all(restores.values()), 'restored': sorted(restores), 'newest_reopens': reopened,
                'store_bytes': rounds[-1]['store_bytes'] if rounds else 0,
-               'slowest_backup_s': max((r['backup_s'] for r in rounds), default=0)}
+               'longest_wait_s': max((r['waited_s'] for r in rounds), default=0)}
     (out / 'report.json').write_text(json.dumps({'summary': summary, 'rounds': rounds}, indent=1))
     (out / 'report.txt').write_text(json.dumps(summary, indent=1) + '\n')
     print(json.dumps(summary, indent=1))
