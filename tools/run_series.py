@@ -81,11 +81,14 @@ def main():
     env = java_env()
     base_cmd = [*java_command(), '-q'] + (['--threads', str(args.threads)] if args.threads else [])
 
-    def cli(*cli_args):
+    def cli_on(on_store, *cli_args):
         start = time.perf_counter()
-        proc = subprocess.run([*base_cmd, '--store', str(store), *cli_args],
+        proc = subprocess.run([*base_cmd, '--store', str(on_store), *cli_args],
                               env=env, capture_output=True, text=True)
         return proc, time.perf_counter() - start
+
+    def cli(*cli_args):
+        return cli_on(store, *cli_args)
 
     report = open(args.report, 'a')
 
@@ -124,28 +127,56 @@ def main():
         out(f'full validation of the last snapshot: {"OK" if proc.returncode == 0 else "FAILED"} ({seconds:.1f} s)')
     store_mb = sum(p.stat().st_size for p in store.rglob('*') if p.is_file()) / 1e6
     out(f'store size: {store_mb:.1f} MB')
+    failed = False
     proc, seconds = cli('verify', 'all', '--deep')
     out(f'verify all --deep: {"OK" if proc.returncode == 0 else "FAILED"} ({seconds:.1f} s)')
     if proc.returncode != 0:
+        failed = True
         out(proc.stdout[-3000:] + proc.stderr[-3000:])
+    # The environment has a store of its own (_environments/<name> next to the world's).
+    env_store = store.parent / '_environments' / args.environment.name if args.environment else None
+    if env_store:
+        env_mb = sum(p.stat().st_size for p in env_store.rglob('*') if p.is_file()) / 1e6
+        proc, seconds = cli_on(env_store, 'verify', 'all', '--deep')
+        out(f'environment store size: {env_mb:.1f} MB; verify all --deep: {"OK" if proc.returncode == 0 else "FAILED"} '
+            f'({seconds:.1f} s)')
+        failed |= proc.returncode != 0
 
-    restored = work / 'restored'
-    proc, seconds = cli('restore', str(len(worlds) - 1), str(restored))
-    out(f'restore newest: {"OK" if proc.returncode == 0 else "FAILED"} ({seconds:.1f} s)')
-    if args.no_compare:
-        if not args.keep:
-            shutil.rmtree(work, ignore_errors=True)
-        return
-    from compare_worlds import compare
-    start = time.perf_counter()
-    problems, summary = compare(worlds[-1], restored)
-    out(f'compare with {worlds[-1].name}: {"MATCH" if not problems else "DIFFERENT"}: {summary} '
-        f'({time.perf_counter() - start:.1f} s)')
-    for line in problems[:20]:
-        out('   ' + line)
+    restored, env_restored = work / 'restored', work / 'restored-environment'
+    proc, seconds = cli('restore', str(len(worlds) - 1), str(restored),
+                        *(['--restore-environment', '--environment-output', str(env_restored)] if env_store else []))
+    out(f'restore newest{" with its environment" if env_store else ""}: {"OK" if proc.returncode == 0 else "FAILED"} '
+        f'({seconds:.1f} s)')
+    if proc.returncode != 0:
+        failed = True
+        out(proc.stdout[-3000:] + proc.stderr[-3000:])
+    if not args.no_compare and proc.returncode == 0:
+        from compare_worlds import compare
+        start = time.perf_counter()
+        problems, summary = compare(worlds[-1], restored)
+        out(f'compare with {worlds[-1].name}: {"MATCH" if not problems else "DIFFERENT"}: {summary} '
+            f'({time.perf_counter() - start:.1f} s)')
+        for line in problems[:20]:
+            out('   ' + line)
+        failed |= bool(problems)
+        if env_store:
+            # What the environment rules leave out (logs, other saves, caches) is not restored.
+            from storeinfo import stored_paths
+            newest = max(int(p.stem.rsplit('_', 1)[1]) for p in (env_store / 'snapshots').glob('*_*.json'))
+            stored = stored_paths(env_store, newest)
+            source = args.environment.resolve()
+            start = time.perf_counter()
+            problems, summary = compare(source, env_restored, exact=True,
+                                        skip=lambda p: p.relative_to(source).as_posix() not in stored)
+            out(f'compare with the environment {args.environment.name}: {"MATCH" if not problems else "DIFFERENT"}: '
+                f'{summary}, {len(stored)} paths stored ({time.perf_counter() - start:.1f} s)')
+            for line in problems[:20]:
+                out('   ' + line)
+            failed |= bool(problems)
     if not args.keep:
         shutil.rmtree(work, ignore_errors=True)
-
+    if failed:
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()

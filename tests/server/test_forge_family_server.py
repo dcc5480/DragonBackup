@@ -55,7 +55,8 @@ def plant_notify_files(folder):
 def check_notify_files(folder):
     """Pruning keeps the newest 20 successful runs (plus the one written after pruning);
     a failure's status file never goes."""
-    statuses = [json.loads(p.read_text()).get('status') for p in folder.glob('*.json')]
+    # Only the status files: the progress file of the run just finished may be going away meanwhile.
+    statuses = [json.loads(p.read_text()).get('status') for p in folder.glob('dragonbackup_notify_*.json')]
     assert statuses.count('backup_failed') == 1, statuses
     assert 20 <= statuses.count('success') <= 21, statuses
     assert (folder / 'dragonbackup_notify_1000.json').exists()

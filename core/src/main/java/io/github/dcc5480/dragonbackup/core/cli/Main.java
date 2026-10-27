@@ -10,6 +10,8 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+import io.github.dcc5480.dragonbackup.core.store.StoreRecovery;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
@@ -278,6 +280,8 @@ public final class Main {
                 return restoreChunks(a);
             case "verify":
                 return verify(a);
+            case "recover":
+                return recover(a);
             case "validate":
                 return validate(a);
             case "list":
@@ -309,7 +313,8 @@ public final class Main {
 
     /** Commands that read or edit an existing store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
-            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "move-private", "move-main", "apply-private-rules", "rewrite", "delete");
+            "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "move-private", "move-main", "apply-private-rules", "rewrite", "delete",
+            "recover");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -716,6 +721,90 @@ public final class Main {
             }
             return ok ? 0 : 1;
         }
+    }
+
+    /**
+     * Rebuilds a damaged store database (and its private part's) from what can still be read,
+     * then deep-verifies every snapshot to say which ones are complete.
+     */
+    private int recover(Args a) throws IOException {
+        boolean force = a.flag("--force");
+        boolean rebuiltAny = false;
+        try (java.io.Closeable lock = BackupStore.writeLock(storePath, false)) {
+            if (lock == null) {
+                throw new IOException("A backup is writing to the store: recover once it is done");
+            }
+            Path privateStore = PrivateData.store(storePath);
+            List<Path> parts = new ArrayList<>(Collections.singletonList(storePath));
+            if (Files.isRegularFile(privateStore.resolve(BackupStore.DB_FILENAME))) {
+                parts.add(privateStore);
+            }
+            for (Path part : parts) {
+                String label = part.equals(storePath) ? "The store's database" : "The private part's database";
+                List<String> problems = StoreRecovery.integrityProblems(part.resolve(BackupStore.DB_FILENAME));
+                if (problems.isEmpty() && !force) {
+                    out.println(label + " reads cleanly.");
+                    continue;
+                }
+                if (!problems.isEmpty()) {
+                    out.println(label + " is damaged (SQLite: " + problems.get(0)
+                            + (problems.size() > 1 ? ", and more" : "") + ").");
+                }
+                out.println("Copying what can still be read into a new database...");
+                StoreRecovery.Report report = StoreRecovery.recoverInPlace(part);
+                rebuiltAny = true;
+                for (StoreRecovery.Table t : report.tables.values()) {
+                    if (t.lostAny() || !quiet) {
+                        out.println(String.format("  %s: %d rows copied%s%s", t.name, t.copied,
+                                t.unreadableRows > 0 ? ", " + t.unreadableRows + " rows unreadable" : "",
+                                t.unreachable.isEmpty() ? "" : ", " + t.unreachable.size() + " stretch"
+                                        + (t.unreachable.size() == 1 ? "" : "es") + " of rows unreachable"));
+                    }
+                }
+                out.println("  " + (report.lostAny() ? "Some rows were lost." : "Nothing was lost.")
+                        + " The damaged database is kept, unchanged, as " + report.keptAs.getFileName()
+                        + " (other recovery tools may get more out of it; delete it when you no longer need it).");
+            }
+        }
+        if (!rebuiltAny) {
+            out.println("Nothing to rebuild; checking every snapshot anyway (verify all --deep)...");
+        } else {
+            out.println("Checking every snapshot (verify all --deep)...");
+        }
+        int complete = 0;
+        List<Integer> incomplete = new ArrayList<>();
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
+            Verifier verifier = new Verifier(store, threads);
+            List<Integer> versions = store.snapshotVersions();
+            try {
+                for (int v : versions) {
+                    Verifier.Result r;
+                    try {
+                        r = verifier.verify(v, true);
+                    } catch (IOException | RuntimeException e) {
+                        out.println("Snapshot " + v + ": cannot be read: " + e.getMessage());
+                        incomplete.add(v);
+                        continue;
+                    }
+                    if (r.valid()) {
+                        complete++;
+                        continue;
+                    }
+                    incomplete.add(v);
+                    out.println(String.format("Snapshot %d: %d of %d chunks and %d of %d files present, %d damaged: INCOMPLETE",
+                            v, r.chunksFound.get(), r.chunksTotal.get(), r.filesFound.get(), r.filesTotal.get(), r.mismatches.size()));
+                    ModCommands.reportProblems("  missing", r.missing);
+                    ModCommands.reportProblems("  damaged", r.mismatches);
+                }
+            } finally {
+                verifier.close();
+            }
+            out.println(complete + " of " + versions.size() + " snapshots are complete"
+                    + (incomplete.isEmpty() ? "." : "; incomplete: " + incomplete
+                    + ". Restoring one of them fails at what is listed above; restore-files restores"
+                    + " chosen files and folders from it, and earlier snapshots may hold what was lost."));
+        }
+        return incomplete.isEmpty() ? 0 : 1;
     }
 
     /** Checks that a snapshot reproduces a world (what mod-backup runs after each backup). */

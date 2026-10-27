@@ -67,6 +67,40 @@ Every backup the mods make is already checked against the world when it is made.
 --deep` checks the store on its own, for example after copying it to another drive or
 after a disk error. See [validation](validation.md) for what each check covers.
 
+### A damaged store
+
+```bash
+dragonbackup --store dragon_backups/world recover
+```
+
+If a store's database (`store.db`) is damaged, by a failing disk, a copy or download cut
+short, or a crash on a disk that does not finish its writes, commands fail with SQLite's
+"database disk image is malformed". `recover` checks the database (and the private
+part's) with SQLite's integrity check, and rebuilds a damaged one from every row that can
+still be read. The damaged file is never changed: it stays beside the store as
+`store.db.damaged-<time>` (with its `-wal` and `-shm` files, if any) until you delete it,
+since other tools may recover more from it (for example the `sqlite3` shell's `.recover`,
+which also reads pages the tables no longer lead to). Then it checks every snapshot as `verify all --deep` does, and
+lists the incomplete ones with what each lacks:
+
+```text
+The store's database is damaged (SQLite: Tree 6 page 29: btreeInitPage() returns error code 11, and more).
+Copying what can still be read into a new database...
+  chunks: 597 rows copied, 1 stretch of rows unreachable
+  Some rows were lost. The damaged database is kept, unchanged, as store.db.damaged-20261027-055334 (other recovery tools may get more out of it; delete it when you no longer need it).
+Checking every snapshot (verify all --deep)...
+Snapshot 0: 297 of 300 chunks and 1 of 1 files present, 0 damaged: INCOMPLETE
+1 of 2 snapshots are complete; incomplete: [0]. ...
+```
+
+The complete snapshots restore as before. An incomplete one fails its restore where it
+reaches what is lost, but `restore-files` still restores chosen files and folders from it,
+and an earlier snapshot may hold the lost chunks. Damage SQLite cannot see (a changed byte
+inside the stored data) is found by the hashes recorded at backup time, but cannot be
+repaired from the store; keeping a copy of the store on another drive is the remedy. A
+damaged file in `snapshots/` loses that snapshot. `recover --force` rebuilds a database
+that reads cleanly too.
+
 ## Finding a player's data or a secret
 
 ```bash

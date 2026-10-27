@@ -731,6 +731,11 @@ public final class BackupStore implements AutoCloseable {
      * wait it blocks until the lock is free; without, it returns null if the lock is held.
      */
     public java.io.Closeable writeLock(boolean wait) throws IOException {
+        return writeLock(root, wait);
+    }
+
+    /** The write lock of the store in root, taken without opening its database (as recovery does). */
+    public static java.io.Closeable writeLock(Path root, boolean wait) throws IOException {
         java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(root.resolve(WRITE_LOCK),
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
         try {

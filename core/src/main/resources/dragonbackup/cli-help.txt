@@ -19,6 +19,7 @@ Look at a store:
   note             Set or clear a snapshot's note
   stats            Show what a store holds and how large it is
   verify           Check that snapshots are complete and undamaged
+  recover          Rebuild a damaged store database from what can still be read
   find             Find a text or a player's UUID in every stored version
 
 Edit a store:
@@ -333,6 +334,26 @@ Options:
 Examples:
   PROG --store dragon_backups/MyWorld verify latest
   PROG --store dragon_backups/MyWorld verify all --deep
+
+@@ recover
+Usage: PROG --store STORE recover [--force]
+
+For a store whose database (store.db) is damaged: by a failing disk, a copy or download
+cut short, or a crash mid-write on a disk that does not keep its promises. SQLite checks
+the database (and the private part's); a damaged one is rebuilt from every row that can
+still be read; the damaged file is kept, unchanged, as store.db.damaged-TIME. Then every
+snapshot is checked as verify all --deep does, and the incomplete ones are listed with
+what they lack. Exits with status 1 if any snapshot is incomplete.
+
+Damage SQLite does not notice (a changed byte inside stored data) is found by the check
+afterwards, from the hashes recorded at backup time, but cannot be repaired from the store
+itself. A damaged manifest or payload file in snapshots/ loses that snapshot.
+
+Options:
+  --force          Rebuild the databases even if they read cleanly
+
+Examples:
+  PROG --store dragon_backups/MyWorld recover
 
 @@ restore
 Usage: PROG --store STORE restore SNAPSHOT OUTPUT [options]

@@ -36,7 +36,7 @@ sys.path.insert(0, str(REPO / 'tools'))
 from compare_worlds import compare  # noqa: E402
 from java_cli import java_command, java_env  # noqa: E402
 from mcdata.nbt import parse_nbt  # noqa: E402
-from storeinfo import payload  # noqa: E402
+from storeinfo import stored_paths  # noqa: E402
 import sensitive  # noqa: E402
 
 ARCHIVE_SUFFIXES = ('.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')
@@ -195,6 +195,10 @@ class Prefetcher:
             raise result
         return result
 
+    def wait(self):
+        for thread in self.threads.values():
+            thread.join()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -247,83 +251,87 @@ def main():
     out(f'{"snap":>4} {"world MB":>9} {"download s":>10} {"backup s":>9} {"added MB":>9} {"validate s":>10} '
         f'{"full val s":>10} {"restore s":>9} {"exact":>6}  version / source')
     prefetch = Prefetcher(args.sources, done, downloads)
-    for index in range(done, len(args.sources)):
-        source = args.sources[index]
-        fetched, download_seconds = prefetch.get(index)
-        damaged = []
-        if fetched.is_dir():
-            snapshot_root = fetched
-        else:
-            damaged = extract(fetched, extracted, args.accept_damaged)
-            if fetched.is_relative_to(downloads):
-                remove(fetched)
-                if fetched.parent != downloads:
-                    fetched.parent.rmdir()
-            snapshot_root = extracted
-        found = find_world(snapshot_root, args.world)
-        info = describe_world(found)
-        remove(world)
-        world.parent.mkdir(parents=True, exist_ok=True)
-        if fetched.is_dir():  # leave the caller's directory in place: clone it (APFS) or copy it
-            sensitive.copy_tree(found, world)
-        else:
-            found.rename(world)
-            remove(extracted)
-        world_bytes = dir_size(world)
+    try:
+        for index in range(done, len(args.sources)):
+            source = args.sources[index]
+            fetched, download_seconds = prefetch.get(index)
+            damaged = []
+            if fetched.is_dir():
+                snapshot_root = fetched
+            else:
+                damaged = extract(fetched, extracted, args.accept_damaged)
+                if fetched.is_relative_to(downloads):
+                    remove(fetched)
+                    if fetched.parent != downloads:
+                        fetched.parent.rmdir()
+                snapshot_root = extracted
+            found = find_world(snapshot_root, args.world)
+            info = describe_world(found)
+            remove(world)
+            world.parent.mkdir(parents=True, exist_ok=True)
+            if fetched.is_dir():  # leave the caller's directory in place: clone it (APFS) or copy it
+                sensitive.copy_tree(found, world)
+            else:
+                found.rename(world)
+                remove(extracted)
+            world_bytes = dir_size(world)
 
-        backup_seconds = cli('backup', str(world), '--no-environment')
-        stats = json.load(open(next((store / 'snapshots').glob(f'*_{index}.json'))))['stats']
-        added = sum(stats.get(k, 0) for k in ('added_chunks_size', 'updated_chunks_size', 'diff_chunks_size',
-                                              'added_files_size', 'updated_files_size', 'diff_files_size'))
-        validate_seconds = cli('validate', str(index), str(world))
-        full_seconds = cli('validate', str(index), str(world), '--full-validate')
-        restore_seconds, exact = None, None
-        problems, ignored = [], []
-        if not args.no_restore_check:
-            remove(restored)
-            restore_seconds = cli('restore', str(index), str(restored))
-            # Files the ignore rules left out (e.g. mods' own backup/ folders) are not restored.
-            entries = payload(store, index)
-            stored = set(entries['regions']) | set(entries['other_files'])
-            # (Oversized chunks' c.<x>.<z>.mcc files are stored as chunks of their region.)
-            ignored = [p.relative_to(world).as_posix() for p in sensitive.files(world)
-                       if p.suffix != '.mcc' and p.relative_to(world).as_posix() not in stored]
-            left_out = set(ignored)
-            problems, summary = compare(world, restored, exact=True,
-                                        skip=lambda p: p.relative_to(world).as_posix() in left_out)
-            exact = not problems
-            remove(restored)
-        record = {'index': index, 'source': source, 'world': found.name, 'world_bytes': world_bytes,
-                  'download_s': round(download_seconds, 1), 'backup_s': round(backup_seconds, 1),
-                  'added_bytes': added, 'validate_s': round(validate_seconds, 1),
-                  'full_validate_s': round(full_seconds, 1),
-                  'restore_s': restore_seconds and round(restore_seconds, 1), 'exact': exact,
-                  'ignored_by_policy': ignored, 'damaged_in_archive': damaged,
-                  'stats': stats, **info}
-        with open(work / 'ingest.jsonl', 'a') as log:
-            log.write(json.dumps(record) + '\n')
-        version = info.get('minecraft') or '?'
-        if info.get('forge'):
-            version += f" Forge {info['forge']}"
-        if info.get('mods'):
-            version += f" ({info['mods']} mods)"
-        out(f'{index:4d} {world_bytes / 1e6:9.1f} {download_seconds:10.1f} {backup_seconds:9.1f} {added / 1e6:9.2f} '
-            f'{validate_seconds:10.1f} {full_seconds:10.1f} '
-            f'{restore_seconds if restore_seconds is not None else float("nan"):9.1f} '
-            f'{"-" if exact is None else "yes" if exact else "NO":>6}  {version} / {found.name}'
-            + (f' ({len(ignored)} files left out by the ignore rules)' if ignored else '')
-            + (f' (archive damaged: {", ".join(damaged)})' if damaged else ''))
-        if problems:
-            for line in problems[:20]:
-                out('   ' + line)
-            sys.exit(1)
+            backup_seconds = cli('backup', str(world), '--no-environment')
+            stats = json.load(open(next((store / 'snapshots').glob(f'*_{index}.json'))))['stats']
+            added = sum(stats.get(k, 0) for k in ('added_chunks_size', 'updated_chunks_size', 'diff_chunks_size',
+                                                  'added_files_size', 'updated_files_size', 'diff_files_size'))
+            validate_seconds = cli('validate', str(index), str(world))
+            full_seconds = cli('validate', str(index), str(world), '--full-validate')
+            restore_seconds, exact = None, None
+            problems, ignored = [], []
+            if not args.no_restore_check:
+                remove(restored)
+                restore_seconds = cli('restore', str(index), str(restored))
+                # Files the ignore rules left out (e.g. mods' own backup/ folders) are not restored.
+                # Private files (player data, by default) are held in the store's private part.
+                stored = stored_paths(store, index)
+                # (Oversized chunks' c.<x>.<z>.mcc files are stored as chunks of their region.)
+                ignored = [p.relative_to(world).as_posix() for p in sensitive.files(world)
+                           if p.suffix != '.mcc' and p.relative_to(world).as_posix() not in stored]
+                left_out = set(ignored)
+                problems, summary = compare(world, restored, exact=True,
+                                            skip=lambda p: p.relative_to(world).as_posix() in left_out)
+                exact = not problems
+                remove(restored)
+            record = {'index': index, 'source': source, 'world': found.name, 'world_bytes': world_bytes,
+                      'download_s': round(download_seconds, 1), 'backup_s': round(backup_seconds, 1),
+                      'added_bytes': added, 'validate_s': round(validate_seconds, 1),
+                      'full_validate_s': round(full_seconds, 1),
+                      'restore_s': restore_seconds and round(restore_seconds, 1), 'exact': exact,
+                      'ignored_by_policy': ignored, 'damaged_in_archive': damaged,
+                      'stats': stats, **info}
+            with open(work / 'ingest.jsonl', 'a') as log:
+                log.write(json.dumps(record) + '\n')
+            version = info.get('minecraft') or '?'
+            if info.get('forge'):
+                version += f" Forge {info['forge']}"
+            if info.get('mods'):
+                version += f" ({info['mods']} mods)"
+            out(f'{index:4d} {world_bytes / 1e6:9.1f} {download_seconds:10.1f} {backup_seconds:9.1f} {added / 1e6:9.2f} '
+                f'{validate_seconds:10.1f} {full_seconds:10.1f} '
+                f'{restore_seconds if restore_seconds is not None else float("nan"):9.1f} '
+                f'{"-" if exact is None else "yes" if exact else "NO":>6}  {version} / {found.name}'
+                + (f' ({len(ignored)} files left out by the ignore rules)' if ignored else '')
+                + (f' (archive damaged: {", ".join(damaged)})' if damaged else ''))
+            if problems:
+                for line in problems[:20]:
+                    out('   ' + line)
+                sys.exit(1)
 
-    verify_seconds = cli('verify', 'all', '--deep')
-    out(f'verify all --deep: OK ({verify_seconds:.1f} s); store size {dir_size(store) / 1e6:.1f} MB')
-    remove(world.parent)
-    remove(downloads)
-    if args.discard_store:
-        remove(store)
+        verify_seconds = cli('verify', 'all', '--deep')
+        out(f'verify all --deep: OK ({verify_seconds:.1f} s); store size {dir_size(store) / 1e6:.1f} MB')
+    finally:
+        # Downloads and extracted worlds never stay behind, even after a failure (nor a discarded store).
+        prefetch.wait()
+        for path in (world.parent, downloads, extracted, restored):
+            remove(path)
+        if args.discard_store:
+            remove(store)
 
 
 if __name__ == '__main__':

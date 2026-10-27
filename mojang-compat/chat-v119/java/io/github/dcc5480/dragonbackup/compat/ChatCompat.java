@@ -15,9 +15,10 @@ public final class ChatCompat {
         player.sendSystemMessage(Component.literal(message));
     }
 
-    /** Shows a line above the player's hotbar (the action bar). */
+    /** Shows a line above the player's hotbar (the action bar). Not sendSystemMessage(..., true):
+     *  1.19.0 has no such overload, so a mod built against 1.19.2 crashed there. */
     public static void sendActionBar(ServerPlayer player, String message) {
-        player.sendSystemMessage(Component.literal(message), true);
+        player.displayClientMessage(Component.literal(message), true);
     }
 
     public static void sendToSource(CommandSourceStack source, String message) {
