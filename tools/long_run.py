@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Run the long tests one after another (overnight, or before a release) on macOS, Linux or
+Windows, and keep a record of the results.
+
+    python3 tools/long_run.py                       # every step, in order
+    python3 tools/long_run.py --list                # the steps and their groups
+    python3 tools/long_run.py soak server           # only these groups or steps
+    python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200
+                                                    # only what failed there (the in-game
+                                                    # test steps: only their failed tests)
+
+Steps run one at a time (never two test sessions at once) and the run goes on after a
+failure. A failed in-game test step (server, client) is rerun once at the end of the step
+with only its failed tests, and reported as "passed on rerun" if they pass then: those are
+worth a look, but often the game or the machine rather than Dragon Backup. A step whose
+inputs are missing (a sample world not copied to this machine, say) is skipped and says
+which. The machine and display are kept awake while it runs (caffeinate on macOS,
+SetThreadExecutionState on Windows, systemd-inhibit on Linux where present).
+
+Each run writes one log per step, summary.txt and summary.json into OUT (default
+tmp/overnight/<date>-<time>) and appends the summary and the steps' reports to --record
+(default docs/test-results.md, gitignored). Ctrl-C stops the running step and still writes
+both.
+
+More steps can be added for this machine only in tmp/overnight/local_steps.py (gitignored):
+a module defining STEPS, a list of dicts with "name", "group", "cmd" (a list; "{python}",
+"{out}" and "{repo}" are filled in), and optionally "inputs" (paths that must exist) and
+"env" and "platforms" (sys.platform values it runs on). The groups "rebuild" and "ingest"
+have their places in the order for such steps.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+TESTS = REPO / 'Sample Worlds' / 'Tests'
+GENERATED = REPO / 'Sample Worlds' / 'Generated'
+LOCAL_STEPS = REPO / 'tmp' / 'overnight' / 'local_steps.py'
+GROUP_ORDER = ['build', 'ci', 'unit', 'rebuild', 'upgrades', 'thresholds', 'own', 'large', 'disk', 'soak', 'server',
+               'client', 'ingest']
+WINDOWS = os.name == 'nt'
+GRADLE = REPO / 'core' / ('gradlew.bat' if WINDOWS else 'gradlew')  # a full path: Windows looks up commands elsewhere
+
+
+def builtin_steps(args) -> list:
+    py = '{python}'
+    thresholds = ['--thresholds', 'off', '0.3', '0.5', '0.7', '0.9', '1.0']
+    lotr = [TESTS / 'lotr-1710' / f'2026RestartForFun-{i}' for i in (1, 2, 3, 4, 5, 7, 8)]
+    gen12111 = [GENERATED / '1.21.11' / 'series' / f'gen-{i}' for i in range(8)]
+    gen1710 = [GENERATED / '1.7.10' / 'series' / f'gen-{i}' for i in range(8)]
+    atm10 = REPO / 'Sample Environments' / 'all-the-mods-10-updated'
+    soak = [py, 'tools/soak.py', '--hours', str(args.soak_hours), '--players', str(args.soak_players), '--out', '{out}/soak']
+    return [
+        dict(name='build-cli', group='build', cmd=[GRADLE, '--no-daemon', '-q', 'cliJar'], cwd=REPO / 'core'),
+        dict(name='ci', group='ci', cmd=[py, '-m', 'pytest', 'tests/ci', '-q', '-rs'], pytest=True),
+        dict(name='unit', group='unit', cmd=[GRADLE, '--no-daemon', '-q', 'test'], cwd=REPO / 'core'),
+        dict(name='upgrade-own-12111', group='upgrades', inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
+             cmd=[py, 'tools/upgrade_series.py', TESTS / 'vanilla-1.21.11' / 'ENT-1', '1.21.11', '26.1.2', '26.3',
+                  '--out', '{out}/upgrade-own-12111']),
+        dict(name='upgrade-gen-1710', group='upgrades', inputs=[GENERATED / '1.7.10' / 'series' / 'gen-7'],
+             cmd=[py, 'tools/upgrade_series.py', GENERATED / '1.7.10' / 'series' / 'gen-7', '1.7.10', '1.8.9', '1.12.2',
+                  '1.13.2', '1.14.4', '--out', '{out}/upgrade-gen-1710']),
+        dict(name='upgrade-gen-1165', group='upgrades', inputs=[GENERATED / '1.16.5' / 'series' / 'gen-7'],
+             cmd=[py, 'tools/upgrade_series.py', GENERATED / '1.16.5' / 'series' / 'gen-7', '1.16.5', '1.17.1', '1.18.2',
+                  '1.19.4', '1.20.1', '--out', '{out}/upgrade-gen-1165']),
+        dict(name='thresholds-lotr', group='thresholds', inputs=lotr,
+             cmd=[py, 'tools/threshold_sweep.py', *lotr, *thresholds, '--out', '{out}/thresholds-lotr']),
+        dict(name='thresholds-gen-12111', group='thresholds', inputs=gen12111,
+             cmd=[py, 'tools/threshold_sweep.py', *gen12111, *thresholds, '--out', '{out}/thresholds-gen-12111']),
+        dict(name='thresholds-gen-1710', group='thresholds', inputs=gen1710,
+             cmd=[py, 'tools/threshold_sweep.py', *gen1710, *thresholds, '--out', '{out}/thresholds-gen-1710']),
+        dict(name='series-lotr-1710', group='own', inputs=lotr,
+             cmd=[py, 'tools/run_series.py', '--preset', 'lotr-1710', '--work', '{out}/series-work',
+                  '--report', '{out}/series-report.txt']),
+        dict(name='series-the-1710-pack', group='own', inputs=[TESTS / 'the-1710-pack' / 'world-hourly.0'],
+             cmd=[py, 'tools/run_series.py', '--preset', 'the-1710-pack', '--work', '{out}/series-work',
+                  '--report', '{out}/series-report.txt']),
+        dict(name='large-atm10', group='large', inputs=[atm10 / 'saves' / 'Test1'],
+             cmd=[py, 'tools/run_series.py', atm10 / 'saves' / 'Test1', '--environment', atm10,
+                  '--work', '{out}/large-work', '--report', '{out}/large-report.txt']),
+        dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
+             cmd=[py, 'tools/full_disk.py', '--out', '{out}/full-disk']),
+        dict(name='soak', group='soak', cmd=soak),
+        dict(name='server', group='server', cmd=[py, '-m', 'pytest', 'tests/server', '-q', '-rs'], pytest=True,
+             env={'DRAGONBACKUP_SERVER_TESTS': '1'}),
+        dict(name='client', group='client', cmd=[py, '-m', 'pytest', 'tests/singleplayer', '-q', '-rs'], pytest=True,
+             env={'DRAGONBACKUP_CLIENT_TESTS': '1'}),
+    ]
+
+
+def local_steps() -> list:
+    if not LOCAL_STEPS.exists():
+        return []
+    spec = importlib.util.spec_from_file_location('local_steps', LOCAL_STEPS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return list(module.STEPS)
+
+
+def ordered(steps: list) -> list:
+    rank = {g: i for i, g in enumerate(GROUP_ORDER)}
+    return sorted(steps, key=lambda s: rank.get(s['group'], len(GROUP_ORDER)))  # stable within a group
+
+
+class KeepAwake:
+    def __enter__(self):
+        self.proc = None
+        if sys.platform == 'darwin':
+            self.proc = subprocess.Popen(['caffeinate', '-dims', '-w', str(os.getpid())])
+        elif WINDOWS:
+            import ctypes
+            # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED, until reset or exit.
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
+        elif shutil.which('systemd-inhibit'):
+            self.proc = subprocess.Popen(['systemd-inhibit', '--what=idle:sleep', '--who=Dragon Backup tests',
+                                          '--why=long tests running', 'sleep', 'infinity'])
+        return self
+
+    def __exit__(self, *exc):
+        if self.proc:
+            self.proc.terminate()
+        if WINDOWS:
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+
+
+def run_command(cmd: list, log: Path, cwd: Path, env: dict) -> int:
+    """Runs cmd with its output in log; Ctrl-C stops it (and what it started) and is raised again."""
+    kwargs = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session': True}
+    with open(log, 'a', encoding='utf-8', errors='replace') as out:
+        out.write(f'$ {" ".join(map(str, cmd))}\n')
+        out.flush()
+        proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, **kwargs)
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            if WINDOWS:
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+
+
+def tail(path: Path, lines: int = 3) -> list:
+    try:
+        return path.read_text(encoding='utf-8', errors='replace').splitlines()[-lines:]
+    except OSError:
+        return []
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('only', nargs='*', help='groups or step names to run (default: all)')
+    parser.add_argument('--list', action='store_true', help='list the steps and exit')
+    parser.add_argument('--rerun-failed', type=Path, metavar='RUN', help="rerun what failed in an earlier run's folder")
+    parser.add_argument('--soak-hours', type=float, default=2)
+    parser.add_argument('--soak-players', type=int, default=3, help='fake players in the soak (0: none)')
+    parser.add_argument('--pytest-args', default='', help='extra arguments for the test steps, e.g. "-k forge"')
+    parser.add_argument('--out', type=Path)
+    parser.add_argument('--record', type=Path, default=REPO / 'docs' / 'test-results.md')
+    args = parser.parse_args()
+
+    steps = ordered(builtin_steps(args) + local_steps())
+    if args.list:
+        for s in steps:
+            print(f"{s['group']:12} {s['name']}")
+        return
+    previous = {}
+    if args.rerun_failed:
+        previous = {r['name']: r for r in json.loads((args.rerun_failed / 'summary.json').read_text())['steps']
+                    if r['status'] not in ('ok', 'skipped')}
+        steps = [s for s in steps if s['name'] in previous]
+    if args.only:
+        names = set(args.only)
+        unknown = names - {s['name'] for s in steps} - {s['group'] for s in steps}
+        if unknown:
+            parser.error(f'unknown steps or groups: {", ".join(sorted(unknown))} (see --list)')
+        steps = [s for s in steps if s['name'] in names or s['group'] in names]
+
+    out = args.out
+    if out is None:
+        out = base = REPO / 'tmp' / 'overnight' / time.strftime('%Y-%m-%d-%H%M')
+        n = 2
+        while out.exists():  # two runs in one minute
+            out, n = base.with_name(f'{base.name}-{n}'), n + 1
+    out = out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    summary_txt = out / 'summary.txt'
+    results = []
+
+    def note(line: str):
+        print(line, flush=True)
+        with open(summary_txt, 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+
+    note(f'Long run {time.strftime("%Y-%m-%d %H:%M")} on {sys.platform}, steps: {" ".join(s["name"] for s in steps)}')
+    interrupted = False
+    with KeepAwake():
+        for step in steps:
+            name = step['name']
+            log = out / f'{name}.log'
+            missing = [str(p) for p in step.get('inputs', []) if not Path(p).exists()]
+            if step.get('platforms') and sys.platform not in step['platforms']:
+                missing = [f'a {" or ".join(step["platforms"])} machine']
+            note(f'== {time.strftime("%H:%M:%S")} {name}')
+            if missing:
+                results.append({'name': name, 'group': step['group'], 'status': 'skipped', 'minutes': 0,
+                                'reason': 'missing ' + ', '.join(missing[:3])})
+                note(f'   skipped: missing {", ".join(missing[:3])}')
+                continue
+            fill = {'python': sys.executable, 'out': str(out), 'repo': str(REPO)}
+            cmd = [str(c).format(**fill) if isinstance(c, str) else c for c in step['cmd']]
+            env = {**os.environ, **step.get('env', {})}
+            started = time.monotonic()
+            status = 'failed'
+            try:
+                if step.get('pytest'):
+                    cache = out / 'pytest-cache' / name
+                    if name in previous and (args.rerun_failed / 'pytest-cache' / name).exists():
+                        shutil.copytree(args.rerun_failed / 'pytest-cache' / name, cache, dirs_exist_ok=True)
+                        cmd += ['--last-failed', '--last-failed-no-failures', 'none']
+                    cmd += ['-o', f'cache_dir={cache}', *args.pytest_args.split()]
+                    code = run_command(cmd, log, step.get('cwd', REPO), env)
+                    if code == 0:
+                        status = 'ok'
+                    elif code == 1:
+                        # Tests failed (not a crash of pytest itself): once more, only those.
+                        with open(log, 'a', encoding='utf-8') as f:
+                            f.write('\n==== rerunning the failed tests ====\n')
+                        retry = [c for c in cmd if c not in ('--last-failed', '--last-failed-no-failures', 'none')]
+                        retry += ['--last-failed', '--last-failed-no-failures', 'none']
+                        status = 'passed on rerun' if run_command(retry, log, step.get('cwd', REPO), env) == 0 else 'failed'
+                else:
+                    status = 'ok' if run_command(cmd, log, step.get('cwd', REPO), env) == 0 else 'failed'
+            except KeyboardInterrupt:
+                status, interrupted = 'interrupted', True
+            minutes = round((time.monotonic() - started) / 60, 1)
+            results.append({'name': name, 'group': step['group'], 'status': status, 'minutes': minutes, 'log': str(log)})
+            note(f'   {status} after {minutes} min ({log.name})')
+            for line in tail(log):
+                note(f'   | {line}')
+            if interrupted:
+                break
+    note(f'{"Interrupted" if interrupted else "Done"} {time.strftime("%Y-%m-%d %H:%M")}: '
+         + ', '.join(f'{sum(r["status"] == s for r in results)} {s}'
+                     for s in ('ok', 'passed on rerun', 'failed', 'skipped', 'interrupted') if any(r['status'] == s for r in results)))
+    (out / 'summary.json').write_text(json.dumps({'out': str(out), 'steps': results}, indent=1))
+    if args.record:
+        args.record.parent.mkdir(parents=True, exist_ok=True)
+        reports = sorted(out.glob('*/report.txt')) + sorted(out.glob('*/*/report.txt')) + sorted(out.glob('*-report.txt'))
+        with open(args.record, 'a', encoding='utf-8') as f:
+            f.write(f'\n## Long run {out.name} ({sys.platform})\n\n```\n{summary_txt.read_text(encoding="utf-8")}')
+            for report in reports:
+                f.write(f'\n--- {report.relative_to(out).as_posix()}\n{report.read_text(encoding="utf-8", errors="replace")}')
+            f.write('```\n')
+    sys.exit(0 if all(r['status'] in ('ok', 'skipped') for r in results) else 1)
+
+
+if __name__ == '__main__':
+    main()

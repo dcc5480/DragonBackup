@@ -8,10 +8,14 @@ backups the world is edited (as tools/harness/generate_series.py does: boxes of 
 chests, mobs, new areas loaded); the mod validates each backup against its copy of the
 world. Every --extreme-every-th round makes large
 changes instead: big /fill and /clone boxes, /place structure, a field of TNT, a burst of
-random ticks. At the end the store is deep-verified, a sample of snapshots is restored, and
-the newest restore is opened on a server again.
+random ticks. With --players N, N fake players (Carpet's /player, downloaded from Modrinth)
+play meanwhile, also while backups run: each round each one travels to a new place (up to
+--roam blocks from spawn, so chunks load and generate as around a real player) or back to
+an earlier one, then walks, mines and builds there; their player files, statistics and
+advancements change as a real player's do. At the end the store is deep-verified, a sample
+of snapshots is restored, and the newest restore is opened on a server again.
 
-    python3 tools/soak.py --hours 8
+    python3 tools/soak.py --hours 8 --players 3
     python3 tools/soak.py --hours 0.1 --interval 1 --version 1.21.11    # a quick check
 
 Results: OUT/report.json and OUT/report.txt (OUT defaults to tmp/soak/<time>).
@@ -29,6 +33,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
+from harness import fetch  # noqa: E402
 from harness.generate_series import Profile, edit_world  # noqa: E402
 from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for  # noqa: E402
 from harness.world import level_data  # noqa: E402
@@ -62,6 +67,43 @@ def extreme(server: TestServer, rng: random.Random, center: tuple, y: int, profi
     server.command('gamerule randomTickSpeed 3')
 
 
+class Players:
+    """Carpet fake players that roam, walk, mine and build between (and during) backups."""
+
+    def __init__(self, server: TestServer, rng: random.Random, count: int, center: tuple, y: int, roam: int):
+        self.server, self.rng, self.center, self.y, self.roam = server, rng, center, y, roam
+        self.names = [f'soakbot{i}' for i in range(count)]
+        self.visited = [center]
+        cx, cz = center
+        for i, name in enumerate(self.names):
+            server.command(f'player {name} spawn at {cx + 4 * i} {y + 2} {cz} facing 0 0 in minecraft:overworld in survival')
+        time.sleep(3)
+        for name in self.names:
+            for item in ('minecraft:cobblestone', 'minecraft:oak_planks', 'minecraft:torch'):
+                server.command(f'give {name} {item} 64')
+            server.command(f'give {name} minecraft:diamond_pickaxe 1')
+
+    def round(self) -> None:
+        for name in self.names:
+            self.server.command(f'player {name} stop')
+            if self.rng.random() < 0.6 or len(self.visited) == 1:
+                cx, cz = self.center
+                x, z = cx + self.rng.randint(-self.roam, self.roam), cz + self.rng.randint(-self.roam, self.roam)
+                self.visited.append((x, z))
+            else:
+                x, z = self.rng.choice(self.visited)
+            # Spread the players at their target place; teleporting high lets them land on the surface.
+            self.server.command(f'spreadplayers {x} {z} 0 8 false {name}')
+            self.server.command(f'player {name} look {self.rng.randint(-180, 180)} {self.rng.randint(10, 60)}')
+            self.server.command(f'player {name} hotbar {self.rng.randint(1, 4)}')
+            self.server.command(f'player {name} move forward')
+            self.server.command(f'player {name} sprint' if self.rng.random() < 0.5 else f'player {name} unsprint')
+            self.server.command(f'player {name} jump interval 30')
+            self.server.command(f'player {name} attack continuous')
+            self.server.command(f'player {name} use interval 15')
+            self.server.command(f'player {name} turn {self.rng.choice(["left", "right"])}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', default='1.21.11')
@@ -71,17 +113,22 @@ def main():
     parser.add_argument('--extreme-every', type=int, default=5)
     parser.add_argument('--restores', type=int, default=5, help='snapshots restored at the end besides the newest')
     parser.add_argument('--seed', type=int, default=20261026)
+    parser.add_argument('--players', type=int, default=0, help='fake players (Carpet) roaming and building')
+    parser.add_argument('--roam', type=int, default=1500, help='how far from spawn the players travel (blocks)')
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
     out = (args.out or REPO / 'tmp' / 'soak' / time.strftime('%Y-%m-%d-%H%M')).resolve()
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     profile = Profile(args.version)
-    server = TestServer(out / 'server', args.version, mods=[built_fabric_mod_jar(args.version), fabric_api_jar_for(args.version)],
-                        dragonbackup_config=TestServer.engine_config(), memory='3G',
+    mods = [built_fabric_mod_jar(args.version), fabric_api_jar_for(args.version)]
+    if args.players:
+        mods.append(fetch.modrinth_file('carpet', fetch.modrinth_newest('carpet', args.version)))
+    server = TestServer(out / 'server', args.version, mods=mods,
+                        dragonbackup_config=TestServer.engine_config(), memory='4G' if args.players else '3G',
                         # From 1.21.2 an empty server pauses after a minute: no ticks, so
                         # no play time for the schedule and no TNT going off.
-                        properties={'pause-when-empty-seconds': '0'})
+                        properties={'pause-when-empty-seconds': '0', 'view-distance': '8', 'simulation-distance': '6'})
     rounds = []
     deadline = time.monotonic() + args.hours * 3600
     with server:
@@ -91,6 +138,7 @@ def main():
         surface_y = int(data.get('SpawnY', 72))
         cx, cz = center
         server.command(f'forceload add {cx - 112} {cz - 112} {cx + 111} {cz + 111}')
+        players = Players(server, rng, args.players, center, surface_y, args.roam) if args.players else None
         if not args.manual:
             mark = server.line_count()
             server.command(f'dragonbackup schedule 0 {args.interval}')
@@ -102,6 +150,8 @@ def main():
                 extreme(server, rng, center, surface_y, profile)
             else:
                 edit_world(server, profile, rng, step, surface_y, center)
+            if players:
+                players.round()
             started = time.monotonic()
             if args.manual:
                 mark = server.line_count()
@@ -113,7 +163,8 @@ def main():
                 mark = server.lines.index(line, mark) + 1
             result = line
             row = {'round': step, 'extreme': big, 'ok': 'succeeded' in result, 'waited_s': round(time.monotonic() - started, 1),
-                   'store_bytes': sum(p.stat().st_size for p in sensitive.files(server.root / 'dragon_backups'))}
+                   'store_bytes': sum(p.stat().st_size for p in sensitive.files(server.root / 'dragon_backups')),
+                   'region_files': sum(1 for _ in server.world.rglob('*.mca'))}
             if not row['ok']:
                 row['result'] = result[-300:]
             rounds.append(row)
@@ -149,10 +200,11 @@ def main():
             print(f'the newest restore did not open: {e}')
         finally:
             again.stop()
-    summary = {'version': args.version, 'rounds': len(rounds), 'failed': sum(not r['ok'] for r in rounds),
+    summary = {'version': args.version, 'players': args.players, 'rounds': len(rounds), 'failed': sum(not r['ok'] for r in rounds),
                'extreme_rounds': sum(r['extreme'] for r in rounds), 'verify_deep_ok': verify.returncode == 0,
                'restores_ok': all(restores.values()), 'restored': sorted(restores), 'newest_reopens': reopened,
                'store_bytes': rounds[-1]['store_bytes'] if rounds else 0,
+               'region_files': rounds[-1]['region_files'] if rounds else 0,
                'longest_wait_s': max((r['waited_s'] for r in rounds), default=0)}
     (out / 'report.json').write_text(json.dumps({'summary': summary, 'rounds': rounds}, indent=1))
     (out / 'report.txt').write_text(json.dumps(summary, indent=1) + '\n')

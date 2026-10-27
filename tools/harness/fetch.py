@@ -159,14 +159,19 @@ def fabric_server_dir(mc_version: str, loader_version: Optional[str] = None) -> 
     return target
 
 
+def modrinth_newest(project: str, mc_version: str, loader: str = 'fabric') -> str:
+    """The newest release of a Modrinth project for mc_version and loader (its version number)."""
+    import urllib.parse
+    query = urllib.parse.urlencode({'game_versions': json.dumps([mc_version]), 'loaders': json.dumps([loader])})
+    versions = _get_json(f'https://api.modrinth.com/v2/project/{project}/version?{query}')
+    if not versions:
+        raise LookupError(f'no {project} release for Minecraft {mc_version} ({loader})')
+    return versions[0]['version_number']
+
+
 def fabric_api_for(mc_version: str) -> str:
     """The newest Fabric API release on Modrinth for mc_version (its version number)."""
-    import urllib.parse
-    query = urllib.parse.urlencode({'game_versions': json.dumps([mc_version]), 'loaders': json.dumps(['fabric'])})
-    versions = _get_json(f'https://api.modrinth.com/v2/project/fabric-api/version?{query}')
-    if not versions:
-        raise LookupError(f'no Fabric API release for Minecraft {mc_version}')
-    return versions[0]['version_number']
+    return modrinth_newest('fabric-api', mc_version)
 
 
 def fabric_api_jar(version: str) -> Path:

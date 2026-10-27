@@ -177,12 +177,51 @@ python3 tools/rebuild_store.py STORE --out tmp/rebuilt/NAME
 # Diff thresholds compared on the same snapshots: store size, backup, restore, verify times
 python3 tools/threshold_sweep.py W0 W1 W2 ... --thresholds off 0.3 0.5 0.7 0.9 --out tmp/sweep/NAME
 # Hours of backups by the mod on a Fabric server while the world changes (large changes
-# every fifth round); then deep verify, sample restores, the newest opened again
-python3 tools/soak.py --hours 8
+# every fifth round; with --players, fake players from Carpet roam, mine and build); then
+# deep verify, sample restores, the newest opened again
+python3 tools/soak.py --hours 8 --players 3
 ```
 
 They only read their sources and report times, sizes and exact restores. The tools never
 list or copy folders named `*DO_NOT_SEND*` or `*DO_NOT_SHARE*` (`tools/sensitive.py`).
+
+### Everything in one run
+
+`tools/long_run.py` runs the long tests one after another, overnight or before a release, on
+macOS, Linux or Windows: the engine tests, the Java unit tests, the update chains, the
+threshold sweeps, the large series, the soak, and the server and client matrices. It keeps
+the machine awake, goes on after a failure, reruns a failed in-game test once by itself
+(reported as "passed on rerun"), skips a step whose sample worlds are not on this machine,
+and writes a log per step and a summary into `tmp/overnight/<date>-<time>/`, appending it
+to `docs/test-results.md` (gitignored).
+
+```bash
+python3 tools/long_run.py                     # everything
+python3 tools/long_run.py --list              # the steps and their groups
+python3 tools/long_run.py soak client         # only these groups or steps
+python3 tools/long_run.py --soak-hours 8 --soak-players 3
+python3 tools/long_run.py client --pytest-args "-k forge-1.19"
+python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only what failed there
+```
+
+Steps for one machine only (for worlds of your own, say) go in
+`tmp/overnight/local_steps.py`; the docstring at the top of `tools/long_run.py` says how.
+
+### Long runs on Windows and Linux
+
+1. Install Git, Python 3.12 or newer (then `pip install -r requirements-dev.txt`), and
+   Java 21 (Temurin). The legacy Forge builds also
+   need Java 8 and 17; the harness downloads the Java each Minecraft version needs for its
+   own runs.
+2. Clone the repository and build once: `cd core`, then `gradlew.bat cliJar` (Windows) or
+   `./gradlew cliJar`.
+3. Copy the sample worlds you want tested into `Sample Worlds/` (they are not in the
+   repository); steps without theirs are skipped.
+4. Turn off sleep and the screen lock while it runs (the runner asks the system to stay
+   awake, but a policy or a laptop lid can override that). Client tests open game
+   windows: on Linux they need a desktop session, or `xvfb-run python3 tools/long_run.py`
+   on a machine without one.
+5. Run `python tools/long_run.py` from the repository's folder and leave it.
 
 Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.
 
