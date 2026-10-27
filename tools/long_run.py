@@ -6,8 +6,9 @@ Windows, and keep a record of the results.
     python3 tools/long_run.py --list                # the steps and their groups
     python3 tools/long_run.py soak server           # only these groups or steps
     python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200
-                                                    # only what failed there (the in-game
-                                                    # test steps: only their failed tests)
+                                                    # only what failed there, or was stopped
+                                                    # or never reached (the in-game test
+                                                    # steps: only their failed tests)
 
 Steps run one at a time (never two test sessions at once) and the run goes on after a
 failure. A failed in-game test step (server, client) is rerun once at the end of the step
@@ -166,7 +167,7 @@ def tail(path: Path, lines: int = 3) -> list:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('only', nargs='*', help='groups or step names to run (default: all)')
-    parser.add_argument('--list', action='store_true', help='list the steps and exit')
+    parser.add_argument('--list', action='store_true', help='list the steps (or those the other arguments choose) and exit')
     parser.add_argument('--rerun-failed', type=Path, metavar='RUN', help="rerun what failed in an earlier run's folder")
     parser.add_argument('--soak-hours', type=float, default=2)
     parser.add_argument('--soak-players', type=int, default=3, help='fake players in the soak (0: none)')
@@ -179,14 +180,10 @@ def main():
     if args.steps_file != LOCAL_STEPS and not args.steps_file.exists():
         parser.error(f'no such steps file: {args.steps_file}')
     steps = ordered(builtin_steps(args) + local_steps(args.steps_file))
-    if args.list:
-        for s in steps:
-            print(f"{s['group']:14} {s['name']}{'  (only when named)' if s.get('optional') else ''}")
-        return
     previous = {}
     if args.rerun_failed:
         previous = {r['name']: r for r in json.loads((args.rerun_failed / 'summary.json').read_text())['steps']
-                    if r['status'] not in ('ok', 'skipped')}
+                    if r['status'] in ('failed', 'interrupted', 'not run')}
         steps = [s for s in steps if s['name'] in previous]
     if args.only:
         names = set(args.only)
@@ -197,6 +194,10 @@ def main():
     elif not args.rerun_failed:
         steps = [s for s in steps if not s.get('optional')]
 
+    if args.list:  # what this command would run (with no names: also the opt-in steps)
+        for s in (steps if args.only or args.rerun_failed else ordered(builtin_steps(args) + local_steps(args.steps_file))):
+            print(f"{s['group']:14} {s['name']}{'  (only when named)' if s.get('optional') else ''}")
+        return
     out = args.out
     if out is None:
         out = base = REPO / 'tmp' / 'overnight' / time.strftime('%Y-%m-%d-%H%M')
@@ -236,7 +237,8 @@ def main():
             try:
                 if step.get('pytest'):
                     cache = out / 'pytest-cache' / name
-                    if name in previous and (args.rerun_failed / 'pytest-cache' / name).exists():
+                    # A failed test step again: only its failed tests (a stopped one runs whole).
+                    if previous.get(name, {}).get('status') == 'failed' and (args.rerun_failed / 'pytest-cache' / name).exists():
                         shutil.copytree(args.rerun_failed / 'pytest-cache' / name, cache, dirs_exist_ok=True)
                         cmd += ['--last-failed', '--last-failed-no-failures', 'none']
                     cmd += ['-o', f'cache_dir={cache}', *args.pytest_args.split()]
@@ -261,9 +263,13 @@ def main():
                 note(f'   | {line}')
             if interrupted:
                 break
+    # Steps a Ctrl-C kept from running: --rerun-failed runs them too.
+    done = {r['name'] for r in results}
+    results += [{'name': s['name'], 'group': s['group'], 'status': 'not run', 'minutes': 0} for s in steps if s['name'] not in done]
     note(f'{"Interrupted" if interrupted else "Done"} {time.strftime("%Y-%m-%d %H:%M")}: '
          + ', '.join(f'{sum(r["status"] == s for r in results)} {s}'
-                     for s in ('ok', 'passed on rerun', 'failed', 'skipped', 'interrupted') if any(r['status'] == s for r in results)))
+                     for s in ('ok', 'passed on rerun', 'failed', 'skipped', 'interrupted', 'not run')
+                     if any(r['status'] == s for r in results)))
     (out / 'summary.json').write_text(json.dumps({'out': str(out), 'steps': results}, indent=1))
     if args.record:
         args.record.parent.mkdir(parents=True, exist_ok=True)
