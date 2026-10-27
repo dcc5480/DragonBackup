@@ -204,8 +204,9 @@ python3 tools/long_run.py client --pytest-args "-k forge-1.19"
 python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only what failed there
 ```
 
-Steps for one machine only (for worlds of your own, say) go in
-`tmp/overnight/local_steps.py`; the docstring at the top of `tools/long_run.py` says how.
+Steps for one machine only (for worlds of your own, say) can
+go in a Python file you create and pass with `--steps-file`; the docstring at the top of
+`tools/long_run.py` gives its form.
 
 ### Long runs on Windows and Linux
 

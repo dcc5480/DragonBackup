@@ -22,8 +22,9 @@ tmp/overnight/<date>-<time>) and appends the summary and the steps' reports to -
 (default docs/test-results.md, gitignored). Ctrl-C stops the running step and still writes
 both.
 
-More steps can be added for this machine only in tmp/overnight/local_steps.py (gitignored):
-a module defining STEPS, a list of dicts with "name", "group", "cmd" (a list; "{python}",
+More steps for one machine only (for worlds of your own, say) can be
+added in a Python file you create: --steps-file FILE, or tmp/overnight/local_steps.py (tmp/ is
+gitignored) if it exists. It defines STEPS, a list of dicts with "name", "group", "cmd" (a list; "{python}",
 "{out}" and "{repo}" are filled in), and optionally "inputs" (paths that must exist) and
 "env", "platforms" (sys.platform values it runs on) and "optional" (run only when named).
 The groups "rebuild" and "ingest" have their places in the order for such steps.
@@ -97,10 +98,10 @@ def builtin_steps(args) -> list:
     ]
 
 
-def local_steps() -> list:
-    if not LOCAL_STEPS.exists():
+def local_steps(path: Path) -> list:
+    if not path.exists():
         return []
-    spec = importlib.util.spec_from_file_location('local_steps', LOCAL_STEPS)
+    spec = importlib.util.spec_from_file_location('local_steps', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return list(module.STEPS)
@@ -172,9 +173,12 @@ def main():
     parser.add_argument('--pytest-args', default='', help='extra arguments for the test steps, e.g. "-k forge"')
     parser.add_argument('--out', type=Path)
     parser.add_argument('--record', type=Path, default=REPO / 'docs' / 'test-results.md')
+    parser.add_argument('--steps-file', type=Path, default=LOCAL_STEPS, help='extra steps for this machine (see above)')
     args = parser.parse_args()
 
-    steps = ordered(builtin_steps(args) + local_steps())
+    if args.steps_file != LOCAL_STEPS and not args.steps_file.exists():
+        parser.error(f'no such steps file: {args.steps_file}')
+    steps = ordered(builtin_steps(args) + local_steps(args.steps_file))
     if args.list:
         for s in steps:
             print(f"{s['group']:14} {s['name']}{'  (only when named)' if s.get('optional') else ''}")
