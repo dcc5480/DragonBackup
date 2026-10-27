@@ -4,7 +4,8 @@
 A first world is backed up into a store on a fresh disk image; then a much larger world is
 backed up into the same store with only a little space left (each of --free MB in turn,
 filled up to with a filler file). However each of those backups ends, the store must still
-deep-verify and its newest complete snapshot restore exactly; finally, with the filler gone,
+deep-verify and its newest complete snapshot restore exactly, and a failed one must say the
+disk is full; finally, with the filler gone,
 the large backup must succeed and restore exactly. The worlds are only read.
 
     python3 tools/full_disk.py
@@ -64,7 +65,17 @@ def fill_to(volume: Path, free: int) -> None:
                     f.flush()
         except OSError:
             pass
-    os.truncate(filler, max(0, filler.stat().st_size - free))
+    # Shortening a file on a full APFS volume can itself fail for want of space: write it again shorter.
+    size = filler.stat().st_size - free
+    filler.unlink()
+    with open(filler, 'wb') as f:
+        try:
+            while size > 0:
+                f.write(block[:min(size, len(block))])
+                size -= len(block)
+            f.flush()
+        except OSError:
+            pass
 
 
 def snapshots(store: Path) -> list:
@@ -145,7 +156,10 @@ def main():
             print(json.dumps(final_row), flush=True)
         finally:
             subprocess.run(['hdiutil', 'detach', '-force', str(volume)], capture_output=True)
-    ok = all(r['verify_deep_ok'] and r['newest_restores_exactly'] for r in rows) and rows[-1]['backup_exit'] == 0
+    for r in rows[:-1]:  # a failure says why, in words a player understands
+        r['says_disk_full'] = r['backup_exit'] == 0 or ' is full' in ' '.join(r.get('message') or [])
+    ok = (all(r['verify_deep_ok'] and r['newest_restores_exactly'] for r in rows) and rows[-1]['backup_exit'] == 0
+          and all(r['says_disk_full'] for r in rows[:-1]))
     lines = ['free MB  backup exit  verify deep  newest exact  message']
     lines += [f"{str(r['free_mb']):>7}  {r['backup_exit']:11}  {str(r['verify_deep_ok']):11}  {str(r['newest_restores_exactly']):12}  "
               f"{' '.join(r.get('message') or [])[:120]}" for r in rows]

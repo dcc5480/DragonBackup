@@ -61,6 +61,8 @@ public class BackupProcess {
     private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
+    /** A temp copy that failed with less than this left on its disk failed because the disk is full. */
+    private static final long LOW_SPACE = 64L * 1024L * 1024L;
     private static final List<String> pendingStartupNotifications = new ArrayList<String>();
     /** The store location notice is among pendingStartupNotifications (see queueStoreLocationNotice). */
     private static boolean storeLocationNoticePending;
@@ -1007,7 +1009,7 @@ public class BackupProcess {
 
         try {
             if (!prepareTempWorldCopy(helper, target.worldRoot, target.worldName)) {
-                return StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy", false);
+                return StandaloneBackupResult.failed(target.worldName, helper.tempCopyFailure, false);
             }
 
             Process backupProcess = helper.spawnBackupProcess(snapshotName, forceValidate, includeEnvironment);
@@ -1054,10 +1056,10 @@ public class BackupProcess {
             tempSessionDir.mkdirs();
             tempCopyDir.mkdirs();
 
-            return helper.copyTree(worldRoot, tempCopyDir.toPath());
+            return helper.tempCopyDone(helper.copyTree(worldRoot, tempCopyDir.toPath()));
         } catch (Exception e) {
             Log.error("Failed to create temp copy for {}", worldRoot, e);
-            return false;
+            return helper.tempCopyDone(false);
         }
     }
 
@@ -2679,7 +2681,7 @@ public class BackupProcess {
 
             try {
                 if (!prepareTempWorldCopy(trackedHelper, target.worldRoot, target.worldName)) {
-                    return StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy", false);
+                    return StandaloneBackupResult.failed(target.worldName, trackedHelper.tempCopyFailure, false);
                 }
 
                 Process backupProcess = trackedHelper.spawnBackupProcess(
@@ -2805,6 +2807,8 @@ public class BackupProcess {
                 command.add("--progress-file");
                 command.add(progressFilePath.toAbsolutePath().toString());
                 // What the swap replaces with the current copy (every world among it) is not written at all.
+                // Confirmed in game already (/dragonbackup restore confirm, after the warning).
+                command.add("--confirm");
                 Collections.addAll(command, "--swap-into", liveEnvironmentRoot.toAbsolutePath().toString(), "--snapshot-kind",
                     "environment", "--backup-policy-file", DragonBackupConfig.getEnvironmentPolicyFile().toAbsolutePath().toString(),
                     "--restore-policy-file", DragonBackupConfig.getEnvironmentRestorePolicyFile().toAbsolutePath().toString());
@@ -3502,7 +3506,7 @@ public class BackupProcess {
                         try {
                             helper.pauseSavingAndWait("all-world backup");
                             if (!helper.createTempWorldCopy()) {
-                                result = StandaloneBackupResult.failed(target.worldName, "failed to create temp world copy", false);
+                                result = StandaloneBackupResult.failed(target.worldName, helper.tempCopyFailure, false);
                             } else {
                                 helper.enableWorldSaving();
                                 Process backupProcess = helper.spawnBackupProcess(snapshotName, false, false);
@@ -3872,7 +3876,7 @@ public class BackupProcess {
                 if (!createTempWorldCopy()) {
                     // Re-enable saving before aborting
                     enableWorldSaving();
-                    notifyFailure("Failed to create temp world copy");
+                    notifyFailure(tempCopyFailure);
                     return;
                 }
 
@@ -4194,6 +4198,37 @@ public class BackupProcess {
         }
 
         private boolean createTempWorldCopy() {
+            return tempCopyDone(copyWorldToTemp());
+        }
+
+        /** Why the last temp copy failed (shown to operators), set when it fails. */
+        String tempCopyFailure = "failed to create temp world copy";
+
+        /**
+         * After a temp copy: a failed one is deleted at once (a copy cut short by a full disk
+         * would otherwise keep the space the game needs to save), and its reason says so when
+         * the disk holding it is (nearly) full.
+         */
+        boolean tempCopyDone(boolean ok) {
+            if (ok) {
+                return true;
+            }
+            Path base = new File(DragonBackupConfig.getTempCopyBase()).toPath();
+            long free;
+            try {
+                free = existingPathForUsage(base).toFile().getUsableSpace();
+            } catch (Exception e) {
+                free = -1L;  // unknown: not called full
+            }
+            tempCopyFailure = free >= 0L && free < LOW_SPACE
+                ? "failed to create temp world copy: the disk holding " + base + " is full (" + formatBytes(free)
+                    + " free); the partial copy was deleted. Free some space there, or set tempCopyBase to a drive with more room"
+                : "failed to create temp world copy";
+            deleteTempCopy();
+            return false;
+        }
+
+        private boolean copyWorldToTemp() {
             try {
                 String timestamp = String.valueOf(Instant.now().getEpochSecond());
                 Path worldRoot = resolveWorldRoot();

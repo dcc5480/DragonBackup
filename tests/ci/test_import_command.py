@@ -276,7 +276,7 @@ def test_import_with_environments(tmp_path):
     assert len(records) == 5 and sum(1 for r in records if r['source'] is None) == 2
 
     out = tmp_path / 'restored-env'
-    assert cli('--store', str(env_store), 'restore', '1', str(out)).returncode == 0
+    assert cli('--store', str(env_store), 'restore', '1', str(out), '--confirm').returncode == 0
     assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 12
     assert (out / 'server.properties').exists()
     assert (out / 'logs' / 'latest.log').read_text() == 'log\n'
@@ -327,7 +327,7 @@ def test_import_large_environment_file(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'world-20190426.zip (0.07 GB) is backed up in parts' in proc.stderr
     out = tmp_path / 'restored'
-    assert cli('--store', str(tmp_path / 'stores' / '_environments' / 'server'), 'restore', '0', str(out)).returncode == 0
+    assert cli('--store', str(tmp_path / 'stores' / '_environments' / 'server'), 'restore', '0', str(out), '--confirm').returncode == 0
     assert (out / 'world-20190426.zip').read_bytes() == big
 
 
@@ -351,7 +351,7 @@ def test_import_environment_from_the_worlds_archive(tmp_path):
     env_store = tmp_path / 'stores' / '_environments' / 'server'
     assert [m.get('linked_environment_snapshot_version') for m in _snapshot_metadata(store)] == [None, 0]
     out = tmp_path / 'restored-env'
-    assert cli('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
+    assert cli('--store', str(env_store), 'restore', '0', str(out), '--confirm').returncode == 0
     assert (out / 'mods' / 'somemod.jar').read_bytes() == bytes(range(256)) * 11
     assert not (out / 'world').exists()
 

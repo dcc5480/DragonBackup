@@ -136,7 +136,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
         assert 'fail' not in result.lower(), result
         env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         contents = tmp_path / 'env-snapshot-0'
-        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
         assert not (contents / LEVEL).exists(), 'the world folder leaked into the environment snapshot'

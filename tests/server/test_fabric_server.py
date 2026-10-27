@@ -298,7 +298,7 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
         server.wait_for_log(r'Environment: old copy/ holds a world', timeout=30, start=mark)
         env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         env_contents = tmp_path / 'env-snapshot-0'
-        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env_contents))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env_contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env_contents / 'config' / 'marker_a.txt').exists()
         assert not (env_contents / 'survival').exists(), 'the world folder leaked into the environment snapshot'

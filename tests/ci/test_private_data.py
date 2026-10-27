@@ -69,7 +69,7 @@ def test_a_store_without_its_private_folder_restores_with_its_environment(tmp_pa
     shutil.copytree(backups, shared, ignore=shutil.ignore_patterns('private'))
     shutil.rmtree(backups)  # the recorded paths lead nowhere now
     out = tmp_path / 'out' / 'World'
-    proc = cli('--store', str(shared / 'World'), 'restore', '0', str(out), '--restore-environment')
+    proc = cli('--store', str(shared / 'World'), 'restore', '0', str(out), '--restore-environment', '--confirm')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert (out.parent / 'game' / 'config' / 'mod.cfg').read_text() == 'a=1\n'
     entry = listing(shared / 'World')[0]
@@ -84,7 +84,7 @@ def test_a_moved_store_follows_its_links(tmp_path):
     moved = tmp_path / 'moved' / 'dragon_backups'
     shutil.move(str(backups), str(moved))
     out = tmp_path / 'out' / 'World'
-    proc = cli('--store', str(moved / 'World'), 'restore', '0', str(out), '--restore-environment')
+    proc = cli('--store', str(moved / 'World'), 'restore', '0', str(out), '--restore-environment', '--confirm')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert (out.parent / 'game' / 'config' / 'mod.cfg').exists()
     # Writing the manifest again (a note) records where the environment store is now.

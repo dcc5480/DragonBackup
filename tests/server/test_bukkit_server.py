@@ -99,7 +99,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
 
         env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         env = tmp_path / 'environment'
-        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(env), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (env / 'plugins' / 'DragonBackup' / 'dragonbackup.json').exists()
         for folder in (*save_folders(mc_version), 'lobby', 'dragon_backups', 'bluemap'):
@@ -225,7 +225,7 @@ def test_environment_restore(tmp_path, loader, mc_version):
         assert 'fail' not in result.lower(), result
         env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         contents = tmp_path / 'env-snapshot-0'
-        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
         assert (contents / 'plugins' / built_bukkit_plugin_jar().name).exists()

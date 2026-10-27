@@ -144,7 +144,7 @@ def main():
 
     restored, env_restored = work / 'restored', work / 'restored-environment'
     proc, seconds = cli('restore', str(len(worlds) - 1), str(restored),
-                        *(['--restore-environment', '--environment-output', str(env_restored)] if env_store else []))
+                        *(['--restore-environment', '--confirm', '--environment-output', str(env_restored)] if env_store else []))
     out(f'restore newest{" with its environment" if env_store else ""}: {"OK" if proc.returncode == 0 else "FAILED"} '
         f'({seconds:.1f} s)')
     if proc.returncode != 0:

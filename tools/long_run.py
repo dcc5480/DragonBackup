@@ -25,8 +25,8 @@ both.
 More steps can be added for this machine only in tmp/overnight/local_steps.py (gitignored):
 a module defining STEPS, a list of dicts with "name", "group", "cmd" (a list; "{python}",
 "{out}" and "{repo}" are filled in), and optionally "inputs" (paths that must exist) and
-"env" and "platforms" (sys.platform values it runs on). The groups "rebuild" and "ingest"
-have their places in the order for such steps.
+"env", "platforms" (sys.platform values it runs on) and "optional" (run only when named).
+The groups "rebuild" and "ingest" have their places in the order for such steps.
 """
 from __future__ import annotations
 
@@ -177,7 +177,7 @@ def main():
     steps = ordered(builtin_steps(args) + local_steps())
     if args.list:
         for s in steps:
-            print(f"{s['group']:12} {s['name']}")
+            print(f"{s['group']:14} {s['name']}{'  (only when named)' if s.get('optional') else ''}")
         return
     previous = {}
     if args.rerun_failed:
@@ -190,6 +190,8 @@ def main():
         if unknown:
             parser.error(f'unknown steps or groups: {", ".join(sorted(unknown))} (see --list)')
         steps = [s for s in steps if s['name'] in names or s['group'] in names]
+    elif not args.rerun_failed:
+        steps = [s for s in steps if not s.get('optional')]
 
     out = args.out
     if out is None:

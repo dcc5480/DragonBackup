@@ -9,6 +9,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.DiskFull;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 import io.github.dcc5480.dragonbackup.core.util.Log;
@@ -23,6 +24,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -555,12 +557,14 @@ final class ModCommands {
                     verbose(verbose, "[mod-backup] Environment snapshot version: " + environmentVersion);
                 } catch (IOException | RuntimeException e) {
                     Log.exception("Environment backup failed: " + e.getMessage(), e);
-                    Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "environment backup failed: " + e.getMessage(),
-                            displayName, storePath, environmentStorePath, null, null, environmentCleanupRoot);
+                    if (!freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath)) {
+                        Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "environment backup failed: " + e.getMessage(),
+                                displayName, storePath, environmentStorePath, null, null, environmentCleanupRoot);
+                    }
                     Map<String, Object> n = new LinkedHashMap<>();
                     n.put("status", "backup_failed");
                     n.put("timestamp", Orphans.now());
-                    n.put("reason", "environment backup failed: " + e.getMessage());
+                    n.put("reason", "environment backup failed: " + DiskFull.message(e, environmentStorePath, tempCopyRoot, storePath));
                     n.put("store_path", storePath.toString());
                     n.put("environment_store_path", environmentStorePath.toString());
                     n.put("temp_copy_path", tempCopyRoot != null ? tempCopyRoot.toString() : null);
@@ -640,16 +644,18 @@ final class ModCommands {
                 }
             } catch (IOException | RuntimeException e) {
                 Log.exception("Backup failed: " + e.getMessage(), e);
-                Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", String.valueOf(e.getMessage()), displayName, storePath,
-                        environmentStorePath, null, environmentVersion, environmentCleanupRoot);
+                if (!freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, storePath, environmentStorePath)) {
+                    Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", String.valueOf(e.getMessage()), displayName, storePath,
+                            environmentStorePath, null, environmentVersion, environmentCleanupRoot);
+                }
                 Map<String, Object> n = new LinkedHashMap<>();
                 n.put("status", "backup_failed");
                 n.put("timestamp", Orphans.now());
-                n.put("reason", String.valueOf(e.getMessage()));
+                n.put("reason", DiskFull.message(e, storePath, tempCopyRoot, environmentStorePath));
                 n.put("store_path", storePath.toString());
                 n.put("environment_store_path", environmentStorePath != null ? environmentStorePath.toString() : null);
                 writeNotification(notifyPath, n);
-                verbose(verbose, "[mod-backup] ERROR: Backup failed: " + e.getMessage());
+                verbose(verbose, "[mod-backup] ERROR: Backup failed: " + DiskFull.message(e, storePath, tempCopyRoot, environmentStorePath));
                 return 1;
             }
 
@@ -956,7 +962,7 @@ final class ModCommands {
             Map<String, Object> n = new LinkedHashMap<>();
             n.put("status", "backup_failed");
             n.put("timestamp", Orphans.now());
-            n.put("reason", String.valueOf(e.getMessage()));
+            n.put("reason", DiskFull.message(e, storePath));
             n.put("environment_store_path", storePath.toString());
             writeNotification(notifyPath, n);
             return 1;
@@ -984,6 +990,41 @@ final class ModCommands {
     // restore (mod options), snapshot-counts, list --json, restore-files
     // ------------------------------------------------------------------------------
 
+    /**
+     * A backup that failed because a disk is full deletes its temp copies at once instead of
+     * keeping them for a later look: the game needs that space to save the world.
+     */
+    private static boolean freedWhenFull(Throwable e, Path orphanManifest, Path tempCopyRoot, Path environmentCopyRoot,
+                                         Path... stores) {
+        java.util.List<Path> places = new ArrayList<>(Arrays.asList(stores));
+        places.add(tempCopyRoot);
+        if (!DiskFull.means(e, places.toArray(new Path[0]))) {
+            return false;
+        }
+        boolean freed = true;
+        for (Path copy : new Path[] {tempCopyRoot, environmentCopyRoot}) {
+            if (copy == null || !Files.exists(copy)) {
+                continue;
+            }
+            try {
+                FileOps.deleteWithRetries(copy);
+                Orphans.remove(orphanManifest, Orphans.TEMPCOPY, copy);
+                Log.info("Deleted the temp copy " + copy + " at once: the disk is full");
+            } catch (IOException | RuntimeException failed) {
+                Log.warning("Failed to delete the temp copy " + copy + ": " + failed.getMessage());
+                freed = false;
+            }
+        }
+        return freed;
+    }
+
+    static final String ENVIRONMENT_RESTORE_WARNING = String.join(System.lineSeparator(),
+            "This restores an environment snapshot: the game folder's mods, configs and scripts as they were backed up.",
+            "Mods and scripts are programs: they run with your account's rights when a game starts from the restored",
+            "folder. Restore an environment only from your own backups, or from a source you would trust with a modpack;",
+            "a store from someone else deserves the same care as any modpack or world download.",
+            "Nothing was restored. Run the same command again with --confirm to restore it.");
+
     @SuppressWarnings("unchecked")
     int restore(Main.ArgsView a, Path storePath) throws IOException {
         if (a.positional().size() < 2) {
@@ -1007,6 +1048,15 @@ final class ModCommands {
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.loadMain(store, version);
             Map<String, Object> linked = linkedEnvironment(manifest, environmentSource);
+            Object kind = manifest.getOrDefault("snapshot_kind", "world");
+            if (("environment".equals(kind) || (restoreEnvironment && "world".equals(kind))) && !a.flag("--confirm")) {
+                if (meter != null) {
+                    meter.finish();
+                }
+                // As in game, where /dragonbackup restore confirm follows the warning (the mods pass --confirm then).
+                err.println(ENVIRONMENT_RESTORE_WARNING);
+                return 1;
+            }
             if (progress != null || meter != null) {
                 long[] size = Restorer.restoreSize(store, Manifests.load(store, version));
                 if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world")) && linked != null) {
@@ -1068,9 +1118,6 @@ final class ModCommands {
                     }
                     envOutput = output.getParent().resolve(FileOps.sanitizeStoreName(envName));
                 }
-                // Shown even with -q, like other warnings.
-                err.println("Warning: the environment holds mods and scripts, which run when the game starts from "
-                        + envOutput + ": use it only if the store is your own, or from a source you would trust with a modpack.");
                 try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
                     Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
                     envRestorer.onRegionProcessed = restoreProgress(progress, meter, true);
@@ -1096,7 +1143,7 @@ final class ModCommands {
                 meter.finish();
             }
             // Errors are shown even with -q, which only silences progress.
-            err.println("Error: " + e.getMessage());
+            err.println("Error: " + DiskFull.message(e, output, storePath));
             return 1;
         }
     }

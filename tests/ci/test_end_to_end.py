@@ -195,7 +195,13 @@ def test_environment_backup_and_restore_via_cli(tmp_path):
     env_store = store.parent / '_environments' / 'game'  # sibling of the world store by default
     assert cli('--store', str(env_store), 'verify', 'all', '--deep').returncode == 0
     out = tmp_path / 'restored-env'
-    assert cli('--store', str(env_store), 'restore', '0', str(out)).returncode == 0
+    # Mods and scripts run code: without --confirm the restore stops with a warning, writing nothing.
+    for refused in (cli('--store', str(env_store), 'restore', '0', str(out)),
+                    cli('--store', str(store), 'restore', '1', str(tmp_path / 'restored-world'), '--restore-environment')):
+        assert refused.returncode == 1, refused.stdout + refused.stderr
+        assert 'Run the same command again with --confirm' in refused.stderr, refused.stderr
+    assert not out.exists() and not (tmp_path / 'restored-world').exists()
+    assert cli('--store', str(env_store), 'restore', '0', str(out), '--confirm').returncode == 0
     assert (out / 'config' / 'somemod.cfg').read_text() == 'enabled=true\n'
     assert (out / 'mods' / 'somemod-1.0.jar').read_bytes() == bytes(range(256)) * 40
     assert not (out / 'mods' / 'othermod.jar').exists()
@@ -256,7 +262,7 @@ def test_large_files_are_stored_in_parts(tmp_path):
     assert own('--store', str(env_store), 'verify', 'all', '--deep').returncode == 0
     for snapshot, expected in ((0, original), (2, bytes(big))):
         restored = tmp_path / f'restored-{snapshot}'
-        proc = own('--store', str(env_store), 'restore', str(snapshot), str(restored))
+        proc = own('--store', str(env_store), 'restore', str(snapshot), str(restored), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (restored / 'world-old.zip').read_bytes() == expected
         assert (restored / 'config' / 'a.cfg').read_text() == 'a=1\n'

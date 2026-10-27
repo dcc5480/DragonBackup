@@ -61,7 +61,7 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
 
         env_store = next((root / 'dragon_backups' / '_environments').iterdir())
         contents = tmp_path / 'env-snapshot-0'
-        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents))
+        proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(contents), '--confirm')
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (contents / 'config' / 'marker_a.txt').exists()
         assert not (contents / 'saves').exists(), 'the saves folder leaked into the environment snapshot'

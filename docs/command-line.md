@@ -335,7 +335,10 @@ dragonbackup --store dragon_backups/world restore 42 restored-world
 restores snapshot 42 into the new folder `restored-world`. To use it, stop the server (or
 close the world), move the old world folder away and put the restored one in its place.
 `--restore-environment` also restores the environment snapshot made with it, into a
-folder next to the restored world. A snapshot with symbolic links that
+folder next to the restored world. An environment holds mods and scripts, which run when
+the game starts, so restoring one (this way, or from an environment store) needs
+`--confirm` too: without it the command stops with a warning before writing anything, as
+the in-game restore asks for `/dragonbackup restore confirm`. A snapshot with symbolic links that
 point outside the restored folder is refused unless `--outside-links ignore` restores it
 without them or `--outside-links on` makes them again too (only for your own backups; see
 [the guide](guide.md#leaving-more-out)). (The in-game `/dragonbackup restore` does all of this

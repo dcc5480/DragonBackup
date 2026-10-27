@@ -70,7 +70,7 @@ public final class Main {
             err.println("Error: " + e.getMessage());
             return ChunkRestorer.REFUSED_EXIT_CODE;
         } catch (IOException | RuntimeException e) {
-            err.println("Error: " + e.getMessage());
+            err.println("Error: " + io.github.dcc5480.dragonbackup.core.util.DiskFull.message(e, m.storePath));
             if (System.getenv("DRAGONBACKUP_DEBUG") != null) {
                 e.printStackTrace(err);
             }
