@@ -940,9 +940,17 @@ public final class DragonBackupCommands {
         } else {
             source.sendMessage("§6[DragonBackup] Restore requested for environment snapshot #" + environmentSnapshotVersion + ".");
         }
+        if (environmentSnapshotVersion != null) {
+            source.sendMessage(ENVIRONMENT_TRUST_WARNING);
+        }
         source.sendMessage("§6[DragonBackup] To start a restore, read the instructions by running '/dragonbackup restore help (page)'.");
         source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin (/dragonbackup restore cancel: don't).");
     }
+
+    /** Mods and scripts are code: a store from elsewhere deserves the trust a modpack download does. */
+    static final String ENVIRONMENT_TRUST_WARNING = "§e[DragonBackup] An environment snapshot brings back mods and scripts, "
+        + "which run when the game starts: restore one only from your own backups, or from a source you would trust "
+        + "with a modpack.";
 
     static final String CHUNKS_USAGE = "/dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2> [dimension]] [force] [note]";
     static final String CHUNK_BACKUP_USAGE = "/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [note]";

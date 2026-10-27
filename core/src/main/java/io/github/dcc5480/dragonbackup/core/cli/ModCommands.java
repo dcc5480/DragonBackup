@@ -1068,6 +1068,9 @@ final class ModCommands {
                     }
                     envOutput = output.getParent().resolve(FileOps.sanitizeStoreName(envName));
                 }
+                // Shown even with -q, like other warnings.
+                err.println("Warning: the environment holds mods and scripts, which run when the game starts from "
+                        + envOutput + ": use it only if the store is your own, or from a source you would trust with a modpack.");
                 try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
                     Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
                     envRestorer.onRegionProcessed = restoreProgress(progress, meter, true);

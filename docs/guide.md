@@ -433,7 +433,7 @@ stores, other mods' `backup/` and `backups/` folders, saved logins, Dragon Backu
 and a world's `dragonbackup/` folder (its rules and levels), and (for environment restores)
 every world are kept, even if a rule lets them into backups.
 
-Rule files from versions before 0.1.0 (`.dragonbackupignore` and its variants) are moved to
+Rule files from early development versions (`.dragonbackupignore` and its variants) are moved to
 these names once.
 
 Symbolic links (and Windows junctions) are backed up as links, not followed: what a link
@@ -618,6 +618,21 @@ replaces a player's UUID or name everywhere in a store
 files backed up before a `?` rule named them into the private part, in every backup
 (`move-main` moves them back, and `apply-private-rules` puts every path where the rules
 now say; [command line](command-line.md#moving-files-into-or-out-of-the-private-part)).
+
+### Restoring backups from someone else
+
+A store from someone else deserves the same care as any modpack or world download, because
+that is what it holds: a restore puts back exactly what was backed up. Dragon Backup checks
+that a store is undamaged and that a restore stays inside its folder, but it cannot tell
+whether what someone backed up is safe:
+
+- **An environment backup holds mods, configs and scripts**, and mods and scripts are
+  programs that run with your account's rights when the game starts. Restore one only from
+  your own backups, or from a source you would trust with a modpack.
+- **A world can hold data packs** (which run game commands) and chunks or items built to
+  crash or lag the game, and old Minecraft versions have known security flaws in how they
+  read data. Open a world from elsewhere on an up-to-date version where you can, as with
+  any downloaded world.
 
 ### Deleting backups
 

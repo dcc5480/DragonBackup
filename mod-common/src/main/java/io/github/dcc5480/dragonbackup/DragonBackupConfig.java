@@ -21,8 +21,8 @@ import java.nio.file.StandardCopyOption;
  */
 public class DragonBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    // Rule files, in <mod directory>/rules/ (gitignore syntax). The names before 0.1.0's
-    // release were dot files in the mod directory; they are moved once.
+    // Rule files, in <mod directory>/rules/ (gitignore syntax). Early development versions kept
+    // them as dot files in the mod directory; they are moved once.
     private static final String RULES_DIRECTORY = "rules";
     private static final String WORLD_POLICY_FILE_NAME = "world-backup.txt";
     private static final String ENVIRONMENT_POLICY_FILE_NAME = "environment-backup.txt";
@@ -146,7 +146,7 @@ public class DragonBackupConfig {
      * written once and never updated, so the line says which version wrote them (a test keeps
      * this equal to every build's mod_version).
      */
-    static final String RULES_VERSION = "0.1.0";
+    static final String RULES_VERSION = "0.9.0";
     private static final String WRITTEN_BY =
         "# Written by Dragon Backup " + RULES_VERSION + ": the comments describe that version's defaults and syntax\n"
         + "# (this file is not updated by later versions; see the guide for the current ones).\n";

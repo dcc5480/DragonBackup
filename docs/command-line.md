@@ -6,8 +6,8 @@ world or single files into a folder, back up world folders, and import backups m
 other tools. It needs Java 8 or newer, which any Minecraft install has.
 
 ```bash
-java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar help
-java -jar dragonbackup-0.1.0-mc.1.21.11-fabric.jar help restore-files
+java -jar dragonbackup-0.9.0-mc.1.21.11-fabric.jar help
+java -jar dragonbackup-0.9.0-mc.1.21.11-fabric.jar help restore-files
 ```
 
 `help` lists the commands, and `help COMMAND` (or `COMMAND --help`) shows a command's
@@ -400,7 +400,7 @@ this order:
 1. the built-in defaults for a world or a game folder;
 2. `--policy-file` (the mods pass their shared `world-backup.txt` or
    `environment-backup.txt` here);
-3. the folder's own rules: `.dragonbackupignore` (from before 0.1.0), then
+3. the folder's own rules: `.dragonbackupignore` (from early development versions), then
    `dragonbackup/rules/backup.txt`, each from top to bottom;
 4. every `--exclude`, then every `--include` (a `!` rule), then every `--private` (a `?`
    rule), in the order given within each kind.

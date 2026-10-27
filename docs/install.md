@@ -11,11 +11,11 @@ Once it is installed, see [using Dragon Backup](guide.md).
 
 | Loader | Minecraft versions | Jar |
 |---|---|---|
-| Fabric (with Fabric API) | every release from 1.14.1 to 26.3 | `dragonbackup-0.1.0-mc.<version>-fabric.jar` |
-| NeoForge | 1.20.3-26.3 | `dragonbackup-0.1.0-mc.<version>-neoforge.jar` |
-| Forge | 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1, 1.18-26.3 | `dragonbackup-0.1.0-mc.<version>-forge.jar` |
-| Forge | 1.12.2, 1.10.2, 1.8.9, 1.7.10, 1.6.4, 1.5.2 | `dragonbackup-forge-<version>-0.1.0.jar` |
-| Bukkit: Spigot, Paper and forks (not Folia yet) | 1.8.8 and later | `dragonbackup-bukkit-0.1.0.jar` |
+| Fabric (with Fabric API) | every release from 1.14.1 to 26.3 | `dragonbackup-0.9.0-mc.<version>-fabric.jar` |
+| NeoForge | 1.20.3-26.3 | `dragonbackup-0.9.0-mc.<version>-neoforge.jar` |
+| Forge | 1.14.4-1.15.2, 1.16.1-1.16.5, 1.17.1, 1.18-26.3 | `dragonbackup-0.9.0-mc.<version>-forge.jar` |
+| Forge | 1.12.2, 1.10.2, 1.8.9, 1.7.10, 1.6.4, 1.5.2 | `dragonbackup-0.9.0-mc.<version>-forge.jar` |
+| Bukkit: Spigot, Paper and forks (not Folia yet) | 1.8.8 and later | `dragonbackup-0.9.0-bukkit.jar` |
 
 Most jars cover several Minecraft versions: [version coverage](versions.md) lists the
 jar for each version and the oldest loader build it needs.
@@ -42,7 +42,7 @@ server's `lib/` folder (the Internet Archive keeps one; Forge checks its SHA-1,
 
 ### Paper, Spigot and other Bukkit servers
 
-1. Put `dragonbackup-bukkit-0.1.0.jar` in the server's `plugins/` folder.
+1. Put `dragonbackup-0.9.0-bukkit.jar` in the server's `plugins/` folder.
 2. Start the server.
 
 Operators can use `/dragonbackup`; see [who can use it](guide.md#who-can-use-it) for the

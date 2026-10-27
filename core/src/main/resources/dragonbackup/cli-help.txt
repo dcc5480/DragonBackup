@@ -370,7 +370,9 @@ back up the current world first.
 Options:
   -r, --region KEY         Restore only this region file, as named in the store
                            (for example region/r.0.0.mca; repeatable)
-  --restore-environment    Also restore the linked environment snapshot
+  --restore-environment    Also restore the linked environment snapshot (mods and
+                           scripts run when the game starts: only from a store you
+                           would trust like a modpack)
   --environment-output DIR Where to restore it (default: a folder next to OUTPUT named
                            after the environment)
   --outside-links MODE     Symbolic links that point outside OUTPUT: off (the default)

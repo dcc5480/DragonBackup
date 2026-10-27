@@ -2,6 +2,10 @@ package io.github.dcc5480.dragonbackup.autopilot;
 
 import io.github.dcc5480.dragonbackup.compat.SingleplayerCompat;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.neoforged.fml.common.Mod;
 
 import java.io.IOException;
@@ -16,6 +20,9 @@ import java.nio.file.Paths;
  * autopilot/request.txt, with ops open_world, command, leave_world and quit; each runs once
  * on the client thread and is acknowledged in the log as "[Autopilot] ack <id> ok|error",
  * and state changes are logged as "[Autopilot] event title_screen|joined|left".
+ * While a world it was asked to open loads, it answers the "Worlds using Experimental
+ * Settings are not supported" question with "I know what I'm doing!" (logged as "event
+ * confirmed"): some NeoForge builds (20.5 betas) mark their worlds experimental.
  */
 @Mod("dragonbackup_autopilot")
 public final class Autopilot {
@@ -25,6 +32,8 @@ public final class Autopilot {
     private static boolean announcedTitle;
     private static boolean inWorld;
     private static int tickCounter;
+    private static boolean opening;
+    private static Screen confirmed;
 
     public Autopilot() {
         AutopilotTicks.afterClientTick(() -> tick(Minecraft.getInstance()));
@@ -39,9 +48,13 @@ public final class Autopilot {
         if (nowInWorld != inWorld) {
             inWorld = nowInWorld;
             log(nowInWorld ? "event joined" : "event left");
+            opening = false;
             if (!nowInWorld) {
                 announcedTitle = false;
             }
+        }
+        if (opening && !nowInWorld && client.screen != null && client.screen != confirmed) {
+            confirmLoad(client);
         }
         if (++tickCounter % 10 != 0) {
             return;
@@ -66,6 +79,7 @@ public final class Autopilot {
         try {
             switch (op) {
                 case "open_world":
+                    opening = true;
                     SingleplayerCompat.openWorld(client, argument);
                     break;
                 case "command":
@@ -84,6 +98,19 @@ public final class Autopilot {
             log("ack " + id + " ok " + op);
         } catch (Throwable t) {
             log("ack " + id + " error " + t);
+        }
+    }
+
+    /** Presses the experimental-settings warning's "I know what I'm doing!" button, if shown. */
+    private static void confirmLoad(Minecraft client) {
+        for (GuiEventListener child : client.screen.children()) {
+            if (child instanceof Button button && button.getMessage().getContents() instanceof TranslatableContents key
+                    && key.getKey().equals("selectWorld.backupJoinSkipButton")) {
+                confirmed = client.screen;
+                log("event confirmed " + key.getKey());
+                button.onPress();
+                return;
+            }
         }
     }
 

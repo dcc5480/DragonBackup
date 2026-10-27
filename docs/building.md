@@ -42,7 +42,7 @@ Other versions take their values from the CI matrix:
 
 ```bash
 python3 tools/build_fabric_matrix.py --task build 1.21.11
-# fabric-mod/build/dist/dragonbackup-0.1.0-mc.1.21.11-fabric.jar
+# fabric-mod/build/dist/dragonbackup-0.9.0-mc.1.21.11-fabric.jar
 ```
 
 Version-specific API calls live in `fabric-mod/src/compat/<feature>-<variant>/`; the
@@ -53,7 +53,7 @@ build picks one variant per feature by Minecraft version (see `fabric-mod/build.
 ```bash
 cd neoforge-mod
 ./gradlew build -Pminecraft_version=1.21.1 -Pneo_version=21.1.252 -Pjava_release=21
-# build/dist/dragonbackup-0.1.0-mc.1.21.1-neoforge.jar
+# build/dist/dragonbackup-0.9.0-mc.1.21.1-neoforge.jar
 ```
 
 ## Forge 1.17.1-1.20.1
@@ -61,7 +61,7 @@ cd neoforge-mod
 ```bash
 cd forge-modern
 ./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
-# build/dist/dragonbackup-0.1.0-mc.1.20.1-forge.jar
+# build/dist/dragonbackup-0.9.0-mc.1.20.1-forge.jar
 ```
 
 ## Forge 1.14.4-1.16.5
@@ -69,9 +69,9 @@ cd forge-modern
 ```bash
 cd forge-1165
 ./gradlew build
-# build/dist/dragonbackup-0.1.0-mc.1.16.5-forge.jar
+# build/dist/dragonbackup-0.9.0-mc.1.16.5-forge.jar
 ./gradlew build -Pminecraft_version=1.15.2 -Pforge_version=31.2.57
-# build/dist/dragonbackup-0.1.0-mc.1.15.2-forge.jar
+# build/dist/dragonbackup-0.9.0-mc.1.15.2-forge.jar
 ```
 
 ## Forge 1.20.2 and later
@@ -79,11 +79,11 @@ cd forge-1165
 ```bash
 cd forge-1202
 ./gradlew build -Pminecraft_version=1.21.1 -Pforge_version=52.1.0 -Pjava_release=21
-# build/dist/dragonbackup-0.1.0-mc.1.21.1-forge.jar
+# build/dist/dragonbackup-0.9.0-mc.1.21.1-forge.jar
 
 cd forge-12111
 ./gradlew build -Pminecraft_version=26.3 -Pforge_version=66.0.9 -Pjava_release=25
-# build/dist/dragonbackup-0.1.0-mc.26.3-forge.jar
+# build/dist/dragonbackup-0.9.0-mc.26.3-forge.jar
 ```
 
 ## Forge 1.7.10 and 1.12.2
@@ -93,11 +93,11 @@ RetroFuturaGradle runs only on JDK 25:
 ```bash
 cd forge-mod      # 1.7.10
 ./gradlew build
-# build/dist/dragonbackup-0.1.0-mc.1.7.10-forge.jar
+# build/dist/dragonbackup-0.9.0-mc.1.7.10-forge.jar
 
 cd forge-1122     # 1.12.2
 ./gradlew build
-# build/dist/dragonbackup-0.1.0-mc.1.12.2-forge.jar
+# build/dist/dragonbackup-0.9.0-mc.1.12.2-forge.jar
 ```
 
 ## Forge 1.10.2 and 1.8.9
@@ -106,23 +106,23 @@ cd forge-1122     # 1.12.2
 
 ```bash
 cd forge-1102
-./gradlew build                      # build/dist/dragonbackup-0.1.0-mc.1.10.2-forge.jar
-./gradlew build -Pmc_version=1.8.9   # build/dist/dragonbackup-0.1.0-mc.1.8.9-forge.jar
+./gradlew build                      # build/dist/dragonbackup-0.9.0-mc.1.10.2-forge.jar
+./gradlew build -Pmc_version=1.8.9   # build/dist/dragonbackup-0.9.0-mc.1.8.9-forge.jar
 ```
 
 ## Forge 1.6.4 and 1.5.2
 
 ```bash
 cd forge-legacy
-./gradlew build                      # build/dist/dragonbackup-0.1.0-mc.1.6.4-forge.jar
-./gradlew build -Pmc_version=1.5.2   # build/dist/dragonbackup-0.1.0-mc.1.5.2-forge.jar
+./gradlew build                      # build/dist/dragonbackup-0.9.0-mc.1.6.4-forge.jar
+./gradlew build -Pmc_version=1.5.2   # build/dist/dragonbackup-0.9.0-mc.1.5.2-forge.jar
 ```
 
 ## Bukkit
 
 ```bash
 cd bukkit-plugin
-./gradlew build                      # build/dist/dragonbackup-0.1.0-bukkit.jar
+./gradlew build                      # build/dist/dragonbackup-0.9.0-bukkit.jar
 ```
 
 ## Versions
@@ -139,8 +139,9 @@ with `-beta.1` or `-rc.1` after it for a pre-release.
   setting, reading an old store format, a Minecraft version. Before 1.0.0, MINOR covers
   these too.
 
-The first public release is 0.1.0, published as a beta. 1.0.0 comes once commands,
-settings and the upgrade path from 0.x have held up in real use for a while.
+The first public release is 0.9.0, published on the beta channel: feature-complete and
+well tested, but not yet used widely. Fixes follow as 0.9.1, 0.9.2 and so on; 1.0.0 comes
+once commands, settings and the upgrade path have held up in real use for a while.
 
 The store format has its own number (`BackupStore.STORE_FORMAT_VERSION`), recorded in each
 store; `dragonbackup --version` (or `java -jar <mod jar> --version`) prints both. Rule files

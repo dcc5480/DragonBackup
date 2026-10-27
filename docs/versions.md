@@ -12,7 +12,7 @@ The backup engine itself reads and writes every Java Edition world format, from 
 
 ## Fabric (Fabric Loader + Fabric API)
 
-Jars are named `dragonbackup-0.1.0-mc.<version>-fabric.jar` after the version they were
+Jars are named `dragonbackup-0.9.0-mc.<version>-fabric.jar` after the version they were
 built for. Together they cover every release from 1.14.1 to 26.3.
 
 | Jar | Minecraft versions | Also tested on |
@@ -34,7 +34,7 @@ built for. Together they cover every release from 1.14.1 to 26.3.
 
 ## NeoForge
 
-Jars are named `dragonbackup-0.1.0-mc.<version>-neoforge.jar`.
+Jars are named `dragonbackup-0.9.0-mc.<version>-neoforge.jar`.
 
 | Jar | Minecraft versions | NeoForge | Also tested on |
 |---|---|---|---|
@@ -52,32 +52,32 @@ ever had beta builds; the 1.21.1 jar is tested on the last one.
 
 | Jar | Minecraft versions | Forge | Also tested on |
 |---|---|---|---|
-| `dragonbackup-0.1.0-mc.26.3-forge.jar` | 26.2-26.3 | 65.1.0+ | 26.2 |
-| `dragonbackup-0.1.0-mc.26.1.2-forge.jar` | 26.1-26.1.2 | 62.0.9+ | 26.1 |
-| `dragonbackup-0.1.0-mc.1.21.11-forge.jar` | 1.21.11 | 61.2.0+ | |
-| `dragonbackup-0.1.0-mc.1.21.10-forge.jar` | 1.21.6-1.21.10 | 56.0.9+ | 1.21.6 |
-| `dragonbackup-0.1.0-mc.1.21.1-forge.jar` | 1.20.6-1.21.5 | 50.2.0+ | 1.20.6, 1.21.5 |
-| `dragonbackup-0.1.0-mc.1.20.4-forge.jar` | 1.20.3-1.20.4 | 49.0.2+ | 1.20.3 |
-| `dragonbackup-0.1.0-mc.1.20.2-forge.jar` | 1.20.2 | 48.1.0+ | |
-| `dragonbackup-0.1.0-mc.1.20.1-forge.jar` | 1.20-1.20.1 | 46.0.14+ | 1.20 |
-| `dragonbackup-0.1.0-mc.1.19.2-forge.jar` | 1.19-1.19.4 | 41.1.0+ | 1.19, 1.19.4 |
-| `dragonbackup-0.1.0-mc.1.18.2-forge.jar` | 1.18-1.18.2 | 38.0.17+ | 1.18 |
-| `dragonbackup-0.1.0-mc.1.17.1-forge.jar` | 1.17.1 | 37.1.1+ | |
-| `dragonbackup-0.1.0-mc.1.16.5-forge.jar` | 1.16.1-1.16.5 | 32.0.108+ | 1.16.1 |
-| `dragonbackup-0.1.0-mc.1.15.2-forge.jar` | 1.14.4-1.15.2 | 28.2.26+ | 1.14.4 |
-| `dragonbackup-forge-1122-0.1.0.jar` | 1.12.2 | 14.23.5.2860 | |
-| `dragonbackup-forge-1102-0.1.0.jar` | 1.10.2 | 12.18.3.2511 | |
-| `dragonbackup-forge-189-0.1.0.jar` | 1.8.9 | 11.15.1.2318 | |
-| `dragonbackup-forge-1710-0.1.0.jar` | 1.7.10 | 10.13.4.1614+ | |
-| `dragonbackup-forge-164-0.1.0.jar` | 1.6.4 | 9.11.1.1345 | |
-| `dragonbackup-forge-152-0.1.0.jar` | 1.5.2 | 7.8.1.738 | |
+| `dragonbackup-0.9.0-mc.26.3-forge.jar` | 26.2-26.3 | 65.1.0+ | 26.2 |
+| `dragonbackup-0.9.0-mc.26.1.2-forge.jar` | 26.1-26.1.2 | 62.0.9+ | 26.1 |
+| `dragonbackup-0.9.0-mc.1.21.11-forge.jar` | 1.21.11 | 61.2.0+ | |
+| `dragonbackup-0.9.0-mc.1.21.10-forge.jar` | 1.21.6-1.21.10 | 56.0.9+ | 1.21.6 |
+| `dragonbackup-0.9.0-mc.1.21.1-forge.jar` | 1.20.6-1.21.5 | 50.2.0+ | 1.20.6, 1.21.5 |
+| `dragonbackup-0.9.0-mc.1.20.4-forge.jar` | 1.20.3-1.20.4 | 49.0.2+ | 1.20.3 |
+| `dragonbackup-0.9.0-mc.1.20.2-forge.jar` | 1.20.2 | 48.1.0+ | |
+| `dragonbackup-0.9.0-mc.1.20.1-forge.jar` | 1.20-1.20.1 | 46.0.14+ | 1.20 |
+| `dragonbackup-0.9.0-mc.1.19.2-forge.jar` | 1.19-1.19.4 | 41.1.0+ | 1.19, 1.19.4 |
+| `dragonbackup-0.9.0-mc.1.18.2-forge.jar` | 1.18-1.18.2 | 38.0.17+ | 1.18 |
+| `dragonbackup-0.9.0-mc.1.17.1-forge.jar` | 1.17.1 | 37.1.1+ | |
+| `dragonbackup-0.9.0-mc.1.16.5-forge.jar` | 1.16.1-1.16.5 | 32.0.108+ | 1.16.1 |
+| `dragonbackup-0.9.0-mc.1.15.2-forge.jar` | 1.14.4-1.15.2 | 28.2.26+ | 1.14.4 |
+| `dragonbackup-0.9.0-mc.1.12.2-forge.jar` | 1.12.2 | 14.23.5.2860 | |
+| `dragonbackup-0.9.0-mc.1.10.2-forge.jar` | 1.10.2 | 12.18.3.2511 | |
+| `dragonbackup-0.9.0-mc.1.8.9-forge.jar` | 1.8.9 | 11.15.1.2318 | |
+| `dragonbackup-0.9.0-mc.1.7.10-forge.jar` | 1.7.10 | 10.13.4.1614+ | |
+| `dragonbackup-0.9.0-mc.1.6.4-forge.jar` | 1.6.4 | 9.11.1.1345 | |
+| `dragonbackup-0.9.0-mc.1.5.2-forge.jar` | 1.5.2 | 7.8.1.738 | |
 
 Not covered: Forge 1.9.4, 1.11.2, 1.13-1.14.3 and before 1.5.2 (the engine's command line still
 backs up their worlds).
 
 ## Bukkit (Spigot, Paper and forks)
 
-`dragonbackup-bukkit-0.1.0.jar` uses only the Spigot API calls of 1.8.8, so one jar runs
+`dragonbackup-0.9.0-bukkit.jar` uses only the Spigot API calls of 1.8.8, so one jar runs
 on 1.8.8 and later. Tested on Paper 1.8.8, 1.12.2, 1.21.1 and 26.3, Purpur 1.21.11 and
 26.3, and Spigot 1.21.1. Folia is not supported yet ([future work](future-work.md)).
 
