@@ -5,6 +5,7 @@ Windows, and keep a record of the results.
     python3 tools/long_run.py                       # every step, in order
     python3 tools/long_run.py --list                # the steps and their groups
     python3 tools/long_run.py soak server           # only these groups or steps
+    python3 tools/long_run.py --skip client         # all but these (no display: no game windows)
     python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200
                                                     # only what failed there, or was stopped
                                                     # or never reached (the in-game test
@@ -124,7 +125,13 @@ class KeepAwake:
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
         elif shutil.which('systemd-inhibit'):
             self.proc = subprocess.Popen(['systemd-inhibit', '--what=idle:sleep', '--who=Dragon Backup tests',
-                                          '--why=long tests running', 'sleep', 'infinity'])
+                                          '--why=long tests running', 'sleep', 'infinity'],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1)
+            if self.proc.poll() is not None:  # over ssh, often not allowed
+                self.proc = None
+                print('Note: this session may not keep the machine awake (systemd-inhibit was refused); '
+                      'make sure it does not sleep while the run goes on.', flush=True)
         return self
 
     def __exit__(self, *exc):
@@ -167,6 +174,7 @@ def tail(path: Path, lines: int = 3) -> list:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('only', nargs='*', help='groups or step names to run (default: all)')
+    parser.add_argument('--skip', nargs='+', default=[], metavar='STEP', help='groups or steps to leave out')
     parser.add_argument('--list', action='store_true', help='list the steps (or those the other arguments choose) and exit')
     parser.add_argument('--rerun-failed', type=Path, metavar='RUN', help="rerun what failed in an earlier run's folder")
     parser.add_argument('--soak-hours', type=float, default=2)
@@ -193,11 +201,25 @@ def main():
         steps = [s for s in steps if s['name'] in names or s['group'] in names]
     elif not args.rerun_failed:
         steps = [s for s in steps if not s.get('optional')]
-
-    if args.list:  # what this command would run (with no names: also the opt-in steps)
-        for s in (steps if args.only or args.rerun_failed else ordered(builtin_steps(args) + local_steps(args.steps_file))):
+    if args.skip:
+        unknown = set(args.skip) - {s['name'] for s in steps} - {s['group'] for s in steps}
+        if unknown:
+            parser.error(f'unknown steps or groups to skip: {", ".join(sorted(unknown))} (see --list)')
+        steps = [s for s in steps if s['name'] not in args.skip and s['group'] not in args.skip]
+    if args.list:  # what this command would run (with no names: the opt-in steps too, marked)
+        shown = steps
+        if not args.only and not args.rerun_failed:
+            shown = [s for s in ordered(builtin_steps(args) + local_steps(args.steps_file))
+                     if s in steps or (s.get('optional') and s['name'] not in args.skip and s['group'] not in args.skip)]
+        for s in shown:
             print(f"{s['group']:14} {s['name']}{'  (only when named)' if s.get('optional') else ''}")
         return
+    missing = [p for p in ('tools/ingest_series.py', 'tests/ci', 'mod-common', 'fabric-mod', 'tests/fixtures')
+               if not (REPO / p).exists()]
+    if missing:
+        parser.error(f'{REPO} is not a whole checkout of the repository (no {", ".join(missing)}): clone it, '
+                     'then add your own files (tmp/, Sample Worlds/) to the clone')
+
     out = args.out
     if out is None:
         out = base = REPO / 'tmp' / 'overnight' / time.strftime('%Y-%m-%d-%H%M')

@@ -199,6 +199,7 @@ to `docs/test-results.md` (gitignored).
 python3 tools/long_run.py                     # everything
 python3 tools/long_run.py --list              # the steps and their groups
 python3 tools/long_run.py soak client         # only these groups or steps
+python3 tools/long_run.py --skip client       # all but these
 python3 tools/long_run.py --soak-hours 8 --soak-players 3
 python3 tools/long_run.py client --pytest-args "-k forge-1.19"
 python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only what failed there
@@ -221,7 +222,7 @@ go in a Python file you create and pass with `--steps-file`; the docstring at th
 4. Turn off sleep and the screen lock while it runs (the runner asks the system to stay
    awake, but a policy or a laptop lid can override that). Client tests open game
    windows: on Linux they need a desktop session, or `xvfb-run python3 tools/long_run.py`
-   on a machine without one.
+   on a machine without one (over ssh without either: `--skip client`).
 5. Run `python tools/long_run.py` from the repository's folder and leave it.
 
 Pre-1.2 formats have no official server jars, so `tools/harness/make_legacy_worlds.py` converts the generated 1.7.10 series into McRegion (`.mcr`) and Alpha chunk-file worlds for testing.
