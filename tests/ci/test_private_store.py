@@ -45,7 +45,7 @@ def backed_up(tmp_path, steps=2, rules=None):
 
 def restored(store, tmp_path, version, name):
     out = tmp_path / name
-    proc = cli('--store', str(store), 'restore', str(version), str(out))
+    proc = cli('--store', str(store), 'restore', str(version), str(out), '--confirm')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     return out, proc
 
@@ -173,12 +173,12 @@ def test_player_files_and_server_lists_are_private_by_default(tmp_path):
     assert found and all(m.get('private') for m in found)
     for store, source in ((world_store, world), (env, game)):
         out = tmp_path / ('out-' + source.name)
-        assert cli('--store', str(store), 'restore', '0', str(out)).returncode == 0
+        assert cli('--store', str(store), 'restore', '0', str(out), '--confirm').returncode == 0
         assert bytes_tree(out) == bytes_tree(source)
         copy = tmp_path / ('shared-' + source.name)
         shutil.copytree(store, copy, ignore=shutil.ignore_patterns('private'))
         out = tmp_path / ('shared-out-' + source.name)
-        assert cli('--store', str(copy), 'restore', '0', str(out)).returncode == 0
+        assert cli('--store', str(copy), 'restore', '0', str(out), '--confirm').returncode == 0
         expected = {k: v for k, v in bytes_tree(source).items() if k not in private_keys(store)}
         assert bytes_tree(out) == expected
 
@@ -349,7 +349,7 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
     other, _ = backed_up(tmp_path / 'other', steps=1)
     shutil.rmtree(env / 'private' / 'store')
     shutil.copytree(other / 'private' / 'store', env / 'private' / 'store')
-    for args in (('restore', '1', str(tmp_path / 'out')), ('verify', 'all', '--deep'), ('find', NAME)):
+    for args in (('restore', '1', str(tmp_path / 'out'), '--confirm'), ('verify', 'all', '--deep'), ('find', NAME)):
         proc = cli('--store', str(env), *args)
         assert proc.returncode != 0 and 'belongs to another store' in proc.stdout + proc.stderr, args
 

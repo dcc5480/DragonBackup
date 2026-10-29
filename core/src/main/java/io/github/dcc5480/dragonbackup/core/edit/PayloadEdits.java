@@ -103,8 +103,13 @@ final class PayloadEdits {
                 deltaOf = (String) mains.get(prevVersion).get("payload_delta_of");
             } else {
                 String name = manifests.get(v).getFileName().toString();
-                Path path = store.payloadsDir.resolve(name.substring(0, name.length() - ".json".length()) + ".edited-" + stamp
-                        + ".payload.json.gz");
+                // Never an existing file: an edit within the same second as the last one would
+                // overwrite a payload other snapshots still name, or base their deltas on.
+                String stem = name.substring(0, name.length() - ".json".length()) + ".edited-" + stamp;
+                Path path = store.payloadsDir.resolve(stem + ".payload.json.gz");
+                for (int n = 2; Files.exists(path); n++) {
+                    path = store.payloadsDir.resolve(stem + "-" + n + ".payload.json.gz");
+                }
                 String base = prevVersion == null ? null : Manifests.payloadBaseForNext(store, prevVersion);
                 deltaOf = Manifests.writePayload(store, path, payload, base);
                 file = store.snapshotsDir.relativize(path).toString().replace('\\', '/');

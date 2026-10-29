@@ -219,7 +219,7 @@ def test_a_restore_leaves_out_what_the_swap_replaces(tmp_path, kind):
     outs = {}
     for name, extra in (('plain', []), ('leaving', swap_options)):
         out = tmp_path / name
-        proc = cli('--store', str(store), 'restore', '0', str(out), *extra)
+        proc = cli('--store', str(store), 'restore', '0', str(out), *extra, *(['--confirm'] if kind == 'environment' else []))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         outs[name] = out
     left = tree(outs['leaving'])

@@ -163,6 +163,31 @@ def test_a_snapshot_sharing_a_private_part_gets_its_own(tmp_path):
     assert restore_all(store, tmp_path, 'deleted')[0] == before[0]
 
 
+def test_two_moves_within_a_second(tmp_path):
+    """Edits name their new payloads by the second: one within the same second as the last
+    must not overwrite a payload another snapshot's delta is based on."""
+    from java_cli import run_with_engine
+    from test_chunk_restore import VERSION
+    from test_end_to_end import write_world as write_chunks
+    store, world = tmp_path / 'store', tmp_path / 'world'
+    write_chunks(world, VERSION, 'a')
+    (world / 'logs').mkdir()
+    (world / 'logs' / 'latest.log').write_text('private\n')
+    (world / 'notes.txt').write_text('first\n')
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    shutil.rmtree(world / 'region')
+    write_chunks(world, VERSION, 'b')
+    assert cli('--store', str(store), 'backup', str(world), '--from', '0,0', '--to', '1,1').returncode == 0
+    before = restore_all(store, tmp_path, 'before')
+    s = str(store)
+    proc = run_with_engine(Path(__file__).parent / 'helpers' / 'RunInOneProcess.java',
+                           '--store', s, '-q', 'move-private', '--path', 'notes.txt', '--path', 'region/r.1.0.mca', '--then',
+                           '--store', s, '-q', 'move-private', '--path', 'region/r.0.0.mca')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert restore_all(store, tmp_path, 'after') == before
+    assert cli('--store', s, 'verify', 'all', '--deep').returncode == 0
+
+
 def test_moving_needs_the_private_part_the_snapshots_name(tmp_path):
     store, copies = backed_up_public(tmp_path, steps=2)
     assert not private(store).exists(), 'nothing private: no private part yet'
