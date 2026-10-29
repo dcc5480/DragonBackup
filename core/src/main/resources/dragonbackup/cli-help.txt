@@ -477,6 +477,10 @@ Options:
   --disable-diffs          Store changed chunks and files whole instead of as diffs
   --diff-threshold F       Keep a diff only if it is smaller than F times the whole
                            chunk or file (default 0.5)
+  --keep-free SIZE         Space to keep free on the store's disk, such as 2GB or 500MB
+                           (default auto: 1 GB, or a tenth of what is backed up if more;
+                           0: none). A backup with less free is refused, and one that
+                           would leave less stops before it does, making no snapshot
 
 Rule order: when several rules match a path, the last one decides. In order: the defaults,
 --policy-file, the world's own rules, then every --exclude, every --include and every

@@ -6,7 +6,10 @@ backed up into the same store with only a little space left (each of --free MB i
 filled up to with a filler file). However each of those backups ends, the store must still
 deep-verify and its newest complete snapshot restore exactly, and a failed one must say the
 disk is full; finally, with the filler gone,
-the large backup must succeed and restore exactly. The worlds are only read.
+the large backup must succeed and restore exactly. Those backups keep no space free
+(--keep-free 0); then the space guard: by default a backup there is refused at once (less
+than 1 GB free), and one keeping some space free stops before it uses that, with the store
+as before. The worlds are only read.
 
     python3 tools/full_disk.py
     python3 tools/full_disk.py --small WORLD --large WORLD --free 1 5 20 50 --size-mb 400
@@ -119,7 +122,7 @@ def main():
         try:
             store, world = volume / 'store', work / 'world'
             sensitive.copy_tree(args.small.resolve(), world)
-            first = cli('--store', store, '-q', 'backup', world, '--no-environment')
+            first = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
             if first.returncode != 0:
                 sys.exit(f'the first backup failed: {first.stdout}{first.stderr}')
             good = {0: work / 'source-0'}
@@ -130,7 +133,7 @@ def main():
                 fill_to(volume, int(free_mb * 1e6))
                 before = snapshots(store)
                 started = time.monotonic()
-                proc = cli('--store', store, '-q', 'backup', world, '--no-environment')
+                proc = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
                 row = {'free_mb': free_mb, 'free_at_start': free_bytes(volume), 'backup_exit': proc.returncode,
                        'seconds': round(time.monotonic() - started, 1),
                        'message': (proc.stdout + proc.stderr).strip().splitlines()[-1:] if proc.returncode else []}
@@ -147,7 +150,25 @@ def main():
                             'newest_restores_exactly': not restores_exactly(store, newest, good[newest], work)})
                 rows.append(row)
                 print(json.dumps(row), flush=True)
-            final = cli('--store', store, '-q', 'backup', world, '--no-environment')
+            # The space guard: refused at once by default (1 GB is never free here); keeping
+            # --keep-free free, stopped before less is left (allowing for what is written
+            # between its looks), the store as before.
+            guarded = []
+            for keep_mb, fill_mb in ((None, 60), (30, 70)):
+                fill_to(volume, int(fill_mb * 1e6))
+                before = snapshots(store)
+                proc = cli('--store', store, '-q', 'backup', world, '--no-environment',
+                           *(['--keep-free', f'{keep_mb}MB'] if keep_mb else []))
+                left = free_bytes(volume)
+                (volume / 'filler.bin').unlink()
+                message = (proc.stdout + proc.stderr).strip().splitlines()[-1:]
+                guarded.append({'keep_free_mb': keep_mb, 'free_mb': fill_mb, 'backup_exit': proc.returncode,
+                                'free_mb_after': round(left / 1e6, 1), 'message': message,
+                                'stopped_in_time': proc.returncode != 0 and 'backups keep at least' in ' '.join(message)
+                                and snapshots(store) == before and left >= ((keep_mb or 0) - 8) * 1e6,
+                                'verify_deep_ok': cli('--store', store, '-q', 'verify', 'all', '--deep').returncode == 0})
+                print(json.dumps(guarded[-1]), flush=True)
+            final = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
             newest = snapshots(store)[-1]
             final_row = {'free_mb': None, 'backup_exit': final.returncode,
                          'verify_deep_ok': cli('--store', store, '-q', 'verify', 'all', '--deep').returncode == 0,
@@ -159,11 +180,15 @@ def main():
     for r in rows[:-1]:  # a failure says why, in words a player understands
         r['says_disk_full'] = r['backup_exit'] == 0 or ' is full' in ' '.join(r.get('message') or [])
     ok = (all(r['verify_deep_ok'] and r['newest_restores_exactly'] for r in rows) and rows[-1]['backup_exit'] == 0
-          and all(r['says_disk_full'] for r in rows[:-1]))
+          and all(r['says_disk_full'] for r in rows[:-1]) and all(g['stopped_in_time'] and g['verify_deep_ok'] for g in guarded))
     lines = ['free MB  backup exit  verify deep  newest exact  message']
     lines += [f"{str(r['free_mb']):>7}  {r['backup_exit']:11}  {str(r['verify_deep_ok']):11}  {str(r['newest_restores_exactly']):12}  "
               f"{' '.join(r.get('message') or [])[:120]}" for r in rows]
-    (out / 'report.json').write_text(json.dumps({'small': str(args.small), 'large': str(args.large), 'rows': rows}, indent=1))
+    lines += ['', 'keep free MB  free MB  exit  free after  stopped in time  verify deep']
+    lines += [f"{str(g['keep_free_mb'] or 'auto'):>12}  {g['free_mb']:7}  {g['backup_exit']:4}  {g['free_mb_after']:10}  "
+              f"{str(g['stopped_in_time']):15}  {g['verify_deep_ok']}" for g in guarded]
+    (out / 'report.json').write_text(json.dumps({'small': str(args.small), 'large': str(args.large), 'rows': rows,
+                                                 'guarded': guarded}, indent=1))
     (out / 'report.txt').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
     sys.exit(0 if ok else 1)

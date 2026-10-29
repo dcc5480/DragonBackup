@@ -111,7 +111,9 @@ Forge 1.12.2 and older must run on Java 8.
 
 ### The temporary copy fails
 
-Set `tempCopyBase` to a folder with room for a copy of the world and write permission.
+Set `tempCopyBase` to a folder with room for a copy of the world and write permission. Backups also keep
+1 GB (or a tenth of the world) free there and where the store is: chat names the disk when
+there is not ([when the disk is nearly full](guide.md#when-the-disk-is-nearly-full)).
 
 ### A restore or cleanup fails with "access denied" or "directory not empty"
 

@@ -13,10 +13,13 @@ import java.lang.reflect.Field;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -641,6 +644,23 @@ public class BackupProcess {
 
         synchronized boolean cancelled() {
             return by != null;
+        }
+
+        private boolean halted;
+
+        /** Stops the running copy for a reason other than a cancel (too little space left). */
+        synchronized void halt() {
+            halted = true;
+            stop(current);
+        }
+
+        /** Cancelled, or halted. */
+        synchronized boolean stopping() {
+            return by != null || halted;
+        }
+
+        synchronized void clearHalt() {
+            halted = false;
         }
 
         synchronized String by() {
@@ -3867,6 +3887,9 @@ public class BackupProcess {
                 tracker.copying(true);
                 TempCopyQueueSummary tempCopyQueueSummary = advanceTempCopyQueue(this, cfg);
                 announceTempCopyQueueSummary(tempCopyQueueSummary);
+                if (!checkSpace()) {
+                    return;
+                }
                 announceStart();
 
                 // Step 1: Save-off on the server thread (flush and pause writes)
@@ -4092,6 +4115,18 @@ public class BackupProcess {
         private boolean copyTree(Path sourceDir, Path dest) throws IOException, InterruptedException {
             // A world folder that is itself a link: its contents, not the link (as the engine reads it).
             sourceDir = sourceDir.toRealPath();
+            Thread watch = watchSpace(sourceDir, dest);
+            try {
+                return copyTreeOf(sourceDir, dest) && !canceller.stopping();
+            } finally {
+                if (watch != null) {
+                    watch.interrupt();
+                }
+                canceller.clearHalt();
+            }
+        }
+
+        private boolean copyTreeOf(Path sourceDir, Path dest) throws IOException, InterruptedException {
             // What the backup will leave out is not copied either, and the links it goes through
             // are copied as what they lead to (the same rules, read by the engine).
             Path store = new File(DragonBackupConfig.getBackupStore()).toPath();
@@ -4126,7 +4161,7 @@ public class BackupProcess {
                 if (runCopyPlan(attempts.get(i), sourceDir, dest, plan, last)) {
                     return copyThroughLinks(sourceDir, dest, leaveOut, follows, seen);
                 }
-                if (canceller.cancelled()) {
+                if (canceller.stopping()) {
                     return false;
                 }
                 if (!last) {
@@ -4204,6 +4239,137 @@ public class BackupProcess {
         /** Why the last temp copy failed (shown to operators), set when it fails. */
         String tempCopyFailure = "failed to create temp world copy";
 
+        /** Why the space watch stopped the temp copy (null: it did not). */
+        private volatile String spaceStop;
+        /** The space this backup keeps free, once checkSpace has worked it out (0: not yet). */
+        private long spaceReserve;
+
+        /**
+         * Backups keep 1 GB or a tenth of the world free (whichever is more) on the disks they
+         * write to, as the engine does for its store, so that the game can still save.
+         */
+        static long reserveFor(long worldBytes) {
+            return Math.max(1_000_000_000L, worldBytes / 10);
+        }
+
+        static String lowSpaceMessage(Path place, long free, long reserve) {
+            return "Only " + formatBytes(free) + " is free on the disk holding " + place + ", and backups keep at least "
+                + formatBytes(reserve) + " free there (1 GB, or a tenth of the world if more) so the game and other programs"
+                + " can still save. Free some space there, or keep backups (backupStore) and temp copies (tempCopyBase) on a"
+                + " drive with more room.";
+        }
+
+        /** A manual backup's reason for stopping short of the reserve, with how to back up anyway. */
+        String withForceHint(String reason) {
+            return scheduledBackup || reason == null || !reason.contains("backups keep at least") ? reason
+                : reason + " /dragonbackup start force backs up anyway, if you accept that the disk may fill up.";
+        }
+
+        /** The size of the files under root (what a full copy of it takes), 0 if unreadable. */
+        static long treeSize(Path root) {
+            final long[] total = {0L};
+            try {
+                Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+                    @Override
+                    public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                        total[0] += attrs.size();
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public FileVisitResult visitFileFailed(Path file, IOException e) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+            } catch (IOException ignored) {
+                // what was counted stands
+            }
+            return total[0];
+        }
+
+        /**
+         * While a temp copy of source is made into dest (unless forced): stops it once less
+         * than the reserve is left on dest's disk. A clone (APFS, btrfs) takes next to no
+         * space, so only a real copy is stopped, part way.
+         */
+        private Thread watchSpace(Path source, Path dest) {
+            spaceStop = null;
+            if (request != null && request.force) {
+                return null;
+            }
+            final long reserve = spaceReserve > 0L ? spaceReserve : reserveFor(treeSize(source));
+            final File place = existingPathForUsage(dest).toFile();
+            Thread watch = new Thread(() -> {
+                try {
+                    while (true) {
+                        long free = place.getUsableSpace();
+                        if (free > 0L && free < reserve) {
+                            spaceStop = "The temp copy was stopped: " + lowSpaceMessage(place.toPath(), free, reserve);
+                            canceller.halt();
+                            return;
+                        }
+                        Thread.sleep(100L);
+                    }
+                } catch (InterruptedException ignored) {
+                    // the copy is over
+                }
+            }, "DragonBackup-SpaceWatch");
+            watch.setDaemon(true);
+            watch.start();
+            return watch;
+        }
+
+        /**
+         * Before a backup (unless forced): the reserve free where the temp copy and the store
+         * go. If not, says so in red and returns false (a scheduled backup is skipped, and
+         * counts as failed). A scheduled backup also warns when a full copy of the world would
+         * leave less than the reserve (a clone takes next to no space, so it may still fit).
+         */
+        private boolean checkSpace() {
+            if (request != null && request.force) {
+                return true;
+            }
+            Path world = resolveWorldRoot();
+            long worldBytes = 0L;
+            if (chunkRange == null && world != null) {
+                worldBytes = treeSize(world);
+                for (Path more : additionalWorldRoots(world)) {
+                    worldBytes += treeSize(more);
+                }
+            }
+            long reserve = reserveFor(worldBytes);
+            spaceReserve = reserve;
+            long lowest = Long.MAX_VALUE;
+            Path lowestPlace = null;
+            for (String place : new String[] {DragonBackupConfig.getTempCopyBase(), DragonBackupConfig.getBackupStore()}) {
+                Path path = existingPathForUsage(new File(place).toPath());
+                long free = path.toFile().getUsableSpace();  // 0: unknown
+                if (free > 0L && free < lowest) {
+                    lowest = free;
+                    lowestPlace = path;
+                }
+            }
+            if (lowestPlace == null) {
+                return true;
+            }
+            if (lowest < reserve) {
+                String message = (scheduledBackup ? "Scheduled backup skipped: " : "Backup not started: ")
+                    + withForceHint(lowSpaceMessage(lowestPlace, lowest, reserve));
+                Log.error(message);
+                notifyOps("§c" + message);
+                recordScheduledBackupFailureIfNeeded();
+                return false;
+            }
+            if (scheduledBackup && lowest < reserve + worldBytes) {
+                final String warning = "§eLow disk space: " + formatBytes(lowest) + " free on the disk holding " + lowestPlace
+                    + "; backups stop before less than " + formatBytes(reserve) + " is left there.";
+                Log.warn(warning.substring(2));
+                runServerTaskSafely(() -> broadcastMessage("§e[DragonBackup] " + warning.substring(2),
+                    DragonBackupWorldSettings.shouldNotifyOpsOnly(server)), "broadcast low space");
+            }
+            return true;
+        }
+
         /**
          * After a temp copy: a failed one is deleted at once (a copy cut short by a full disk
          * would otherwise keep the space the game needs to save), and its reason says so when
@@ -4220,7 +4386,8 @@ public class BackupProcess {
             } catch (Exception e) {
                 free = -1L;  // unknown: not called full
             }
-            tempCopyFailure = free >= 0L && free < LOW_SPACE
+            tempCopyFailure = spaceStop != null ? withForceHint(spaceStop + " The partial copy was deleted.")
+                : free >= 0L && free < LOW_SPACE
                 ? "failed to create temp world copy: the disk holding " + base + " is full (" + formatBytes(free)
                     + " free); the partial copy was deleted. Free some space there, or set tempCopyBase to a drive with more room"
                 : "failed to create temp world copy";
@@ -4627,9 +4794,10 @@ public class BackupProcess {
                     break;
                 case 1:
                 default:
-                    // Backup error
+                    // Backup error: why, as the engine recorded it (a full disk, say)
+                    String reason = ranOutOfMemory ? null : readBackupFailureReason(this);
                     notifyFailure(ranOutOfMemory ? outOfMemoryMessage(DragonBackupConfig.load().engineMemoryMB)
-                        : "Backup process exited with code: " + exitCode);
+                        : reason != null ? reason : "Backup process exited with code: " + exitCode);
             }
         }
 
@@ -4704,6 +4872,7 @@ public class BackupProcess {
         }
 
         private void notifyFailure(String reason) {
+            reason = withForceHint(reason);
             notifyOps("Backup failed: " + reason);
             //Keep temp copy for analysis
             Log.error("Backup failed: {}", reason);

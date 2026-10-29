@@ -69,6 +69,9 @@ public final class Main {
         } catch (ChunkRestorer.RefusedException e) {
             err.println("Error: " + e.getMessage());
             return ChunkRestorer.REFUSED_EXIT_CODE;
+        } catch (io.github.dcc5480.dragonbackup.core.util.SpaceGuard.LowSpace e) {
+            err.println("Error: " + e.getMessage() + " (--keep-free 0 backs up anyway, if you accept that the disk may fill up.)");
+            return 1;
         } catch (IOException | RuntimeException e) {
             err.println("Error: " + io.github.dcc5480.dragonbackup.core.util.DiskFull.message(e, m.storePath));
             if (System.getenv("DRAGONBACKUP_DEBUG") != null) {
@@ -131,7 +134,7 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules");
+            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
             "--environment-exclude", "--environment-include", "--environment-private");
@@ -397,6 +400,24 @@ public final class Main {
      * null. The dimension is found as restore-chunks finds it, in the store's latest snapshot
      * or else in the world folder.
      */
+    /**
+     * --keep-free SIZE: the space a backup keeps free on the store's disk (SpaceGuard): bytes,
+     * or with KB, MB, GB or TB; "auto" (the default) for 1 GB or a tenth of what is backed up,
+     * whichever is more; 0 for none.
+     */
+    static Long keepFree(ArgsView a) {
+        String value = a.one("--keep-free");
+        if (value == null || value.equalsIgnoreCase("auto")) {
+            return SnapshotCreator.AUTO_KEEP_FREE;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)\\s*(\\d+(?:\\.\\d+)?)\\s*([KMGT]?)B?\\s*").matcher(value);
+        if (!m.matches()) {
+            throw new UsageException("--keep-free takes a size such as 2GB or 500MB, auto, or 0 (not " + value + ")");
+        }
+        long bytes = (long) (Double.parseDouble(m.group(1)) * Math.pow(1000, " KMGT".indexOf(m.group(2).toUpperCase(java.util.Locale.ROOT))));  // "" -> 0
+        return bytes > 0 ? bytes : null;
+    }
+
     static ChunkRange chunkRangeArgs(ArgsView a, BackupStore store, Path world) throws IOException {
         if (a.one("--from") == null && a.one("--to") == null) {
             return null;
@@ -448,6 +469,7 @@ public final class Main {
         }
         SnapshotCreator.Options base = new SnapshotCreator.Options();
         base.enableDiffs = !a.flag("--disable-diffs");
+        base.keepFree = keepFree(a);
         if (a.one("--diff-threshold") != null) {
             base.diffThreshold = Double.parseDouble(a.one("--diff-threshold"));
         }
@@ -576,6 +598,7 @@ public final class Main {
         SnapshotCreator.Options o = new SnapshotCreator.Options();
         o.enableDiffs = base.enableDiffs;
         o.diffThreshold = base.diffThreshold;
+        o.keepFree = base.keepFree;
         o.threads = threads;
         o.log = this::log;
         return o;

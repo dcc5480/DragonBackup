@@ -8,6 +8,8 @@ mod for that version, and drives the server over RCON. Run with:
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -221,6 +223,43 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
     finally:
         if other:
             shutil.rmtree(outside, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='makes a small disk with hdiutil (macOS)')
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_backups_keep_space_free(tmp_path, mc_version):
+    """With the store and temp copies on a disk with less than 1 GB free: a backup is not
+    started (saying how to back up anyway), "start force" backs up, and a scheduled backup
+    is skipped."""
+    image, volume = tmp_path / 'disk.dmg', tmp_path / 'volume'
+    subprocess.run(['hdiutil', 'create', '-size', '900m', '-fs', 'APFS', '-volname', 'DBSPACE', '-type', 'UDIF', str(image)],
+                   check=True, capture_output=True)
+    volume.mkdir()
+    subprocess.run(['hdiutil', 'attach', '-nobrowse', '-mountpoint', str(volume), str(image)], check=True, capture_output=True)
+    try:
+        store = volume / 'store'
+        store.mkdir()  # backupStore outside the game folder must exist
+        # pause-when-empty-seconds: an empty server would stop ticking, and its schedule with it.
+        server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                            properties={'pause-when-empty-seconds': '0'},
+                            dragonbackup_config=TestServer.engine_config(backupStore=str(store), tempCopyBase=str(volume / 'temp')))
+        with server:
+            mark = server.line_count()
+            server.command('dragonbackup start')
+            server.wait_for_log(r'Backup not started: Only .* backups keep at least .* /dragonbackup start force backs up anyway',
+                                timeout=300, start=mark)
+            assert not list(store.glob('**/snapshots/*.json'))
+            mark = server.line_count()
+            server.command('dragonbackup start force')
+            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+            assert 'succeeded' in result, result
+            server.wait_for_log(r'Spawning backup process: .* --keep-free=0', timeout=1, start=mark)
+            mark = server.line_count()
+            server.command('dragonbackup schedule 0 1')
+            server.wait_for_log(r'Scheduled backup skipped: Only .* backups keep at least', timeout=240, start=mark)
+            assert len(list(store.glob('*/world/snapshots/*.json'))) == 1, 'only the forced backup'
+    finally:
+        subprocess.run(['hdiutil', 'detach', '-force', str(volume)], capture_output=True)
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])

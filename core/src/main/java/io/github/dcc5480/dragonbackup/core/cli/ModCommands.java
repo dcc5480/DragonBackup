@@ -534,6 +534,7 @@ final class ModCommands {
                     meta.putAll(runtime);
                     meta.put("source_size", environmentSourceSize);
                     SnapshotCreator.Options env = options(diffThreshold);
+                    env.keepFree = Main.keepFree(a);
                     env.snapshotKind = "environment";
                     env.name = name;
                     env.worldName = environmentName != null ? environmentName : environmentPath.getFileName().toString();
@@ -600,6 +601,7 @@ final class ModCommands {
                 meta.putAll(runtime);
                 meta.put("source_size", worldSourceSize);
                 SnapshotCreator.Options opt = options(diffThreshold);
+                opt.keepFree = Main.keepFree(a);
                 opt.name = name;
                 opt.worldName = worldName;
                 opt.metadata = meta;
@@ -900,6 +902,7 @@ final class ModCommands {
             meta.putAll(runtimeMetadata(a));
             meta.put("source_size", environmentSize);
             SnapshotCreator.Options opt = options(threshold);
+            opt.keepFree = Main.keepFree(a);
             opt.snapshotKind = "environment";
             opt.name = a.one("--name");
             opt.worldName = environmentName;

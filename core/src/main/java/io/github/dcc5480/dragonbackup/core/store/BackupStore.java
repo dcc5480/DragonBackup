@@ -422,7 +422,17 @@ public final class BackupStore implements AutoCloseable {
         return id;
     }
 
+    private io.github.dcc5480.dragonbackup.core.util.SpaceGuard spaceGuard;
+
+    /** From now on, every write checks that the guard's space is still free (SpaceGuard.LowSpace if not). */
+    public void guardSpace(io.github.dcc5480.dragonbackup.core.util.SpaceGuard guard) {
+        spaceGuard = guard;
+    }
+
     private void afterWrite() throws SQLException {
+        if (spaceGuard != null) {
+            spaceGuard.check();
+        }
         if (++pendingWrites >= COMMIT_BATCH && !holdCommits) {
             conn.commit();
             pendingWrites = 0;
@@ -436,6 +446,11 @@ public final class BackupStore implements AutoCloseable {
                 pendingWrites = 0;
             }
         } catch (SQLException e) {
+            if (String.valueOf(e.getMessage()).contains("no transaction is active")) {
+                // SQLite rolled the writes back itself when one failed (a full disk): nothing to commit.
+                pendingWrites = 0;
+                return;
+            }
             throw new StoreException("Commit failed", e);
         }
     }

@@ -206,7 +206,7 @@ final class TreeCopy {
 
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                if (canceller != null && canceller.cancelled()) {
+                if (canceller != null && canceller.stopping()) {
                     stopped[0] = true;
                     return FileVisitResult.TERMINATE;
                 }
@@ -226,7 +226,7 @@ final class TreeCopy {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                if (canceller != null && canceller.cancelled()) {
+                if (canceller != null && canceller.stopping()) {
                     stopped[0] = true;
                     return FileVisitResult.TERMINATE;
                 }

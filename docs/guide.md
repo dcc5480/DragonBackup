@@ -128,6 +128,7 @@ world before it counts as done, so a backup that reports success restores exactl
 | `/dragonbackup start environment` | Backs up only the game folder |
 | `/dragonbackup start all` | Backs up the game folder, then every world in `saves/` (and a server's world), one after another; run it twice within 60 seconds to confirm |
 | `/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension]` | Backs up only the chunks between two corners (below) |
+| `/dragonbackup start force` | Backs up even with less space free than backups keep ([when the disk is nearly full](#when-the-disk-is-nearly-full)) |
 | `/dragonbackup status` | Shows a backup or restore in progress (how far along, and the time left), the last backup, the schedule and your permission level |
 
 Words after a backup command are a note kept with the backup (`/dragonbackup start before
@@ -540,6 +541,32 @@ To keep a second copy of your backups, copy the whole `dragon_backups` folder (w
 backup is running), for example to an external drive or with a sync tool. A store copied
 between Windows, macOS and Linux keeps working.
 
+### When the disk is nearly full
+
+Backups keep some space free on the disks they write to (the store's, and the temporary
+copy's), so that the game and other programs can still save: 1 GB, or a tenth of the
+world if that is more.
+
+- **Before a backup**: with less than that free, the backup is not started, and chat says
+  so in red, with how much is free and where. A scheduled backup is skipped (and counts
+  toward the warning after several failed scheduled backups). When a full copy of the
+  world would leave less than that, scheduled backups say so when they start.
+- **While it runs**: the temporary copy stops if the free space falls below that. On APFS
+  (macOS), Btrfs and XFS the copy is a clone, which takes almost no space; elsewhere it is
+  a full copy of the world. The backup itself checks the space as it writes, and stops
+  before less is left.
+- A backup stopped either way is not a backup: nothing of it is listed or restored, the
+  earlier backups are untouched, and its temporary copy is deleted at once. What it had
+  written to the store is replaced by the next backup's.
+
+`/dragonbackup start force` (and `start all force`, `start environment force`) backs up
+anyway, for a world small enough to fit. If the disk does fill up, the backup stops the
+same way, the store stays whole, and chat says the disk is full and how much is free. The
+risk is to the game, not the backups: the world may be saving to the same disk at that
+moment, and a save that fails for want of space can lose recent changes or damage the
+world's files. Free some space, or keep backups (`backupStore`) and the temporary copies
+(`tempCopyBase`) on a drive with more room, rather than forcing backups as a habit.
+
 ### Personal data in backups
 
 Backups keep what the world and the game folder hold about people, and keep it until you
@@ -650,7 +677,8 @@ replaced. Without it, each backup start queues what is left over and the next de
 ## When something goes wrong
 
 - A backup that fails, or that does not match the world when it is checked, is reported
-  to operators with the reason, and its temporary copy is kept for inspection.
+  to operators with the reason, and its temporary copy is kept for inspection (deleted at
+  once when the disk is full: [when the disk is nearly full](#when-the-disk-is-nearly-full)).
   `/dragonbackup prune orphaned tempcopies` deletes those copies once you are done with
   them (with `autoPruneTempCopies`, they are deleted automatically after later backups).
 - See [troubleshooting](install.md#troubleshooting) for common problems. Each store keeps

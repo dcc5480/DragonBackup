@@ -11,6 +11,7 @@ import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
 import io.github.dcc5480.dragonbackup.core.util.Log;
+import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -89,10 +90,16 @@ public final class SnapshotCreator {
         public Integer previous;
         /** Which paths go to the private part, if not as the policy's "?" rules say (several world folders: each one's). */
         public java.util.function.Predicate<String> privately;
+        /**
+         * Bytes kept free on the store's disk, checked before and while writing (SpaceGuard);
+         * AUTO_KEEP_FREE: SpaceGuard.reserveFor what is backed up; null: none.
+         */
+        public Long keepFree;
     }
 
     /** Manifest metadata: the private store's snapshot holding this snapshot's private files. */
     public static final String PRIVATE_SNAPSHOT_KEY = "private_snapshot";
+    public static final long AUTO_KEEP_FREE = -1;
 
     private final BackupStore store;
     private final Options opt;
@@ -149,8 +156,22 @@ public final class SnapshotCreator {
     /** Takes a snapshot of source (waiting while the store is being edited); returns its version. */
     public int create(Path source) throws IOException {
         try (java.io.Closeable lock = store.writeLock(true)) {
+            if (opt.keepFree != null) {
+                long keep = opt.keepFree;
+                if (keep == AUTO_KEEP_FREE) {
+                    if (opt.scan == null && Files.isDirectory(source)) {
+                        opt.scan = SourceScan.scan(source.toAbsolutePath().normalize(), true, opt.policy);
+                    }
+                    keep = SpaceGuard.reserveFor(opt.scan == null ? Files.size(source) : opt.scan.bytes());
+                }
+                SpaceGuard guard = new SpaceGuard(store.root, keep, opt.keepFree == AUTO_KEEP_FREE);
+                guard.checkNow();
+                store.guardSpace(guard);
+            }
             backUpPrivateFiles(source.toAbsolutePath().normalize());
             return createLocked(source);
+        } finally {
+            store.guardSpace(null);
         }
     }
 

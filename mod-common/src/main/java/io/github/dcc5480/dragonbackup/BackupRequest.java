@@ -15,6 +15,8 @@ final class BackupRequest {
     final String name;
     final String uuid;
     final String note;
+    /** "/dragonbackup start force": backs up even if that leaves less than the usual space free. */
+    boolean force;
 
     private BackupRequest(String kind, String name, String uuid, String note) {
         this.kind = kind;
@@ -32,7 +34,7 @@ final class BackupRequest {
         return new BackupRequest("schedule", null, null, null);
     }
 
-    /** Engine options: --initiated-by, the name and UUID, --note. */
+    /** Engine options: --initiated-by, the name and UUID, --note; --keep-free=0 if forced. */
     List<String> engineArguments() {
         List<String> args = new ArrayList<String>();
         // "--option=value": a value starting with "-" stays a value.
@@ -45,6 +47,9 @@ final class BackupRequest {
         }
         if (note != null && !note.isEmpty()) {
             args.add("--note=" + note);
+        }
+        if (force) {
+            args.add("--keep-free=0");
         }
         return args;
     }

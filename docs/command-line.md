@@ -395,6 +395,12 @@ server's, from a script. Back up a world nothing is writing to: stop the server,
 only the world. The same ignore rules apply ([what is backed up](guide.md#what-is-backed-up)).
 `--note` keeps a note with the snapshot.
 
+Like the mods' backups, it keeps 1 GB (or a tenth of what it backs up, if more) free on the
+store's disk: it refuses to start with less free, and stops before leaving less, making no
+snapshot ([when the disk is nearly full](guide.md#when-the-disk-is-nearly-full)).
+`--keep-free 5GB` keeps another amount, and `--keep-free 0` none. If the disk fills
+anyway, the backup stops the same way and says the disk is full, with how much is free.
+
 ### Rule order
 
 When several rules match a path, the last one decides. `backup` (and `import`) apply, in

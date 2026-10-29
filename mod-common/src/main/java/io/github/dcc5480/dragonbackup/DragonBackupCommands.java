@@ -142,7 +142,10 @@ public final class DragonBackupCommands {
                     }
                     boolean environment = args.length > 1 && isEnvironmentWord(args[1]);
                     boolean all = args.length > 1 && args[1].equalsIgnoreCase("all");
-                    BackupRequest request = BackupRequest.from(source, note(args, environment || all ? 2 : 1));
+                    int next = environment || all ? 2 : 1;
+                    boolean force = args.length > next && args[next].equalsIgnoreCase("force");
+                    BackupRequest request = BackupRequest.from(source, note(args, force ? next + 1 : next));
+                    request.force = force;
                     if (environment) {
                         return startEnvironmentBackup(server, source, request);
                     }
@@ -297,7 +300,9 @@ public final class DragonBackupCommands {
         } else {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (args.length == 2 && sub.equals("start")) {
-                options = Arrays.asList("environment", "all", "chunks");
+                options = Arrays.asList("environment", "all", "chunks", "force");
+            } else if (args.length == 3 && sub.equals("start") && (isEnvironmentWord(args[1]) || args[1].equalsIgnoreCase("all"))) {
+                options = Collections.singletonList("force");
             } else if (args.length == 3 && sub.equals("start") && args[1].equalsIgnoreCase("chunks")) {
                 options = Collections.singletonList("mark");
             } else if (args.length == 4 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
