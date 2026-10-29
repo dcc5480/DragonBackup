@@ -46,7 +46,8 @@ def main():
 
     failed = []
     for entry in entries:
-        cmd = ['./gradlew', args.task, '--no-daemon', '-q',
+        # The wrapper as a full path: Windows looks up commands elsewhere, and needs gradlew.bat.
+        cmd = [str(REPO / 'fabric-mod' / ('gradlew.bat' if sys.platform == 'win32' else 'gradlew')), args.task, '--no-daemon', '-q',
                f"-Pminecraft_version={entry['mc_version']}"]
         cmd += [f'-P{key}={entry[key]}' for key in PROPS[1:]]
         cmd += [f'-P{key}={entry[key]}' for key in OPTIONAL_PROPS if key in entry]

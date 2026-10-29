@@ -43,14 +43,26 @@ ARCHIVE_SUFFIXES = ('.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tgz', '.tar.xz',
 DRIVE_ID = re.compile(r'drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]+)')
 
 
+_curl_retries = None
+
+
+def curl_retries() -> list:
+    """curl's retry options: every error retried where curl can (7.71 on), else its default."""
+    global _curl_retries
+    if _curl_retries is None:
+        version = re.match(r'curl (\d+)\.(\d+)', subprocess.run(['curl', '--version'], capture_output=True, text=True).stdout)
+        new_enough = version is not None and (int(version.group(1)), int(version.group(2))) >= (7, 71)
+        _curl_retries = ['--retry', '10'] + (['--retry-all-errors'] if new_enough else [])
+    return _curl_retries
+
+
 def curl(url: str, dest_dir: Path) -> Path:
     """Downloads url into the empty directory dest_dir under the server's file name (curl
     retries; Google Drive answers urllib's requests with errors at times)."""
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
     dest_dir.mkdir(parents=True)
-    subprocess.run(['curl', '-sSfL', '--retry', '10', '--retry-all-errors', '-O', '-J',
-                    '--output-dir', str(dest_dir), url], check=True)
+    subprocess.run(['curl', '-sSfL', *curl_retries(), '-O', '-J', url], cwd=dest_dir, check=True)
     files = list(dest_dir.iterdir())
     if len(files) != 1:
         raise RuntimeError(f'download of {url} left {files}')
@@ -65,7 +77,14 @@ def drive_download(file_id: str, dest_dir: Path) -> Path:
     fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', page.stdout))
     if 'confirm' in fields:  # large file: Drive asks to confirm that it cannot be virus-scanned
         url = 'https://drive.usercontent.google.com/download?' + urllib.parse.urlencode(fields)
-    return curl(url, dest_dir)
+    path = curl(url, dest_dir)
+    with open(path, 'rb') as f:
+        start = f.read(512).lstrip().lower()
+    if start.startswith((b'<!doctype html', b'<html')):
+        # Drive limits how often a file can be downloaded in a day; past that it sends a page.
+        raise RuntimeError(f'Google Drive sent a web page instead of file {file_id}: its download limit for the '
+                           'day, most likely. Try again later (long_run.py --rerun-failed RUN).')
+    return path
 
 
 def mediafire_download(url: str, dest_dir: Path) -> Path:

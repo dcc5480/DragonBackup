@@ -5,7 +5,6 @@ import atexit
 import json
 import os
 import re
-import signal
 import shutil
 import socket
 import subprocess
@@ -46,10 +45,7 @@ _live_servers: set = set()
 
 
 def _kill_group(process: subprocess.Popen) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    fetch.kill_tree(process.pid)
     try:
         process.wait(timeout=30)
     except subprocess.TimeoutExpired:
@@ -72,21 +68,21 @@ def free_port() -> int:
 def built_forge_1710_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.7.10 mod jar."""
     project = REPO / 'forge-mod'
-    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
     return next(p for p in (project / 'build' / 'libs').glob('dragonbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
 
 
 def built_forge_1122_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.12.2 mod jar."""
     project = REPO / 'forge-1122'
-    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
     return next(p for p in (project / 'build' / 'libs').glob('dragonbackup-forge-1122-*.jar') if not p.name.endswith('-dev.jar'))
 
 
 def built_forge_1102_mod_jar(mc_version: str = '1.10.2') -> Path:
     """Build (if needed) and return the Forge 1.10.2 or 1.8.9 mod jar (Unimined on Gradle 8, so Java 21)."""
     project = REPO / 'forge-1102'
-    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
+    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL, env=gradle_env({'gradle_java': '21'}))
     tag = mc_version.replace('.', '')
     return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
@@ -149,10 +145,19 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     mc_version = neoforge_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = neoforge_targets()[mc_version]
     jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-neoforge.jar'
-    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(REPO / 'neoforge-mod'), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=REPO / 'neoforge-mod', check=True)
     return jar
+
+
+def copy_into(src: Path, dest: Path) -> None:
+    """Copies src's contents into dest: as APFS clones on macOS (fast, and no extra space),
+    else a plain copy."""
+    if sys.platform == 'darwin':
+        subprocess.run(['cp', '-c', '-R', f'{src}/.', str(dest)], check=True)
+    else:
+        shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
 
 
 def gradle_env(entry: Dict[str, str]) -> Optional[Dict[str, str]]:
@@ -171,7 +176,7 @@ def built_forge_modern_mod_jar(mc_version: str) -> Path:
     entry = forge_modern_targets()[mc_version]
     project = REPO / entry.get('project', 'forge-modern')
     jar = project / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-forge.jar'
-    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=project, env=gradle_env(entry), check=True)
     return jar
@@ -180,7 +185,7 @@ def built_forge_modern_mod_jar(mc_version: str) -> Path:
 def built_forge_legacy_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Forge 1.5.2 or 1.6.4 mod jar."""
     project = REPO / 'forge-legacy'
-    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
+    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL)
     tag = mc_version.replace('.', '')
     return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
@@ -189,7 +194,7 @@ def built_forge_legacy_mod_jar(mc_version: str) -> Path:
 def built_bukkit_plugin_jar() -> Path:
     """Build (if needed) and return the Bukkit plugin jar."""
     project = REPO / 'bukkit-plugin'
-    subprocess.run(['./gradlew', 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
     return next((project / 'build' / 'libs').glob('dragonbackup-bukkit-*.jar'))
 
 
@@ -314,15 +319,15 @@ class TestServer:
         shutil.copy2(fetch.vanilla_server_jar(self.mc_version), self.root / 'server.jar')
         if self.loader == 'forge':
             install = fetch.forge_server_dir(self.forge_version)
-            subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
+            copy_into(install, self.root)
             if not (self.root / fetch.forge_args_file(self.forge_version)).exists():
                 self._launch_jar = fetch.forge_server_jar(install)
         if self.loader == 'neoforge':
             install = fetch.neoforge_server_dir(self.neoforge_version, self.mc_version)
-            subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
+            copy_into(install, self.root)
         if self.loader == 'fabric':
             install = fetch.fabric_server_dir(self.mc_version, self.fabric_loader_version)
-            subprocess.run(['cp', '-c', '-R', f'{install}/.', str(self.root)], check=True)
+            copy_into(install, self.root)
         if self.loader == 'paper':
             shutil.copy2(fetch.paper_server_jar(self.mc_version), self.root / 'paper.jar')
         if self.loader == 'purpur':

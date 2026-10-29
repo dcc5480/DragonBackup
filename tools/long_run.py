@@ -5,6 +5,7 @@ Windows, and keep a record of the results.
     python3 tools/long_run.py                       # every step, in order
     python3 tools/long_run.py --list                # the steps and their groups
     python3 tools/long_run.py soak server           # only these groups or steps
+    python3 tools/long_run.py my-own-steps          # every step, and these opt-in ones too
     python3 tools/long_run.py --skip client         # all but these (no display: no game windows)
     python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200
                                                     # only what failed there, or was stopped
@@ -28,7 +29,9 @@ More steps for one machine only (for worlds of your own, say) can be
 added in a Python file you create: --steps-file FILE, or tmp/overnight/local_steps.py (tmp/ is
 gitignored) if it exists. It defines STEPS, a list of dicts with "name", "group", "cmd" (a list; "{python}",
 "{out}" and "{repo}" are filled in), and optionally "inputs" (paths that must exist) and
-"env", "platforms" (sys.platform values it runs on) and "optional" (run only when named).
+"env", "platforms" (sys.platform values it runs on) and "optional" (run only when named:
+naming only such steps or their groups runs them after all the others, while naming any
+other step or group runs just what is named).
 The groups "rebuild" and "ingest" have their places in the order for such steps.
 """
 from __future__ import annotations
@@ -98,6 +101,24 @@ def builtin_steps(args) -> list:
         dict(name='client', group='client', cmd=[py, '-m', 'pytest', 'tests/singleplayer', '-q', '-rs'], pytest=True,
              env={'DRAGONBACKUP_CLIENT_TESTS': '1'}),
     ]
+
+
+def java_for_builds() -> str:
+    """Makes the run's builds find a Java 25 or newer (Minecraft 26 needs it, and so does the
+    Forge 1.12.2 project's Gradle plugin): if JAVA_HOME's java (else the PATH's) is older, the
+    closest newer JDK installed is set as JAVA_HOME for the run, else Java 25 is downloaded
+    into the test cache. Says what it did ('' if nothing needed doing)."""
+    sys.path.insert(0, str(REPO / 'tools'))
+    from harness import fetch
+    home = os.environ.get('JAVA_HOME')
+    java = Path(home) / 'bin' / fetch.JAVA if home else shutil.which('java')
+    current = fetch._java_major(Path(java)) if java else None
+    if current is not None and current >= 25:
+        return ''
+    found = fetch.java_for(25, exact=False)
+    os.environ['JAVA_HOME'] = str(found.parent.parent)
+    os.environ['PATH'] = str(found.parent) + os.pathsep + os.environ.get('PATH', '')
+    return f'Java {current or "(none found)"} is too old for the builds: using {found.parent.parent} for this run'
 
 
 def local_steps(path: Path) -> list:
@@ -198,7 +219,11 @@ def main():
         unknown = names - {s['name'] for s in steps} - {s['group'] for s in steps}
         if unknown:
             parser.error(f'unknown steps or groups: {", ".join(sorted(unknown))} (see --list)')
-        steps = [s for s in steps if s['name'] in names or s['group'] in names]
+        named = [s for s in steps if s['name'] in names or s['group'] in names]
+        if all(s.get('optional') for s in named) and not args.rerun_failed:
+            steps = [s for s in steps if not s.get('optional') or s in named]  # opt-in steps alone: added to the rest
+        else:
+            steps = named
     elif not args.rerun_failed:
         steps = [s for s in steps if not s.get('optional')]
     if args.skip:
@@ -237,6 +262,9 @@ def main():
             f.write(line + '\n')
 
     note(f'Long run {time.strftime("%Y-%m-%d %H:%M")} on {sys.platform}, steps: {" ".join(s["name"] for s in steps)}')
+    switched = java_for_builds()
+    if switched:
+        note(switched)
     interrupted = False
     with KeepAwake():
         for step in steps:

@@ -479,19 +479,44 @@ def _java_major(java: Path) -> Optional[int]:
     return int(match.group(2)) if major == 1 and match.group(2) else major
 
 
+def gradlew(project: Path) -> str:
+    """A Gradle project's wrapper, as a full path (Windows looks up a command elsewhere than
+    in the folder it runs in, and needs gradlew.bat)."""
+    return str(Path(project) / ('gradlew.bat' if os.name == 'nt' else 'gradlew'))
+
+
+def kill_tree(pid: int) -> None:
+    """Kills a process the harness started in its own process group, and everything it
+    started (the game JVM under a launcher): the group, or on Windows the process tree."""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/T', '/F', '/PID', str(pid)], capture_output=True)
+        return
+    import signal
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+JAVA = 'java.exe' if os.name == 'nt' else 'java'
+
+
+def _javas_in(base: Path) -> list:
+    """The java executables of the JDKs unpacked in base (macOS keeps them in Contents/Home)."""
+    return list(base.glob(f'*/bin/{JAVA}')) + list(base.glob(f'*/Contents/Home/bin/{JAVA}'))
+
+
 def _local_jdks():
     candidates = []
     for key, value in os.environ.items():
         if key.startswith('JAVA_HOME'):
-            candidates.append(Path(value) / 'bin' / 'java')
+            candidates.append(Path(value) / 'bin' / JAVA)
     if platform.system() == 'Darwin':
         out = subprocess.run(['/usr/libexec/java_home', '-V'], capture_output=True, text=True).stderr
         candidates += [Path(line.split('"')[-1].strip()) / 'bin' / 'java'
                        for line in out.splitlines() if line.strip().startswith(('1.', '2', '3', '4', '5', '6', '7', '8', '9'))]
-    for base in (Path('/usr/lib/jvm'), Path('/Library/Java/JavaVirtualMachines')):
-        if base.exists():
-            candidates += list(base.glob('*/bin/java')) + list(base.glob('*/Contents/Home/bin/java'))
-    candidates += list((CACHE / 'jdks').glob('*/bin/java')) + list((CACHE / 'jdks').glob('*/Contents/Home/bin/java'))
+    for base in (Path('/usr/lib/jvm'), Path('/Library/Java/JavaVirtualMachines'), CACHE / 'jdks'):
+        candidates += _javas_in(base)
     return [c for c in candidates if c.exists()]
 
 
@@ -509,7 +534,7 @@ def _download_jdk(major: int) -> Path:
             last_error = e
             continue
         target = CACHE / 'jdks' / f'temurin-{major}-{arch}'
-        existing = list(target.glob('*/bin/java')) + list(target.glob('*/Contents/Home/bin/java'))
+        existing = _javas_in(target)
         if existing:
             # Already installed (its version check failed, e.g. timed out on a busy machine):
             # never delete a JDK another process may be running.
@@ -526,7 +551,7 @@ def _download_jdk(major: int) -> Path:
             staging.rename(target)
         except OSError:  # another process installed it meanwhile
             shutil.rmtree(staging, ignore_errors=True)
-        java = next(iter(list(target.glob('*/bin/java')) + list(target.glob('*/Contents/Home/bin/java'))))
+        java = _javas_in(target)[0]
         java.chmod(0o755)
         return java
     raise RuntimeError(f'Could not download JDK {major}: {last_error}')

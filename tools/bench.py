@@ -77,10 +77,10 @@ def bench_env_series(name: str, work: Path, log, source: Path):
     world.mkdir(parents=True, exist_ok=True)
     (world / 'level.txt').write_text('placeholder world\n')
     result = {'backup_s': [], 'store_bytes': []}
-    # Read a clone (APFS: no extra space), so the source store is never upgraded or changed.
+    # Read a copy (a clone on APFS: no extra space), so the source store is never upgraded or changed.
     clone = work / f'env-source-{name}'
     shutil.rmtree(clone, ignore_errors=True)
-    subprocess.run(['cp', '-c', '-R', str(source), str(clone)], check=True)
+    sensitive.copy_tree(source, clone)
     for version in ENV_SERIES[name]:
         shutil.rmtree(env, ignore_errors=True)
         run(['-q', '--store', str(clone), 'restore', str(version), str(env)], log)
@@ -105,7 +105,7 @@ def bench_series(name: str, work: Path, log):
         if world.exists():
             shutil.rmtree(world)
         world.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(['cp', '-c', '-R', str(TESTS / snapshot_dir), str(world)], check=True)
+        sensitive.copy_tree(TESTS / snapshot_dir, world)
         result['backup_s'].append(run(['-q', '--store', str(store), 'backup', str(world), '--no-environment'], log))
         result['store_bytes'].append(dir_size(store))
     last = len(SERIES[name]) - 1

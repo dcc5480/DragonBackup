@@ -207,14 +207,16 @@ python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only 
 
 Steps for one machine only (for worlds of your own, say) can
 go in a Python file you create and pass with `--steps-file`; the docstring at the top of
-`tools/long_run.py` gives its form.
+`tools/long_run.py` gives its form. Such a step can be opt-in: left out unless named, and
+naming only opt-in steps (or their groups) runs them after everything else.
 
 ### Long runs on Windows and Linux
 
-1. Install Git, Python 3.12 or newer (then `pip install -r requirements-dev.txt`), and
-   Java 21 (Temurin). The legacy Forge builds also
-   need Java 8 and 17; the harness downloads the Java each Minecraft version needs for its
-   own runs.
+1. Install Git, curl, 7-Zip, Python 3.12 or newer (then `pip install -r requirements-dev.txt`), and
+   Java 25 or newer (Temurin; the Minecraft 26 builds need it). If the Java found first is
+   older, the runner uses a newer one it finds installed, or downloads Java 25. The legacy
+   Forge builds also need Java 8 and 17; the harness downloads the Java each Minecraft
+   version needs for its own runs.
 2. Clone the repository and build once: `cd core`, then `gradlew.bat cliJar` (Windows) or
    `./gradlew cliJar`.
 3. Copy the sample worlds you want tested into `Sample Worlds/` (they are not in the

@@ -9,6 +9,8 @@ import net.minecraft.network.chat.contents.TranslatableContents;
 import net.neoforged.fml.common.Mod;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -53,7 +55,7 @@ public final class Autopilot {
                 announcedTitle = false;
             }
         }
-        if (opening && !nowInWorld && client.screen != null && client.screen != confirmed) {
+        if (opening && !nowInWorld) {
             confirmLoad(client);
         }
         if (++tickCounter % 10 != 0) {
@@ -103,14 +105,49 @@ public final class Autopilot {
 
     /** Presses the experimental-settings warning's "I know what I'm doing!" button, if shown. */
     private static void confirmLoad(Minecraft client) {
-        for (GuiEventListener child : client.screen.children()) {
+        Screen screen = screen(client);
+        if (screen == null || screen == confirmed) {
+            return;
+        }
+        for (GuiEventListener child : screen.children()) {
             if (child instanceof Button button && button.getMessage().getContents() instanceof TranslatableContents key
                     && key.getKey().equals("selectWorld.backupJoinSkipButton")) {
-                confirmed = client.screen;
+                confirmed = screen;
                 log("event confirmed " + key.getKey());
-                button.onPress();
+                press(button);
                 return;
             }
+        }
+    }
+
+    // Found by reflection, as they differ between the versions this is built for: the screen
+    // moved to Minecraft.gui in 26.2, and onPress takes the input that pressed it from 1.21.9.
+
+    /** The screen shown, or null if it cannot be found. */
+    private static Screen screen(Minecraft client) {
+        try {
+            for (Field f : Minecraft.class.getFields()) {
+                if (f.getType() == Screen.class) {
+                    return (Screen) f.get(client);
+                }
+            }
+            Object gui = Minecraft.class.getField("gui").get(client);
+            return (Screen) gui.getClass().getMethod("screen").invoke(gui);
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            return null;
+        }
+    }
+
+    private static void press(Button button) {
+        try {
+            for (Method m : button.getClass().getMethods()) {
+                if (m.getName().equals("onPress") && m.getParameterCount() <= 1) {
+                    m.invoke(button, new Object[m.getParameterCount()]);
+                    return;
+                }
+            }
+        } catch (ReflectiveOperationException e) {
+            log("event confirm_failed " + e);
         }
     }
 
