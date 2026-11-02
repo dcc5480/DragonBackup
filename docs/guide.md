@@ -28,8 +28,8 @@ of a backup or restore command are a note kept with it.
 | `info [environment] <n\|latest>` | 0 | One backup's details: date, size, note, who made it |
 | `schedule` | 0 | The schedule and when the next backup runs |
 | `quiet` | 0 | Whether scheduled backups say when they start and finish |
-| `start chunks <x1> <z1> <x2> <z2> [dimension]` | 1 | Back up only those chunks ([Backing up part of a world](#backing-up-part-of-a-world)) |
-| `start chunks mark`, `mark` | 1 | The same, with corners marked where you stand ([Marking corners](#marking-corners)) |
+| `start chunks <x1> <z1> <x2> <z2> [dimension] [force]` | 1 | Back up only those chunks ([Backing up part of a world](#backing-up-part-of-a-world)) |
+| `start chunks mark [force]`, `mark` | 1 | The same, with corners marked where you stand ([Marking corners](#marking-corners)) |
 | `cancel` | 1+ | Stop the running backup or restore, or drop what is waiting for confirmation ([Cancelling](#cancelling)) |
 | `start [environment\|all]` | 2 | Back up this world and the game folder, only the game folder, or everything ([Backing up](#backing-up)) |
 | `note [environment] <n> [text]` | 2 | Set, change or (with no text) remove a backup's note |
@@ -162,7 +162,7 @@ Instead of typing coordinates, stand at the corners:
 /dragonbackup mark                         at the opposite corner: the command runs
 ```
 
-Words after `mark` are the note (for a restore, `force` may come first).
+Words after `mark` are the note (`force` may come first).
 
 The second mark runs the command with both corners and the dimension you are in (both
 marks must be in the same dimension). Marks are only kept for that one command: starting
@@ -559,8 +559,8 @@ world if that is more.
   earlier backups are untouched, and its temporary copy is deleted at once. What it had
   written to the store is replaced by the next backup's.
 
-`/dragonbackup start force` (and `start all force`, `start environment force`) backs up
-anyway, for a world small enough to fit. If the disk does fill up, the backup stops the
+`/dragonbackup start force` (and `start all force`, `start environment force`, and a chunk
+backup with `force` after its corners and dimension, or after `mark`) backs up anyway, for a world small enough to fit. If the disk does fill up, the backup stops the
 same way, the store stays whole, and chat says the disk is full and how much is free. The
 risk is to the game, not the backups: the world may be saving to the same disk at that
 moment, and a save that fails for want of space can lose recent changes or damage the

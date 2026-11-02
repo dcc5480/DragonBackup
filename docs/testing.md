@@ -217,6 +217,9 @@ naming only opt-in steps (or their groups) runs them after everything else.
    older, the runner uses a newer one it finds installed, or downloads Java 25. The legacy
    Forge builds also need Java 8 and 17; the harness downloads the Java each Minecraft
    version needs for its own runs.
+   On Windows, also turn on long paths once, as administrator (mods can nest a world's
+   files deep enough for paths over 260 characters, which Python cannot read otherwise; the
+   runner says so when they are off): `reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f`.
 2. Clone the repository and build once: `cd core`, then `gradlew.bat cliJar` (Windows) or
    `./gradlew cliJar`.
 3. Copy the sample worlds you want tested into `Sample Worlds/` (they are not in the

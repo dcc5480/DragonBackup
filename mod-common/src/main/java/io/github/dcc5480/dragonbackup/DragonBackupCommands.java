@@ -305,10 +305,14 @@ public final class DragonBackupCommands {
                 options = Collections.singletonList("force");
             } else if (args.length == 3 && sub.equals("start") && args[1].equalsIgnoreCase("chunks")) {
                 options = Collections.singletonList("mark");
+            } else if (args.length == 4 && sub.equals("start") && args[1].equalsIgnoreCase("chunks") && args[2].equalsIgnoreCase("mark")) {
+                options = Collections.singletonList("force");
             } else if (args.length == 4 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
                 options = Collections.singletonList("mark");
             } else if (args.length == 7 && sub.equals("start") && args[1].equalsIgnoreCase("chunks")) {
-                options = Arrays.asList("overworld", "the_nether", "the_end");
+                options = Arrays.asList("overworld", "the_nether", "the_end", "force");
+            } else if (args.length == 8 && sub.equals("start") && args[1].equalsIgnoreCase("chunks") && isDimensionWord(args[6])) {
+                options = Collections.singletonList("force");
             } else if (args.length == 2 && (sub.equals("list") || sub.equals("info") || sub.equals("note"))) {
                 options = Collections.singletonList("environment");
             } else if (args.length == 2 && sub.equals("restore")) {
@@ -517,6 +521,10 @@ public final class DragonBackupCommands {
         if (i < args.length && isDimensionWord(args[i])) {
             dimension = dimensionArgument(args[i++]);
         }
+        boolean force = i < args.length && args[i].equalsIgnoreCase("force");
+        if (force) {
+            i++;
+        }
         BackupProcess.ChunkRestoreRequest range = new BackupProcess.ChunkRestoreRequest(-1, x1, z1, x2, z2, dimension, false);
         if (!withinChunkLimit(source, level, range.sideX(), range.sideZ(), false)) {
             return 0;
@@ -534,7 +542,9 @@ public final class DragonBackupCommands {
             sendEnvironmentIssueMessages(source, envIssue);
             return 0;
         }
-        if (!BackupProcess.startChunkBackup(server, range, BackupRequest.from(source, note(args, i)))) {
+        BackupRequest request = BackupRequest.from(source, note(args, i));
+        request.force = force;
+        if (!BackupProcess.startChunkBackup(server, range, request)) {
             String label = BackupProcess.getRunningOperationLabel();
             source.sendMessage("§eA " + (label != null ? label : "backup") + " operation is already in progress.");
             return 0;
@@ -958,8 +968,8 @@ public final class DragonBackupCommands {
         + "with a modpack.";
 
     static final String CHUNKS_USAGE = "/dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2> [dimension]] [force] [note]";
-    static final String CHUNK_BACKUP_USAGE = "/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [note]";
-    static final String MARK_BACKUP_USAGE = "/dragonbackup start chunks mark [note]";
+    static final String CHUNK_BACKUP_USAGE = "/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [force] [note]";
+    static final String MARK_BACKUP_USAGE = "/dragonbackup start chunks mark [force] [note]";
     static final String MARK_RESTORE_USAGE = "/dragonbackup restore chunks <snapshot> mark [force] [note]";
     static final String INFO_USAGE = "/dragonbackup info [environment] <snapshot|latest>";
     static final String NOTE_USAGE = "/dragonbackup note [environment] <snapshot> [note (none: remove it)]";

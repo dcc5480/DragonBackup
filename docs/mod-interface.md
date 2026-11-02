@@ -167,7 +167,12 @@ A restore never replaces files the running game has open:
 3. The world is closed: singleplayer returns to the title screen, a dedicated server
    stops. The mod swaps the folders once the server has saved and closed its worlds
    (`BackupProcess.onServerShutdownComplete`), and keeps the old folder until the restored
-   world has started.
+   world has started. It passes `--defer-if-busy`: on Windows, a swap refused because
+   something still holds a file in the world (NeoForge and Forge 1.16+ watch
+   `<world>/serverconfig/` until after that point) is put back with nothing moved, the
+   state stays `prepared` and the command exits with 3; the mod then swaps it once the game
+   lets go, with the helper of step 4 on a dedicated server, or in singleplayer by trying
+   again every 2 s (the last try without the option, so it fails for good).
 4. An environment restore (and every Bukkit world restore, since Bukkit disables plugins
    before it saves) writes a state file and starts
    `complete-restore-swap --state-file F --wait-pid PID` as a detached process. It waits
@@ -179,7 +184,11 @@ A restore never replaces files the running game has open:
    names the rule files in use (`world_backup_policy_file`, `world_restore_policy_file`,
    `environment_backup_policy_file`, `environment_restore_policy_file`): the swap reads
    them from the old game folder, where they were before the restore. Paths in the state
-   that would leave the game folder (`..`, absolute) are ignored. Before
+   that would leave the game folder (`..`, absolute) are ignored. The game folder itself
+   never moves (Windows refuses to rename a folder a program works in or holds a file in):
+   its entries do, one by one, and an entry the snapshot lacks that the restore would keep
+   whole (the world, the stores) stays where it is (`swap_kept_in_place`). The helper runs
+   from a copy of the engine jar in the restore's session folder, not from `config/`. Before
    restoring a world into the restored game folder, the mod removes any copy of it the
    environment snapshot held, and spreads a restored snapshot of several folders (Bukkit's
    `<level>_nether`, ...) into the game folder.

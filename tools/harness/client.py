@@ -331,7 +331,10 @@ class TestClient:
                 for line in rest:
                     if regex.search(line):
                         return line
-                raise RuntimeError(f'Client exited while waiting for {pattern!r}; see {self.root / "harness-client.log"}')
+                with self._lock:
+                    last = '\n'.join(self.lines[-25:])
+                raise RuntimeError(f'Client exited while waiting for {pattern!r}; see {self.root / "harness-client.log"}. '
+                                   f'Its last lines:\n{last}')
             time.sleep(0.25)
         raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-client.log"}')
 

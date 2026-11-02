@@ -135,6 +135,15 @@ def ordered(steps: list) -> list:
     return sorted(steps, key=lambda s: rank.get(s['group'], len(GROUP_ORDER)))  # stable within a group
 
 
+def long_paths_enabled() -> bool:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\FileSystem') as key:
+            return winreg.QueryValueEx(key, 'LongPathsEnabled')[0] == 1
+    except OSError:
+        return False
+
+
 class KeepAwake:
     def __enter__(self):
         self.proc = None
@@ -265,6 +274,10 @@ def main():
     switched = java_for_builds()
     if switched:
         note(switched)
+    if WINDOWS and not long_paths_enabled():
+        note('Note: Windows long paths are off, so Python cannot read files whose paths are over 260 characters, as '
+             'deeply nested mod data in a world can have. To turn them on (as administrator, once): reg add '
+             'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f')
     interrupted = False
     with KeepAwake():
         for step in steps:

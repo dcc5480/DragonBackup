@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
+from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
+                            wait_for_restore_state)
 from harness.world import block_at, day_time, entities_in_chunk
 from java_cli import cli
 
@@ -77,22 +78,6 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
 
     proc = dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
-def wait_for_restore_state(root, statuses, timeout=600):
-    import json
-    import glob as _glob
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for path in _glob.glob(str(root.parent / 'dragonbackup_restore_state_*.json')):
-            try:
-                state = json.loads(open(path).read())
-            except (OSError, ValueError):
-                continue
-            if state.get('status') in statuses:
-                return state
-        time.sleep(1)
-    raise TimeoutError(f'restore state never reached {statuses}')
 
 
 @pytest.mark.parametrize('mc_version', FABRIC_TARGETS[-1:])  # the same code on every version
@@ -229,8 +214,8 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
 def test_backups_keep_space_free(tmp_path, mc_version):
     """With the store and temp copies on a disk with less than 1 GB free: a backup is not
-    started (saying how to back up anyway), "start force" backs up, and a scheduled backup
-    is skipped."""
+    started (saying how to back up anyway), "start force" backs up, so does a chunk backup with
+    force, and a scheduled backup is skipped."""
     image, volume = tmp_path / 'disk.dmg', tmp_path / 'volume'
     subprocess.run(['hdiutil', 'create', '-size', '900m', '-fs', 'APFS', '-volname', 'DBSPACE', '-type', 'UDIF', str(image)],
                    check=True, capture_output=True)
@@ -255,9 +240,16 @@ def test_backups_keep_space_free(tmp_path, mc_version):
             assert 'succeeded' in result, result
             server.wait_for_log(r'Spawning backup process: .* --keep-free=0', timeout=1, start=mark)
             mark = server.line_count()
+            server.command('dragonbackup start chunks 0 0 15 15')
+            server.wait_for_log(r'Backup not started: Only .* Adding force to /dragonbackup start chunks', timeout=300, start=mark)
+            mark = server.line_count()
+            server.command('dragonbackup start chunks 0 0 15 15 overworld force')
+            result = server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+            assert 'succeeded' in result, result
+            mark = server.line_count()
             server.command('dragonbackup schedule 0 1')
             server.wait_for_log(r'Scheduled backup skipped: Only .* backups keep at least', timeout=240, start=mark)
-            assert len(list(store.glob('*/world/snapshots/*.json'))) == 1, 'only the forced backup'
+            assert len(list(store.glob('*/world/snapshots/*.json'))) == 2, 'only the forced backups'
     finally:
         subprocess.run(['hdiutil', 'detach', '-force', str(volume)], capture_output=True)
 

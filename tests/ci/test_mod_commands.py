@@ -269,3 +269,118 @@ def test_a_game_folder_swap_cut_short_while_carrying_over_keeps_what_it_moved(tm
     assert (live / 'world' / 'level.dat').read_text() == 'current world'
     assert (live / 'world2' / 'level.dat').read_text() == 'current world2'
     assert (live / 'config' / 'mod.cfg').read_text() == 'old config'
+
+
+def _game_folder_restore(tmp_path):
+    """A game folder restore: config/ in both, mods/new.jar only in the current folder, options.txt
+    only in the snapshot; the world and the store are kept as they are."""
+    live, restored = tmp_path / 'server', tmp_path / 'session' / 'server'
+    rollback = tmp_path / 'server__old'
+    write(live, {'config/mod.cfg': 'current config', 'mods/new.jar': 'added since', 'world/level.dat': 'current world',
+                 'dragon_backups/world/store.db': 'the store'})
+    write(restored, {'config/mod.cfg': 'old config', 'options.txt': 'old options'})
+    state = {'live_environment_path': str(live), 'restored_environment_path': str(restored),
+             'rollback_environment_path': str(rollback), 'live_world_path': str(live / 'world'),
+             'rollback_world_path': str(rollback / 'world'), 'environment_only_restore': True,
+             'environment_preserve_exclude_relpaths': ['world', 'dragon_backups/world']}
+    return live, restored, rollback, state
+
+
+def _check_game_folder_restored(live, rollback):
+    assert (live / 'config' / 'mod.cfg').read_text() == 'old config'
+    assert (live / 'options.txt').read_text() == 'old options'
+    assert not (live / 'mods').exists() and (rollback / 'mods' / 'new.jar').read_text() == 'added since'
+    assert (rollback / 'config' / 'mod.cfg').read_text() == 'current config'
+    assert (live / 'world' / 'level.dat').read_text() == 'current world'
+    assert (live / 'dragon_backups' / 'world' / 'store.db').read_text() == 'the store'
+
+
+def test_a_game_folder_swap_moves_its_entries_not_the_folder(tmp_path):
+    """Windows cannot rename a folder that is a program's working folder or holds an open file,
+    so the game folder stays and its entries move; what the restore keeps whole and the
+    snapshot does not hold (the world, the stores) is not moved at all."""
+    live, restored, rollback, state = _game_folder_restore(tmp_path)
+    inodes = {p: p.stat().st_ino for p in (live, live / 'world', live / 'dragon_backups')}
+    path = tmp_path / 'restore-state.json'
+    path.write_text(json.dumps(dict(state, status='prepared_external_swap')))
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swapped', after
+    assert after['swap_kept_in_place'] == ['dragon_backups', 'world'], after
+    _check_game_folder_restored(live, rollback)
+    assert {p: p.stat().st_ino for p in inodes} == inodes
+
+
+# The entries the engine records for _game_folder_restore: config (both), mods (current only),
+# options.txt (snapshot only); the world and dragon_backups stay in place.
+def _game_folder_entries(live, restored, rollback):
+    names = ['config', 'mods', 'options.txt']
+    return ([[str(live / n), str(restored / n), str(rollback / n)] for n in names],
+            {'swap_entry_sides': ['both', 'live', 'restored'], 'swap_kept_in_place': ['dragon_backups', 'world']})
+
+
+@pytest.mark.parametrize('entry, step, done', [
+    (0, 'move_live', lambda l, r, b: b.mkdir()),
+    (1, 'move_live', lambda l, r, b: (b.mkdir(), _mv(l / 'config', b / 'config'), _mv(r / 'config', l / 'config'))),
+    (2, 'move_restored', lambda l, r, b: (b.mkdir(), _mv(l / 'config', b / 'config'), _mv(r / 'config', l / 'config'),
+                                          _mv(l / 'mods', b / 'mods'))),
+    (2, 'preserve_env', lambda l, r, b: (b.mkdir(), _mv(l / 'config', b / 'config'), _mv(r / 'config', l / 'config'),
+                                         _mv(l / 'mods', b / 'mods'), _mv(r / 'options.txt', l / 'options.txt'))),
+])
+def test_a_game_folder_swap_of_entries_cut_short_is_finished(tmp_path, entry, step, done):
+    live, restored, rollback, state = _game_folder_restore(tmp_path)
+    entries, sides = _game_folder_entries(live, restored, rollback)
+    done(live, restored, rollback)
+    if step.startswith('preserve'):
+        entry = len(entries)  # the preserve steps come after the last entry
+    path, proc = _cut_short(tmp_path, dict(state, **sides), entries, entry, step, kind='prepared_external_swap')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(path.read_text())['status'] == 'swapped'
+    _check_game_folder_restored(live, rollback)
+
+
+def test_a_game_folder_swap_of_entries_that_cannot_be_finished_puts_everything_back(tmp_path):
+    live, restored, rollback, state = _game_folder_restore(tmp_path)
+    entries, sides = _game_folder_entries(live, restored, rollback)
+    rollback.mkdir()
+    _mv(live / 'config', rollback / 'config')
+    _mv(restored / 'config', live / 'config')
+    _mv(live / 'mods', rollback / 'mods')
+    (restored / 'options.txt').unlink()  # deleted by hand
+    path, proc = _cut_short(tmp_path, dict(state, **sides), entries, 2, 'move_restored', kind='prepared_external_swap')
+    assert proc.returncode != 0
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swap_failed' and 'put back as it was' in after['swap_failure_reason'], after
+    assert (live / 'config' / 'mod.cfg').read_text() == 'current config'
+    assert (live / 'mods' / 'new.jar').read_text() == 'added since'
+    assert not (live / 'options.txt').exists()
+    assert (restored / 'config' / 'mod.cfg').read_text() == 'old config', 'the restored copy, back where it was prepared'
+
+
+@pytest.mark.skipif(os.name == 'nt' or os.geteuid() == 0, reason='needs a folder this user cannot write to')
+def test_a_world_still_in_use_on_windows_is_left_prepared(tmp_path):
+    """--defer-if-busy (the mods' swap at shutdown, on Windows): a world swap that fails before
+    anything moved puts it all back and leaves the restore prepared, to be swapped once the game
+    lets go of the world. A move refused by permissions stands in for a file held open; the
+    JVM is told it runs on Windows."""
+    saves, session = tmp_path / 'saves', tmp_path / 'session'
+    live, restored, rollback = saves / 'World', session / 'World', session / 'rollback' / 'World__old'
+    write(live, {'level.dat': 'old'})
+    write(restored, {'level.dat': 'new'})
+    rollback.parent.mkdir(parents=True)
+    path = tmp_path / 'restore-state.json'
+    path.write_text(json.dumps({'status': 'prepared', 'live_world_path': str(live), 'restored_world_path': str(restored),
+                                'rollback_world_path': str(rollback)}))
+    rollback.parent.chmod(0o555)
+    try:
+        proc = cli('complete-restore-swap', '--state-file', str(path), '--defer-if-busy', jvm_args=['-Dos.name=Windows 10'])
+    finally:
+        rollback.parent.chmod(0o755)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    after = json.loads(path.read_text())
+    assert after['status'] == 'prepared' and not any(k.startswith('swap_') for k in after), after
+    assert (live / 'level.dat').read_text() == 'old' and (restored / 'level.dat').read_text() == 'new'
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (live / 'level.dat').read_text() == 'new'

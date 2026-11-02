@@ -908,7 +908,11 @@ game has exited) records each step in the restore's state file before taking it,
 flushed to disk first (`ModCommands.SwapJournal`): status `swapping`, the folders swapped
 (`swap_entries`), which one (`swap_entry`) and the step (`swap_step`): delete a rollback
 copy left from before, move the live folder to the rollback place, move the restored
-folder into place, then carry over what persists. At startup, before any world opens, the
+folder into place, then carry over what persists. A game folder swaps entry by entry (the
+folder itself stays, as Windows cannot rename a folder a program works in), and an entry
+may exist on one side only (`swap_entry_sides`: `both`, `live`, `restored`); what stays in
+place is `swap_kept_in_place`. A state recorded before these two fields is a swap of the
+whole folder, and resumes as one. At startup, before any world opens, the
 mods run it again on a state still `swapping` (`BackupProcess.resumeInterruptedSwap`), and it
 goes on from that step: a move cut short is finished (a target that exists is complete, as
 moves across drives copy beside it and rename; what is left of the source is deleted), and
@@ -917,7 +921,9 @@ copies of what persists but is gone from the old folder must not run again once 
 begun, or it would remove what was just moved. A chunk restore simply runs again: each
 region file is replaced whole, and the copies of the originals already made are kept
 (`ChunkRestorer.keepCopy`). If a step fails before every folder is in place, each folder
-goes back (`putBack`), and the state says `swap_failed` with why.
+goes back (`putBack`), and the state says `swap_failed` with why; with `--defer-if-busy` on
+Windows, a world swap that failed before carrying over goes back and stays `prepared`
+instead (exit code 3), for the mod to try once the game lets go of the world.
 
 ## Snapshot metadata kept for people
 

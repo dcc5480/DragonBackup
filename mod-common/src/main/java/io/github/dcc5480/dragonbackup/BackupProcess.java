@@ -497,16 +497,78 @@ public class BackupProcess {
      * then reopens the restored world (SingleplayerRestoreFlow).
      */
     public static void onServerShutdownComplete(ServerPlatform server) {
-        boolean singleplayer = DragonBackupWorldSettings.isSingleplayerServer(server);
+        boolean client = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
         boolean swapped = false;
+        boolean later = false;
         try {
-            swapped = applyDeferredRestoreSwap(server);
+            swapped = applyDeferredRestoreSwap(server, true);
         } catch (Exception e) {
-            Log.error("Failed to apply deferred restore swap", e);
+            later = swapLater(server, client);
+            if (!later) {
+                Log.error("Failed to apply deferred restore swap", e);
+            }
         } finally {
-            if (singleplayer && server.isClient()) {
+            if (client && !later) {
                 SingleplayerRestoreFlow.swapFinished(swapped);
             }
+        }
+    }
+
+    /**
+     * After the engine left a world restore prepared because Windows found the world still in
+     * use (see ModCommands.deferred): it is swapped once the game lets go of the world, by a
+     * helper after the server process exits, or in singleplayer by tries a moment later (the
+     * last of which marks it failed if the world is still in use). False if the restore is not
+     * waiting.
+     */
+    private static boolean swapLater(final ServerPlatform server, boolean client) {
+        JsonObject state = preparedRestore(server);
+        if (state == null) {
+            return false;
+        }
+        if (client) {
+            Thread retry = new Thread(() -> {
+                boolean swapped = false;
+                for (int attempt = 1; attempt <= SWAP_RETRIES && !swapped; attempt++) {
+                    try {
+                        Thread.sleep(2000L);
+                        swapped = applyDeferredRestoreSwap(server, attempt < SWAP_RETRIES);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    } catch (Exception e) {
+                        if (preparedRestore(server) == null) {
+                            Log.error("Failed to apply deferred restore swap", e);
+                            break;
+                        }
+                    }
+                }
+                SingleplayerRestoreFlow.swapFinished(swapped);
+            }, "DragonBackup-RestoreSwap");
+            retry.setDaemon(true);
+            retry.start();
+            Log.info("The world is still in use; the restored world is swapped in as soon as the game lets go of it");
+            return true;
+        }
+        final Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
+        if (restoreSessionRoot == null) {
+            return false;
+        }
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> startDetachedWorldRestoreHelper(server, restoreSessionRoot, true),
+            "DragonBackup-WorldRestoreShutdownHook"));
+        Log.info("The world is still in use; the restored world will be swapped in after the server process exits");
+        return true;
+    }
+
+    private static final int SWAP_RETRIES = 10;
+
+    /** The restore state if a world restore is prepared (not yet swapped), else null. */
+    private static JsonObject preparedRestore(ServerPlatform server) {
+        try {
+            JsonObject state = readRestoreState(server);
+            return state != null && "prepared".equals(jsonString(state, "status")) ? state : null;
+        } catch (IOException e) {
+            return null;
         }
     }
 
@@ -1542,7 +1604,7 @@ public class BackupProcess {
         Path oldCopy = rollbackEnvironmentRoot != null && Files.exists(rollbackEnvironmentRoot) ? rollbackEnvironmentRoot
             : rollbackWorldRoot != null && Files.exists(rollbackWorldRoot) ? rollbackWorldRoot : null;
         if (oldCopy != null) {
-            String what = oldCopy == rollbackEnvironmentRoot ? "The game folder"
+            String what = oldCopy == rollbackEnvironmentRoot ? "What the restore replaced in the game folder"
                 : oldCopy.getFileName().toString().equals("rollback-chunks") ? "The restored chunks' region files" : "The world";
             enqueueStartupNotification(what + " as it was before the restore is kept at " + oldCopy.toAbsolutePath() + " "
                 + (DragonBackupConfig.load().autoPruneTempCopies
@@ -1557,7 +1619,7 @@ public class BackupProcess {
     }
 
     /** Swaps a prepared world restore into place; true if it did. */
-    private static boolean applyDeferredRestoreSwap(ServerPlatform server) throws IOException {
+    private static boolean applyDeferredRestoreSwap(ServerPlatform server, boolean mayDefer) throws IOException {
         JsonObject state = readRestoreState(server);
         if (state == null) {
             return false;
@@ -1569,7 +1631,7 @@ public class BackupProcess {
         }
         if ("prepared_chunks".equals(status)) {
             try {
-                return applyPreparedChunkRestore(server);
+                return applyEngineSwap(server, "put the chunks back", false);
             } catch (IOException e) {
                 JsonObject after = readRestoreState(server);
                 if (after != null && "prepared_chunks".equals(jsonString(after, "status"))) {
@@ -1582,13 +1644,13 @@ public class BackupProcess {
             return false;
         }
         try {
-            applyEngineSwap(server, "swap the restored world in");
+            applyEngineSwap(server, "swap the restored world in", mayDefer);
             Log.info("Deferred restore swap completed: {} -> {}", jsonString(state, "rollback_world_path"),
                 jsonString(state, "live_world_path"));
             return true;
         } catch (IOException e) {
             JsonObject after = readRestoreState(server);
-            if (after != null && "prepared".equals(jsonString(after, "status"))) {
+            if (!mayDefer && after != null && "prepared".equals(jsonString(after, "status"))) {
                 markDeferredRestoreSwapFailed(server, after, e.getMessage());  // never applied later by surprise
             }
             throw e;
@@ -1596,20 +1658,12 @@ public class BackupProcess {
     }
 
     /**
-     * Puts a prepared chunk restore into the closed world: the engine's complete-restore-swap
-     * reads the state file, writes the range's chunks and marks it swapped (or swap_failed,
-     * reported at the next start).
-     */
-    private static boolean applyPreparedChunkRestore(ServerPlatform server) throws IOException {
-        return applyEngineSwap(server, "put the chunks back");
-    }
-
-    /**
      * Swaps a prepared restore in with the engine's complete-restore-swap, which records each
      * step in the state file, so a swap cut short (the game or the computer stopping) is
      * finished at the next start (resumeInterruptedSwap). True once the state says swapped.
+     * mayDefer: on Windows, a world still in use leaves the restore prepared (swapLater).
      */
-    private static boolean applyEngineSwap(ServerPlatform server, String action) throws IOException {
+    private static boolean applyEngineSwap(ServerPlatform server, String action, boolean mayDefer) throws IOException {
         DragonBackupConfig cfg = DragonBackupConfig.load();
         AbstractBackupTask helper = new AbstractBackupTask(server);
         String output;
@@ -1618,6 +1672,9 @@ public class BackupProcess {
             command.add("complete-restore-swap");
             command.add("--state-file");
             command.add(getRestoreStatePath(server).toAbsolutePath().normalize().toString());
+            if (mayDefer) {
+                command.add("--defer-if-busy");
+            }
             output = runStructuredMaintenanceCommand(command, 30L, action);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1642,7 +1699,7 @@ public class BackupProcess {
 
             File helperLog = restoreSessionRoot.resolve("world-restore-helper.log").toFile();
             return startDetachedWorldRestoreHelper(
-                enginePrefix,
+                runFromCopy(enginePrefix, restoreSessionRoot),
                 getRestoreStatePath(server).toAbsolutePath().normalize(),
                 helperLog,
                 waitForProcessExit
@@ -1687,6 +1744,26 @@ public class BackupProcess {
             Log.error("Failed to start deferred world restore helper", e);
             return false;
         }
+    }
+
+    /**
+     * The engine command with its jar copied into the restore's session folder: a helper that
+     * swaps the game folder's entries must not run from a file in config/ (Windows cannot move
+     * a folder that holds an open file).
+     */
+    private static List<String> runFromCopy(List<String> enginePrefix, Path sessionRoot) throws IOException {
+        int at = enginePrefix.indexOf("-jar") + 1;
+        if (at <= 0 || at >= enginePrefix.size()) {
+            return enginePrefix;
+        }
+        Path jar = Paths.get(enginePrefix.get(at));
+        Path copy = sessionRoot.resolve(jar.getFileName().toString());
+        if (!Files.isRegularFile(copy) || Files.size(copy) != Files.size(jar)) {
+            Files.copy(jar, copy, StandardCopyOption.REPLACE_EXISTING);
+        }
+        List<String> command = new ArrayList<String>(enginePrefix);
+        command.set(at, copy.toAbsolutePath().toString());
+        return command;
     }
 
     /** The lock a restore helper holds while it swaps (the engine's ModCommands.helperLock). */
@@ -4262,7 +4339,8 @@ public class BackupProcess {
         /** A manual backup's reason for stopping short of the reserve, with how to back up anyway. */
         String withForceHint(String reason) {
             return scheduledBackup || reason == null || !reason.contains("backups keep at least") ? reason
-                : reason + " /dragonbackup start force backs up anyway, if you accept that the disk may fill up.";
+                : reason + " " + (chunkRange != null ? "Adding force to /dragonbackup start chunks" : "/dragonbackup start force")
+                    + " backs up anyway, if you accept that the disk may fill up.";
         }
 
         /** The size of the files under root (what a full copy of it takes), 0 if unreadable. */

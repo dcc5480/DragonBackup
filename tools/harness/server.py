@@ -151,6 +151,39 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     return jar
 
 
+def wait_for_restore_state(root: Path, statuses, timeout: float = 600) -> dict:
+    """The restore state the mod writes beside the game folder, once its status is one of
+    statuses. Any end but "swapped" is printed with why and the restore helper's log (pytest
+    shows a failed test's output)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for path in root.parent.glob('dragonbackup_restore_state_*.json'):
+            try:
+                state = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if state.get('status') in statuses:
+                if state['status'] != 'swapped':
+                    print_restore_failure(root, state)
+                return state
+        time.sleep(1)
+    raise TimeoutError(f'restore state never reached {statuses}')
+
+
+def print_restore_failure(root: Path, state: dict) -> None:
+    print(f"restore ended {state.get('status')}: {state.get('swap_failure_reason') or state.get('ignored_preserve_error')}")
+    sessions = root / 'dragon_backups' / '.temp-copies' / 'restore-sessions'
+    for log in [*root.parent.glob('dragonbackup_env_restore_*/world-restore-helper.log'),
+                *sessions.glob('*/world-restore-helper.log')]:
+        print(f'--- {log}, last 40 lines')
+        print('\n'.join(log.read_text(errors='replace').splitlines()[-40:]))
+    for log in (root / 'dragon_backups').glob('*/private/logs/*.log'):
+        helper = [line for line in log.read_text(errors='replace').splitlines() if 'restore-helper' in line]
+        if helper:
+            print(f'--- {log}, the restore helper\'s last 20 lines')
+            print('\n'.join(helper[-20:]))
+
+
 def copy_into(src: Path, dest: Path) -> None:
     """Copies src's contents into dest: as APFS clones on macOS (fast, and no extra space),
     else a plain copy."""

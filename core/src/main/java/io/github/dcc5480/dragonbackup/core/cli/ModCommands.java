@@ -1665,6 +1665,29 @@ final class ModCommands {
         return p != null && Files.exists(p) ? p : null;
     }
 
+    /** A rule file currentRuleFile names, where it is before the game folder's entries move (or null). */
+    private static Path beforeMoves(Path p, Path liveEnv, Path rollbackEnv) {
+        return ifExists(p != null && p.startsWith(rollbackEnv) ? liveEnv.resolve(rollbackEnv.relativize(p).toString()) : p);
+    }
+
+    /** ... and after (its folder may have stayed in place), or null. */
+    private static Path afterMoves(Path p, Path liveEnv, Path rollbackEnv) {
+        Path moved = ifExists(p);
+        return moved != null ? moved : beforeMoves(p, liveEnv, rollbackEnv);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> stringList(Object raw) {
+        if (!(raw instanceof List)) {
+            return null;
+        }
+        List<String> out = new ArrayList<>();
+        for (Object o : (List<Object>) raw) {
+            out.add(String.valueOf(o));
+        }
+        return out;
+    }
+
     /**
      * A rule file named in an environment restore's state, moved along with the current game
      * folder (liveEnv) to rollbackEnv when it is inside it. States from before the mod named
@@ -1798,6 +1821,13 @@ final class ModCommands {
      * complete and only then deletes the source, so a target that exists is complete and a
      * source still beside it is what was left to delete.
      */
+    private static final String EVERYTHING_PUT_BACK = "; everything was put back as it was before the restore";
+
+    /** Which sides of an environment swap's entry existed (swap_entry_sides; a world's are all BOTH). */
+    private static final String BOTH = "both";
+    private static final String LIVE_ONLY = "live";
+    private static final String RESTORED_ONLY = "restored";
+
     private static void swapMove(Path from, Path to, boolean cutShort) throws IOException {
         if (cutShort) {
             FileOps.deleteWithRetries(to.resolveSibling(to.getFileName() + ".dragonbackup-moving"));
@@ -1879,26 +1909,32 @@ final class ModCommands {
             return "";
         }
         List<Object> entries = (List<Object>) raw;
+        Object rawSides = state.get("swap_entry_sides");
         try {
             for (int i = Math.min(failed, entries.size() - 1); i >= 0; i--) {
                 List<Object> e = (List<Object>) entries.get(i);
                 Path live = Paths.get(String.valueOf(e.get(0)));
                 Path restored = Paths.get(String.valueOf(e.get(1)));
                 Path rollback = Paths.get(String.valueOf(e.get(2)));
+                String side = rawSides instanceof List && i < ((List<Object>) rawSides).size()
+                        ? String.valueOf(((List<Object>) rawSides).get(i)) : BOTH;
+                boolean hadLive = !RESTORED_ONLY.equals(side);
                 boolean liveThere = Files.exists(live, java.nio.file.LinkOption.NOFOLLOW_LINKS);
                 boolean rollbackThere = Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS);
-                if (liveThere && rollbackThere && !Files.exists(restored, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (!LIVE_ONLY.equals(side) && liveThere && (rollbackThere || !hadLive)
+                        && !Files.exists(restored, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                     move(live, restored);  // the restored copy, swapped in: back where it was prepared
                     liveThere = false;
                 }
-                if (!liveThere && rollbackThere) {
+                if (hadLive && !liveThere && rollbackThere) {
                     move(rollback, live);
                 }
-                if (!Files.exists(live, java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.exists(live, java.nio.file.LinkOption.NOFOLLOW_LINKS) != hadLive
+                        || Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                     return "; it could not all be put back: the world as it was is in " + rollback;
                 }
             }
-            return "; everything was put back as it was before the restore";
+            return EVERYTHING_PUT_BACK;
         } catch (IOException | RuntimeException e) {
             return "; putting things back failed too (" + e.getMessage() + "): the world as it was is in the rollback folder";
         }
@@ -1925,6 +1961,12 @@ final class ModCommands {
     /** The journal's first three steps for one folder: the rollback place cleared, live there, restored in place. */
     private static void moveIntoPlace(SwapJournal journal, int i, List<Path[]> entries, Path live, Path restored, Path rollback)
             throws IOException {
+        moveIntoPlace(journal, i, entries, live, restored, rollback, BOTH);
+    }
+
+    /** side: which of live and restored there are (an environment's entry may be in one only). */
+    private static void moveIntoPlace(SwapJournal journal, int i, List<Path[]> entries, Path live, Path restored, Path rollback,
+                                      String side) throws IOException {
         if (!journal.done(i, "clear_rollback")) {
             journal.begin(i, "clear_rollback", entries);
             if (Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -1934,12 +1976,16 @@ final class ModCommands {
         if (!journal.done(i, "move_live")) {
             boolean cutShort = journal.cutShort(i, "move_live");
             journal.begin(i, "move_live", entries);
-            swapMove(live, rollback, cutShort);
+            if (!RESTORED_ONLY.equals(side)) {
+                swapMove(live, rollback, cutShort);
+            }
         }
         if (!journal.done(i, "move_restored")) {
             boolean cutShort = journal.cutShort(i, "move_restored");
             journal.begin(i, "move_restored", entries);
-            swapMove(restored, live, cutShort);
+            if (!LIVE_ONLY.equals(side)) {
+                swapMove(restored, live, cutShort);
+            }
         }
     }
 
@@ -2030,12 +2076,77 @@ final class ModCommands {
         preserveSteps.add("preserve_env");
         preserveSteps.add("preserve_env_moves");
         journal.steps(preserveSteps.toArray(new String[0]));
-        List<Path[]> swapped = Collections.singletonList(new Path[]{liveEnv, restoredEnv, rollbackEnv});
-        moveIntoPlace(journal, 0, swapped, liveEnv, restoredEnv, rollbackEnv);
-        worldRules = ifExists(worldRules);
-        worldRestoreRules = ifExists(worldRestoreRules);
-        envRules = ifExists(envRules);
-        envRestoreRules = ifExists(envRestoreRules);
+        // What environment backups left out (world folders the server named, the stores):
+        // kept as it is.
+        List<String> kept = new ArrayList<>();
+        Object rels = state.get("environment_preserve_exclude_relpaths");
+        if (rels instanceof List) {
+            for (Object r : (List<Object>) rels) {
+                if (insideRelpath(r)) {
+                    kept.add(SourceScan.relative(liveEnv, liveEnv.resolve((String) r).normalize()));
+                }
+            }
+        }
+        // The game folder's entries move one by one, never the folder itself: Windows cannot
+        // rename a folder that is a program's working folder or holds an open file (a console
+        // or Explorer window on it, this helper's log in the store). An entry the snapshot does
+        // not hold and the restore would carry over whole (the stores, worlds the server named)
+        // stays where it is.
+        List<Path[]> swapped = journal.recordedEntries();
+        List<String> sides;
+        List<String> inPlace;
+        if (swapped != null) {
+            sides = stringList(state.get("swap_entry_sides"));  // null: the whole folder, as before 2026-11
+            inPlace = sides == null ? Collections.<String>emptyList() : stringList(state.get("swap_kept_in_place"));
+        } else {
+            swapped = new ArrayList<>();
+            sides = new ArrayList<>();
+            inPlace = new ArrayList<>();
+            List<Path> liveExcludes = new ArrayList<>();
+            for (String k : kept) {
+                liveExcludes.add(real(liveEnv.resolve(k)));
+            }
+            java.util.function.Predicate<String> carried = Preserve.replacedOnSwap(liveEnv,
+                    Preserve.backupPolicy(liveEnv, "environment", beforeMoves(envRules, liveEnv, rollbackEnv), liveExcludes),
+                    Preserve.restorePolicy(liveEnv, "environment", beforeMoves(envRestoreRules, liveEnv, rollbackEnv)), kept,
+                    Collections.<String>emptyList());
+            java.util.TreeSet<String> names = new java.util.TreeSet<>();
+            for (Path child : FileOps.children(liveEnv)) {
+                names.add(child.getFileName().toString());
+            }
+            for (Path child : FileOps.children(restoredEnv)) {
+                names.add(child.getFileName().toString());
+            }
+            for (String name : names) {
+                Path live = liveEnv.resolve(name);
+                Path restored = restoredEnv.resolve(name);
+                boolean inLive = Files.exists(live, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                boolean inRestored = Files.exists(restored, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if (!inRestored && carried.test(FileOps.isRealDirectory(live) ? name + "/" : name)) {
+                    inPlace.add(name);
+                    continue;
+                }
+                swapped.add(new Path[]{live, restored, rollbackEnv.resolve(name)});
+                sides.add(inLive ? (inRestored ? BOTH : LIVE_ONLY) : RESTORED_ONLY);
+            }
+            state.put("swap_entry_sides", new ArrayList<Object>(sides));
+            state.put("swap_kept_in_place", new ArrayList<Object>(inPlace));
+            if (Files.exists(rollbackEnv, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                FileOps.deleteWithRetries(rollbackEnv);
+            }
+        }
+        if (sides != null) {
+            Files.createDirectories(rollbackEnv);
+        }
+        for (int i = 0; i < swapped.size(); i++) {
+            Path[] e = swapped.get(i);
+            moveIntoPlace(journal, i, swapped, e[0], e[1], e[2], sides == null ? BOTH : sides.get(i));
+        }
+        int at = sides == null ? 0 : swapped.size();  // where the preserve steps are journaled
+        worldRules = afterMoves(worldRules, liveEnv, rollbackEnv);
+        worldRestoreRules = afterMoves(worldRestoreRules, liveEnv, rollbackEnv);
+        envRules = afterMoves(envRules, liveEnv, rollbackEnv);
+        envRestoreRules = afterMoves(envRestoreRules, liveEnv, rollbackEnv);
         Map<String, Object> worldPreserve = zeroPreserve();
         List<String> restoredWorlds = new ArrayList<>();
         for (int w = 0; w < worlds.size(); w++) {
@@ -2044,26 +2155,20 @@ final class ModCommands {
             if (!Files.isDirectory(e[1]) || !Files.isDirectory(e[0])) {
                 continue;
             }
-            addStats(worldPreserve, preserveStep(journal, 0, swapped, "preserve_world_" + w, e[1], e[0],
+            addStats(worldPreserve, preserveStep(journal, at, swapped, "preserve_world_" + w, e[1], e[0],
                     Preserve.backupPolicy(e[1], "world", worldRules, null), Preserve.restorePolicy(e[1], "world", worldRestoreRules),
                     Collections.<String>emptyList(), Collections.<String>emptyList()));
         }
-        // What environment backups left out (world folders the server named, the stores):
-        // kept as it is.
         List<Path> envExcludes = new ArrayList<>();
-        List<String> kept = new ArrayList<>();
-        Object rels = state.get("environment_preserve_exclude_relpaths");
-        if (rels instanceof List) {
-            for (Object r : (List<Object>) rels) {
-                if (insideRelpath(r)) {
-                    envExcludes.add(real(rollbackEnv.resolve((String) r)));
-                    kept.add(SourceScan.relative(rollbackEnv, rollbackEnv.resolve((String) r).normalize()));
-                }
-            }
+        for (String k : kept) {
+            envExcludes.add(real(rollbackEnv.resolve(k)));
         }
-        Map<String, Object> envPreserve = preserveStep(journal, 0, swapped, "preserve_env", rollbackEnv, liveEnv,
+        // What stayed in place is neither carried over nor removed.
+        List<String> untouched = new ArrayList<>(restoredWorlds);
+        untouched.addAll(inPlace);
+        Map<String, Object> envPreserve = preserveStep(journal, at, swapped, "preserve_env", rollbackEnv, liveEnv,
                 Preserve.backupPolicy(rollbackEnv, "environment", envRules, envExcludes),
-                Preserve.restorePolicy(rollbackEnv, "environment", envRestoreRules), kept, restoredWorlds);
+                Preserve.restorePolicy(rollbackEnv, "environment", envRestoreRules), kept, untouched);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("world_preserve", worldPreserve);
         out.put("environment_preserve", envPreserve);
@@ -2169,6 +2274,13 @@ final class ModCommands {
             }
             return 0;
         } catch (IOException | RuntimeException e) {
+            if (a.flag("--defer-if-busy") && deferred(stateFile)) {
+                helperDiagnostic("Swap deferred (nothing moved): " + e.getMessage());
+                if (!quiet) {
+                    out.println("The world is still in use (" + e.getMessage() + "): nothing was moved, and the restore is still prepared.");
+                }
+                return 3;
+            }
             try {
                 Map<String, Object> state = FileOps.readJsonObject(stateFile);
                 Object status = state.get("status");
@@ -2191,6 +2303,37 @@ final class ModCommands {
             helperDiagnostic("Helper failed: " + e.getMessage());
             err.println("Error: " + e.getMessage());
             return 1;
+        }
+    }
+
+    /**
+     * --defer-if-busy, on Windows: a world swap that failed before its preserve steps (Windows
+     * refuses to move a folder something holds a file in: NeoForge and Forge 1.16+ watch the
+     * world's serverconfig/ until after the server-stopped event) is put back and the restore
+     * left prepared, so the mod can swap it once the game lets go. True if it was.
+     */
+    private boolean deferred(Path stateFile) {
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+            return false;
+        }
+        try {
+            Map<String, Object> state = FileOps.readJsonObject(stateFile);
+            Object status = state.get("status");
+            if ("swapping".equals(status)) {
+                if (!"prepared".equals(state.get("swap_of")) || String.valueOf(state.get("swap_step")).startsWith("preserve")
+                        || !putBack(state).equals(EVERYTHING_PUT_BACK)) {
+                    return false;
+                }
+                state.put("status", "prepared");
+                for (String key : new String[]{"swap_of", "swap_started_at", "swap_entries", "swap_entry", "swap_step"}) {
+                    state.remove(key);
+                }
+                writeState(stateFile, state);
+                return true;
+            }
+            return "prepared".equals(status);  // stopped before the first move (waiting for the session lock)
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 

@@ -27,7 +27,8 @@ final class CommandHelp {
             "Words at the end are a note kept with the backup. Saving pauses only while the world is copied; /dragonbackup cancel "
                 + "stops a backup.",
             "Backups keep 1 GB (or a tenth of the world) free on the disks they write to, so the game can still save. "
-                + "/dragonbackup start [environment|all] force backs up anyway: the game may then fail to save if the disk fills.",
+                + "/dragonbackup start [environment|all] force (or force after a chunk range's corners and dimension) backs up "
+                + "anyway: the game may then fail to save if the disk fills.",
             "Backups keep what players leave behind (names, inventories, logs with chat and addresses) until removed, and "
                 + "environment backups keep mods' configs, which can hold passwords: share a store only without its private "
                 + "folder, and never an environment store.");

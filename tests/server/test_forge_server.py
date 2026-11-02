@@ -2,13 +2,12 @@
 
     DRAGONBACKUP_SERVER_TESTS=1 python -m pytest tests/server/test_forge_server.py -v
 """
-import glob
-import json
 import time
 
 import pytest
 
-from harness.server import TestServer, built_forge_1102_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar
+from harness.server import (TestServer, built_forge_1102_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar,
+                            wait_for_restore_state)
 from harness.world import block_at, day_time, level_data, read_chunk
 from java_cli import cli
 
@@ -38,20 +37,6 @@ def spawn_marker(server):
     time.sleep(3)
     spawn = level_data(server.world)
     return int(spawn['SpawnX']) + 3, int(spawn['SpawnY']) + 20, int(spawn['SpawnZ']) + 3
-
-
-def wait_for_restore_state(root, statuses, timeout=600):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for path in glob.glob(str(root.parent / 'dragonbackup_restore_state_*.json')):
-            try:
-                state = json.loads(open(path).read())
-            except (OSError, ValueError):
-                continue
-            if state.get('status') in statuses:
-                return state
-        time.sleep(1)
-    raise TimeoutError(f'restore state never reached {statuses}')
 
 
 @pytest.mark.parametrize('mc_version', sorted(TARGETS))

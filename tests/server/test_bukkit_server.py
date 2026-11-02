@@ -7,14 +7,11 @@ Before Minecraft 26.1, Bukkit keeps each dimension in its own folder (<level-nam
 The plugin takes every folder from the server, backs them up as one snapshot and restores
 them together; a custom level-name makes sure no folder name is assumed.
 """
-import glob
-import json
-import time
 
 import pytest
 
 from harness.fetch import release
-from harness.server import TestServer, built_bukkit_plugin_jar
+from harness.server import TestServer, built_bukkit_plugin_jar, wait_for_restore_state
 from harness.world import block_at, day_time, dimension
 from java_cli import cli
 
@@ -24,20 +21,6 @@ X, Y, Z = 3, 100, 5  # inside chunk 0,0 in every dimension
 
 def dragonbackup_cli(*args):
     return cli(*args)
-
-
-def wait_for_restore_state(root, statuses, timeout=600):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for path in glob.glob(str(root.parent / 'dragonbackup_restore_state_*.json')):
-            try:
-                state = json.loads(open(path).read())
-            except (OSError, ValueError):
-                continue
-            if state.get('status') in statuses:
-                return state
-        time.sleep(1)
-    raise TimeoutError(f'restore state never reached {statuses}')
 
 
 def set_blocks(server, block):
