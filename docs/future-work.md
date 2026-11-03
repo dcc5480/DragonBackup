@@ -150,6 +150,14 @@ restores need the merge.
 
 ## Backup speed
 
+- **Temporary copies of what did not change**: each backup copies the world (and the game
+  folder) to a temporary folder first, which reads and writes every file. Where the copy
+  cannot be a clone (NTFS, ext4), that is a full copy every time. Copying only the files
+  whose size and modified time changed since the last backup, and having the backup take
+  the rest as unchanged, would save most of it; a periodic full copy, and checking a few
+  sampled bytes of each skipped file, would keep it safe. Measure first how long the copies
+  take next to the backup itself.
+
 - **Chunks whose stored version is unrelated**: when Minecraft upgrades a world across a
   format change, or a region is regenerated, every changed chunk is still diffed against
   its previous version, and nearly all of those diffs are larger than the threshold and
