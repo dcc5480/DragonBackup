@@ -13,6 +13,7 @@ import io.github.dcc5480.dragonbackup.core.util.DiskFull;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 import io.github.dcc5480.dragonbackup.core.util.Log;
+import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -1028,6 +1029,9 @@ final class ModCommands {
             "a store from someone else deserves the same care as any modpack or world download.",
             "Nothing was restored. Run the same command again with --confirm to restore it.");
 
+    /** How to restore anyway, after a restore refused for space (the mods name their own way). */
+    static final String RESTORE_ANYWAY = "(--keep-free 0 restores anyway, if you accept that the disk may fill up.)";
+
     @SuppressWarnings("unchecked")
     int restore(Main.ArgsView a, Path storePath) throws IOException {
         if (a.positional().size() < 2) {
@@ -1041,6 +1045,7 @@ final class ModCommands {
         ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
         List<String> regions = new ArrayList<>(a.all("--region"));
         regions.addAll(a.all("-r"));
+        Long keepFree = Main.keepFree(a);
         Log.setupIfPresent(storePath, "restore");
         Map<String, Object> startArgs = new LinkedHashMap<>();
         startArgs.put("snapshot", version);
@@ -1060,7 +1065,8 @@ final class ModCommands {
                 err.println(ENVIRONMENT_RESTORE_WARNING);
                 return 1;
             }
-            if (progress != null || meter != null) {
+            SpaceGuard guard = null;
+            if (progress != null || meter != null || keepFree != null) {
                 long[] size = Restorer.restoreSize(store, Manifests.load(store, version));
                 if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world")) && linked != null) {
                     try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
@@ -1077,8 +1083,15 @@ final class ModCommands {
                 if (meter != null) {
                     meter.addTotal(size[0] + size[1], size[2]);
                 }
+                if (keepFree != null) {
+                    // Counted whole, though the swap may keep some of it as it is.
+                    boolean auto = keepFree == SnapshotCreator.AUTO_KEEP_FREE;
+                    guard = SpaceGuard.forRestore(output, auto ? SpaceGuard.reserveFor(size[2]) : keepFree, auto);
+                    guard.checkRoomFor(size[2]);
+                }
             }
             Restorer restorer = new Restorer(store, threads, quiet ? null : err::println);
+            restorer.spaceGuard = guard;
             restorer.onRegionProcessed = restoreProgress(progress, meter, true);
             restorer.onFileProcessed = restoreProgress(progress, meter, false);
             restorer.leaveOut = replacedOnSwap(a, Manifests.load(store, version));
@@ -1126,6 +1139,7 @@ final class ModCommands {
                     envRestorer.onRegionProcessed = restoreProgress(progress, meter, true);
                     envRestorer.onFileProcessed = restoreProgress(progress, meter, false);
                     envRestorer.outsideLinks = restorer.outsideLinks;
+                    envRestorer.spaceGuard = guard;
                     Restorer.Result er = envRestorer.restore((Integer) linked.get("version"), envOutput, null);
                     if (meter != null) {
                         meter.finish();
@@ -1140,6 +1154,13 @@ final class ModCommands {
                 progress.flush(true);
             }
             return 0;
+        } catch (SpaceGuard.LowSpace e) {
+            Log.error("Restore refused: " + e.getMessage());
+            if (meter != null) {
+                meter.finish();
+            }
+            err.println("Error: " + e.getMessage() + " " + RESTORE_ANYWAY);
+            return 1;
         } catch (IOException | RuntimeException e) {
             Log.exception("Restore failed: " + e.getMessage(), e);
             if (meter != null) {
@@ -1385,15 +1406,21 @@ final class ModCommands {
                 throw new Main.UsageException(problem);
             }
         }
+        Long keepFree = Main.keepFree(a);
         List<String> regions;
         List<String> files;
+        long bytes = 0;  // what they restore to (the private part's other files not counted)
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.load(store, version);
             regions = matchingKeys((Map<String, Object>) manifest.get("regions"), patterns);
             files = matchingKeys((Map<String, Object>) manifest.get("other_files"), patterns);
+            bytes += selectedBytes(store, (Map<String, Object>) manifest.get("regions"), regions, true)
+                    + selectedBytes(store, (Map<String, Object>) manifest.get("other_files"), files, false);
             Map<String, Object> privateManifest = Restorer.privateManifest(store, manifest);
             if (privateManifest != null) {
-                regions.addAll(matchingKeys((Map<String, Object>) privateManifest.get("regions"), patterns));
+                List<String> privateRegions = matchingKeys((Map<String, Object>) privateManifest.get("regions"), patterns);
+                bytes += selectedBytes(null, (Map<String, Object>) privateManifest.get("regions"), privateRegions, true);
+                regions.addAll(privateRegions);
                 files.addAll(matchingKeys((Map<String, Object>) privateManifest.get("other_files"), patterns));
             }
         }
@@ -1405,7 +1432,13 @@ final class ModCommands {
         }
         // Region files (chunk-level storage) are rebuilt whole, like any other matched file.
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
-            Restorer.Result r = new Restorer(store, threads, null).restoreSelected(version, output, regions, files);
+            Restorer restorer = new Restorer(store, threads, null);
+            if (keepFree != null) {
+                boolean auto = keepFree == SnapshotCreator.AUTO_KEEP_FREE;
+                restorer.spaceGuard = SpaceGuard.forRestore(output, auto ? SpaceGuard.reserveFor(bytes) : keepFree, auto);
+                restorer.spaceGuard.checkRoomFor(bytes);
+            }
+            Restorer.Result r = restorer.restoreSelected(version, output, regions, files);
             reportProblems("Restore error", r.errors);
             reportWarnings(r.warnings);
             long failed = r.filesFailed.get() + (r.chunksFailed.get() > 0 ? 1 : 0);
@@ -1413,7 +1446,19 @@ final class ModCommands {
                 err.println("Restored selected files: " + (regions.size() + files.size() - failed) + " restored, " + failed + " failed");
             }
             return r.ok() ? 0 : 1;
+        } catch (SpaceGuard.LowSpace e) {
+            err.println("Error: " + e.getMessage() + " " + RESTORE_ANYWAY);
+            return 1;
         }
+    }
+
+    /** What the keys of a manifest section restore to (Restorer.entryBytes; store null: other files count 0). */
+    private static long selectedBytes(BackupStore store, Map<String, Object> section, List<String> keys, boolean region) {
+        long total = 0;
+        for (String key : keys) {
+            total += Restorer.entryBytes(store, key, section.get(key), region);
+        }
+        return total;
     }
 
     /**

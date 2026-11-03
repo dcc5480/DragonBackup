@@ -368,3 +368,27 @@ def test_unchanged_snapshot_shares_the_previous_payload(tmp_path):
         assert cli('--store', str(store), 'restore', str(index), str(out)).returncode == 0
         problems, summary = compare(expected, out, exact=True)
         assert not problems, f'{summary}: {problems[:5]}'
+
+
+def test_snapshots_record_what_their_diffs_would_take_whole(tmp_path):
+    """Each snapshot records its diffed chunks' and files' size stored whole: what a backup
+    with diffs off adds instead (exactly, for chunks)."""
+    import shutil
+    from storeinfo import added_without_diffs, manifest
+    version = '1.14.1'
+    added = {}
+    for name, extra in (('diffs', []), ('whole', ['--disable-diffs'])):
+        store, world = tmp_path / name, tmp_path / 'world'
+        for side in 'ab':
+            shutil.rmtree(world, ignore_errors=True)
+            write_world(world, version, side)
+            proc = cli('--store', str(store), 'backup', str(world), '--no-environment', *extra)
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+        added[name] = manifest(store, 1)['stats']
+    diffs, whole = added['diffs'], added['whole']
+    assert diffs['diff_chunks'] > 0 and diffs['diff_chunks_size'] < diffs['diff_chunks_whole_size']
+    assert diffs['diff_chunks_whole_size'] + diffs['updated_chunks_size'] == whole['updated_chunks_size']
+    assert whole['diff_chunks_whole_size'] == whole['diff_files_whole_size'] == 0
+    assert added_without_diffs(diffs) == added_without_diffs(whole), (diffs, whole)
+    proc = cli('--store', str(tmp_path / 'diffs'), 'stats')
+    assert proc.returncode == 0 and 'Without diffs:  about' in proc.stdout, proc.stdout + proc.stderr

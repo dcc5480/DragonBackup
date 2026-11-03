@@ -59,3 +59,39 @@ def stored_paths(store, version):
             entries = payload(where, number)
             paths |= set(entries['regions']) | set(entries['other_files'])
     return paths
+
+
+ADDED_SIZES = ('added_chunks_size', 'updated_chunks_size', 'diff_chunks_size',
+               'added_files_size', 'updated_files_size', 'diff_files_size')
+
+
+def added_bytes(stats):
+    """What a snapshot added to its store, from its manifest's stats."""
+    return sum(stats.get(k, 0) for k in ADDED_SIZES)
+
+
+def added_without_diffs(stats):
+    """What it would have added with diffs off: its diffs counted as stored whole (None if not recorded)."""
+    if 'diff_chunks_whole_size' not in stats:
+        return None
+    return (added_bytes(stats) - stats.get('diff_chunks_size', 0) - stats.get('diff_files_size', 0)
+            + stats['diff_chunks_whole_size'] + stats.get('diff_files_whole_size', 0))
+
+
+def diff_savings(store):
+    """What diffs saved over a store's snapshots after its first (those recording it): bytes added,
+    bytes they would have added with diffs off, and the median snapshot's ratio of the two."""
+    added = without = 0
+    ratios = []
+    for path in sorted((store / 'snapshots').glob('*_*.json'), key=lambda p: int(p.stem.rsplit('_', 1)[1]))[1:]:
+        stats = json.loads(path.read_text()).get('stats', {})
+        whole = added_without_diffs(stats)
+        if whole is None:
+            continue
+        added += added_bytes(stats)
+        without += whole
+        if whole:
+            ratios.append(added_bytes(stats) / whole)
+    ratios.sort()
+    return {'added_bytes': added, 'added_without_diffs_bytes': without,
+            'median_snapshot_ratio': round(ratios[len(ratios) // 2], 3) if ratios else None}

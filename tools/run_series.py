@@ -28,6 +28,7 @@ sys.path.insert(0, str(REPO / 'tools'))
 
 from java_cli import java_command, java_env  # noqa: E402
 import sensitive  # noqa: E402
+from storeinfo import added_bytes, added_without_diffs, diff_savings  # noqa: E402
 
 PRESETS = {
     # Large heavily-played modded singleplayer world, oldest to newest.
@@ -98,7 +99,7 @@ def main():
         report.flush()
 
     out(f'=== {label}: {len(worlds)} snapshots, {time.strftime("%Y-%m-%d %H:%M")}')
-    out(f'{"snap":>4} {"backup s":>9} {"added MB":>9} {"diff":>6} {"full":>6} {"new":>6} {"unchanged":>9} {"fallbacks":>9}'
+    out(f'{"snap":>4} {"backup s":>9} {"added MB":>9} {"no-diff MB":>10} {"diff":>6} {"full":>6} {"new":>6} {"unchanged":>9} {"fallbacks":>9}'
         + (f' {"validate s":>10}' if args.validate else ''))
     for index, source in enumerate(worlds):
         clone(source, world)
@@ -108,8 +109,8 @@ def main():
             out(f'backup {index} FAILED:\n{proc.stdout[-3000:]}{proc.stderr[-3000:]}')
             sys.exit(1)
         stats = json.load(open(glob.glob(str(store / 'snapshots' / f'*_{index}.json'))[0]))['stats']
-        added = sum(stats.get(k, 0) for k in ('added_chunks_size', 'updated_chunks_size', 'diff_chunks_size',
-                                              'added_files_size', 'updated_files_size', 'diff_files_size'))
+        added = added_bytes(stats)
+        whole = added_without_diffs(stats)
         verify = stats.get('diff_verify', {})
         validation = ''
         if args.validate:
@@ -118,7 +119,7 @@ def main():
                 out(f'validate {index} FAILED:\n{proc.stdout[-3000:]}{proc.stderr[-3000:]}')
                 sys.exit(1)
             validation = f' {validate_seconds:10.1f}'
-        out(f'{index:4d} {seconds:9.1f} {added / 1e6:9.2f} {stats["diff_chunks"]:6d} {stats["updated_chunks"]:6d} '
+        out(f'{index:4d} {seconds:9.1f} {added / 1e6:9.2f} {whole / 1e6 if whole is not None else float("nan"):10.2f} {stats["diff_chunks"]:6d} {stats["updated_chunks"]:6d} '
             f'{stats["added_chunks"]:6d} {stats["unchanged_chunks"]:9d} '
             f'{verify.get("mismatch", 0) + verify.get("error", 0):9d}{validation}')
 
@@ -127,6 +128,9 @@ def main():
         out(f'full validation of the last snapshot: {"OK" if proc.returncode == 0 else "FAILED"} ({seconds:.1f} s)')
     store_mb = sum(p.stat().st_size for p in store.rglob('*') if p.is_file()) / 1e6
     out(f'store size: {store_mb:.1f} MB')
+    saved = diff_savings(store)
+    out(f'added after the first snapshot: {saved["added_bytes"] / 1e6:.1f} MB; with diffs off, about '
+        f'{saved["added_without_diffs_bytes"] / 1e6:.1f} MB (median snapshot: {saved["median_snapshot_ratio"]} of that)')
     failed = False
     proc, seconds = cli('verify', 'all', '--deep')
     out(f'verify all --deep: {"OK" if proc.returncode == 0 else "FAILED"} ({seconds:.1f} s)')

@@ -45,6 +45,21 @@ def test_restores_keep_file_permissions(tmp_path):
         assert (out / 'bin' / 'start.sh').stat().st_mode & 0o777 == 0o755, command
 
 
+def test_restores_keep_space_free(tmp_path):
+    source, store = tmp_path / 'source', tmp_path / 'store'
+    write(source, {'level.dat': 'level', 'config/settings.txt': 'settings'})
+    backup(store, source)
+    for command in ('restore', 'restore-files'):
+        out = tmp_path / command
+        extra = ['--path', 'config/'] if command == 'restore-files' else []
+        proc = cli('--store', str(store), command, '0', str(out), *extra, '--keep-free', '1000000TB')
+        assert proc.returncode == 1 and 'restores keep at least' in proc.stderr and '--keep-free 0 restores anyway' in proc.stderr, command
+        assert not out.exists() or not any(p.is_file() for p in out.rglob('*')), command  # nothing was written
+        proc = cli('--store', str(store), command, '0', str(out), *extra, '--keep-free', '0')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (out / 'config' / 'settings.txt').read_text() == 'settings'
+
+
 def swap(tmp_path, state):
     path = tmp_path / 'restore-state.json'
     path.write_text(json.dumps(dict(state, status='prepared')))

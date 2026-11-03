@@ -8,7 +8,8 @@ import java.util.Locale;
  * the game (and everything else on that disk) still has room to save. The reserve is
  * 1 GB or a tenth of what is backed up, whichever is more. A backup checks it before it
  * starts and as it writes (at most every CHECK_NANOS), and stops once less is left, with no
- * snapshot made (what it had written is replaced by the next backup's).
+ * snapshot made (what it had written is replaced by the next backup's). Restores keep the
+ * same reserve on the disk they write to ({@link #forRestore}), counting what they restore.
  */
 public final class SpaceGuard {
     public static final long MIN_RESERVE = 1_000_000_000L;
@@ -17,6 +18,7 @@ public final class SpaceGuard {
     private final Path place;
     private final long reserve;
     private final boolean automatic;
+    private boolean restore;
     private long lastCheck;
 
     /** automatic: the reserve is reserveFor what is backed up (as the message says). */
@@ -26,7 +28,14 @@ public final class SpaceGuard {
         this.automatic = automatic;
     }
 
-    /** The space to keep free when backing up sourceBytes. */
+    /** A restore's guard: its messages speak of restores (automatic: reserveFor what is restored). */
+    public static SpaceGuard forRestore(Path place, long reserve, boolean automatic) {
+        SpaceGuard guard = new SpaceGuard(place, reserve, automatic);
+        guard.restore = true;
+        return guard;
+    }
+
+    /** The space to keep free when backing up (or restoring) sourceBytes. */
     public static long reserveFor(long sourceBytes) {
         return Math.max(MIN_RESERVE, sourceBytes / 10);
     }
@@ -49,7 +58,15 @@ public final class SpaceGuard {
     public void checkNow() {
         long free = DiskFull.usable(place);
         if (free >= 0 && free < reserve) {
-            throw new LowSpace(message(place, free, reserve, automatic));
+            throw new LowSpace(restore ? restoreMessage(place, free, -1, reserve, automatic) : message(place, free, reserve, automatic));
+        }
+    }
+
+    /** Before a restore: throws LowSpace unless writing bytes there still leaves the reserve free. */
+    public void checkRoomFor(long bytes) {
+        long free = DiskFull.usable(place);
+        if (free >= 0 && free - bytes < reserve) {
+            throw new LowSpace(restoreMessage(place, free, bytes, reserve, automatic));
         }
     }
 
@@ -59,6 +76,14 @@ public final class SpaceGuard {
                 + " free there" + (automatic ? " (1 GB, or a tenth of what is backed up if more)" : "")
                 + " so the game and other programs can still save: nothing was backed up. Free some space there, or keep"
                 + " backups on a drive with more room.";
+    }
+
+    /** What a restore refused (bytes: what it writes; -1: it stopped part way) says. */
+    static String restoreMessage(Path place, long free, long bytes, long reserve, boolean automatic) {
+        return "Only " + mb(free) + " is free on the disk holding " + place + (bytes > 0 ? ", the restore writes " + mb(bytes) + " there," : ",")
+                + " and restores keep at least " + mb(reserve) + " free there" + (automatic ? " (1 GB, or a tenth of what is restored if more)" : "")
+                + " so the game and other programs can still save: " + (bytes >= 0 ? "nothing was restored." : "the restore was stopped part way.")
+                + " Free some space there, or restore to a drive with more room.";
     }
 
     static String mb(long bytes) {

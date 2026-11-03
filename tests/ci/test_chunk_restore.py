@@ -54,6 +54,17 @@ def test_refuses_chunks_from_newer_minecraft(tmp_path):
                     '--force').returncode == 0
 
 
+def test_chunk_restores_keep_space_free(tmp_path):
+    store, world, _ = backed_up_worlds(tmp_path)
+    before = (world / 'region' / 'r.0.0.mca').read_bytes()
+    args = ('--store', str(store), 'restore-chunks', '0', str(world), '--from', '0,0', '--to', '1,0')
+    proc = cli(*args, '--keep-free', '1000000TB')
+    assert proc.returncode == 1 and 'restores keep at least' in proc.stderr, proc.stderr
+    assert (world / 'region' / 'r.0.0.mca').read_bytes() == before and not list(tmp_path.glob('world.chunk-restore-backup-*'))
+    assert cli(*args, '--keep-free', '1000000TB', '--dry-run').returncode == 0
+    assert cli(*args, '--keep-free', '0').returncode == 0
+
+
 def test_refuses_conflicting_forge_id_maps(tmp_path):
     store, world, _ = backed_up_worlds(tmp_path)
     set_level(world, DataVersion=Int(99999))

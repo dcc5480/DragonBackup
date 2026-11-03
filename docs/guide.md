@@ -36,7 +36,7 @@ of a backup or restore command are a note kept with it.
 | `schedule off \| <hours> [minutes]` | 3 | Back up every so often while the world runs ([Scheduled backups](#scheduled-backups)) |
 | `quiet on\|off` | 3 | Scheduled backups without messages, except problems ([Scheduled backups](#scheduled-backups)) |
 | `restore chunks <n> [<x1> <z1> <x2> <z2> [dimension]] [force]`, `restore chunks <n> mark` | 3 | Put back chunks from a backup; without corners, the chunks a chunk backup holds ([Restoring part of a world](#restoring-part-of-a-world)) |
-| `restore <n> [environment n]`, `restore environment <n>` | 4 | Put back a whole world, and the game folder ([Restoring](#restoring)) |
+| `restore <n> [environment n] [force]`, `restore environment <n> [force]` | 4 | Put back a whole world, and the game folder ([Restoring](#restoring)) |
 | `restore confirm`, `restore cancel`, `restore help [page]` | 3 | Confirm or cancel the restore just asked for; explain restores |
 | `prune orphaned <tempcopies\|all>` | 4 | Delete leftovers of interrupted backups ([Deleting backups](#deleting-backups)) |
 | `op <player> [level\|default]`, `deop <player> [level\|default]`, `op list` | 1+ | Give or take Dragon Backup levels ([Giving and taking levels](#giving-and-taking-levels)) |
@@ -276,7 +276,8 @@ Read `/dragonbackup restore help` once; it shows the same rules in game.
 /dragonbackup restore confirm            run the restore you asked for (within 10 minutes)
 ```
 
-Words after the snapshot numbers are a note for the pre-restore backup.
+Words after the snapshot numbers are a note for the pre-restore backup (`force` may come
+first: see [when the disk is nearly full](#when-the-disk-is-nearly-full)).
 
 Every restore first backs up the world as it is now (a "pre-restore" backup), so a restore
 can always be undone by restoring that one. Then:
@@ -339,8 +340,9 @@ undoes it this way.
 
 It refuses chunks saved by a newer Minecraft version than the world, which the game could
 not load, and on 1.7.10 Forge chunks whose block ids mean other blocks in the world now.
-Add `force` at the end to restore them anyway. Chunks from older versions need nothing:
-Minecraft upgrades them when it loads them.
+Add `force` at the end to restore them anyway (it also lets the restore run with less than
+1 GB free). Chunks from older versions need nothing: Minecraft upgrades them when it loads
+them.
 
 ### Getting back a single file
 
@@ -566,6 +568,21 @@ risk is to the game, not the backups: the world may be saving to the same disk a
 moment, and a save that fails for want of space can lose recent changes or damage the
 world's files. Free some space, or keep backups (`backupStore`) and the temporary copies
 (`tempCopyBase`) on a drive with more room, rather than forcing backups as a habit.
+
+Restores keep the same space free where they write the restored world (or game folder),
+counting what they restore: a restore needs room for a full copy of the snapshot, plus 1 GB
+or a tenth of that (whichever is more) left over. With less, the restore is not started,
+before its pre-restore backup, and chat says how much is free and where. The restore
+checks again as it writes and stops before less is left; the world in use is untouched,
+since the restored copy is swapped in only once it is complete. A chunk restore rewrites
+only a few region files, so it needs just 1 GB free. Remember too that what a restore
+replaces is kept until the second backup after it, so for a while the disk holds both.
+
+`force` after the snapshot numbers (`/dragonbackup restore 42 force`, `restore 42 17
+force`, `restore environment 17 force`, or `restore chunks ... force`) restores anyway, and
+its pre-restore backup backs up anyway too. The risks are those of a forced backup, and a
+little more lasting: after a forced restore the disk stays nearly full while the replaced
+world is kept, so scheduled backups are skipped until space is freed.
 
 ### Personal data in backups
 

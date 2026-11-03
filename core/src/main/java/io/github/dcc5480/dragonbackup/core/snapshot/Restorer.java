@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PortableNames;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
+import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -76,6 +77,8 @@ public final class Restorer {
     /** Told the stored length of each region file and other file as it is done (progress; see {@link #entryBytes}). */
     public java.util.function.LongConsumer onRegionProcessed;
     public java.util.function.LongConsumer onFileProcessed;
+    /** Looked at before each region file and other file is written: stops the restore (LowSpace) once too little is free. */
+    public SpaceGuard spaceGuard;
     /**
      * Keys not to write to the output folder: what the swap that follows the restore will
      * replace with the current copy or remove (Preserve.replacedOnSwap), so writing it would
@@ -228,6 +231,7 @@ public final class Restorer {
             List<Future<?>> futures = new ArrayList<>();
             for (Map.Entry<String, Object> e : regions.entrySet()) {
                 futures.add(pool.submit(() -> {
+                    checkSpace();
                     restoreRegion(e.getKey(), e.getValue(), output, result);
                     if (onRegionProcessed != null) {
                         onRegionProcessed.accept(entryBytes(null, e.getKey(), e.getValue(), true));
@@ -237,6 +241,7 @@ public final class Restorer {
             }
             for (Map.Entry<String, Object> e : files.entrySet()) {
                 futures.add(pool.submit(() -> {
+                    checkSpace();
                     Object info = e.getValue();
                     if (!(info instanceof Map && ((Map<?, ?>) info).containsKey(Manifests.ERROR_KEY))) {
                         // a deleted file is resolved to no path: its name may not be one this system can hold
@@ -259,6 +264,9 @@ public final class Restorer {
             Thread.currentThread().interrupt();
             throw new IOException("Restore interrupted", e);
         } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof SpaceGuard.LowSpace) {
+                throw (SpaceGuard.LowSpace) e.getCause();
+            }
             throw new IOException("Restore failed: " + e.getCause(), e.getCause());
         } finally {
             pool.shutdownNow();
@@ -269,6 +277,12 @@ public final class Restorer {
             restoreLinks(manifest, output, result);
         }
         return result;
+    }
+
+    private void checkSpace() {
+        if (spaceGuard != null && sink == null) {
+            spaceGuard.check();
+        }
     }
 
     /**
@@ -487,6 +501,7 @@ public final class Restorer {
             Restorer part = new Restorer(priv, threads, log);
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;
+            part.spaceGuard = spaceGuard;
             part.leaveOut = leaveOut;
             part.outsideLinks = outsideLinks;
             result.add(part.run(((Number) version).intValue(), output, onlyRegions, onlyFiles, sink, null));

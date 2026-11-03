@@ -344,6 +344,12 @@ without them or `--outside-links on` makes them again too (only for your own bac
 [the guide](guide.md#leaving-more-out)). (The in-game `/dragonbackup restore` does all of this
 for you, with a backup of the current world first.)
 
+Restores keep space free as backups do: with less free on the output's disk than the
+snapshot restores to plus 1 GB (or a tenth of that, if more), a restore is refused before
+writing anything, and one that would leave less stops part way. `--keep-free` sets another
+amount (0: none), for `restore`, `restore-files` and `restore-chunks` (which needs only the
+1 GB, as it rewrites a few region files).
+
 ### Restoring single files
 
 `restore-files` restores only the files you name, keeping their folders:

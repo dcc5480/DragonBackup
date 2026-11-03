@@ -215,7 +215,8 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
 def test_backups_keep_space_free(tmp_path, mc_version):
     """With the store and temp copies on a disk with less than 1 GB free: a backup is not
     started (saying how to back up anyway), "start force" backs up, so does a chunk backup with
-    force, and a scheduled backup is skipped."""
+    force, and a scheduled backup is skipped. A restore written there is not started either
+    (saying how to restore anyway), and "restore N force" restores."""
     image, volume = tmp_path / 'disk.dmg', tmp_path / 'volume'
     subprocess.run(['hdiutil', 'create', '-size', '900m', '-fs', 'APFS', '-volname', 'DBSPACE', '-type', 'UDIF', str(image)],
                    check=True, capture_output=True)
@@ -250,6 +251,19 @@ def test_backups_keep_space_free(tmp_path, mc_version):
             server.command('dragonbackup schedule 0 1')
             server.wait_for_log(r'Scheduled backup skipped: Only .* backups keep at least', timeout=240, start=mark)
             assert len(list(store.glob('*/world/snapshots/*.json'))) == 2, 'only the forced backups'
+            server.command('dragonbackup schedule off')
+            mark = server.line_count()
+            server.command('dragonbackup restore 0')
+            server.command('dragonbackup restore confirm')
+            server.wait_for_log(r'Restore not started: only .* restores keep at least .* Adding force to /dragonbackup restore '
+                                r'restores anyway', timeout=300, start=mark)
+            mark = server.line_count()
+            server.command('dragonbackup restore 0 force')
+            server.command('dragonbackup restore confirm')
+            server.wait_for_log(r'Spawning restore process: .* --keep-free=0', timeout=900, start=mark)
+            server.wait_for_exit(900)
+        state = wait_for_restore_state(tmp_path / 'server', {'swapped', 'swapped_preserve_failed', 'swap_failed'})
+        assert state['status'] == 'swapped', state
     finally:
         subprocess.run(['hdiutil', 'detach', '-force', str(volume)], capture_output=True)
 

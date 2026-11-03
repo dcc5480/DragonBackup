@@ -129,6 +129,8 @@ public final class SnapshotCreator {
     /** Counters written to the manifest "stats". */
     static final class Stats {
         long totalChunks, addedChunks, addedChunksSize, updatedChunks, updatedChunksSize, diffChunks, diffChunksSize, unchangedChunks;
+        /** What the chunks and files stored as diffs would have taken stored whole (as with diffs off). */
+        long diffChunksWholeSize, diffFilesWholeSize;
         long resavedChunks, resavedChunksSize;
         double chunksTime, addedChunksTime, updatedChunksTime, diffChunksTime, unchangedChunksTime;
         long totalFiles, addedFiles, addedFilesSize, updatedFiles, updatedFilesSize, diffFiles, diffFilesSize, unchangedFiles;
@@ -702,7 +704,7 @@ public final class SnapshotCreator {
         Map<Long, Map<Integer, Map<String, Long>>> prevVolatileRows = new HashMap<>();
         List<String> external = new ArrayList<>();
         List<String> consumedMcc = new ArrayList<>();
-        long total, added, addedSize, updated, updatedSize, diff, diffSize, unchanged, resaved;
+        long total, added, addedSize, updated, updatedSize, diff, diffSize, diffWholeSize, unchanged, resaved;
         double time, addedTime, updatedTime, diffTime, unchangedTime;
         ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
     }
@@ -742,6 +744,7 @@ public final class SnapshotCreator {
         stats.updatedChunksSize += rr.updatedSize;
         stats.diffChunks += rr.diff;
         stats.diffChunksSize += rr.diffSize;
+        stats.diffChunksWholeSize += rr.diffWholeSize;
         stats.unchangedChunks += rr.unchanged;
         stats.chunksTime += rr.time;
         stats.addedChunksTime += rr.addedTime;
@@ -1021,6 +1024,7 @@ public final class SnapshotCreator {
                     rr.entry.put(coord, "D:" + version + ":" + base);
                     rr.diff++;
                     rr.diffSize += diff.serialized.length;
+                    rr.diffWholeSize += blob.length;
                     result = "diff";
                 } else {
                     rr.rows.add(ChunkRow.full(x, z, blob, blobHash));
@@ -1300,6 +1304,8 @@ public final class SnapshotCreator {
         String result = "";
         boolean nbt;
         long storedSize;
+        /** A diff's size stored whole. */
+        long wholeSize;
         double time;
         ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
     }
@@ -1357,6 +1363,7 @@ public final class SnapshotCreator {
             case "diff":
                 s.diffFiles++;
                 s.diffFilesSize += fr.storedSize;
+                s.diffFilesWholeSize += fr.wholeSize;
                 s.diffFilesTime += fr.time;
                 break;
             default:
@@ -1560,6 +1567,9 @@ public final class SnapshotCreator {
                 fr.size = (long) data.length;
                 fr.mode = mode;
                 fr.raw = data.length >= FileEncoding.MIN_DEDUP_SIZE ? data : null;
+                if (fr.isDiff) {
+                    fr.wholeSize = FileEncoding.encodeFull(data).data.length;
+                }
             }
         } catch (Exception | StackOverflowError e) {
             fr.data = null;
@@ -1612,6 +1622,7 @@ public final class SnapshotCreator {
                 fr.entry = Manifests.fileEntry("D:" + version + ":" + base, mode);
                 fr.result = "diff";
                 fr.storedSize = diff.length;
+                fr.wholeSize = size;
                 return;
             }
         }
@@ -1794,6 +1805,7 @@ public final class SnapshotCreator {
         m.put("updated_chunks_size", s.updatedChunksSize);
         m.put("diff_chunks", s.diffChunks);
         m.put("diff_chunks_size", s.diffChunksSize);
+        m.put("diff_chunks_whole_size", s.diffChunksWholeSize);
         m.put("unchanged_chunks", s.unchangedChunks);
         m.put("total_chunks_time_sec", s.chunksTime);
         m.put("added_chunks_time_sec", s.addedChunksTime);
@@ -1827,6 +1839,7 @@ public final class SnapshotCreator {
         m.put("updated_files_size", s.updatedFilesSize);
         m.put("diff_files", s.diffFiles);
         m.put("diff_files_size", s.diffFilesSize);
+        m.put("diff_files_whole_size", s.diffFilesWholeSize);
         m.put("unchanged_files", s.unchangedFiles);
         m.put("total_files_time_sec", s.filesTime);
         m.put("added_files_time_sec", s.addedFilesTime);

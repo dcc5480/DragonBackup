@@ -28,6 +28,24 @@ chain would give that space back, but means decoding and diffing every version a
 (slow for region files), and is rarely needed: an option on the moves, or a separate
 command, if stores show it matters.
 
+**Diffs across a moved path.** Minecraft 26.1 moved the overworld, Nether and End from
+`region/`, `DIM-1/` and `DIM1/` (with their `entities/` and `poi/`) to
+`dimensions/minecraft/<dimension>/`. Chunks are diffed only against the same region file's
+earlier versions, so a world crossing 26.1 is stored whole once. Dimensions added by mods
+were already under `dimensions/` (since 1.16) and do not move. Diffing against the old path
+means recording a diff base's region file, not only its version: a store format change.
+26.1 also moves other world data, which matters far less.
+
+**Diffs across a format conversion.** Minecraft converts chunks to new formats (1.13's
+block names, 1.18's taller worlds), and a converted chunk shares almost nothing byte-wise
+with its old version, so it is stored whole. Converting the stored version the same way
+before diffing would need Minecraft's own conversion.
+
+**Mods that rewrite rebuildable caches.** Some mods keep large caches they can rebuild
+(map mods' rendered tiles, for example), rewritten as play goes on and stored whole each
+time. Leaving such folders out by default, mod by mod and after checking that each mod
+rebuilds them, would save that space; to be collected as cases turn up.
+
 ## File metadata
 
 Backups keep each file's bytes and permission bits, symbolic links as links, and nothing

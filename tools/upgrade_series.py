@@ -38,7 +38,7 @@ from harness.server import TestServer  # noqa: E402
 from harness.world import level_data  # noqa: E402
 from java_cli import java_command, java_env  # noqa: E402
 import sensitive  # noqa: E402
-from storeinfo import manifest  # noqa: E402
+from storeinfo import added_without_diffs, manifest  # noqa: E402
 
 STAT_KEYS = ('added_chunks', 'updated_chunks', 'diff_chunks', 'unchanged_chunks', 'total_chunks',
              'added_chunks_size', 'updated_chunks_size', 'diff_chunks_size',
@@ -110,7 +110,7 @@ def run(source: Path, versions: list, mode: str, out: Path) -> list:
             row = {'step': i, 'version': version, 'mode': mode, 'open_seconds': round(open_seconds, 1),
                    'world_bytes': size(copy), 'backup_seconds': round(seconds, 2), 'store_growth': size(store) - before,
                    'first_backup_seconds': round(fresh_seconds, 2), 'first_backup_bytes': size(fresh),
-                   **{k: stats.get(k) for k in STAT_KEYS}}
+                   'added_without_diffs': added_without_diffs(stats), **{k: stats.get(k) for k in STAT_KEYS}}
             shutil.rmtree(fresh)
             rows.append(row)
             print(json.dumps(row), flush=True)

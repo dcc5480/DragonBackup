@@ -262,6 +262,8 @@ final class ImportCommand {
 
         long began = System.nanoTime();
         long worldBytesTotal = 0;
+        long addedTotal = 0;
+        long withoutDiffsTotal = 0;
         int imported = 0;
         ExecutorService downloader = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "dragonbackup-download");
@@ -481,6 +483,13 @@ final class ImportCommand {
                             "added_files_size", "updated_files_size", "diff_files_size", "manifest_size"}) {
                         added += stats.get(k) instanceof Number ? ((Number) stats.get(k)).longValue() : 0;
                     }
+                    // With diffs off: its diffs as stored whole (as the snapshot recorded them).
+                    long withoutDiffs = added;
+                    for (String k : new String[]{"diff_chunks", "diff_files"}) {
+                        withoutDiffs += (stats.get(k + "_whole_size") instanceof Number ? ((Number) stats.get(k + "_whole_size")).longValue() : 0)
+                                - (stats.get(k + "_size") instanceof Number && stats.containsKey(k + "_whole_size")
+                                    ? ((Number) stats.get(k + "_size")).longValue() : 0);
+                    }
 
                     long t2 = System.nanoTime();
                     Validator.Result r = new Validator(backupStore, threads, false).validate(s.version, world, 20);
@@ -514,6 +523,8 @@ final class ImportCommand {
                     previousSavedAt = savedAt;
                     imported++;
                     worldBytesTotal += worldBytes;
+                    addedTotal += added;
+                    withoutDiffsTotal += withoutDiffs;
 
                     String forge = ImportSources.forgeVersion(world);
                     String version = (manifest.get("minecraft_version") instanceof String ? (String) manifest.get("minecraft_version")
@@ -530,6 +541,7 @@ final class ImportCommand {
                     rec.put("minecraft_version", manifest.get("minecraft_version"));
                     rec.put("world_bytes", worldBytes);
                     rec.put("added_bytes", added);
+                    rec.put("added_without_diffs_bytes", withoutDiffs);
                     rec.put("unchanged", unchanged);
                     rec.put("download_s", s.isUrl() ? round(fetchSeconds) : null);
                     rec.put("extract_s", round(extractSeconds));
@@ -561,8 +573,9 @@ final class ImportCommand {
             }
             say(String.format("verify all --deep: OK (%.1f s)", seconds(t4)));
             long storeBytes = size(store);
-            say(String.format("Done: %d source(s) imported (%s of worlds), store now %s, %.0f s%s", imported,
-                    Main.human(worldBytesTotal), Main.human(storeBytes), seconds(began),
+            say(String.format("Done: %d source(s) imported (%s of worlds), store now %s (%s added; with diffs off, about %s), %.0f s%s",
+                    imported, Main.human(worldBytesTotal), Main.human(storeBytes), Main.human(addedTotal), Main.human(withoutDiffsTotal),
+                    seconds(began),
                     warnings.isEmpty() ? "" : "; " + warnings.size() + " warning(s), listed in " + Log.file()));
             Map<String, Object> end = new LinkedHashMap<>();
             end.put("imported", imported);

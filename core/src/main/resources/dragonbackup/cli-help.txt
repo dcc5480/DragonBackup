@@ -317,7 +317,8 @@ Examples:
 Usage: PROG --store STORE stats
 
 Shows the number of snapshots, region files, stored chunk and file versions, the size of
-the store's database and of its logs.
+the store's database and of its logs, and about how much the chunk and file versions would
+take without diffs (each snapshot records what its diffs would have taken stored whole).
 
 @@ verify
 Usage: PROG --store STORE verify [SNAPSHOT | all] [--deep]
@@ -381,6 +382,11 @@ Options:
                            refuses the restore, naming them; ignore restores without
                            them; on makes them again too (only for your own backups: a
                            link from someone else could point the game at any file)
+  --keep-free SIZE         Space to keep free on OUTPUT's disk besides what is restored,
+                           such as 2GB (default auto: 1 GB, or a tenth of what is
+                           restored if more; 0: none). A restore without room for the
+                           snapshot and that is refused, writing nothing; one that would
+                           leave less stops before it does
 
 Examples:
   PROG --store dragon_backups/MyWorld restore 12 restored/MyWorld
@@ -400,6 +406,8 @@ everything. Region files that match are rebuilt whole. SNAPSHOT is a snapshot nu
                    depth (level.dat also restores a world copy's: /level.dat only the
                    top one), and "!" keeps out what an earlier pattern took.
                    Repeatable.
+  --keep-free SIZE As for restore: space to keep free on OUTPUT's disk besides what is
+                   restored (default auto; 0: none)
 
 Use the world's store for world files, and the environment store
 (dragon_backups/_environments/<name>) for mods, configs and other game files.
@@ -432,6 +440,8 @@ Options:
   --no-related           Restore only the block data, not the entity and POI chunks
   --dry-run              Report what would change, change nothing
   --force                Restore chunks that would otherwise be refused
+  --keep-free SIZE       Space to keep free on WORLD's disk (default auto: 1 GB; 0: none);
+                         with less the restore is refused, changing nothing
 
 Examples:
   PROG --store dragon_backups/MyWorld restore-chunks 12 saves/MyWorld --from -4,-4 --to 3,3

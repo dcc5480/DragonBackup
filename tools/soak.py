@@ -39,6 +39,7 @@ from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for 
 from harness.world import level_data  # noqa: E402
 from java_cli import java_command, java_env  # noqa: E402
 import sensitive  # noqa: E402
+from storeinfo import diff_savings  # noqa: E402
 
 STRUCTURES = ['village_plains', 'pillager_outpost', 'desert_pyramid', 'igloo', 'shipwreck', 'ruined_portal']
 
@@ -205,7 +206,8 @@ def main():
                'restores_ok': all(restores.values()), 'restored': sorted(restores), 'newest_reopens': reopened,
                'store_bytes': rounds[-1]['store_bytes'] if rounds else 0,
                'region_files': rounds[-1]['region_files'] if rounds else 0,
-               'longest_wait_s': max((r['waited_s'] for r in rounds), default=0)}
+               'longest_wait_s': max((r['waited_s'] for r in rounds), default=0),
+               **diff_savings(store)}
     (out / 'report.json').write_text(json.dumps({'summary': summary, 'rounds': rounds}, indent=1))
     (out / 'report.txt').write_text(json.dumps(summary, indent=1) + '\n')
     print(json.dumps(summary, indent=1))

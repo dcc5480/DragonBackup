@@ -336,6 +336,7 @@ public class BackupProcess {
                 "--dimension", dimension));
             if (force) {
                 args.add("--force");
+                args.add("--keep-free=0");
             }
             if (dryRun) {
                 args.add("--dry-run");
@@ -2414,6 +2415,8 @@ public class BackupProcess {
         private boolean prepared;
         /** Set for a chunk restore: the rest of the prepared world is the world as it is now. */
         ChunkRestoreRequest chunks;
+        /** What the restore writes (the engine's snapshot-counts), once seedRestoreProgressTotals has run. */
+        private long restoreBytes;
 
         RestoreTask(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
             super("DragonBackup-RestoreTask");
@@ -2429,6 +2432,7 @@ public class BackupProcess {
             running = true;
             startTime = System.currentTimeMillis();
             helper.startTime = startTime;
+            helper.restoreForceHint = restoreForceHint();
 
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
@@ -2448,6 +2452,9 @@ public class BackupProcess {
                 Files.deleteIfExists(progressFilePath);
                 Path liveEnvironmentRoot = helper.resolveGameRoot();
                 seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
+                if (!checkRestoreSpace(liveWorldRoot, liveEnvironmentRoot)) {
+                    return;
+                }
                 List<String> plan = ProgressTracker.backupPlan(true, true);
                 if (chunks == null) {
                     plan.add(ProgressEstimate.RESTORE);  // a chunk restore's own part runs while the world is closed
@@ -2754,6 +2761,9 @@ public class BackupProcess {
                 return;
             }
 
+            if (reason != null && reason.contains("backups keep at least") && !forced()) {
+                reason = reason + " " + restoreForceHint();
+            }
             helper.notifyOps(
                 "Restore aborted because the pre-restore backup failed"
                     + (reason != null ? ": " + reason : " (exit code " + exitCode + ").")
@@ -2861,6 +2871,9 @@ public class BackupProcess {
                     "--backup-policy-file", DragonBackupConfig.getWorldPolicyFile().toAbsolutePath().toString(),
                     "--restore-policy-file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
                 Collections.addAll(command, "--outside-links", cfg.outsideLinksMode());
+                if (forced()) {
+                    command.add("--keep-free=0");
+                }
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -2913,6 +2926,9 @@ public class BackupProcess {
                     Collections.addAll(command, "--exclude-path", relative.getAsString());
                 }
                 Collections.addAll(command, "--outside-links", cfg.outsideLinksMode());
+                if (forced()) {
+                    command.add("--keep-free=0");
+                }
 
                 ProcessBuilder pb = new ProcessBuilder(command);
                 pb.redirectErrorStream(true);
@@ -2941,7 +2957,50 @@ public class BackupProcess {
         /** The engine's error line from the last restore process ("Error: ..."), or the exit code. */
         private String restoreFailure(int exitCode) {
             String error = restoreError;
+            int hint = error != null ? error.indexOf("(--keep-free 0 restores anyway") : -1;
+            if (hint >= 0) {
+                return error.substring(0, hint) + restoreForceHint();
+            }
             return error != null ? error : "exit code " + exitCode;
+        }
+
+        private boolean forced() {
+            return helper.request != null && helper.request.force;
+        }
+
+        /** How to restore anyway, after a restore (or its pre-restore backup) refused for space. */
+        private String restoreForceHint() {
+            return "Adding force to /dragonbackup restore" + (chunks != null ? " chunks" : "") + " restores anyway (and backs up"
+                + " first anyway), if you accept that the disk may fill up.";
+        }
+
+        /**
+         * Before anything else (unless forced): room for what the restore writes where it
+         * writes it, with the reserve backups keep (1 GB, or a tenth of what is restored if
+         * more) still free. A chunk restore rewrites a few region files in place: the reserve
+         * alone. Its pre-restore backup checks its own space, and the engine checks again
+         * before and while it writes.
+         */
+        private boolean checkRestoreSpace(Path liveWorldRoot, Path liveEnvironmentRoot) {
+            if (forced()) {
+                return true;
+            }
+            Path place = chunks != null ? liveWorldRoot : environmentSnapshotVersion != null
+                ? (liveEnvironmentRoot.getParent() != null ? liveEnvironmentRoot.getParent() : liveEnvironmentRoot)
+                : helper.resolveRestoreSessionBase();
+            Path existing = existingPathForUsage(place);
+            long free = existing.toFile().getUsableSpace();  // 0: unknown
+            long reserve = AbstractBackupTask.reserveFor(restoreBytes);
+            if (free <= 0L || free - restoreBytes >= reserve) {
+                return true;
+            }
+            String message = "Restore not started: only " + formatBytes(free) + " is free on the disk holding " + existing
+                + (restoreBytes > 0L ? ", the restore writes " + formatBytes(restoreBytes) + " there," : ",")
+                + " and restores keep at least " + formatBytes(reserve) + " free there (1 GB, or a tenth of what is restored if"
+                + " more) so the game and other programs can still save. Free some space there. " + restoreForceHint();
+            Log.error(message);
+            helper.notifyOps("§c" + message);
+            return false;
         }
 
         private int waitForRestoreProcess(Process process) {
@@ -2979,7 +3038,7 @@ public class BackupProcess {
             String worldName = helper.resolveWorldName(liveWorldRoot);
             Path worldStoreDir = new File(DragonBackupConfig.getBackupStore(), worldName).toPath();
 
-            long[] total = new long[3];
+            long[] total = new long[4];
             if (environmentSnapshotVersion != null) {
                 Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir, helper.resolveEnvironmentName(liveEnvironmentRoot));
                 long[] environmentCounts = querySnapshotCounts(cfg, environmentStoreDir, environmentSnapshotVersion.intValue());
@@ -2994,6 +3053,7 @@ public class BackupProcess {
                 }
             }
 
+            restoreBytes = total[3];
             // The restore's totals, before the pre-restore backup runs, so that the estimate
             // counts the whole operation from the start.
             JsonObject progress = readProgressFile(progressFilePath);
@@ -3010,7 +3070,7 @@ public class BackupProcess {
             writeProgressFile(progressFilePath, progress);
         }
 
-        /** {region files, other files, work} a restore of the snapshot involves (the engine's snapshot-counts). */
+        /** {region files, other files, work, bytes} a restore of the snapshot involves (the engine's snapshot-counts). */
         private long[] querySnapshotCounts(DragonBackupConfig cfg, Path storeDir, int version) throws IOException, InterruptedException {
             List<String> enginePrefix = helper.engineCommand(cfg);
             if (enginePrefix == null || enginePrefix.isEmpty()) {
@@ -3053,7 +3113,8 @@ public class BackupProcess {
             return new long[] {
                 helper.jsonLong(counts, "region_file_count"),
                 helper.jsonLong(counts, "other_file_count"),
-                helper.jsonLong(counts, "work")
+                helper.jsonLong(counts, "work"),
+                helper.jsonLong(counts, "total_bytes")
             };
         }
 
@@ -4316,6 +4377,8 @@ public class BackupProcess {
         /** Why the last temp copy failed (shown to operators), set when it fails. */
         String tempCopyFailure = "failed to create temp world copy";
 
+        /** For a restore's pre-restore backup: how to restore anyway, in place of how to back up anyway. */
+        String restoreForceHint;
         /** Why the space watch stopped the temp copy (null: it did not). */
         private volatile String spaceStop;
         /** The space this backup keeps free, once checkSpace has worked it out (0: not yet). */
@@ -4338,6 +4401,9 @@ public class BackupProcess {
 
         /** A manual backup's reason for stopping short of the reserve, with how to back up anyway. */
         String withForceHint(String reason) {
+            if (restoreForceHint != null && reason != null && reason.contains("backups keep at least")) {
+                return reason + " " + restoreForceHint;
+            }
             return scheduledBackup || reason == null || !reason.contains("backups keep at least") ? reason
                 : reason + " " + (chunkRange != null ? "Adding force to /dragonbackup start chunks" : "/dragonbackup start force")
                     + " backs up anyway, if you accept that the disk may fill up.";

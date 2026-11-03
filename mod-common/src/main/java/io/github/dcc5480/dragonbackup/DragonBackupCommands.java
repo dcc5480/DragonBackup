@@ -222,14 +222,18 @@ public final class DragonBackupCommands {
                         return prepareChunkRestore(server, source, args, level);
                     }
                     if (args.length >= 3 && isEnvironmentWord(args[1])) {
-                        return prepareRestoreRequest(server, source, null, Integer.valueOf(integer(args[2], 0, Integer.MAX_VALUE)), note(args, 3));
+                        boolean force = isForce(args, 3);
+                        return prepareRestoreRequest(server, source, null, Integer.valueOf(integer(args[2], 0, Integer.MAX_VALUE)), force,
+                            note(args, force ? 4 : 3));
                     }
                     if (args.length >= 2 && !isEnvironmentWord(args[1])) {
-                        // A number after the snapshot is the environment snapshot; other words are a note.
+                        // A number after the snapshot is the environment snapshot; then force; other words are a note.
                         boolean withEnvironment = args.length >= 3 && isInteger(args[2]);
+                        int at = withEnvironment ? 3 : 2;
+                        boolean force = isForce(args, at);
                         return prepareRestoreRequest(server, source, Integer.valueOf(integer(args[1], 0, Integer.MAX_VALUE)),
-                            withEnvironment ? Integer.valueOf(integer(args[2], 0, Integer.MAX_VALUE)) : null,
-                            note(args, withEnvironment ? 3 : 2));
+                            withEnvironment ? Integer.valueOf(integer(args[2], 0, Integer.MAX_VALUE)) : null, force,
+                            note(args, force ? at + 1 : at));
                     }
                     return usage(source, "/dragonbackup restore help [page] | <world snapshot> [environment snapshot] [note] | "
                         + "environment <snapshot> [note] | " + CHUNKS_USAGE + " | confirm | cancel");
@@ -317,6 +321,8 @@ public final class DragonBackupCommands {
                 options = Collections.singletonList("environment");
             } else if (args.length == 2 && sub.equals("restore")) {
                 options = Arrays.asList("help", "confirm", "cancel", "environment", "chunks");
+            } else if (sub.equals("restore") && args.length >= 3 && !args[1].equalsIgnoreCase("chunks") && isRestoreForceSpot(args)) {
+                options = Collections.singletonList("force");
             } else if (args.length >= 8 && sub.equals("restore") && args[1].equalsIgnoreCase("chunks")) {
                 options = Arrays.asList("overworld", "the_nether", "the_end", "force");
             } else if (args.length == 2 && sub.equals("help")) {
@@ -362,6 +368,19 @@ public final class DragonBackupCommands {
      * The words from {@code from} on as a note (one pair of quotes around it is dropped, so a
      * note can start with a word the command would otherwise read), or null if there are none.
      */
+    /** Whether the word being typed (the last) is where restore's force goes. */
+    private static boolean isRestoreForceSpot(String[] args) {
+        int last = args.length - 1;
+        if (isEnvironmentWord(args[1])) {
+            return last == 3 && isInteger(args[2]);
+        }
+        return isInteger(args[1]) && (last == 2 || (last == 3 && isInteger(args[2])));
+    }
+
+    private static boolean isForce(String[] args, int at) {
+        return args.length > at && args[at].equalsIgnoreCase("force");
+    }
+
     static String note(String[] args, int from) {
         if (args.length <= from) {
             return null;
@@ -418,8 +437,8 @@ public final class DragonBackupCommands {
             lines.add(MARK_BACKUP_USAGE);
         }
         if (level >= DragonBackupPermissions.RESTORE) {
-            lines.add("/dragonbackup restore <world snapshot> [environment snapshot] [note]");
-            lines.add("/dragonbackup restore environment <snapshot> [note]");
+            lines.add(RESTORE_USAGE);
+            lines.add(ENVIRONMENT_RESTORE_USAGE);
         }
         if (level >= DragonBackupPermissions.CHUNK_RESTORE) {
             lines.add(CHUNKS_USAGE);
@@ -876,7 +895,7 @@ public final class DragonBackupCommands {
     }
 
     private static int prepareRestoreRequest(ServerPlatform server, CommandSender source, Integer snapshotVersion,
-                                             Integer environmentSnapshotVersion, String note) {
+                                             Integer environmentSnapshotVersion, boolean force, String note) {
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {
             source.sendMessage("§cBackups are disabled for this hardcore world by config.");
@@ -900,6 +919,7 @@ public final class DragonBackupCommands {
         final PendingRestoreRequest request = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source,
             System.currentTimeMillis() + RESTORE_CONFIRM_WINDOW_MS);
         request.note = note;
+        request.force = force;
         request.checking = true;
         pendingRestoreRequest = request;
         acknowledge(source, "Checking the snapshot...");
@@ -967,6 +987,8 @@ public final class DragonBackupCommands {
         + "which run when the game starts: restore one only from your own backups, or from a source you would trust "
         + "with a modpack.";
 
+    static final String RESTORE_USAGE = "/dragonbackup restore <world snapshot> [environment snapshot] [force] [note]";
+    static final String ENVIRONMENT_RESTORE_USAGE = "/dragonbackup restore environment <snapshot> [force] [note]";
     static final String CHUNKS_USAGE = "/dragonbackup restore chunks <snapshot> [<x1> <z1> <x2> <z2> [dimension]] [force] [note]";
     static final String CHUNK_BACKUP_USAGE = "/dragonbackup start chunks <x1> <z1> <x2> <z2> [dimension] [force] [note]";
     static final String MARK_BACKUP_USAGE = "/dragonbackup start chunks mark [force] [note]";
@@ -1218,8 +1240,10 @@ public final class DragonBackupCommands {
         }
 
         pendingRestoreRequest = null;
+        BackupRequest initiator = BackupRequest.from(source, request.note);
+        initiator.force = request.force || (request.chunks != null && request.chunks.force);
         if (request.chunks != null) {
-            if (!BackupProcess.startChunkRestore(server, request.chunks, BackupRequest.from(source, request.note))) {
+            if (!BackupProcess.startChunkRestore(server, request.chunks, initiator)) {
                 source.sendMessage("§eCould not start the restore because another operation is already in progress.");
                 return 0;
             }
@@ -1228,9 +1252,8 @@ public final class DragonBackupCommands {
             return 1;
         }
         boolean started = request.snapshotVersion != null
-            ? BackupProcess.startRestore(server, request.snapshotVersion.intValue(), request.environmentSnapshotVersion,
-                BackupRequest.from(source, request.note))
-            : BackupProcess.startEnvironmentRestore(server, request.environmentSnapshotVersion.intValue(), BackupRequest.from(source, request.note));
+            ? BackupProcess.startRestore(server, request.snapshotVersion.intValue(), request.environmentSnapshotVersion, initiator)
+            : BackupProcess.startEnvironmentRestore(server, request.environmentSnapshotVersion.intValue(), initiator);
         if (!started) {
             source.sendMessage("§eCould not start the restore because another operation is already in progress.");
             return 0;
@@ -1372,11 +1395,13 @@ public final class DragonBackupCommands {
     private static int sendRestoreHelp(ServerPlatform server, CommandSender source, int requestedPage) {
         DragonBackupConfig cfg = DragonBackupConfig.load();
         List<String> lines = new java.util.ArrayList<String>();
-        lines.add("/dragonbackup restore <world snapshot> [environment snapshot]");
-        lines.add("/dragonbackup restore environment <environment snapshot>");
+        lines.add(RESTORE_USAGE);
+        lines.add(ENVIRONMENT_RESTORE_USAGE);
+        lines.add("  A restore needs room for what it restores, plus 1 GB or a tenth of that (whichever is more) left free, so the game "
+            + "can still save; with less it is refused unless you add force (which its pre-restore backup then takes too).");
         lines.add(CHUNKS_USAGE);
         lines.add("  Puts back chunks x1,z1 to x2,z2 (block coordinates) of a dimension (overworld, the_nether, the_end, or a dimension id) from a snapshot; the rest of the world stays as it is now.");
-        lines.add("  If the snapshot's chunks were saved by a newer Minecraft version than the world (or block ids conflict), the restore is refused unless you add force.");
+        lines.add("  If the snapshot's chunks were saved by a newer Minecraft version than the world (or block ids conflict), or less than 1 GB would be left free, the restore is refused unless you add force.");
         lines.add("  Without coordinates, a chunk range backup's own chunks are put back (for example a pre-restore backup, to undo a chunk restore).");
         lines.add("  A chunk restore backs up only those chunks first, then puts them back while the world is closed; the rest of the world keeps everything until then.");
         lines.add("/dragonbackup restore confirm");
@@ -1440,6 +1465,8 @@ public final class DragonBackupCommands {
         private BackupProcess.ChunkRestoreRequest chunks;
         /** Recorded with the pre-restore backup. */
         private String note;
+        /** Restore (and back up first) even with less than the usual space left free. */
+        private boolean force;
         /** Whether its snapshots are still being looked up (checked counts down when they are). */
         private volatile boolean checking;
         private final java.util.concurrent.CountDownLatch checked = new java.util.concurrent.CountDownLatch(1);

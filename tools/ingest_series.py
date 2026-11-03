@@ -36,7 +36,7 @@ sys.path.insert(0, str(REPO / 'tools'))
 from compare_worlds import compare  # noqa: E402
 from java_cli import java_command, java_env  # noqa: E402
 from mcdata.nbt import parse_nbt  # noqa: E402
-from storeinfo import stored_paths  # noqa: E402
+from storeinfo import added_bytes, added_without_diffs, diff_savings, stored_paths  # noqa: E402
 import sensitive  # noqa: E402
 
 ARCHIVE_SUFFIXES = ('.zip', '.rar', '.7z', '.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')
@@ -297,8 +297,7 @@ def main():
 
             backup_seconds = cli('backup', str(world), '--no-environment')
             stats = json.load(open(next((store / 'snapshots').glob(f'*_{index}.json'))))['stats']
-            added = sum(stats.get(k, 0) for k in ('added_chunks_size', 'updated_chunks_size', 'diff_chunks_size',
-                                                  'added_files_size', 'updated_files_size', 'diff_files_size'))
+            added = added_bytes(stats)
             validate_seconds = cli('validate', str(index), str(world))
             full_seconds = cli('validate', str(index), str(world), '--full-validate')
             restore_seconds, exact = None, None
@@ -319,7 +318,7 @@ def main():
                 remove(restored)
             record = {'index': index, 'source': source, 'world': found.name, 'world_bytes': world_bytes,
                       'download_s': round(download_seconds, 1), 'backup_s': round(backup_seconds, 1),
-                      'added_bytes': added, 'validate_s': round(validate_seconds, 1),
+                      'added_bytes': added, 'added_without_diffs_bytes': added_without_diffs(stats), 'validate_s': round(validate_seconds, 1),
                       'full_validate_s': round(full_seconds, 1),
                       'restore_s': restore_seconds and round(restore_seconds, 1), 'exact': exact,
                       'ignored_by_policy': ignored, 'damaged_in_archive': damaged,
@@ -344,6 +343,9 @@ def main():
 
         verify_seconds = cli('verify', 'all', '--deep')
         out(f'verify all --deep: OK ({verify_seconds:.1f} s); store size {dir_size(store) / 1e6:.1f} MB')
+        saved = diff_savings(store)
+        out(f'added after the first snapshot: {saved["added_bytes"] / 1e6:.1f} MB; with diffs off, about '
+            f'{saved["added_without_diffs_bytes"] / 1e6:.1f} MB (median snapshot: {saved["median_snapshot_ratio"]} of that)')
     finally:
         # Downloads and extracted worlds never stay behind, even after a failure (nor a discarded store).
         prefetch.wait()

@@ -666,6 +666,18 @@ public final class Main {
                 err.println("Error: " + e.getMessage());
                 return 1;
             }
+            Long keepFree = keepFree(a);
+            if (keepFree != null && !a.flag("--dry-run")) {
+                // The region files it changes are rewritten and copied aside: little next to the reserve.
+                boolean auto = keepFree == SnapshotCreator.AUTO_KEEP_FREE;
+                try {
+                    io.github.dcc5480.dragonbackup.core.util.SpaceGuard.forRestore(world, auto
+                            ? io.github.dcc5480.dragonbackup.core.util.SpaceGuard.MIN_RESERVE : keepFree, auto).checkRoomFor(0);
+                } catch (io.github.dcc5480.dragonbackup.core.util.SpaceGuard.LowSpace e) {
+                    err.println("Error: " + e.getMessage() + " " + ModCommands.RESTORE_ANYWAY);
+                    return 1;
+                }
+            }
             TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet);
             ChunkRestorer.Report report;
             try {
@@ -1386,6 +1398,22 @@ public final class Main {
             out.println("File versions:  " + files[0] + " (" + human(files[1]) + ")");
             out.println("Database size:  " + human(dbSize));
             out.println("Logs:           " + human(Log.storeLogsSize(store.root)));
+            // What the snapshots' diffs saved, from each one's record of its diffs stored whole.
+            long extra = 0;
+            int unrecorded = 0;
+            for (int version : store.snapshotVersions()) {
+                Object s = Manifests.loadMain(store, version).get("stats");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = s instanceof Map ? (Map<String, Object>) s : Collections.<String, Object>emptyMap();
+                if (m.containsKey("diff_chunks_whole_size")) {
+                    extra += num(m, "diff_chunks_whole_size") - num(m, "diff_chunks_size")
+                            + num(m, "diff_files_whole_size") - num(m, "diff_files_size");
+                } else if (num(m, "diff_chunks") + num(m, "diff_files") > 0) {
+                    unrecorded++;
+                }
+            }
+            out.println("Without diffs:  about " + human(chunks[1] + files[1] + extra) + " of chunk and file versions"
+                    + (unrecorded > 0 ? " (" + unrecorded + " older snapshot(s) with diffs did not record their size whole: not counted)" : ""));
             return 0;
         }
     }
