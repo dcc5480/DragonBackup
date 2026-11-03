@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import zipfile
 from typing import Optional
 from pathlib import Path
 
@@ -114,16 +115,47 @@ def extract(archive: Path, dest: Path, accept_damaged: bool = False) -> list:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    # Homebrew's 7-Zip has no RAR codec; libarchive's bsdtar (macOS tar) reads RAR 5 and 7.
+    # Homebrew's 7-Zip has no RAR codec; libarchive's bsdtar (macOS and Windows tar) reads RAR 5
+    # and 7z. GNU tar (Linux) reads neither, nor zip: zip falls back to Python's zipfile.
     seven_zip = shutil.which('7zz') or shutil.which('7z')
+    bsdtar = shutil.which('bsdtar') or (shutil.which('tar') if sys.platform in ('darwin', 'win32') else None)
     if seven_zip and not archive.name.endswith(('.rar', '.tar.zst')):
         command = [seven_zip, 'x', '-y', '-bso0', '-bsp0', f'-o{dest}', str(archive)]
+    elif bsdtar or archive.name.endswith(('.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')):
+        command = [bsdtar or 'tar', '-xf', str(archive), '-C', str(dest)]
+    elif zipfile.is_zipfile(archive):
+        return extract_zip(archive, dest, accept_damaged)
     else:
-        command = [shutil.which('bsdtar') or 'tar', '-xf', str(archive), '-C', str(dest)]
+        raise RuntimeError(f'extracting {archive.name} needs 7-Zip or bsdtar, and neither was found: install one '
+                           '(on Debian or Ubuntu: sudo apt install libarchive-tools 7zip)')
     proc = subprocess.run(command, capture_output=True, text=True, errors='replace')
     damaged = re.findall(r'(?:CRC Failed|Data Error)[^:]*: (.+)', proc.stdout + proc.stderr)
     if proc.returncode != 0 and not (accept_damaged and damaged and seven_zip and command[0] == seven_zip):
         raise RuntimeError(f'extracting {archive.name} failed:\n{(proc.stdout + proc.stderr)[-3000:]}')
+    return fix_backslashes(dest, damaged)
+
+
+def extract_zip(archive: Path, dest: Path, accept_damaged: bool) -> list:
+    """A zip extracted by Python (no 7-Zip or bsdtar here): a member failing its checksum is
+    kept as stored with accept_damaged, as 7-Zip does, and otherwise fails the extraction."""
+    damaged = []
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            try:
+                z.extract(info, dest)
+            except zipfile.BadZipFile as e:
+                if not accept_damaged or 'CRC' not in str(e):
+                    raise RuntimeError(f'extracting {archive.name} failed: {e}') from e
+                with z.open(info) as member:
+                    member._expected_crc = None  # read as stored (CPython's zipfile then skips the check)
+                    data = member.read()
+                target = dest.joinpath(*[part for part in info.filename.split('/') if part not in ('', '.', '..')])
+                target.write_bytes(data)
+                damaged.append(info.filename)
+    return fix_backslashes(dest, damaged)
+
+
+def fix_backslashes(dest: Path, damaged: list) -> list:
     # Some Windows zip tools store "world\region\r.0.0.mca"; extracted elsewhere that is
     # one file name, so turn the backslashes into directories.
     if os.sep != '\\':

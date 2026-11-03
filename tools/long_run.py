@@ -278,6 +278,10 @@ def main():
         note('Note: Windows long paths are off, so Python cannot read files whose paths are over 260 characters, as '
              'deeply nested mod data in a world can have. To turn them on (as administrator, once): reg add '
              'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f')
+    if (sys.platform.startswith('linux') and any(str(c).endswith('ingest_series.py') for s in steps for c in s['cmd'])
+            and not (shutil.which('7z') or shutil.which('7zz') or shutil.which('bsdtar'))):
+        note('Note: neither 7-Zip nor bsdtar is installed, so sources in .7z or .rar archives cannot be extracted (zip '
+             'archives still can). To install them: sudo apt install libarchive-tools 7zip (or your system\'s packages)')
     interrupted = False
     with KeepAwake():
         for step in steps:

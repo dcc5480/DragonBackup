@@ -217,6 +217,10 @@ naming only opt-in steps (or their groups) runs them after everything else.
    older, the runner uses a newer one it finds installed, or downloads Java 25. The legacy
    Forge builds also need Java 8 and 17; the harness downloads the Java each Minecraft
    version needs for its own runs.
+   On Linux, 7-Zip and bsdtar come as packages (Debian or Ubuntu: `sudo apt install 7zip
+   libarchive-tools`; older releases call 7-Zip `p7zip-full`): GNU tar reads none of the
+   source archives, and bsdtar is what reads `.rar` (zips work without either; the runner
+   says when both are missing).
    On Windows, also turn on long paths once, as administrator (mods can nest a world's
    files deep enough for paths over 260 characters, which Python cannot read otherwise; the
    runner says so when they are off): `reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f`.
