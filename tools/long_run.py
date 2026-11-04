@@ -78,8 +78,6 @@ def builtin_steps(args) -> list:
         dict(name='upgrade-gen-1165', group='upgrades', inputs=[GENERATED / '1.16.5' / 'series' / 'gen-7'],
              cmd=[py, 'tools/upgrade_series.py', GENERATED / '1.16.5' / 'series' / 'gen-7', '1.16.5', '1.17.1', '1.18.2',
                   '1.19.4', '1.20.1', '--out', '{out}/upgrade-gen-1165']),
-        dict(name='thresholds-lotr', group='thresholds', inputs=lotr,
-             cmd=[py, 'tools/threshold_sweep.py', *lotr, *thresholds, '--out', '{out}/thresholds-lotr']),
         dict(name='thresholds-gen-12111', group='thresholds', inputs=gen12111,
              cmd=[py, 'tools/threshold_sweep.py', *gen12111, *thresholds, '--out', '{out}/thresholds-gen-12111']),
         dict(name='thresholds-gen-1710', group='thresholds', inputs=gen1710,

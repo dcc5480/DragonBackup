@@ -163,6 +163,28 @@ stored took 11% across 279 hourly backups, and new terrain again most of the res
 today's payload deltas the snapshot lists would take 230 MiB instead of 1.07 GiB (measured
 by writing those 279 lists as today's engine does).
 
+### Diff threshold
+
+A changed chunk or file is stored as a diff only when the diff is smaller than
+`diffThreshold` (0.5 by default) times the whole version. `tools/threshold_sweep.py` backed
+up the same snapshots with diffs off and thresholds 0.3 to 1.0 (2026-10-27, macOS; Linux
+gave the same sizes):
+
+| Series | Diffs off | 0.3 | 0.5 | 1.0 | Diffs kept at 0.5 |
+|---|---|---|---|---|---|
+| LOTR (7 snapshots, modded 1.7.10) | 4,429.8 MB | 4,348.1 MB | 4,347.4 MB | 4,346.7 MB | 19,092 of 19,617 |
+| Generated 1.21.11 (8 snapshots) | 4.7 MB | 3.1 MB | 3.1 MB | 3.1 MB | 375 of 379 |
+| Generated 1.7.10 (8 snapshots) | 4.0 MB | 3.6 MB | 3.6 MB | 3.6 MB | 127 of 127 |
+
+Between 0.3 and 1.0 the stores differ by 0.03% at most and the times only by noise; diffs
+against none cost about 10% more backup time and 30% more restore time. Diffs saved just
+1.8% on LOTR because its incrementals are mostly new terrain, but they matter for hourly
+backups of a world being played: on a tester's 58 hourly 26.3 backups a typical snapshot
+added 5.1 MB with diffs against about 20 MB without (whole sizes estimated from each
+diff's base). The default stays 0.5, one threshold for chunks and files. The runner
+(`tools/long_run.py`) no longer sweeps LOTR, which took 11 minutes a run for no new
+information; the two generated sweeps take under a minute and stay.
+
 ## Store page size
 
 New stores use 64 KiB SQLite pages instead of SQLite's default

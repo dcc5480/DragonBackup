@@ -154,9 +154,15 @@ restores need the merge.
   folder) to a temporary folder first, which reads and writes every file. Where the copy
   cannot be a clone (NTFS, ext4), that is a full copy every time. Copying only the files
   whose size and modified time changed since the last backup, and having the backup take
-  the rest as unchanged, would save most of it; a periodic full copy, and checking a few
-  sampled bytes of each skipped file, would keep it safe. Measure first how long the copies
-  take next to the backup itself.
+  the rest as unchanged (reusing its stored hash instead of reading it again), would save
+  most of it. To keep the risk of missing a change low: read anyway files modified shortly
+  before the last backup started, check a few sampled bytes (start, middle, end) of each
+  skipped file, read everything every Nth backup, and let the config and the command line
+  ask for a full read every time. Measured on a tester's hourly backups on Windows (a
+  0.07-2 GiB world, 57 backups): a median backup took 21 s, of which the world copy took
+  3 s (saving is paused only for that), the game folder copy and its snapshot 5 s, the
+  world snapshot 6 s and validation 3 s, with 93% of chunks and 99% of game files
+  unchanged. So it might save a third of a background backup and shorten the pause.
 
 - **Chunks whose stored version is unrelated**: when Minecraft upgrades a world across a
   format change, or a region is regenerated, every changed chunk is still diffed against
