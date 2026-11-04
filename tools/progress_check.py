@@ -1,0 +1,105 @@
+"""Checks the mods' time-left estimate on long real operations (python3 tools/progress_check.py
+[WORLD] [--environment DIR]).
+
+Runs a first backup of WORLD (with its check, as the mods do) and a restore of it with the
+engine's progress file, as the mods run them, reads that file four times a second, and saves
+what it read as traces. Then core's ProgressEstimateTraceTest replays them through the mods'
+estimate (ProgressEstimate): from the first minute on (or a quarter of an operation that is
+shorter), each estimate must be within a factor of 2 of the time that really remained, on a
+first operation and with the rates measured on it. Default WORLD: the first LOTR snapshot
+if this machine has it, else the ATM10 sample's Test1 with its environment. Only reads WORLD.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from java_cli import java_command, java_env  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+ATM10 = REPO / 'Sample Environments' / 'all-the-mods-10-updated'
+DEFAULTS = [(REPO / 'Sample Worlds' / 'Tests' / 'lotr-1710' / '2026RestartForFun-1', None),
+            (ATM10 / 'saves' / 'Test1', ATM10)]
+PHASES = ['backup', 'validation', 'restore']
+GRADLE = REPO / 'core' / ('gradlew.bat' if os.name == 'nt' else 'gradlew')
+
+
+def record(name: str, plan: list, args: list, progress: Path, out_dir: Path) -> float:
+    """Runs the engine and samples its progress file; writes NAME.trace.json."""
+    progress.unlink(missing_ok=True)
+    samples = []
+    started = time.monotonic()
+    proc = subprocess.Popen([*java_command(), *map(str, args), '--progress-file', str(progress)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=java_env())
+    output = []
+    reader = threading.Thread(target=lambda: output.extend(proc.stdout), daemon=True)
+    reader.start()
+    while proc.poll() is None:
+        try:
+            state = json.loads(progress.read_text())
+        except (OSError, ValueError):
+            state = None
+        if state is not None:
+            t = int((time.monotonic() - started) * 1000)
+            samples.append([t, state.get('phase'), [state.get(f'{p}_work_total', -1) for p in PHASES],
+                            [state.get(f'{p}_work_completed', 0) for p in PHASES]])
+        time.sleep(0.25)
+    reader.join(10)
+    end = int((time.monotonic() - started) * 1000)
+    if proc.returncode != 0:
+        raise SystemExit(f'{name} failed (exit {proc.returncode}):\n{"".join(output)[-2000:]}')
+    (out_dir / f'{name}.trace.json').write_text(json.dumps({'name': name, 'plan': plan, 'end_ms': end, 'samples': samples}))
+    return end / 1000
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('world', nargs='?', type=Path)
+    parser.add_argument('--environment', type=Path, help='also back up this game folder, as the mods do')
+    parser.add_argument('--threads', type=int, help="the engine's threads (default: the mods' default)")
+    parser.add_argument('--work', type=Path, default=REPO / 'tmp' / 'progress-check')
+    args = parser.parse_args()
+    world, environment = args.world, args.environment
+    if world is None:
+        world, environment = next(((w, e) for w, e in DEFAULTS if w.is_dir()), (None, None))
+        if world is None:
+            raise SystemExit('no world to back up: give one')
+    work = args.work.resolve()
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
+    traces = work / 'traces'
+    traces.mkdir()
+    threads = ['--threads', str(args.threads)] if args.threads else \
+        ['--threads', str(max(1, min(8, (os.cpu_count() or 2) // 2)))]  # as EmbeddedEngine.defaultThreads
+    store, progress = work / 'store', work / 'progress.json'
+    backup = [*threads, 'mod-backup', '--world-path', world, '--store-path', store, '--world-name', world.name, '--validate']
+    if environment:
+        backup += ['--environment-path', environment, '--environment-name', environment.name,
+                   '--environment-store-path', work / 'environment-store', '--exclude-path', world.relative_to(environment)]
+    seconds = record('first backup', ['backup', 'validation'], backup, progress, traces)
+    print(f'first backup of {world.name}{" with its environment" if environment else ""}: {seconds:.0f} s', flush=True)
+    seconds = record('restore', ['restore'], [*threads, '--store', store, 'restore', '0', work / 'restored', '--keep-free', '0'],
+                     progress, traces)
+    print(f'restore: {seconds:.0f} s', flush=True)
+
+    env = dict(os.environ, DRAGONBACKUP_PROGRESS_TRACES=str(traces))
+    proc = subprocess.run([str(GRADLE), '--no-daemon', '-q', 'cleanTest', 'test', '--tests', '*ProgressEstimateTraceTest*'],
+                          cwd=REPO / 'core', env=env, capture_output=True, text=True)
+    report = traces / 'report.txt'
+    print(report.read_text() if report.exists() else proc.stdout[-3000:] + proc.stderr[-3000:])
+    if proc.returncode == 0:
+        shutil.rmtree(work, ignore_errors=True)
+        print('OK: every estimate within a factor of 2')
+    else:
+        print(f'FAILED (traces kept in {traces})')
+    sys.exit(proc.returncode)
+
+
+if __name__ == '__main__':
+    main()

@@ -28,15 +28,17 @@ final class ProgressEstimate {
     static final Map<String, Double> DEFAULT_RATES;
     /** No estimate before this long: the first files say little about the rest. */
     static final long SETTLE_MS = 5000;
-    /** A phase's own rate counts fully once it has run this long. */
-    private static final double TRUST_SECONDS = 20;
+    /** A phase's own rate counts fully once it has run this long (a phase's speed changes little as it goes). */
+    private static final double TRUST_SECONDS = 10;
     private static final double RATE_SMOOTHING = 0.25;
     private static final double LEFT_SMOOTHING = 0.3;
 
     static {
         Map<String, Double> rates = new HashMap<String, Double>();
         rates.put(BACKUP, 60e6);
-        rates.put(VALIDATION, 120e6);
+        // A check runs from 0.4 (one thread) to 1.5 (eight) times as fast as the backup before
+        // it, which barely gains from threads (a 5.5 GB world, 2026-11-04): taken as equal.
+        rates.put(VALIDATION, 60e6);
         rates.put(RESTORE, 60e6);
         DEFAULT_RATES = Collections.unmodifiableMap(rates);
     }
@@ -138,13 +140,16 @@ final class ProgressEstimate {
             known = false;
             return;
         }
-        if (left < 0) {
+        boolean settled = nowMs - startMs >= SETTLE_MS;
+        if (left < 0 || !settled) {
+            // Nothing is shown yet: start from what the first seconds measured, not from the
+            // defaults (smoothing from a default-rate guess took many seconds to come down).
             left = remaining;
         } else {
             left = Math.max(0, left - dt);
             left += LEFT_SMOOTHING * (remaining - left);
         }
-        known = nowMs - startMs >= SETTLE_MS;
+        known = settled;
         double share = elapsed + left > 0 ? elapsed / (elapsed + left) : 0;
         shown = Math.max(shown, Math.min(0.99, share));
     }
@@ -191,7 +196,8 @@ final class ProgressEstimate {
 
     /**
      * The rate earlier operations measured for a phase, else the default scaled by how fast
-     * this machine has been in a phase that ran long enough to say.
+     * this machine has been in a phase that ran long enough to say, or failing that in a
+     * phase earlier operations measured (a first restore after backups).
      */
     private double prior(String name) {
         Double measured = priorRates.get(name);
@@ -205,6 +211,15 @@ final class ProgressEstimate {
             if (p.active >= longest && p.moved > 0) {
                 longest = p.active;
                 factor = (p.moved / p.active) / DEFAULT_RATES.get(other);
+            }
+        }
+        if (longest == 3) {
+            for (String other : WORK_PHASES) {
+                Double earlier = priorRates.get(other);
+                if (earlier != null && earlier > 0) {
+                    factor = earlier / DEFAULT_RATES.get(other);
+                    break;
+                }
             }
         }
         return Math.max(1e5, DEFAULT_RATES.get(name) * factor);

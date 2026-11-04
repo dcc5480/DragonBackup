@@ -16,10 +16,12 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -221,6 +223,9 @@ public final class Restorer {
         if (sink == null && PortableNames.WINDOWS) {
             refuseWindowsNames(regions, result, true);
             refuseWindowsNames(files, result, false);
+        }
+        if (sink == null && !PortableNames.caseSensitive(output)) {
+            refuseCaseClashes(regions, files, result);
         }
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "dragonbackup-restore");
@@ -523,6 +528,33 @@ public final class Restorer {
         });
     }
 
+    /**
+     * On a disk that does not tell names apart by case, two entries whose paths differ only
+     * in case (from a store made on Linux or a case-sensitive disk) would be written to one
+     * file, the second silently replacing the first: the first in path order is restored, the
+     * others are left out as failures, by name.
+     */
+    private static void refuseCaseClashes(Map<String, Object> regions, Map<String, Object> files, Result result) {
+        Map<String, String> seen = new HashMap<>();
+        for (boolean isRegion : new boolean[] {true, false}) {
+            Map<String, Object> entries = isRegion ? regions : files;
+            for (String key : new TreeSet<>(entries.keySet())) {
+                if (writesNothing(entries.get(key), isRegion)) {
+                    continue;
+                }
+                String first = seen.putIfAbsent(PortableNames.folded(key), key);
+                if (first == null) {
+                    continue;
+                }
+                entries.remove(key);
+                result.errors.add((isRegion ? "region " : "file ") + key + ": not restored, its name differs from " + first
+                        + " only in case, which the disk restored to does not tell apart (the store was made on one that does;"
+                        + " restore it on such a disk to get both)");
+                (isRegion ? result.chunksFailed : result.filesFailed).incrementAndGet();
+            }
+        }
+    }
+
     /** A file deleted in this snapshot, or a region (not kept as an empty file) whose chunks all were: nothing to write. */
     static boolean writesNothing(Object entry, boolean region) {
         if (!region) {
@@ -666,7 +698,13 @@ public final class Restorer {
 
     /** An exception's message without the class name when it has one. */
     static String message(Throwable e) {
-        return e.getMessage() != null && e instanceof java.io.IOException ? e.getMessage() : e.toString();
+        String m = e.getMessage() != null && e instanceof java.io.IOException ? e.getMessage() : e.toString();
+        // EFBIG: what a FAT32 drive (4 GB at most per file) says, in any system's words.
+        if (m.contains("File too large") || m.contains("file size exceeds the limit")) {
+            m += " (the disk restored to cannot hold a file this large: FAT32 drives hold files up to 4 GB; restore to"
+                    + " another disk, or reformat this one as exFAT or NTFS)";
+        }
+        return m;
     }
 
     /** Restores one file entry; true on success (removed entries count as success). */

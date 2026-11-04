@@ -82,9 +82,9 @@ class ProgressEstimateTest {
             long rate = (long) (2 * ProgressEstimate.DEFAULT_RATES.get(ProgressEstimate.BACKUP));
             e.sample(t, "backup", phases(20 * rate, -1, 10 * rate), phases(s * rate, 0, 0));
         }
-        // 10 s more backup, then checking all it read (the default is twice as fast, times 2), and
-        // the restore (times 2); the smoothed estimate is a little behind.
-        assertEquals(10 + 10 + 10, e.secondsLeft(), 4);
+        // 10 s more backup, then checking all it read (as fast as the backup by default, times 2),
+        // and the restore (times 2); the smoothed estimate is a little behind.
+        assertEquals(10 + 20 + 10, e.secondsLeft(), 4);
     }
 
     @Test

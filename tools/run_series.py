@@ -54,6 +54,52 @@ def clone(src: Path, dest: Path):
     sensitive.copy_tree(src, dest)
 
 
+def mutate(world: Path, rng, round_no: int) -> str:
+    """Changes the world as play would between two backups: in a third of its region files,
+    about 10% of the chunks get one kind of block in a section replaced (small changes, stored
+    as diffs) and 2% two sections' blocks swapped (larger ones), with a new inhabited time; a
+    region file copied under new coordinates stands for newly explored terrain."""
+    from mcdata.nbt import Long, parse_nbt, serialize_nbt
+    from mcdata.region import RegionFile, RegionFileWriter
+    regions = sorted((world / 'region').glob('r.*.*.mca'))
+    regions = [r for r in regions if r.stat().st_size > 8192 and not list(r.parent.glob('c.*.*.mcc'))]
+    small = large = 0
+    for region in rng.sample(regions, max(1, len(regions) // 3)):
+        chunks = list(RegionFile(region).iter_chunks())
+        writer = RegionFileWriter(region.with_suffix('.tmp'))
+        for x, z, chunk in chunks:
+            roll = rng.random()
+            if roll < 0.12 and not chunk.external:
+                name, root = parse_nbt(chunk.decompress(), compressed=False)
+                level = root.get('Level', root)
+                sections = [sec for sec in level.get('sections', level.get('Sections', []))
+                            if len(sec.get('block_states', {}).get('palette', [])) >= 2]
+                level['InhabitedTime'] = Long(int(level.get('InhabitedTime', 0)) + 1200 * round_no)
+                if not sections:
+                    pass  # only the inhabited time: the engine keeps such a chunk as saved again unchanged
+                elif roll < 0.02 and len(sections) >= 2:
+                    a, b = rng.sample(sections, 2)
+                    a['block_states'], b['block_states'] = b['block_states'], a['block_states']
+                    large += 1
+                else:
+                    palette = rng.choice(sections)['block_states']['palette']
+                    entry = palette[rng.randrange(1, len(palette))]
+                    entry['Name'] = 'minecraft:mossy_cobblestone' if entry['Name'] != 'minecraft:mossy_cobblestone' \
+                        else 'minecraft:cobblestone'
+                    entry.pop('Properties', None)
+                    small += 1
+                data = chunk.recompress(serialize_nbt(name, root, compress=False))
+                chunk = type(chunk)(chunk.x, chunk.z, chunk.compression, data, chunk.timestamp)
+            writer.add_chunk(x, z, chunk.get_raw_blob(), chunk.timestamp)
+        writer.finalize()
+        region.with_suffix('.tmp').replace(region)
+    coords = [tuple(map(int, r.name.split('.')[1:3])) for r in regions]
+    source = rng.choice(regions)
+    new = world / 'region' / f'r.{max(c[0] for c in coords) + 1}.{source.name.split(".")[2]}.mca'
+    shutil.copy2(source, new)
+    return f'{small} chunks touched, {large} rebuilt, {new.name} added'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('worlds', nargs='*', type=Path)
@@ -65,6 +111,8 @@ def main():
     parser.add_argument('--threads', type=int, default=None, help='engine worker threads')
     parser.add_argument('--validate', action='store_true',
                         help='time a quick validation (what the mods run) of each snapshot against its world')
+    parser.add_argument('--mutate', type=int, default=0, metavar='N',
+                        help='then N more snapshots of the newest world, changed as play would (see mutate)')
     parser.add_argument('--no-compare', action='store_true',
                         help='skip the (slow) independent comparison of the restored world')
     args = parser.parse_args()
@@ -101,8 +149,14 @@ def main():
     out(f'=== {label}: {len(worlds)} snapshots, {time.strftime("%Y-%m-%d %H:%M")}')
     out(f'{"snap":>4} {"backup s":>9} {"added MB":>9} {"no-diff MB":>10} {"diff":>6} {"full":>6} {"new":>6} {"unchanged":>9} {"fallbacks":>9}'
         + (f' {"validate s":>10}' if args.validate else ''))
-    for index, source in enumerate(worlds):
-        clone(source, world)
+    import random
+    rng = random.Random(len(worlds))
+    rounds = list(enumerate(worlds)) + [(len(worlds) + i, None) for i in range(args.mutate)]
+    for index, source in rounds:
+        if source is not None:
+            clone(source, world)
+        else:
+            out(f'     changed: {mutate(world, rng, index)}')
         extra = ['--environment', str(args.environment)] if args.environment else ['--no-environment']
         proc, seconds = cli('backup', str(world), *extra)
         if proc.returncode != 0:
@@ -124,7 +178,7 @@ def main():
             f'{verify.get("mismatch", 0) + verify.get("error", 0):9d}{validation}')
 
     if args.validate:
-        proc, seconds = cli('validate', str(len(worlds) - 1), str(world), '--full-validate')
+        proc, seconds = cli('validate', str(len(rounds) - 1), str(world), '--full-validate')
         out(f'full validation of the last snapshot: {"OK" if proc.returncode == 0 else "FAILED"} ({seconds:.1f} s)')
     store_mb = sum(p.stat().st_size for p in store.rglob('*') if p.is_file()) / 1e6
     out(f'store size: {store_mb:.1f} MB')
@@ -147,7 +201,7 @@ def main():
         failed |= proc.returncode != 0
 
     restored, env_restored = work / 'restored', work / 'restored-environment'
-    proc, seconds = cli('restore', str(len(worlds) - 1), str(restored),
+    proc, seconds = cli('restore', str(len(rounds) - 1), str(restored),
                         *(['--restore-environment', '--confirm', '--environment-output', str(env_restored)] if env_store else []))
     out(f'restore newest{" with its environment" if env_store else ""}: {"OK" if proc.returncode == 0 else "FAILED"} '
         f'({seconds:.1f} s)')
@@ -157,8 +211,9 @@ def main():
     if not args.no_compare and proc.returncode == 0:
         from compare_worlds import compare
         start = time.perf_counter()
-        problems, summary = compare(worlds[-1], restored)
-        out(f'compare with {worlds[-1].name}: {"MATCH" if not problems else "DIFFERENT"}: {summary} '
+        newest = world if args.mutate else worlds[-1]  # the changed copy, or the newest source
+        problems, summary = compare(newest, restored)
+        out(f'compare with {newest.name}: {"MATCH" if not problems else "DIFFERENT"}: {summary} '
             f'({time.perf_counter() - start:.1f} s)')
         for line in problems[:20]:
             out('   ' + line)

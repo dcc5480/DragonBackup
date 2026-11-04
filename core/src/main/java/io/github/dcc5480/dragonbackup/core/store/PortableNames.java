@@ -1,6 +1,10 @@
 package io.github.dcc5480.dragonbackup.core.store;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -39,5 +43,49 @@ public final class PortableNames {
             }
         }
         return null;
+    }
+
+    /**
+     * How a disk that does not tell names apart by case (Windows, macOS by default) sees a
+     * store key: two keys with the same form are one file there. Accents in either encoding
+     * are one name too (APFS and HFS+ compare names normalized).
+     */
+    public static String folded(String key) {
+        return Normalizer.normalize(key, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Whether the disk holding path (or the nearest folder of it that exists) tells names
+     * apart by case, found without writing anything: a folder on the way whose name has
+     * letters is looked up with its case swapped. If none has letters, the system's default.
+     */
+    public static boolean caseSensitive(Path path) {
+        for (Path p = path.toAbsolutePath().normalize(); p != null && p.getFileName() != null; p = p.getParent()) {
+            if (!Files.isDirectory(p)) {
+                continue;
+            }
+            String name = p.getFileName().toString();
+            String swapped = swapCase(name);
+            if (swapped.equals(name)) {
+                continue;
+            }
+            Path other = p.resolveSibling(swapped);
+            try {
+                return !(Files.exists(other) && Files.isSameFile(p, other));
+            } catch (IOException e) {
+                return true;
+            }
+        }
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return !(WINDOWS || os.contains("mac"));
+    }
+
+    private static String swapCase(String name) {
+        StringBuilder b = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            b.append(Character.isUpperCase(c) ? Character.toLowerCase(c) : Character.toUpperCase(c));
+        }
+        return b.toString();
     }
 }

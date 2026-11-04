@@ -21,7 +21,7 @@ import java.util.List;
  * 1.8), a restore's progress goes to chat once a minute instead.
  */
 final class ProgressTracker {
-    private static final long POLL_MS = 1000L;
+    static final long POLL_MS = 1000L;
     private static final long CHAT_INTERVAL_MS = 60000L;
     private static final int BAR_SEGMENTS = 20;
     private static volatile ProgressTracker current;

@@ -51,7 +51,7 @@ REPO = Path(__file__).resolve().parents[1]
 TESTS = REPO / 'Sample Worlds' / 'Tests'
 GENERATED = REPO / 'Sample Worlds' / 'Generated'
 LOCAL_STEPS = REPO / 'tmp' / 'overnight' / 'local_steps.py'
-GROUP_ORDER = ['build', 'ci', 'unit', 'os', 'rebuild', 'upgrades', 'thresholds', 'own', 'large', 'disk', 'soak', 'server',
+GROUP_ORDER = ['build', 'ci', 'unit', 'os', 'rebuild', 'upgrades', 'thresholds', 'own', 'large', 'disk', 'kill', 'soak', 'server',
                'client', 'ingest']
 WINDOWS = os.name == 'nt'
 GRADLE = REPO / 'core' / ('gradlew.bat' if WINDOWS else 'gradlew')  # a full path: Windows looks up commands elsewhere
@@ -95,15 +95,26 @@ def builtin_steps(args) -> list:
              cmd=[py, 'tools/run_series.py', '--preset', 'the-1710-pack', '--work', '{out}/series-work',
                   '--report', '{out}/series-report.txt']),
         dict(name='large-atm10', group='large', inputs=[atm10 / 'saves' / 'Test1'],
-             cmd=[py, 'tools/run_series.py', atm10 / 'saves' / 'Test1', '--environment', atm10,
+             cmd=[py, 'tools/run_series.py', atm10 / 'saves' / 'Test1', '--environment', atm10, '--mutate', '3',
                   '--work', '{out}/large-work', '--report', '{out}/large-report.txt']),
         dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
              cmd=[py, 'tools/full_disk.py', '--out', '{out}/full-disk']),
+        dict(name='filesystems', group='disk', platforms=['darwin'],
+             cmd=[py, 'tools/filesystems.py', '--big', '--work', '{out}/filesystems']),
+        dict(name='progress-check', group='large', inputs=[lotr[0]],
+             cmd=[py, 'tools/progress_check.py', lotr[0], '--work', '{out}/progress-check']),
+        dict(name='kill-loop-engine', group='kill', inputs=[gen12111[0]],
+             cmd=[py, 'tools/kill_loop.py', 'engine', '--rounds', '150', '--work', '{out}/kill-loop-engine']),
+        dict(name='kill-loop-server', group='kill',
+             cmd=[py, 'tools/kill_loop.py', 'server', '--rounds', '30', '--work', '{out}/kill-loop-server']),
         dict(name='soak', group='soak', cmd=soak),
         dict(name='server', group='server', cmd=[py, '-m', 'pytest', 'tests/server', '-q', '-rs'], pytest=True,
              env={'DRAGONBACKUP_SERVER_TESTS': '1'}),
         dict(name='client', group='client', cmd=[py, '-m', 'pytest', 'tests/singleplayer', '-q', '-rs'], pytest=True,
              env={'DRAGONBACKUP_CLIENT_TESTS': '1'}),
+        # A game window, like the client tests: in their group, so --skip client leaves it out too.
+        dict(name='kill-loop-singleplayer', group='client',
+             cmd=[py, 'tools/kill_loop.py', 'singleplayer', '--rounds', '12', '--work', '{out}/kill-loop-singleplayer']),
     ]
 
 

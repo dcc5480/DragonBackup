@@ -180,6 +180,18 @@ python3 tools/threshold_sweep.py W0 W1 W2 ... --thresholds off 0.3 0.5 0.7 0.9 -
 # every fifth round; with --players, fake players from Carpet roam, mine and build); then
 # deep verify, sample restores, the newest opened again
 python3 tools/soak.py --hours 8 --players 3
+# Kills at random moments, over and over: the engine during backups, restores, deletes and
+# removes; a server or a singleplayer game (and its engine or restore helper) during backups
+# and world and environment restores. Stores must verify, and worlds and game folders be
+# wholly old or wholly restored, never mixed
+python3 tools/kill_loop.py engine --rounds 150
+python3 tools/kill_loop.py server --rounds 30
+python3 tools/kill_loop.py singleplayer --rounds 12      # a game window opens
+# The mods' time-left estimate on a large first backup and its restore: within a factor of 2
+python3 tools/progress_check.py WORLD [--environment GAME_FOLDER]
+# macOS: the store, then the world, on case-sensitive APFS, HFS+, exFAT and FAT32 disk images
+# (--big: a file over 4 GB restored onto FAT32, which must fail by name)
+python3 tools/filesystems.py --big
 ```
 
 They only read their sources and report times, sizes and exact restores. The tools never
