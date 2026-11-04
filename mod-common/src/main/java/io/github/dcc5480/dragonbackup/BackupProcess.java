@@ -3427,7 +3427,7 @@ public class BackupProcess {
                 }
 
                 List<String> command = new ArrayList<String>();
-                command.addAll(enginePrefix);
+                command.addAll(runFromCopy(enginePrefix, restoreSessionRoot));
                 command.add("complete-restore-swap");
                 command.add("--state-file");
                 command.add(getRestoreStatePath(server).toAbsolutePath().toString());

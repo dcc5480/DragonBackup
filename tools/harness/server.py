@@ -165,16 +165,33 @@ def wait_for_restore_state(root: Path, statuses, timeout: float = 600) -> dict:
             if state.get('status') in statuses:
                 if state['status'] != 'swapped':
                     print_restore_failure(root, state)
+                check_helpers_run_outside(root)
                 return state
         time.sleep(1)
     raise TimeoutError(f'restore state never reached {statuses}')
+
+
+def check_helpers_run_outside(root: Path) -> None:
+    """Fails if a restore helper ran its jar from a folder the swap moves: Windows refuses to
+    move a folder holding an open file, so such a swap fails there (and only there). The store
+    stays in place, so its restore sessions are fine."""
+    log = root / 'harness-server.log'
+    if not log.exists():
+        return
+    store = (root / 'dragon_backups').resolve()
+    for line in log.read_text(errors='replace').splitlines():
+        if 'Spawned deferred' not in line or ' -jar ' not in line:
+            continue
+        jar = Path(line.split(' -jar ', 1)[1].split(' --', 1)[0]).resolve()
+        if jar.is_relative_to(root.resolve()) and not jar.is_relative_to(store):
+            raise AssertionError(f'a restore helper runs from {jar}, inside a folder the swap moves: {line}')
 
 
 def print_restore_failure(root: Path, state: dict) -> None:
     print(f"restore ended {state.get('status')}: {state.get('swap_failure_reason') or state.get('ignored_preserve_error')}")
     sessions = root / 'dragon_backups' / '.temp-copies' / 'restore-sessions'
     for log in [*root.parent.glob('dragonbackup_env_restore_*/world-restore-helper.log'),
-                *sessions.glob('*/world-restore-helper.log')]:
+                *sessions.glob('*/world-restore-helper.log'), *sessions.glob('*/environment-restore-helper.log')]:
         print(f'--- {log}, last 40 lines')
         print('\n'.join(log.read_text(errors='replace').splitlines()[-40:]))
     for log in (root / 'dragon_backups').glob('*/private/logs/*.log'):

@@ -10,7 +10,21 @@ sys.path.insert(0, str(REPO / 'tools'))
 
 def pytest_collection_modifyitems(config, items):
     if os.environ.get('DRAGONBACKUP_CLIENT_TESTS'):
+        check_portablemc()
         return
     skip = pytest.mark.skip(reason='set DRAGONBACKUP_CLIENT_TESTS=1 to run singleplayer client tests (opens a game window)')
     for item in items:
         item.add_marker(skip)
+
+
+def check_portablemc():
+    """Stops the run at once when portablemc is missing or 5.x (the harness needs 4.4), instead
+    of every client failing to start."""
+    from importlib import metadata
+    try:
+        version = metadata.version('portablemc')
+    except metadata.PackageNotFoundError:
+        version = None
+    if version is None or int(version.split('.')[0]) != 4:
+        found = f'portablemc {version} is installed' if version else 'portablemc is not installed'
+        pytest.exit(f'{found}; the client tests need 4.4: python -m pip install "portablemc>=4.4,<5"', returncode=4)

@@ -23,7 +23,6 @@ import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1537,11 +1536,7 @@ final class ModCommands {
             }
             ch.force(true);
         }
-        try {
-            Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-            Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING);
-        }
+        FileOps.replaceWithRetries(tmp, stateFile);
     }
 
     private static void waitForProcessExit(long pid) {

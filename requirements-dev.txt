@@ -4,4 +4,5 @@ lz4>=4.0.0
 msgpack>=1.0.0
 xxhash>=3.0.0
 pytest>=8.0
-portablemc>=4.4
+# The client harness patches portablemc 4.4 internals; 5.0 is a different program.
+portablemc>=4.4,<5

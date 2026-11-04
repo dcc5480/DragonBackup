@@ -167,7 +167,7 @@ restores need the merge.
   threshold are no longer replayed to verify them; a cheap check that skips the diff
   outright (sections whose palettes share no block states, a large DataVersion change)
   could remove the rest, but it changes which chunks get diffs, so it needs measuring
-  on real series first.
+  on more series first.
 
 ## Memory
 
@@ -235,3 +235,13 @@ restores need the merge.
   a panel's or script's own restart), but should never start Java itself: servers run under
   scripts, panels and services that would lose track of it, and a game started by a
   launcher has a login token and files the launcher sets up and removes for each start.
+
+## Testing
+
+- **portablemc 5.** The client tests launch games with portablemc 4.4 (pinned below 5).
+  Version 5.0 is a rewrite, shipped as a command-line binary with no Python interface yet,
+  so `tools/harness/portablemc_run.py`'s fix for NeoForge 26.x installers (the `{ROOT}`
+  variable) cannot carry over as it is, and the options and per-platform workarounds in
+  `tools/harness/client.py` and `fetch.py` need checking against it. Move over when 4.4
+  stops handling new versions or loaders, or once 5.x has settled: first a few client
+  tests on each platform through the 5.x binary.

@@ -376,7 +376,7 @@ def portablemc_command(mc_version: str) -> list:
     python = venv / 'bin' / 'python3'
     if not python.exists():
         subprocess.run(['arch', '-x86_64', '/usr/bin/python3', '-m', 'venv', str(venv)], check=True)
-        subprocess.run(['arch', '-x86_64', str(python), '-m', 'pip', 'install', '-q', 'portablemc>=4.4'], check=True)
+        subprocess.run(['arch', '-x86_64', str(python), '-m', 'pip', 'install', '-q', 'portablemc>=4.4,<5'], check=True)
     return ['arch', '-x86_64', str(python), '-m', 'portablemc']
 
 

@@ -190,6 +190,31 @@ public final class FileOps {
     }
 
     /**
+     * Replaces target with the finished file tmp, atomically when possible, retrying while
+     * another program has target open (Windows refuses to replace a file that a reader, a
+     * virus scanner or an indexer holds without delete sharing).
+     */
+    public static void replaceWithRetries(Path tmp, Path target) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+            try {
+                try {
+                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                return;
+            } catch (NoSuchFileException e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+                pause(attempt, e);
+            }
+        }
+        throw last;
+    }
+
+    /**
      * Moves a folder by copying: in full beside the target first, renamed into place once
      * complete, and only then is the original deleted. A failed copy leaves the original
      * as it was and no partial target.
@@ -421,7 +446,7 @@ public final class FileOps {
         Files.createDirectories(path.toAbsolutePath().getParent());
         Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
         Files.write(tmp, Json.write(value, true).getBytes(StandardCharsets.UTF_8));
-        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        replaceWithRetries(tmp, path);
     }
 
     @SuppressWarnings("unchecked")
