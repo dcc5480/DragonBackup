@@ -51,7 +51,7 @@ REPO = Path(__file__).resolve().parents[1]
 TESTS = REPO / 'Sample Worlds' / 'Tests'
 GENERATED = REPO / 'Sample Worlds' / 'Generated'
 LOCAL_STEPS = REPO / 'tmp' / 'overnight' / 'local_steps.py'
-GROUP_ORDER = ['build', 'ci', 'unit', 'rebuild', 'upgrades', 'thresholds', 'own', 'large', 'disk', 'soak', 'server',
+GROUP_ORDER = ['build', 'ci', 'unit', 'os', 'rebuild', 'upgrades', 'thresholds', 'own', 'large', 'disk', 'soak', 'server',
                'client', 'ingest']
 WINDOWS = os.name == 'nt'
 GRADLE = REPO / 'core' / ('gradlew.bat' if WINDOWS else 'gradlew')  # a full path: Windows looks up commands elsewhere
@@ -69,6 +69,12 @@ def builtin_steps(args) -> list:
         dict(name='build-cli', group='build', cmd=[GRADLE, '--no-daemon', '-q', 'cliJar'], cwd=REPO / 'core'),
         dict(name='ci', group='ci', cmd=[py, '-m', 'pytest', 'tests/ci', '-q', '-rs'], pytest=True),
         dict(name='unit', group='unit', cmd=[GRADLE, '--no-daemon', '-q', 'test'], cwd=REPO / 'core'),
+        # Windows behavior the hosted runners cannot show (run without administrator rights, so
+        # links the user may not make are tested), and engine speed with Defender as it is.
+        dict(name='windows', group='os', platforms=['win32'],
+             cmd=[py, '-m', 'pytest', 'tests/ci/test_windows_machine.py', 'tests/ci/test_symlinks.py',
+                  'tests/ci/test_backslash_names.py', '-q', '-rs'], pytest=True),
+        dict(name='windows-speed', group='os', platforms=['win32'], cmd=[py, 'tools/windows_speed.py']),
         dict(name='upgrade-own-12111', group='upgrades', inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
              cmd=[py, 'tools/upgrade_series.py', TESTS / 'vanilla-1.21.11' / 'ENT-1', '1.21.11', '26.1.2', '26.3',
                   '--out', '{out}/upgrade-own-12111']),

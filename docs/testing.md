@@ -205,6 +205,21 @@ python3 tools/long_run.py client --pytest-args "-k forge-1.19"
 python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only what failed there
 ```
 
+`--rerun-failed` reruns only steps that failed, stopped or never started in that run; a step
+added since then needs its own run (name it).
+
+On Windows the run also has the `os` group: `windows` runs the engine tests that need a real
+machine (`tests/ci/test_windows_machine.py`: links the user may not make, junctions, alternate
+data streams, long paths, a drive mounted in a folder; with the link and name tests), and
+`windows-speed` (`tools/windows_speed.py`) times a backup, deep verify and restore of a world.
+Run the long run without administrator rights, so the link tests see what most users can do.
+Two parts need an administrator and run on their own, from an elevated prompt:
+
+```bat
+python -m pytest tests/ci/test_windows_machine.py -q -rs -k mounted
+python tools/windows_speed.py --exclusion    &REM as is, then with the folders excluded from Defender
+```
+
 Steps for one machine only (for worlds of your own, say) can
 go in a Python file you create and pass with `--steps-file`; the docstring at the top of
 `tools/long_run.py` gives its form. Such a step can be opt-in: left out unless named, and
