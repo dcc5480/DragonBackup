@@ -217,8 +217,9 @@ python3 tools/long_run.py client --pytest-args "-k forge-1.19"
 python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only what failed there
 ```
 
-`--rerun-failed` reruns only steps that failed, stopped or never started in that run; a step
-added since then needs its own run (name it).
+`--rerun-failed` reruns only steps that failed, stopped or never started in that run (also
+one killed before it wrote summary.json, by closing its window); a step added since then
+needs its own run (name it).
 
 A failed server or client test leaves its folder in `failure-logs/<step>/` of the run: the
 failure as pytest reports it (written at once, so a run stopped early keeps it), and the

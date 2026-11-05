@@ -40,6 +40,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -213,6 +214,27 @@ def run_command(cmd: list, log: Path, cwd: Path, env: dict) -> int:
             raise
 
 
+def previous_results(run: Path) -> list:
+    """The steps of an earlier run and how they ended: from summary.json, or for a run that was
+    killed before writing it (its window closed), from summary.txt, where a step that started
+    without an ending was interrupted and one that never started did not run."""
+    if (run / 'summary.json').exists():
+        return json.loads((run / 'summary.json').read_text(encoding='utf-8'))['steps']
+    lines = (run / 'summary.txt').read_text(encoding='utf-8', errors='replace').splitlines()
+    names = lines[0].split(', steps: ', 1)[1].split()
+    status = {}
+    current = None
+    for line in lines[1:]:
+        if line.startswith('== '):
+            current = line.split()[-1]
+            status[current] = 'interrupted'
+        elif current and not line.startswith('   |'):
+            ended = re.match(r'   (ok|passed on rerun|failed|interrupted) after |   (skipped):', line)
+            if ended:
+                status[current] = ended.group(1) or ended.group(2)
+    return [{'name': n, 'status': status.get(n, 'not run')} for n in names]
+
+
 def tail(path: Path, lines: int = 3) -> list:
     try:
         return path.read_text(encoding='utf-8', errors='replace').splitlines()[-lines:]
@@ -239,7 +261,7 @@ def main():
     steps = ordered(builtin_steps(args) + local_steps(args.steps_file))
     previous = {}
     if args.rerun_failed:
-        previous = {r['name']: r for r in json.loads((args.rerun_failed / 'summary.json').read_text())['steps']
+        previous = {r['name']: r for r in previous_results(args.rerun_failed)
                     if r['status'] in ('failed', 'interrupted', 'not run')}
         steps = [s for s in steps if s['name'] in previous]
     if args.only:
