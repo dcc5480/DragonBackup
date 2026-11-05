@@ -220,6 +220,12 @@ python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only 
 `--rerun-failed` reruns only steps that failed, stopped or never started in that run; a step
 added since then needs its own run (name it).
 
+A failed server or client test leaves its folder in `failure-logs/<step>/` of the run: the
+failure as pytest reports it (written at once, so a run stopped early keeps it), and the
+harness's, the game's and the restore helpers' logs, with a thread dump of a game that never
+got ready. `generate-series` makes the generated series the later steps use, on a machine
+that does not have them yet (it does nothing where they are).
+
 On Windows the run also has the `os` group: `windows` runs the engine tests that need a real
 machine (`tests/ci/test_windows_machine.py`: links the user may not make, junctions, alternate
 data streams, long paths, a drive mounted in a folder; with the link and name tests), and

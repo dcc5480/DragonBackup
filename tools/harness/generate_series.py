@@ -220,8 +220,12 @@ def main():
     parser.add_argument('--seed', type=int, default=20260929)
     parser.add_argument('--property', action='append', default=[], metavar='KEY=VALUE',
                         help='extra server.properties entry, e.g. region-file-compression=lz4')
+    parser.add_argument('--missing', action='store_true', help='only versions whose last snapshot is not there yet')
     args = parser.parse_args()
     for version in args.versions:
+        if args.missing and (OUT / version / args.name / f'gen-{args.snapshots - 1}').is_dir():
+            print(f'{version}: already there')
+            continue
         extra = dict(item.split('=', 1) for item in args.property)
         path = generate(version, args.snapshots, args.name, args.seed, extra_properties=extra)
         print(f'{version}: {args.snapshots} snapshots in {path}')

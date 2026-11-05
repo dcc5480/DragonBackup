@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 import platform
 import re
 import shutil
@@ -210,9 +211,12 @@ class TestClient:
         for attempt in range(attempts):
             try:
                 return self._start_once(timeout, server)
-            except RuntimeError:
+            except (RuntimeError, TimeoutError) as e:
+                if isinstance(e, TimeoutError):
+                    self.thread_dump()  # where a game that never got ready is stuck
                 with self._lock:
                     transient = any(self.TRANSIENT_START_FAILURES.search(l) for l in self.lines)
+                # Also on a timeout: a game left running slows every later one down.
                 kill_process_group(self.process)
                 if not transient or attempt == attempts - 1:
                     raise
@@ -243,7 +247,7 @@ class TestClient:
             self.lines = []
         # A new autopilot instance must not replay the previous session's last request.
         (self.root / 'autopilot' / 'request.txt').unlink(missing_ok=True)
-        log = open(self.root / 'harness-client.log', 'a')
+        log = open(self.root / 'harness-client.log', 'a', encoding='utf-8', errors='replace')
         previous_log = self._latest_log_identity()
         # Own process group: portablemc starts the game as a child process, and cleanup
         # must kill that too (killing only portablemc leaves an orphaned game window).
@@ -364,15 +368,20 @@ class TestClient:
         self.request('leave_world')
         self.wait_log(r'\[Autopilot\] event left', timeout=timeout, start=mark)
 
-    def thread_dump(self) -> Path:
-        """Write a Java thread dump of the game process to harness-threads.txt."""
+    def thread_dump(self) -> Optional[Path]:
+        """Write a Java thread dump of the game to harness-threads.txt (the JVM whose command
+        line names this game folder, which works on every system); None if none was made."""
         out = self.root / 'harness-threads.txt'
-        pids = subprocess.run(['pgrep', '-P', str(self.process.pid)], capture_output=True, text=True).stdout.split()
-        jcmd = fetch.java_for(fetch.required_java(self.mc_version)).parent / 'jcmd'
-        with open(out, 'w') as fh:
-            for pid in pids:
-                subprocess.run([str(jcmd), pid, 'Thread.print'], stdout=fh, stderr=subprocess.STDOUT, timeout=60)
-        return out
+        try:
+            jcmd = fetch.java_for(fetch.required_java(self.mc_version)).parent / ('jcmd.exe' if os.name == 'nt' else 'jcmd')
+            listing = subprocess.run([str(jcmd), '-l'], capture_output=True, text=True, timeout=60).stdout
+            pids = [l.split()[0] for l in listing.splitlines() if str(self.root) in l]
+            with open(out, 'w', encoding='utf-8', errors='replace') as fh:
+                for pid in pids:
+                    subprocess.run([str(jcmd), pid, 'Thread.print'], stdout=fh, stderr=subprocess.STDOUT, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out if pids else None
 
     def screenshot(self, path: Path, timeout: float = 10) -> Optional[Path]:
         """Has the game save a screenshot, as F2 does (only the game's own picture), and moves it

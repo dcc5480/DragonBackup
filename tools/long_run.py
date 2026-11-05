@@ -44,6 +44,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -67,6 +68,9 @@ def builtin_steps(args) -> list:
     soak = [py, 'tools/soak.py', '--hours', str(args.soak_hours), '--players', str(args.soak_players), '--out', '{out}/soak']
     return [
         dict(name='build-cli', group='build', cmd=[GRADLE, '--no-daemon', '-q', 'cliJar'], cwd=REPO / 'core'),
+        # The generated series later steps use, on a machine that has not made them yet.
+        dict(name='generate-series', group='build',
+             cmd=[py, 'tools/harness/generate_series.py', '1.21.11', '1.7.10', '1.16.5', '--missing']),
         dict(name='ci', group='ci', cmd=[py, '-m', 'pytest', 'tests/ci', '-q', '-rs'], pytest=True),
         dict(name='unit', group='unit', cmd=[GRADLE, '--no-daemon', '-q', 'test'], cwd=REPO / 'core'),
         # Windows behavior the hosted runners cannot show (run without administrator rights, so
@@ -316,6 +320,11 @@ def main():
             env = {**os.environ, **step.get('env', {})}
             started = time.monotonic()
             status = 'failed'
+            # Test steps get their own temporary folders (deleted after the step; failed tests' logs
+            # are kept in failure-logs): pytest's shared one can end the session with a crash on
+            # Windows (a file a game held open in it), which hides the failures.
+            basetemp = Path(tempfile.gettempdir()) / 'dragonbackup-long-run' / f'{out.name}-{name}'
+            basetemp.parent.mkdir(exist_ok=True)  # pytest makes only the last folder
             try:
                 if step.get('pytest'):
                     cache = out / 'pytest-cache' / name
@@ -323,7 +332,8 @@ def main():
                     if previous.get(name, {}).get('status') == 'failed' and (args.rerun_failed / 'pytest-cache' / name).exists():
                         shutil.copytree(args.rerun_failed / 'pytest-cache' / name, cache, dirs_exist_ok=True)
                         cmd += ['--last-failed', '--last-failed-no-failures', 'none']
-                    cmd += ['-o', f'cache_dir={cache}', *args.pytest_args.split()]
+                    cmd += ['-o', f'cache_dir={cache}', f'--basetemp={basetemp}', *args.pytest_args.split()]
+                    env['DRAGONBACKUP_FAILURE_LOGS'] = str(out / 'failure-logs' / name)
                     code = run_command(cmd, log, step.get('cwd', REPO), env)
                     if code == 0:
                         status = 'ok'
@@ -331,13 +341,17 @@ def main():
                         # Tests failed (not a crash of pytest itself): once more, only those.
                         with open(log, 'a', encoding='utf-8') as f:
                             f.write('\n==== rerunning the failed tests ====\n')
-                        retry = [c for c in cmd if c not in ('--last-failed', '--last-failed-no-failures', 'none')]
-                        retry += ['--last-failed', '--last-failed-no-failures', 'none']
+                        retry = [c for c in cmd if c not in ('--last-failed', '--last-failed-no-failures', 'none')
+                                 and not c.startswith('--basetemp=')]
+                        retry += ['--last-failed', '--last-failed-no-failures', 'none', f'--basetemp={basetemp}-rerun']
                         status = 'passed on rerun' if run_command(retry, log, step.get('cwd', REPO), env) == 0 else 'failed'
                 else:
                     status = 'ok' if run_command(cmd, log, step.get('cwd', REPO), env) == 0 else 'failed'
             except KeyboardInterrupt:
                 status, interrupted = 'interrupted', True
+            if step.get('pytest'):
+                for folder in (basetemp, Path(f'{basetemp}-rerun')):
+                    shutil.rmtree(folder, ignore_errors=True)
             minutes = round((time.monotonic() - started) / 60, 1)
             results.append({'name': name, 'group': step['group'], 'status': status, 'minutes': minutes, 'log': str(log)})
             note(f'   {status} after {minutes} min ({log.name})')

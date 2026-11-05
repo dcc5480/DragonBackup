@@ -32,6 +32,17 @@ def dragonbackup_cli(*args):
     return cli(*args)
 
 
+def link_folder(link: Path, target: Path) -> None:
+    """A symbolic link, or on Windows where this user may not make one, a junction (which
+    mklink /J makes without special rights; ">" rules go through both alike)."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        if os.name != 'nt':
+            raise
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], check=True, capture_output=True)
+
+
 def start_backup(server: TestServer) -> str:
     mark = server.line_count()
     response = server.command('dragonbackup start')
@@ -176,7 +187,7 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
             shared = tmp_path / 'shared-data'
             shared.mkdir()
             (shared / 'notes.txt').write_text('through the link\n')
-            os.symlink(shared, server.world / 'linked')
+            link_folder(server.world / 'linked', shared)
             (server.world / 'dragonbackup' / 'rules').mkdir(parents=True, exist_ok=True)
             (server.world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>linked\n')
             assert 'succeeded' in start_backup(server)
@@ -194,7 +205,9 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
         state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
         assert state['status'] == 'swapped', state
         assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
-        assert not (server.world / 'linked').is_symlink(), 'backed up through, restored as a folder'
+        linked = server.world / 'linked'
+        assert not linked.is_symlink() and not getattr(os.path, 'isjunction', lambda p: False)(linked), \
+            'backed up through, restored as a folder'
         assert (server.world / 'linked' / 'notes.txt').read_text() == 'through the link\n'
         assert (tmp_path / 'shared-data' / 'notes.txt').is_file()
         assert (root / 'config' / 'marker_a.txt').read_text() == 'v2\n', 'a world restore leaves the environment'
