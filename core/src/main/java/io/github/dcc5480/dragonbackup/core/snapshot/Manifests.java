@@ -3,6 +3,7 @@ package io.github.dcc5480.dragonbackup.core.snapshot;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 
 import java.io.IOException;
@@ -10,7 +11,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
@@ -294,13 +294,16 @@ public final class Manifests {
      */
     @SuppressWarnings("unchecked")
     public static long writeMain(BackupStore store, Path path, Map<String, Object> manifest) throws IOException {
+        store.durable();
         Map<String, Object> out = new LinkedHashMap<>(manifest);
         if (manifest.get("metadata") instanceof Map) {
             Map<String, Object> metadata = new LinkedHashMap<>((Map<String, Object>) manifest.get("metadata"));
             PrivateData.write(store.root, path, PrivateData.split(store.root, metadata));
             out.put("metadata", metadata);
         }
-        return writeJson(path, out);
+        long size = writeJson(path, out);
+        store.durable();  // the manifest itself too, where a file's flush alone is not for good (Java 8 on macOS)
+        return size;
     }
 
     public static final double PAYLOAD_DELTA_MAX_RATIO = 0.5;
@@ -534,6 +537,7 @@ public final class Manifests {
     /** writePayload, with the base's contents if already read (known: its file must be baseRelative). */
     public static String writePayload(BackupStore store, Path path, Map<String, Object> payload, String baseRelative,
                                       FullPayload known) throws IOException {
+        store.durable();
         Object chosen = payload;
         String deltaOf = null;
         if (baseRelative != null) {
@@ -575,7 +579,7 @@ public final class Manifests {
         try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(tmp), 1 << 16)) {
             Json.write(out, value);
         }
-        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        FileOps.replaceDurably(tmp, path);
     }
 
     /** Loads a manifest with its "regions" and "other_files" sections. */
@@ -667,7 +671,7 @@ public final class Manifests {
         try (OutputStream out = Files.newOutputStream(tmp)) {
             Json.write(out, value);
         }
-        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        FileOps.replaceDurably(tmp, path);
         return Files.size(path);
     }
 }

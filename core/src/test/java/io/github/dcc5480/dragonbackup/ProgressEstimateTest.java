@@ -24,7 +24,7 @@ class ProgressEstimateTest {
 
     @Test
     void aSteadyBackupCountsDownToTheEnd() {
-        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 0);
+        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 4, 0);
         double lastShare = 0;
         for (int s = 1; s <= 9; s++) {
             e.sample(s * 1000L, "backup", phases(1000 * MB, -1, -1), phases(s * 100 * MB, 0, 0));
@@ -38,7 +38,7 @@ class ProgressEstimateTest {
 
     @Test
     void noEstimateBeforeItSettles() {
-        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 0);
+        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 4, 0);
         e.sample(1000, "backup", phases(1000 * MB, -1, -1), phases(100 * MB, 0, 0));
         assertEquals(-1, e.secondsLeft());
         e.sample(ProgressEstimate.SETTLE_MS, "backup", phases(1000 * MB, -1, -1), phases(500 * MB, 0, 0));
@@ -47,7 +47,7 @@ class ProgressEstimateTest {
 
     @Test
     void aLargeFileSlowsTheEstimateWithoutMovingTheShareBack() {
-        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 0);
+        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 4, 0);
         for (int s = 1; s <= 6; s++) {
             e.sample(s * 1000L, "backup", phases(2000 * MB, -1, -1), phases(s * 100 * MB, 0, 0));
         }
@@ -66,7 +66,7 @@ class ProgressEstimateTest {
         rates.put(ProgressEstimate.BACKUP, 100.0 * MB);
         rates.put(ProgressEstimate.VALIDATION, 200.0 * MB);
         rates.put(ProgressEstimate.RESTORE, 50.0 * MB);
-        ProgressEstimate e = new ProgressEstimate(RESTORE, rates, -1, 0, 0);
+        ProgressEstimate e = new ProgressEstimate(RESTORE, rates, -1, 0, 4, 0);
         // The pre-restore backup has just started; the restore's work is known from the start.
         e.sample(ProgressEstimate.SETTLE_MS, "backup", phases(1000 * MB, -1, 500 * MB), phases(0, 0, 0));
         // 10 s of backup, 5 s of checking what it read, 10 s of restore.
@@ -75,25 +75,25 @@ class ProgressEstimateTest {
 
     @Test
     void withoutHistoryTheMachinesOwnSpeedScalesTheDefaults() {
-        ProgressEstimate e = new ProgressEstimate(RESTORE, null, -1, 0, 0);
+        ProgressEstimate e = new ProgressEstimate(RESTORE, null, -1, 0, 4, 0);
         long t = 0;
         for (int s = 1; s <= 10; s++) {  // the backup runs at twice the default rate
             t = s * 1000L;
             long rate = (long) (2 * ProgressEstimate.DEFAULT_RATES.get(ProgressEstimate.BACKUP));
             e.sample(t, "backup", phases(20 * rate, -1, 10 * rate), phases(s * rate, 0, 0));
         }
-        // 10 s more backup, then checking all it read (as fast as the backup by default, times 2),
-        // and the restore (times 2); the smoothed estimate is a little behind.
+        // 10 s more backup, then checking all it read (as fast as the backup with four threads,
+        // times 2), and the restore (times 2); the smoothed estimate is a little behind.
         assertEquals(10 + 20 + 10, e.secondsLeft(), 4);
     }
 
     @Test
     void anUncountedBackupUsesTheLastBackupsSize() {
-        ProgressEstimate unknown = new ProgressEstimate(BACKUP, null, -1, 0, 0);
+        ProgressEstimate unknown = new ProgressEstimate(BACKUP, null, -1, 0, 4, 0);
         unknown.sample(ProgressEstimate.SETTLE_MS, null, phases(-1, -1, -1), phases(0, 0, 0));
         assertEquals(-1, unknown.secondsLeft());
         Map<String, Double> rates = Collections.singletonMap(ProgressEstimate.BACKUP, 100.0 * MB);
-        ProgressEstimate known = new ProgressEstimate(BACKUP, rates, 3000 * MB, 0, 0);
+        ProgressEstimate known = new ProgressEstimate(BACKUP, rates, 3000 * MB, 0, 4, 0);
         known.sample(ProgressEstimate.SETTLE_MS, null, phases(-1, -1, -1), phases(0, 0, 0));
         assertEquals(30, known.secondsLeft(), 1);
     }
@@ -101,7 +101,7 @@ class ProgressEstimateTest {
     @Test
     void copyingTheWorldCountsForTheTimeItTookLastTime() {
         Map<String, Double> rates = Collections.singletonMap(ProgressEstimate.BACKUP, 100.0 * MB);
-        ProgressEstimate e = new ProgressEstimate(Arrays.asList(ProgressEstimate.COPY, ProgressEstimate.BACKUP), rates, 1000 * MB, 20, 0);
+        ProgressEstimate e = new ProgressEstimate(Arrays.asList(ProgressEstimate.COPY, ProgressEstimate.BACKUP), rates, 1000 * MB, 20, 4, 0);
         e.stage(ProgressEstimate.COPY, 0);
         e.tick(ProgressEstimate.SETTLE_MS);
         assertEquals(ProgressEstimate.COPY, e.currentPhase());
@@ -113,7 +113,7 @@ class ProgressEstimateTest {
 
     @Test
     void finishingShowsAllDoneAndReportsTheRates() {
-        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 0);
+        ProgressEstimate e = new ProgressEstimate(BACKUP, null, -1, 0, 4, 0);
         for (int s = 1; s <= 4; s++) {
             e.sample(s * 1000L, "backup", phases(400 * MB, -1, -1), phases(s * 100 * MB, 0, 0));
         }

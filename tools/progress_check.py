@@ -30,7 +30,7 @@ PHASES = ['backup', 'validation', 'restore']
 GRADLE = REPO / 'core' / ('gradlew.bat' if os.name == 'nt' else 'gradlew')
 
 
-def record(name: str, plan: list, args: list, progress: Path, out_dir: Path) -> float:
+def record(name: str, plan: list, args: list, progress: Path, out_dir: Path, threads: int) -> float:
     """Runs the engine and samples its progress file; writes NAME.trace.json."""
     progress.unlink(missing_ok=True)
     samples = []
@@ -54,7 +54,8 @@ def record(name: str, plan: list, args: list, progress: Path, out_dir: Path) -> 
     end = int((time.monotonic() - started) * 1000)
     if proc.returncode != 0:
         raise SystemExit(f'{name} failed (exit {proc.returncode}):\n{"".join(output)[-2000:]}')
-    (out_dir / f'{name}.trace.json').write_text(json.dumps({'name': name, 'plan': plan, 'end_ms': end, 'samples': samples}))
+    (out_dir / f'{name}.trace.json').write_text(json.dumps({'name': name, 'plan': plan, 'threads': threads, 'end_ms': end,
+                                                              'samples': samples}))
     return end / 1000
 
 
@@ -75,17 +76,17 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     traces = work / 'traces'
     traces.mkdir()
-    threads = ['--threads', str(args.threads)] if args.threads else \
-        ['--threads', str(max(1, min(8, (os.cpu_count() or 2) // 2)))]  # as EmbeddedEngine.defaultThreads
+    count = args.threads or max(1, min(8, (os.cpu_count() or 2) // 2))  # as EmbeddedEngine.defaultThreads
+    threads = ['--threads', str(count)]
     store, progress = work / 'store', work / 'progress.json'
     backup = [*threads, 'mod-backup', '--world-path', world, '--store-path', store, '--world-name', world.name, '--validate']
     if environment:
         backup += ['--environment-path', environment, '--environment-name', environment.name,
                    '--environment-store-path', work / 'environment-store', '--exclude-path', world.relative_to(environment)]
-    seconds = record('first backup', ['backup', 'validation'], backup, progress, traces)
+    seconds = record('first backup', ['backup', 'validation'], backup, progress, traces, count)
     print(f'first backup of {world.name}{" with its environment" if environment else ""}: {seconds:.0f} s', flush=True)
     seconds = record('restore', ['restore'], [*threads, '--store', store, 'restore', '0', work / 'restored', '--keep-free', '0'],
-                     progress, traces)
+                     progress, traces, count)
     print(f'restore: {seconds:.0f} s', flush=True)
 
     env = dict(os.environ, DRAGONBACKUP_PROGRESS_TRACES=str(traces))

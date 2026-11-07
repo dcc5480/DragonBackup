@@ -185,6 +185,9 @@ python3 tools/soak.py --hours 8 --players 3
 # and world and environment restores. Stores must verify, and worlds and game folders be
 # wholly old or wholly restored, never mixed
 python3 tools/kill_loop.py engine --rounds 150
+# macOS: also cut the power of the disk holding the store (each kill, and half the commands
+# that ran whole right after they end): no snapshot the engine said it made may be lost
+python3 tools/kill_loop.py engine --power --rounds 150
 python3 tools/kill_loop.py server --rounds 30
 python3 tools/kill_loop.py singleplayer --rounds 12      # a game window opens
 # The mods' time-left estimate on a large first backup and its restore: within a factor of 2
@@ -221,21 +224,23 @@ python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only 
 one killed before it wrote summary.json, by closing its window); a step added since then
 needs its own run (name it).
 
-A failed server or client test leaves its folder in `failure-logs/<step>/` of the run: the
-failure as pytest reports it (written at once, so a run stopped early keeps it), and the
-harness's, the game's and the restore helpers' logs, with a thread dump of a game that never
-got ready. `generate-series` makes the generated series the later steps use, on a machine
-that does not have them yet (it does nothing where they are).
+A failed server or client test leaves its folder in `failure-logs/<step>/` of the run (in
+`<step>-rerun/` when the rerun of the failed tests fails it again): the failure as pytest
+reports it (written at once, so a run stopped early keeps it), and the harness's, the game's
+and the restore helpers' logs, with a thread dump of a game that never got ready.
+`generate-series` makes the generated series the later steps use, on a machine that does
+not have them yet (it does nothing where they are).
 
 On Windows the run also has the `os` group: `windows` runs the engine tests that need a real
 machine (`tests/ci/test_windows_machine.py`: links the user may not make, junctions, alternate
 data streams, long paths, a drive mounted in a folder; with the link and name tests), and
 `windows-speed` (`tools/windows_speed.py`) times a backup, deep verify and restore of a world.
 Run the long run without administrator rights, so the link tests see what most users can do.
-Two parts need an administrator and run on their own, from an elevated prompt:
+Some parts need an administrator and run on their own, from an elevated prompt:
 
 ```bat
-python -m pytest tests/ci/test_windows_machine.py -q -rs -k mounted
+python -m pytest tests/ci/test_windows_machine.py -q -rs -k "mounted or fat32"
+python -m pytest tests/ci/test_symlinks.py -q -rs    &REM the link tests, where links can be made
 python tools/windows_speed.py --exclusion    &REM as is, then with the folders excluded from Defender
 ```
 

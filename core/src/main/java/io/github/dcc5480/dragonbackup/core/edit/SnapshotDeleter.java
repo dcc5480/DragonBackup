@@ -3,6 +3,7 @@ package io.github.dcc5480.dragonbackup.core.edit;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -134,6 +135,8 @@ public final class SnapshotDeleter {
             Files.deleteIfExists(PrivateData.snapshotFile(store.root, manifests.get(v)));
             Files.delete(manifests.get(v));
         }
+        // Gone for good before their data is: a power cut must not leave a listed snapshot without it.
+        FileOps.force(store.snapshotsDir);
         if (remaining.isEmpty() || chosen.contains(lastSnapshot)) {
             store.reserveVersionsBelow(lastSnapshot + 1);
             store.flush();

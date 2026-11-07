@@ -4,7 +4,8 @@
 engine: the command-line engine is killed (SIGKILL; TerminateProcess on Windows) at a random
 moment of a backup, restore, delete or remove (with the database rebuilt afterwards). After
 each kill: the store must pass verify --deep, list only whole snapshots (a backup killed
-before it finished is not listed; a deleted snapshot is either whole or gone), and take the
+before it finished is not listed; a deleted snapshot is either whole or gone; a remove cut
+short may have finished only some snapshots, which the next whole one completes), and take the
 next command; every few rounds and at the end, each snapshot is restored and compared exactly
 with the world it was made from. The worlds are a generated series (Sample Worlds/Generated),
 each snapshot's region files repeated under other coordinates to make a world of about 100 MB,
@@ -21,6 +22,13 @@ short swap finished or put back) and closed, and both stores must pass verify --
 world must hold either its token from before or the restored snapshot's, never a mix of the
 two (block against file), and the same for the game folder (config/ against the other
 folder).
+
+engine --power (macOS): the store and the restores are on a disk image, and each kill also cuts
+the disk's power: the process serving the image is killed, so what the disk had not yet
+written for good is lost, as when a computer loses power (data flushed with F_FULLFSYNC
+survives; after a plain fsync it does not). Half the commands that ran whole also lose power
+right after they end ("the backup said it succeeded, then the power went"). The checks are
+the same: no listed snapshot may be lost, or come back partly.
 
 On a failure the store (or game folder) is kept in --work for a look, and the exit code is 1.
 """
@@ -69,10 +77,43 @@ def snapshots(store: Path) -> dict:
     return {int(e['version']): e.get('note') or '' for e in entries}
 
 
+class PowerDisk:
+    """A disk image whose power can be cut: killing the process that serves it drops what it has
+    not written to the image file yet (macOS)."""
+
+    def __init__(self, work: Path, size: str = '4g'):
+        self.image, self.mount = work / 'disk.sparseimage', work / 'disk'
+        subprocess.run(['hdiutil', 'create', '-size', size, '-type', 'SPARSE', '-fs', 'APFS', '-volname', 'POWER',
+                        '-quiet', str(self.image.with_suffix(''))], check=True)
+        self.attach()
+
+    def attach(self):
+        self.mount.mkdir(exist_ok=True)
+        subprocess.run(['hdiutil', 'attach', '-nobrowse', '-mountpoint', str(self.mount), str(self.image), '-quiet'],
+                       check=True)
+
+    def helper(self) -> int:
+        import plistlib
+        info = plistlib.loads(subprocess.run(['hdiutil', 'info', '-plist'], capture_output=True, check=True).stdout)
+        return next(i['hdid-pid'] for i in info['images'] if Path(i['image-path']).resolve() == self.image.resolve())
+
+    def cut(self):
+        """Power lost: the disk goes away mid-write; then it is attached again (as at the next boot)."""
+        os.kill(self.helper(), signal.SIGKILL)
+        deadline = time.monotonic() + 30
+        while os.path.ismount(self.mount) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.attach()
+
+    def detach(self):
+        subprocess.run(['hdiutil', 'detach', '-force', str(self.mount), '-quiet'], capture_output=True)
+
+
 class Loop:
-    def __init__(self, work: Path, worlds: list, seed: int):
-        self.work, self.worlds = work, worlds
-        self.store = work / 'store'
+    def __init__(self, work: Path, worlds: list, seed: int, disk: PowerDisk = None):
+        self.work, self.worlds, self.disk = work, worlds, disk
+        self.store = (disk.mount if disk else work) / 'store'
+        self.cuts_after = 0
         self.random = random.Random(seed)
         self.durations = {}
         self.has_extra = {}  # snapshot version -> whether it holds EXTRA
@@ -93,8 +134,14 @@ class Loop:
             out, _ = proc.communicate(timeout=delay)
             self.durations[op] = time.monotonic() - started
             self.completed += 1
+            if self.disk and self.random.random() < 0.5:
+                self.disk.cut()  # it said it was done; the power goes right after
+                self.cuts_after += 1
             return False, proc.returncode, out
         except subprocess.TimeoutExpired:
+            if self.disk:
+                os.kill(proc.pid, signal.SIGKILL)  # the computer and its disk stop together
+                self.disk.cut()
             proc.kill()
             out, _ = proc.communicate()
             self.kills += 1
@@ -108,7 +155,7 @@ class Loop:
             source = self.worlds[self.next_source % len(self.worlds)]
             args = ['--store', self.store, 'backup', source, '--no-environment', '--note', source.name, '--keep-free', '0']
         elif op == 'restore':
-            out = self.work / 'restore-target'
+            out = (self.disk.mount if self.disk else self.work) / 'restore-target'
             shutil.rmtree(out, ignore_errors=True)
             args = ['--store', self.store, 'restore', str(self.random.choice(sorted(before))), out, '--keep-free', '0']
         elif op == 'delete':
@@ -132,6 +179,9 @@ class Loop:
         allowed_gone = 1 if op == 'delete' else 0
         if len(added) > allowed_added or len(gone) > allowed_gone:
             raise AssertionError(f'{op}: snapshots added {sorted(added)}, gone {sorted(gone)}')
+        if not killed and (len(added), len(gone)) != (allowed_added, allowed_gone):
+            # It ran whole and said so: what it did must last (with --power, the power may have gone right after).
+            raise AssertionError(f'{op} ran whole, but snapshots added {sorted(added)}, gone {sorted(gone)}')
         if op == 'backup' and killed and added:
             self.next_source += 1  # it finished just before the kill
         for version in added:
@@ -139,12 +189,13 @@ class Loop:
         for version in gone:
             del self.has_extra[version]
         if op == 'remove':
-            # Killed or not, it applies to every snapshot that held the file or to none.
+            # Cut short, it may have finished some snapshots and not others (the store stays
+            # consistent, and running it again finishes it, as java-engine.md says); whole, none
+            # may hold the file. A snapshot that did not hold it never gets it back.
             now = {v: self.extra_in(v) for v in after}
-            held = [v for v in after if self.has_extra[v]]
-            if len({now[v] for v in held}) > 1:
-                raise AssertionError(f'remove ({"killed" if killed else "whole"}) took {EXTRA} out of snapshots '
-                                     f'{[v for v in held if not now[v]]} but not {[v for v in held if now[v]]}')
+            back = [v for v in after if now[v] and not self.has_extra[v]]
+            if back:
+                raise AssertionError(f'remove ({"killed" if killed else "whole"}): {EXTRA} came back in snapshots {back}')
             if not killed and any(now.values()):
                 raise AssertionError(f'remove ran whole but {EXTRA} is still in {[v for v in after if now[v]]}')
             self.has_extra = now
@@ -179,15 +230,21 @@ class Loop:
 
 def engine(args) -> int:
     work = args.work.resolve()
+    if os.path.ismount(work / 'disk'):  # left by a failed --power run
+        subprocess.run(['hdiutil', 'detach', '-force', str(work / 'disk'), '-quiet'], capture_output=True)
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)  # Finder may write .DS_Store while it is removed
     if not args.series.is_dir():
         print(f'missing {args.series} (the generated series)')
         return 2
+    if args.power and sys.platform != 'darwin':
+        print('--power needs macOS (disk images through hdiutil)')
+        return 2
     worlds = tiled_series(args.series, work, args.tiles)
     size = sum(p.stat().st_size for p in worlds[0].rglob('*') if p.is_file()) / 1e6
     print(f'{len(worlds)} source worlds of about {size:.0f} MB; seed {args.seed}', flush=True)
-    loop = Loop(work, worlds, args.seed)
+    disk = PowerDisk(work) if args.power else None
+    loop = Loop(work, worlds, args.seed, disk)
     started = time.monotonic()
     try:
         for n in range(1, args.rounds + 1):
@@ -197,11 +254,14 @@ def engine(args) -> int:
                 loop.check_restores(f'round {n}')
         loop.check_restores('end')
     except AssertionError as e:
-        print(f'FAILED: {e}\nthe store is kept in {loop.store}')
+        print(f'FAILED: {e}\nthe store is kept in {loop.store}' + (f' (on {disk.image})' if disk else ''))
         return 1
-    print(f'OK: {args.rounds} rounds, {loop.kills} kills, {loop.completed} commands ran whole, '
+    power = f' (each with the power cut, and {loop.cuts_after} more cuts right after a command)' if disk else ''
+    print(f'OK: {args.rounds} rounds, {loop.kills} kills{power}, {loop.completed} commands ran whole, '
           f'{len(snapshots(loop.store))} snapshots at the end, all restored exactly '
           f'({(time.monotonic() - started) / 60:.1f} min)')
+    if disk:
+        disk.detach()
     shutil.rmtree(work, ignore_errors=True)
     return 0
 
@@ -217,8 +277,10 @@ OWN_WORLD = REPO / 'Sample Worlds' / 'Tests' / 'vanilla-1.21.11' / 'ENT-1'
 def processes_mentioning(text: str) -> list:
     """PIDs of the processes whose command line holds text (the engine and helpers of one test server)."""
     if os.name == 'nt':
-        script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('"
-                  + text.replace("'", "''") + "') } | ForEach-Object { $_.ProcessId }")
+        # Not PowerShell itself ($PID), whose own command line holds the text too.
+        script = ("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and "
+                  "$_.CommandLine.Contains('" + text.replace("'", "''") + "') -and -not $_.CommandLine.Contains('kill_loop.py') }"
+                  " | ForEach-Object { $_.ProcessId }")
         out = subprocess.run(['powershell', '-NoProfile', '-Command', script], capture_output=True, text=True).stdout
         return [int(x) for x in out.split() if x.isdigit() and int(x) != os.getpid()]
     out = subprocess.run(['ps', '-axww', '-o', 'pid=,command='], capture_output=True, text=True).stdout
@@ -552,6 +614,7 @@ def main():
     e.add_argument('--series', type=Path, default=SERIES)
     e.add_argument('--seed', type=int, default=int(time.time()))
     e.add_argument('--work', type=Path, default=REPO / 'tmp' / 'kill-loop')
+    e.add_argument('--power', action='store_true', help='also cut the power of the disk holding the store (macOS)')
     for mode, what in (('server', 'a Fabric server'), ('singleplayer', 'a Fabric singleplayer game (opens a window)')):
         v = sub.add_parser(mode, help=f'kill {what}, its engine and its restore helper')
         v.add_argument('--rounds', type=int, default=20 if mode == 'server' else 10)

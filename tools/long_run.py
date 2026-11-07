@@ -110,6 +110,8 @@ def builtin_steps(args) -> list:
              cmd=[py, 'tools/progress_check.py', lotr[0], '--work', '{out}/progress-check']),
         dict(name='kill-loop-engine', group='kill', inputs=[gen12111[0]],
              cmd=[py, 'tools/kill_loop.py', 'engine', '--rounds', '150', '--work', '{out}/kill-loop-engine']),
+        dict(name='power-loss', group='kill', platforms=['darwin'], inputs=[gen12111[0]],
+             cmd=[py, 'tools/kill_loop.py', 'engine', '--power', '--rounds', '150', '--work', '{out}/power-loss']),
         dict(name='kill-loop-server', group='kill',
              cmd=[py, 'tools/kill_loop.py', 'server', '--rounds', '30', '--work', '{out}/kill-loop-server']),
         dict(name='soak', group='soak', cmd=soak),
@@ -366,6 +368,7 @@ def main():
                         retry = [c for c in cmd if c not in ('--last-failed', '--last-failed-no-failures', 'none')
                                  and not c.startswith('--basetemp=')]
                         retry += ['--last-failed', '--last-failed-no-failures', 'none', f'--basetemp={basetemp}-rerun']
+                        env['DRAGONBACKUP_FAILURE_LOGS'] = str(out / 'failure-logs' / f'{name}-rerun')
                         status = 'passed on rerun' if run_command(retry, log, step.get('cwd', REPO), env) == 0 else 'failed'
                 else:
                     status = 'ok' if run_command(cmd, log, step.get('cwd', REPO), env) == 0 else 'failed'

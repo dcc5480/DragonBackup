@@ -44,11 +44,11 @@ def chat_after(client, mark, pattern):
 
 @pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
 def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
-    if loader == 'forge' and mc_version == '1.20.3' and platform.system() == 'Darwin':
-        # Forge 49.0.x (the only 1.20.3 builds) exits right after starting Mixin on macOS,
-        # also with no mods installed. The 1.20.4 jar's server tests pass on 1.20.3, and its
-        # singleplayer test on 1.20.4.
-        pytest.skip('Forge 1.20.3 clients exit at startup on macOS, with or without mods')
+    if loader == 'forge' and mc_version == '1.20.3':
+        # Forge 49.0.x (the only 1.20.3 builds) exits right after starting Mixin, on macOS also
+        # with no mods installed, and on Windows the same way (2026-11-05). The 1.20.4 jar's
+        # server tests pass on 1.20.3, and its singleplayer test on 1.20.4.
+        pytest.skip('Forge 1.20.3 clients exit at startup (macOS and Windows), with or without mods')
     client = TestClient(tmp_path / 'client', mc_version, client_mods(loader, mc_version),
                         dragonbackup_config=TestServer.engine_config(), loader=loader)
     client.prepare()

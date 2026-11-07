@@ -7,7 +7,8 @@ import re
 import shutil
 from pathlib import Path
 
-NAMES = re.compile(r'harness-.*\.(log|txt)|latest\.log|.*restore-helper\.log|hs_err_pid.*\.log|crash-.*\.txt')
+NAMES = re.compile(r'harness-.*\.(log|txt)|latest\.log|ForgeModLoader-.*\.log|.*restore-helper\.log|hs_err_pid.*\.log|'
+                   r'crash-.*\.txt')
 MAX_BYTES = 20 * 1024 * 1024
 
 

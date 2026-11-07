@@ -13,6 +13,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
@@ -212,6 +213,37 @@ public final class FileOps {
             }
         }
         throw last;
+    }
+
+    /**
+     * Makes what was written to a file, or the names in a folder, survive a power cut: written
+     * to the disk for good, not only to a cache (FileChannel.force; on macOS F_FULLFSYNC from
+     * Java 9 on). A folder only where the system lets a program open one (not Windows, whose
+     * renames reach the disk with the file system's journal).
+     */
+    public static void force(Path path) throws IOException {
+        if (Files.isDirectory(path)) {
+            try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(path, StandardOpenOption.READ)) {
+                ch.force(true);
+            } catch (IOException e) {
+                // Windows
+            }
+            return;
+        }
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(path, StandardOpenOption.WRITE)) {
+            ch.force(true);
+        }
+    }
+
+    /**
+     * replaceWithRetries for a store's files: tmp is on the disk for good before it replaces
+     * target, and so is the new name, so after a power cut target is either the old file or
+     * the whole new one, and what the database committed before can rely on it.
+     */
+    public static void replaceDurably(Path tmp, Path target) throws IOException {
+        force(tmp);
+        replaceWithRetries(tmp, target);
+        force(target.toAbsolutePath().getParent());
     }
 
     /**

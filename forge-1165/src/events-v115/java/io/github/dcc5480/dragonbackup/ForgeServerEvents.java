@@ -10,7 +10,7 @@ import net.minecraftforge.fml.event.server.FMLServerStartingEvent;
 import net.minecraftforge.fml.event.server.FMLServerStoppedEvent;
 import net.minecraftforge.fml.server.ServerLifecycleHooks;
 
-/** Server lifecycle events for Forge 31 (Minecraft 1.15.2): commands are registered as the server starts. */
+/** Server lifecycle events for Forge 28 and 31 (Minecraft 1.14.4, 1.15.2): commands are registered as the server starts. */
 final class ForgeServerEvents {
     private ForgeServerEvents() {
     }
@@ -19,7 +19,10 @@ final class ForgeServerEvents {
                          Consumer<MinecraftServer> stopped) {
         MinecraftForge.EVENT_BUS.addListener((FMLServerStartingEvent event) -> commands.accept(event.getCommandDispatcher()));
         MinecraftForge.EVENT_BUS.addListener((FMLServerStartedEvent event) -> started.accept(event.getServer()));
-        MinecraftForge.EVENT_BUS.addListener((FMLServerStoppedEvent event) -> stopped.accept(event.getServer()));
+        MinecraftForge.EVENT_BUS.addListener((FMLServerStoppedEvent event) -> {
+            ServerConfigWatches.release();  // before a restore swaps the world folder
+            stopped.accept(event.getServer());
+        });
     }
 
     static MinecraftServer currentServer() {

@@ -42,7 +42,9 @@ final class ProgressTracker {
         this.file = file;
         DragonBackupWorldSettings.ProgressHistory history = DragonBackupWorldSettings.progressHistory(server);
         long now = System.currentTimeMillis();
-        this.estimate = new ProgressEstimate(plan, history.rates, history.backupWork, history.copySeconds, now);
+        int threads = DragonBackupConfig.load().backupThreads;
+        this.estimate = new ProgressEstimate(plan, history.rates, history.backupWork, history.copySeconds,
+            threads > 0 ? threads : EmbeddedEngine.defaultThreads(), now);
         this.lastChatMs = now;
         this.thread = new Thread(this::run, "DragonBackup-Progress");
         this.thread.setDaemon(true);

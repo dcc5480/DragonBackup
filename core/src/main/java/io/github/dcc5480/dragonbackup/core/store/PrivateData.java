@@ -1,5 +1,6 @@
 package io.github.dcc5480.dragonbackup.core.store;
 
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 
 import java.io.File;
@@ -237,7 +238,7 @@ public final class PrivateData {
         Files.createDirectories(file.getParent());
         Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
         Files.write(tmp, Json.write(data, true).getBytes(StandardCharsets.UTF_8));
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        FileOps.replaceDurably(tmp, file);
     }
 
     /**

@@ -60,7 +60,8 @@ class ProgressEstimateTraceTest {
         }
         long end = trace.get("end_ms").getAsLong();
         long from = Math.max(ProgressEstimate.SETTLE_MS, Math.min(60_000, end / 4));
-        ProgressEstimate e = new ProgressEstimate(plan, prior, priorBackupWork, 0, 0);
+        int threads = trace.has("threads") ? trace.get("threads").getAsInt() : EmbeddedEngine.defaultThreads();
+        ProgressEstimate e = new ProgressEstimate(plan, prior, priorBackupWork, 0, threads, 0);
         double worstLow = Double.MAX_VALUE, worstHigh = 0;
         long lowAt = 0, highAt = 0;
         int checked = 0, unknown = 0;

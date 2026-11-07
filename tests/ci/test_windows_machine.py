@@ -1,8 +1,9 @@
 """Windows behavior the hosted runners cannot show, since they run as an administrator with
 every right: symbolic links where the user may not make them (no developer mode),
 junctions that ">" rules back up through or that point inside the folder, alternate data
-streams, paths over 260 characters, and drives mounted in a folder (as an administrator
-only). Skipped elsewhere; tools/long_run.py's windows step runs them on a real machine."""
+streams, paths over 260 characters, and (as an administrator only) drives mounted in a
+folder and FAT32 drives. Skipped elsewhere; tools/long_run.py's windows step runs them on a
+real machine."""
 import ctypes
 import json
 import os
@@ -161,6 +162,50 @@ def test_a_drive_mounted_in_the_folder_is_kept_as_a_link(tmp_path):
         files = payload(store, 0)['other_files']
         assert not any(f.startswith('mounted/') for f in files), proc.stdout + proc.stderr
         assert '1 symbolic link(s) kept as links' in proc.stdout + proc.stderr
+    finally:
+        script.write_text(f'select vdisk file="{disk}"\ndetach vdisk\n')
+        subprocess.run(['diskpart', '/s', str(script)], capture_output=True)
+
+
+@pytest.mark.skipif(os.name != 'nt' or not _administrator(), reason='making a FAT32 drive needs an administrator')
+def test_a_fat32_drive_names_the_links_and_files_it_cannot_hold(tmp_path):
+    """Restores onto a FAT32 drive (a USB stick, as Windows formats them), which holds no links
+    and no file over 4 GB: the links are named and the rest restored; a file over 4 GB fails the
+    restore by name, with what FAT32 cannot do (Windows' own words for it may differ from
+    macOS's, which tools/filesystems.py checks). Writes about 8 GB in the temporary folder."""
+    mount = tmp_path / 'fat32'
+    mount.mkdir()
+    disk = tmp_path / 'fat32.vhdx'
+    script = tmp_path / 'diskpart.txt'
+    script.write_text(f'create vdisk file="{disk}" maximum=4400 type=expandable\nselect vdisk file="{disk}"\n'
+                      f'attach vdisk\ncreate partition primary\nformat fs=fat32 quick\nassign mount="{mount}"\n')
+    subprocess.run(['diskpart', '/s', str(script)], check=True, capture_output=True)
+    try:
+        world = _world(tmp_path)
+        store = tmp_path / 'store'
+        assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+        private = sorted((store / 'private' / 'snapshots').glob('*.json'))[-1]
+        data = json.loads(private.read_text())
+        data['symlinks'] = {'data-link': 'data'}
+        private.write_text(json.dumps(data))
+        proc = cli('--store', str(store), 'restore', '0', str(mount / 'world'), '--keep-free', '0')
+        text = proc.stdout + proc.stderr
+        assert proc.returncode == 0, text
+        assert (mount / 'world' / 'data' / 'notes.txt').read_text() == 'kept'
+        assert '1 symbolic link(s) could not be made again' in text and 'data-link' in text, text
+
+        big = tmp_path / 'big'
+        write_world(big, VERSION, 'a')
+        with open(big / 'huge.dat', 'wb') as f:
+            f.truncate((4 << 30) + (64 << 20))  # 4.06 GiB of zeros
+        bigstore = tmp_path / 'bigstore'
+        proc = cli('--store', str(bigstore), 'backup', str(big), '--no-environment')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        (big / 'huge.dat').unlink()
+        proc = cli('--store', str(bigstore), 'restore', '0', str(mount / 'big'), '--keep-free', '0')
+        text = proc.stdout + proc.stderr
+        assert proc.returncode != 0 and 'huge.dat' in text, text
+        assert 'FAT32 drives hold files up to 4 GB' in text, text
     finally:
         script.write_text(f'select vdisk file="{disk}"\ndetach vdisk\n')
         subprocess.run(['diskpart', '/s', str(script)], capture_output=True)

@@ -36,9 +36,7 @@ final class ProgressEstimate {
     static {
         Map<String, Double> rates = new HashMap<String, Double>();
         rates.put(BACKUP, 60e6);
-        // A check runs from 0.4 (one thread) to 1.5 (eight) times as fast as the backup before
-        // it, which barely gains from threads (a 5.5 GB world, 2026-11-04): taken as equal.
-        rates.put(VALIDATION, 60e6);
+        rates.put(VALIDATION, 60e6);  // with one thread; see checkSpeedup
         rates.put(RESTORE, 60e6);
         DEFAULT_RATES = Collections.unmodifiableMap(rates);
     }
@@ -55,6 +53,7 @@ final class ProgressEstimate {
     private final List<String> plan;
     private final Map<String, Double> priorRates;
     private final long expectedBackupWork;
+    private final double checkSpeedup;
     private final double expectedCopySeconds;
     private final long startMs;
     private final Map<String, Phase> phases = new LinkedHashMap<String, Phase>();
@@ -72,12 +71,14 @@ final class ProgressEstimate {
      * @param priorRates work per second by phase that earlier operations here measured (may be empty)
      * @param expectedBackupWork the last backup's work, for a backup phase whose files are not counted yet (-1: unknown)
      * @param expectedCopySeconds how long copying the world took last time (0: unknown)
+     * @param threads the engine's threads
      */
     ProgressEstimate(List<String> plan, Map<String, Double> priorRates, long expectedBackupWork, double expectedCopySeconds,
-                     long startMs) {
+                     int threads, long startMs) {
         this.plan = new ArrayList<String>(plan);
         this.priorRates = priorRates != null ? priorRates : Collections.<String, Double>emptyMap();
         this.expectedBackupWork = expectedBackupWork;
+        this.checkSpeedup = checkSpeedup(threads);
         this.expectedCopySeconds = Math.max(0, expectedCopySeconds);
         this.startMs = startMs;
         for (String phase : WORK_PHASES) {
@@ -222,7 +223,16 @@ final class ProgressEstimate {
                 }
             }
         }
-        return Math.max(1e5, DEFAULT_RATES.get(name) * factor);
+        return Math.max(1e5, DEFAULT_RATES.get(name) * factor * (VALIDATION.equals(name) ? checkSpeedup : 1));
+    }
+
+    /**
+     * How much faster than the backup before it a check runs, by the engine's threads: the
+     * check gains from them, the backup barely. Measured on a 5.5 GB world (2026-11-04/05):
+     * 0.4 times as fast with one thread; with eight, 1.5 on a Mac and 2.5 on a Windows PC.
+     */
+    static double checkSpeedup(int threads) {
+        return Math.max(0.4, Math.min(2.5, 0.25 * threads));
     }
 
     synchronized void finish() {

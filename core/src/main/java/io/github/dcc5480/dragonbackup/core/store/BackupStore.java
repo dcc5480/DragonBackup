@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.store;
 
 import io.github.dcc5480.dragonbackup.core.io.Compression;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
 import java.io.File;
 import java.io.IOException;
@@ -116,6 +117,49 @@ public final class BackupStore implements AutoCloseable {
         this(root, readOnly, false);
     }
 
+    /**
+     * Commits are safe but not flushed one by one (synchronous NORMAL: a power cut keeps the
+     * database whole, possibly without its last commits); {@link #durable} flushes them before
+     * the files that rely on them are written. Flushes go through the drive's cache on macOS
+     * (fullfsync: F_FULLFSYNC, which a plain fsync there is not).
+     */
+    private static void durableCommits(Statement st) throws SQLException {
+        st.execute("PRAGMA synchronous=NORMAL");
+        st.execute("PRAGMA fullfsync=ON");
+        st.execute("PRAGMA checkpoint_fullfsync=ON");
+    }
+
+    /**
+     * Everything committed so far is on the disk for good, and on macOS also every file flushed
+     * before (F_FULLFSYNC empties the drive's whole cache; Java 8's FileChannel.force there is a
+     * plain fsync), before a snapshot's files that rely on it are written: after a power cut no
+     * listed snapshot misses its data, and none the engine said it made is lost. A commit with
+     * synchronous FULL flushes the write-ahead log, earlier commits with it; it counts
+     * user_version up, as a commit that changes nothing writes nothing and is not flushed.
+     */
+    public void durable() {
+        flush();
+        if (readOnly) {
+            return;
+        }
+        try (Statement st = conn.createStatement()) {
+            int mark;
+            try (ResultSet rs = st.executeQuery("PRAGMA user_version")) {
+                mark = rs.getInt(1);
+            }
+            conn.setAutoCommit(true);  // SQLite changes the setting only outside a transaction
+            try {
+                st.execute("PRAGMA synchronous=FULL");
+                st.execute("PRAGMA user_version=" + ((mark + 1) & Integer.MAX_VALUE));
+                st.execute("PRAGMA synchronous=NORMAL");
+            } finally {
+                conn.setAutoCommit(false);
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Commit failed", e);
+        }
+    }
+
     private BackupStore(Path root, boolean readOnly, boolean strictlyReadOnly) throws IOException {
         this.root = root.toAbsolutePath().normalize();
         this.readOnly = readOnly;
@@ -154,11 +198,18 @@ public final class BackupStore implements AutoCloseable {
                     st.execute("PRAGMA auto_vacuum = INCREMENTAL");
                 }
                 st.execute("PRAGMA journal_mode=WAL");
-                st.execute("PRAGMA synchronous=NORMAL");
+                durableCommits(st);
                 st.execute("PRAGMA busy_timeout=60000");
             }
             if (!readOnly) {
                 createSchema();
+                if (isNew) {
+                    // The new store's folders must survive a power cut along with what goes in them.
+                    FileOps.force(payloadsDir);
+                    FileOps.force(snapshotsDir);
+                    FileOps.force(this.root);
+                    FileOps.force(this.root.getParent());
+                }
             }
             loadRegions();
             if (!readOnly && formatBefore > 0 && formatBefore < 9) {
@@ -1236,13 +1287,13 @@ public final class BackupStore implements AutoCloseable {
                 }
             }
             conn.close();
-            Files.move(tmp, db, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            FileOps.replaceDurably(tmp, db);
             Files.deleteIfExists(root.resolve(DB_FILENAME + "-wal"));
             Files.deleteIfExists(root.resolve(DB_FILENAME + "-shm"));
             conn = DriverManager.getConnection("jdbc:sqlite:" + db);
             try (Statement st = conn.createStatement()) {
                 st.execute("PRAGMA journal_mode=WAL");
-                st.execute("PRAGMA synchronous=NORMAL");
+                durableCommits(st);
                 st.execute("PRAGMA busy_timeout=60000");
             }
             conn.setAutoCommit(false);

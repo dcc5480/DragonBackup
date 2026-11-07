@@ -947,6 +947,27 @@ goes back (`putBack`), and the state says `swap_failed` with why; with `--defer-
 Windows, a world swap that failed before carrying over goes back and stays `prepared`
 instead (exit code 3), for the mod to try once the game lets go of the world.
 
+## Power cuts
+
+A store must come through a power cut whole, and keep every snapshot the engine said it
+made. SQLite commits are not flushed one by one (`synchronous=NORMAL` in write-ahead-log
+mode: a cut keeps the database consistent, possibly without its last commits);
+`BackupStore.durable` flushes everything committed so far (a commit with `synchronous=FULL`
+that counts `user_version` up, as a commit that changes nothing writes nothing and is not
+flushed) before a manifest or payload is written, and again after a main manifest. Manifests, payloads and private data are written to a temporary file, flushed, renamed
+over the old one, and the folder flushed (`FileOps.replaceDurably`); a new store's folders are
+flushed as it is created; deleting snapshots flushes their manifests' removal before their
+data goes. On macOS a flush goes through the drive's cache: SQLite's `fullfsync` and
+`checkpoint_fullfsync`, and `FileChannel.force` (with Java 8 a plain fsync, which the
+database flush after it carries to the disk for good, as F_FULLFSYNC empties the drive's
+whole cache). A
+power cut thus leaves each snapshot listed with all its data, or not listed. An edit cut
+short (remove, delete) may have finished some snapshots and not others, as with a kill;
+running it again finishes it. Flushing only before the files that rely on the database keeps
+the cost out of a backup's many commits: a first backup of a 5.5 GB world took as long as
+before (2026-11-07, 9.8 s against 8.5-10.2 s), and incremental ones 3.3-4.2 s against
+3.0-3.4 s. `tools/kill_loop.py engine --power` checks it on a disk image whose power is cut.
+
 ## Snapshot metadata kept for people
 
 Besides what the engine needs, a snapshot's metadata records `source_size` (the bytes the
