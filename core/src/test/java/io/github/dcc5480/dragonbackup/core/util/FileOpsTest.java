@@ -100,6 +100,20 @@ class FileOpsTest {
     }
 
     @Test
+    void deletingAFolderLeavesAReadOnlyFileALinkInItLeadsTo() throws IOException {
+        Path mine = dir.resolve("mine.txt");
+        Files.write(mine, new byte[] {1});
+        assertTrue(mine.toFile().setReadOnly());
+        Path copy = dir.resolve("copy");
+        Files.createDirectories(copy);
+        assumeTrue(link(copy.resolve("link"), mine));
+        FileOps.deleteWithRetries(copy);
+        assertFalse(Files.exists(copy));
+        assertTrue(Files.exists(mine));
+        assertFalse(mine.toFile().canWrite(), "still read-only");
+    }
+
+    @Test
     void aFailedCopyLeavesTheOriginalAndNoPartialTarget() throws IOException {
         Path from = dir.resolve("World");
         Files.createDirectories(from);

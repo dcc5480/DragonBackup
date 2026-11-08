@@ -94,7 +94,7 @@ most dangerous operations, so there is no mod command for them.
 
 ## Live chunk restores
 
-A chunk restore closes the world (singleplayer: to the title screen and back; a server
+A chunk restore closes the world (singleplayer: to the restore screen and back; a server
 stops), puts the chunks into its region files and opens it again. Restoring them while the
 world stays open was looked at before the first release and left for later, because:
 

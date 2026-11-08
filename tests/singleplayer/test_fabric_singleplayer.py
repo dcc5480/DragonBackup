@@ -10,7 +10,8 @@ import time
 import pytest
 
 from harness.client import TestClient, built_autopilot_jar, install_world
-from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions
+from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
+                            wait_for_restore_state)
 from harness.world import block_at, day_time
 
 # Every Fabric target, plus the ends of each jar's declared range (see test_fabric_server).
@@ -57,7 +58,7 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
         time.sleep(2)
         assert chat_after(client, mark, r'backup'), 'no backup message reached the player chat'
 
-        # Restore: pre-restore backup, then the world closes to the title screen, the
+        # Restore: pre-restore backup, then the world closes to a screen saying it is being restored, the
         # restored world is swapped in and opened again; the game itself stays open.
         client.command(f'setblock {X} {Y} {Z} minecraft:diamond_block')
         client.command('dragonbackup restore 0')
@@ -66,6 +67,10 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
         client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         assert client.process.poll() is None, 'the game closed during the restore'
+        # A screen saying the world is being restored, never the title screen, until the world
+        # reopens (older versions flash it while opening a world, as they always do).
+        assert not client.lines_since(mark, r'\[Autopilot\] event title_screen', until=r'Opening the restored world'), \
+            'the title screen showed during the restore'
         assert block_at(world, X, Y, Z) == 'minecraft:gold_block', 'restore did not swap in snapshot 0'
         ticks = day_time(world)
         assert 1234 <= ticks < 1234 + 20 * 120, ticks
@@ -82,5 +87,52 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
         with client._lock:
             errors = [l for l in client.lines[mark:] if re.search(r"Couldn't load chunk|Invalid length|Failed to load|corrupt", l)]
         assert not errors, errors[:5]
+    finally:
+        client.quit()
+
+
+def test_restore_closes_the_game_when_the_world_stays_in_use(tmp_path):
+    """Windows can keep refusing to move a world the game still has files of open (Forge 1.14.4
+    watched its configs for good): after a few seconds of tries, the restore screen says the
+    game closes, it does, and a helper swaps the restored world in once it has. The next start
+    says so. The engine's test switch (a .test-busy file beside the restore state) stands in for
+    Windows here; the swap after the game exits does not see it."""
+    mc_version = '1.21.11'
+    mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version), built_autopilot_jar(mc_version)]
+    client = TestClient(tmp_path / 'client', mc_version, mods, dragonbackup_config=TestServer.engine_config())
+    client.prepare()
+    install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
+    world = client.saves / WORLD
+    busy = client.root.parent / f'dragonbackup_restore_state_{client.root.name}.json.test-busy'
+
+    client.start()
+    try:
+        client.open_world(WORLD)
+        client.command('forceload add 0 0')
+        client.command(f'setblock {X} {Y} {Z} minecraft:gold_block')
+        time.sleep(1)
+        mark = client.command('dragonbackup start')
+        assert 'succeeded' in client.wait_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+        client.command(f'setblock {X} {Y} {Z} minecraft:diamond_block')
+        client.command('dragonbackup restore 0')
+        busy.write_text('')
+        mark = client.command('dragonbackup restore confirm')
+        client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
+        client.wait_log(r'closing the game to finish the restore', timeout=120, start=mark)
+        client.wait_exit(timeout=120)
+        assert not client.lines_since(mark, r'\[Autopilot\] event title_screen'), 'the title screen showed during the restore'
+        # Before quit(), which kills the game's process group, the helper's too.
+        assert wait_for_restore_state(client.root, {'swapped', 'swap_failed'}, timeout=300)['status'] == 'swapped'
+    finally:
+        busy.unlink(missing_ok=True)
+        client.quit()
+    assert block_at(world, X, Y, Z) == 'minecraft:gold_block', 'the helper did not swap in snapshot 0'
+
+    client.start()
+    try:
+        mark = client.line_count()
+        client.open_world(WORLD)
+        client.wait_log(r'restore was finished after Minecraft closed', timeout=60, start=mark)
+        client.leave_world()
     finally:
         client.quit()

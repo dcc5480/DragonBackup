@@ -10,6 +10,11 @@ public final class ChatCompat {
     private ChatCompat() {
     }
 
+    /** Plain text, as the game's screens and messages take it. */
+    public static Text literal(String message) {
+        return Text.literal(message);
+    }
+
     /** Sends a chat line; legacy § formatting codes render as colors. */
     public static void sendToPlayer(ServerPlayerEntity player, String message) {
         player.sendMessage(Text.literal(message), false);

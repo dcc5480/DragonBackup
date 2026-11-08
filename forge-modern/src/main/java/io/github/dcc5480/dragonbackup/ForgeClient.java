@@ -5,7 +5,7 @@ import net.minecraft.client.Minecraft;
 
 /**
  * Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}): leaving the
- * world to the title screen and opening it again. Only loaded on clients.
+ * world for the restore screen and opening it again. Only loaded on clients.
  */
 final class ForgeClient {
     private ForgeClient() {
@@ -19,14 +19,20 @@ final class ForgeClient {
         if (SingleplayerRestoreFlow.takeLeaveRequest()) {
             if (client.level != null) {
                 Log.info("Leaving the singleplayer world to swap in the restored world");
-                SingleplayerCompat.leaveToTitle(client);
+                SingleplayerCompat.leaveToMessage(client, SingleplayerRestoreFlow.screenText(true));
             }
             return;
         }
-        if (SingleplayerCompat.isAtTitleScreen(client)) {
+        if (client.level == null && SingleplayerRestoreFlow.waiting()) {
+            String text = SingleplayerRestoreFlow.screenText(SingleplayerCompat.isAtTitleScreen(client));
+            if (text != null) {
+                SingleplayerCompat.showMessage(client, text);
+            }
             String folder = SingleplayerRestoreFlow.takeWorldToReopen();
             if (folder != null) {
                 SingleplayerCompat.openWorld(client, folder);
+            } else if (!SingleplayerRestoreFlow.waiting()) {
+                SingleplayerCompat.showTitle(client);
             }
         }
     }

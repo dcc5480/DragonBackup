@@ -22,6 +22,7 @@ java {
     toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
 }
 sourceSets.main.java.srcDir "../../mojang-compat/${singleplayer}/java"
+sourceSets.main.java.srcDir(release >= 2600 ? '../../mojang-compat/chat-v26/java' : '../../mojang-compat/chat-v121/java')
 sourceSets.main.java.srcDir(release >= 2005 ? 'src/ticks-v205/java' : 'src/ticks-v202/java')
 // The mod's pack.mcmeta for NeoForge 20.3-20.4 (see ../../neoforge-mod/build.gradle).
 if (release < 2005) {

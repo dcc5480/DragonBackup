@@ -164,15 +164,19 @@ A restore never replaces files the running game has open:
    out every path that persists, except inside a dropped folder, and the result after the
    swap is the same. Not for a snapshot of several world folders (Bukkit's), whose paths
    are not the live folder's.
-3. The world is closed: singleplayer returns to the title screen, a dedicated server
-   stops. The mod swaps the folders once the server has saved and closed its worlds
+3. The world is closed: singleplayer leaves to a screen saying it is being restored (no
+   buttons; `SingleplayerRestoreFlow`), a dedicated server stops. The mod swaps the folders once the server has saved and closed its worlds
    (`BackupProcess.onServerShutdownComplete`), and keeps the old folder until the restored
    world has started. It passes `--defer-if-busy`: on Windows, a swap refused because
    something still holds a file in the world (NeoForge and Forge 1.16+ watch
    `<world>/serverconfig/` until after that point) is put back with nothing moved, the
    state stays `prepared` and the command exits with 3; the mod then swaps it once the game
    lets go, with the helper of step 4 on a dedicated server, or in singleplayer by trying
-   again every 2 s (the last try without the option, so it fails for good).
+   again every 2 s, three times; then the game closes (the screen says so first) and the
+   helper swaps once it has exited (`BackupProcess.closeToFinishRestore`), and the next
+   start says the restore was finished, or why not and where the helper's log is. Tests
+   only: while a file named like the state file plus `.test-busy` exists, a swap with
+   `--defer-if-busy` finds the world in use on any system.
 4. An environment restore (and every Bukkit world restore, since Bukkit disables plugins
    before it saves) writes a state file and starts
    `complete-restore-swap --state-file F --wait-pid PID` as a detached process. It waits

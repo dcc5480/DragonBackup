@@ -1,14 +1,32 @@
 package io.github.dcc5480.dragonbackup;
 
+import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiMainMenu;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.multiplayer.WorldClient;
 
 /** Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}); registered on clients only. */
 public class ForgeClientHooks {
-    private boolean atTitle;
+    /**
+     * As the integrated server stops, the game puts up the title screen of its own accord (its
+     * connection closed); during a restore the restore screen stays instead, so that nothing
+     * there can open a world before the swap is done.
+     */
+    @SubscribeEvent
+    public void onGuiOpen(GuiOpenEvent event) {
+        Minecraft mc = Minecraft.getMinecraft();
+        GuiScreen opening = ClientCalls.opening(event);
+        // No screen without a world is the title screen, which 1.8.9's Forge puts in after this event.
+        if (mc.world == null && (opening == null || opening instanceof GuiMainMenu)) {
+            String text = SingleplayerRestoreFlow.textInsteadOfTitle();
+            if (text != null) {
+                ClientCalls.openInstead(event, new RestoreScreen(text));
+            }
+        }
+    }
 
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
@@ -25,24 +43,21 @@ public class ForgeClientHooks {
                 // player and the worlds as it stops.
                 Log.info("Leaving the singleplayer world to swap in the restored world");
                 mc.loadWorld((WorldClient) null);
-                mc.displayGuiScreen(new GuiMainMenu());
+                mc.displayGuiScreen(new RestoreScreen(SingleplayerRestoreFlow.screenText(true)));
             }
             return;
         }
-        if (mc.world == null && mc.currentScreen instanceof GuiMainMenu) {
-            // Reopen from the second tick at the title screen on: opening the world blocks the
-            // client until it has loaded, so the title screen would otherwise never be shown.
-            if (!atTitle) {
-                atTitle = true;
-                return;
+        if (mc.world == null && SingleplayerRestoreFlow.waiting()) {
+            String text = SingleplayerRestoreFlow.screenText(mc.currentScreen instanceof GuiMainMenu);
+            if (text != null) {
+                mc.displayGuiScreen(new RestoreScreen(text));
             }
             String folder = SingleplayerRestoreFlow.takeWorldToReopen();
             if (folder != null) {
-                atTitle = false;
                 mc.launchIntegratedServer(folder, folder, null);
+            } else if (!SingleplayerRestoreFlow.waiting()) {
+                mc.displayGuiScreen(new GuiMainMenu());
             }
-        } else {
-            atTitle = false;
         }
     }
 }

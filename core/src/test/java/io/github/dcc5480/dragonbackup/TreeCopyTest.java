@@ -72,9 +72,12 @@ class TreeCopyTest {
     @Test
     void aFolderMovedByCopyingKeepsEverythingAndLeavesNothingBehind() throws IOException {
         Path world = world();
+        Files.write(world.resolve("data/locked.dat"), new byte[] {7});
+        assertTrue(world.resolve("data/locked.dat").toFile().setReadOnly());  // forced and deleted all the same (Windows)
         Path to = dir.resolve("rollback/My World__old");
         Files.createDirectories(to.getParent());
         BackupProcess.moveByCopying(world, to);
+        assertArrayEquals(new byte[] {7}, Files.readAllBytes(to.resolve("data/locked.dat")));
         assertFalse(Files.exists(world));
         assertFalse(Files.exists(dir.resolve("rollback/My World__old.dragonbackup-moving")));
         assertTrue(Files.isRegularFile(to.resolve("session.lock")), "a closed world moves whole");

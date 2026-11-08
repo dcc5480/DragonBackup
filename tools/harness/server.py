@@ -21,6 +21,13 @@ sys.path.insert(0, str(REPO / 'tools'))
 # The mod's version (every build's gradle.properties has the same one; a CLI test checks).
 MOD_VERSION = re.search(r'^mod_version\s*=\s*(\S+)', (REPO / 'fabric-mod' / 'gradle.properties').read_text(), re.M).group(1)
 
+
+def newest_jar(libs: Path, pattern: str) -> Path:
+    """The jar a build just made in libs: the newest matching pattern, not a -dev jar. Builds of
+    an older mod version stay beside it, and a folder lists its files in no set order."""
+    jars = [p for p in libs.glob(pattern) if not p.name.endswith('-dev.jar')]
+    return max(jars, key=lambda p: p.stat().st_mtime)
+
 from mcdata.rcon import RconClient  # noqa: E402
 
 RCON_PASSWORD = 'dragonbackup-test'
@@ -69,14 +76,14 @@ def built_forge_1710_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.7.10 mod jar."""
     project = REPO / 'forge-mod'
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next(p for p in (project / 'build' / 'libs').glob('dragonbackup-forge-1710-*.jar') if not p.name.endswith('-dev.jar'))
+    return newest_jar(project / 'build' / 'libs', 'dragonbackup-forge-1710-*.jar')
 
 
 def built_forge_1122_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.12.2 mod jar."""
     project = REPO / 'forge-1122'
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next(p for p in (project / 'build' / 'libs').glob('dragonbackup-forge-1122-*.jar') if not p.name.endswith('-dev.jar'))
+    return newest_jar(project / 'build' / 'libs', 'dragonbackup-forge-1122-*.jar')
 
 
 def built_forge_1102_mod_jar(mc_version: str = '1.10.2') -> Path:
@@ -85,7 +92,7 @@ def built_forge_1102_mod_jar(mc_version: str = '1.10.2') -> Path:
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL, env=gradle_env({'gradle_java': '21'}))
     tag = mc_version.replace('.', '')
-    return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
+    return newest_jar(project / 'build' / 'libs', f'dragonbackup-forge-{tag}-*.jar')
 
 
 def ci_targets(job: str) -> Dict[str, Dict[str, str]]:
@@ -238,14 +245,14 @@ def built_forge_legacy_mod_jar(mc_version: str) -> Path:
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL)
     tag = mc_version.replace('.', '')
-    return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-forge-{tag}-*.jar') if not p.name.endswith('-dev.jar'))
+    return newest_jar(project / 'build' / 'libs', f'dragonbackup-forge-{tag}-*.jar')
 
 
 def built_bukkit_plugin_jar() -> Path:
     """Build (if needed) and return the Bukkit plugin jar."""
     project = REPO / 'bukkit-plugin'
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next((project / 'build' / 'libs').glob('dragonbackup-bukkit-*.jar'))
+    return newest_jar(project / 'build' / 'libs', 'dragonbackup-bukkit-*.jar')
 
 
 def fabric_targets() -> Dict[str, Dict[str, str]]:

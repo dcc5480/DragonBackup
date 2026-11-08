@@ -18,6 +18,7 @@ import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.ChatStyle;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.IChatComponent;
+import net.minecraftforge.common.MinecraftForge;
 
 /**
  * Forge 1.7.10 entry point for DragonBackup.
@@ -209,7 +210,9 @@ public class DragonBackupMod {
         FMLCommonHandler.instance().bus().register(new ForgeTicks());
         BackupScheduler.setTickAvailable(true);
         if (event.getSide().isClient()) {
-            FMLCommonHandler.instance().bus().register(new ForgeClientHooks());
+            ForgeClientHooks hooks = new ForgeClientHooks();
+            FMLCommonHandler.instance().bus().register(hooks);
+            MinecraftForge.EVENT_BUS.register(hooks);
         }
     }
 

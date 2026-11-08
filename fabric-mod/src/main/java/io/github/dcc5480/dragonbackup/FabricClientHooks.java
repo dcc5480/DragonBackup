@@ -12,14 +12,20 @@ public final class FabricClientHooks {
         if (SingleplayerRestoreFlow.takeLeaveRequest()) {
             if (client.world != null) {
                 Log.info("Leaving the singleplayer world to swap in the restored world");
-                SingleplayerCompat.leaveToTitle(client);
+                SingleplayerCompat.leaveToMessage(client, SingleplayerRestoreFlow.screenText(true));
             }
             return;
         }
-        if (SingleplayerCompat.isAtTitleScreen(client)) {
+        if (client.world == null && SingleplayerRestoreFlow.waiting()) {
+            String text = SingleplayerRestoreFlow.screenText(SingleplayerCompat.isAtTitleScreen(client));
+            if (text != null) {
+                SingleplayerCompat.showMessage(client, text);
+            }
             String folder = SingleplayerRestoreFlow.takeWorldToReopen();
             if (folder != null) {
                 SingleplayerCompat.openWorld(client, folder);
+            } else if (!SingleplayerRestoreFlow.waiting()) {
+                SingleplayerCompat.showTitle(client);
             }
         }
     }

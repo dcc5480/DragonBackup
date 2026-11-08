@@ -282,8 +282,11 @@ first: see [when the disk is nearly full](#when-the-disk-is-nearly-full)).
 Every restore first backs up the world as it is now (a "pre-restore" backup), so a restore
 can always be undone by restoring that one. Then:
 
-- **Singleplayer:** the game goes back to the title screen, puts the restored world in
-  place and opens it again.
+- **Singleplayer:** the world closes to a screen saying it is being restored (not the
+  title screen, so nothing can open a world meanwhile), the restored world is put in place
+  and opened again. If Windows keeps some of the world's files in use for more than a few
+  seconds, the screen says so and the game closes; the restored world is put in place once
+  it has, and the next start says whether that worked.
 - **Server:** the server stops and the restored world is put in place as it shuts down.
   Start it again as usual.
 - **Environment restores** replace mods and configs the game has loaded, so the game or
@@ -327,7 +330,7 @@ the area is rounded out to chunk borders, so blocks near its edge but outside it
 too if they share a chunk with it. Dragon Backup first shows how many chunks would
 change; `/dragonbackup restore confirm` runs it. The pre-restore backup holds only those
 chunks (saving pauses just while they are copied), then the world closes (singleplayer:
-to the title screen and back; a server stops) and the chunks are put into its region files
+to the restore screen and back; a server stops) and the chunks are put into its region files
 while it is closed. Everything outside the area keeps what was done up to then.
 
 ```text

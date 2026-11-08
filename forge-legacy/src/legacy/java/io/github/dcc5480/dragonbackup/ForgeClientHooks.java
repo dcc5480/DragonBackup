@@ -10,8 +10,20 @@ import java.util.EnumSet;
 
 /** Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}); registered on clients only. */
 public class ForgeClientHooks implements ITickHandler {
+    /**
+     * Before the game handles input in a tick: as the integrated server stops, the game may put
+     * up the title screen of its own accord; during a restore the restore screen takes its place
+     * before anything there can be clicked (Forge 1.5.2 has no screen-opening event).
+     */
     @Override
     public void tickStart(EnumSet<TickType> type, Object... tickData) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.theWorld == null && mc.currentScreen instanceof GuiMainMenu) {
+            String text = SingleplayerRestoreFlow.textInsteadOfTitle();
+            if (text != null) {
+                mc.displayGuiScreen(new RestoreScreen(text));
+            }
+        }
     }
 
     @Override
@@ -23,14 +35,20 @@ public class ForgeClientHooks implements ITickHandler {
                 Log.info("Leaving the singleplayer world to swap in the restored world");
                 mc.theWorld.sendQuittingDisconnectingPacket();
                 mc.loadWorld((WorldClient) null);
-                mc.displayGuiScreen(new GuiMainMenu());
+                mc.displayGuiScreen(new RestoreScreen(SingleplayerRestoreFlow.screenText(true)));
             }
             return;
         }
-        if (mc.theWorld == null && mc.currentScreen instanceof GuiMainMenu) {
+        if (mc.theWorld == null && SingleplayerRestoreFlow.waiting()) {
+            String text = SingleplayerRestoreFlow.screenText(mc.currentScreen instanceof GuiMainMenu);
+            if (text != null) {
+                mc.displayGuiScreen(new RestoreScreen(text));
+            }
             String folder = SingleplayerRestoreFlow.takeWorldToReopen();
             if (folder != null) {
                 mc.launchIntegratedServer(folder, folder, null);
+            } else if (!SingleplayerRestoreFlow.waiting()) {
+                mc.displayGuiScreen(new GuiMainMenu());
             }
         }
     }

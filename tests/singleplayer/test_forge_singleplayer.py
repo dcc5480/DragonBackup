@@ -51,7 +51,7 @@ def test_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
         with client._lock:
             assert any('[CHAT]' in l and 'ackup' in l for l in client.lines[mark:]), 'no backup chat message'
 
-        # The world closes to the title screen, the restored world is swapped in and opened
+        # The world closes to a screen saying it is being restored, the restored world is swapped in and opened
         # again; the game itself stays open.
         client.command(f'setblock {x} {y} {z} minecraft:diamond_block')
         client.command('dragonbackup restore 0')
@@ -60,6 +60,10 @@ def test_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
         client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         assert client.process.poll() is None, 'the game closed during the restore'
+        # A screen saying the world is being restored, never the title screen, until the world
+        # reopens (older versions flash it while opening a world, as they always do).
+        assert not client.lines_since(mark, r'\[Autopilot\] event title_screen', until=r'Opening the restored world'), \
+            'the title screen showed during the restore'
         assert block_at(world, x, y, z) == GOLD_BLOCK, 'restore did not swap in snapshot 0'
         assert 1234 <= day_time(world) < 1234 + 20 * 120
         client.leave_world()

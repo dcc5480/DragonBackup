@@ -2276,6 +2276,9 @@ final class ModCommands {
                 }
                 return 0;
             }
+            if (a.flag("--defer-if-busy") && testBusy(stateFile)) {
+                throw new IOException("The process cannot access the file because it is being used by another process (test)");
+            }
             SwapJournal journal = new SwapJournal(stateFile, state);
             Object kind = journal.resumed() ? state.get("swap_of") : status;
             if (journal.resumed()) {
@@ -2360,7 +2363,7 @@ final class ModCommands {
      * left prepared, so the mod can swap it once the game lets go. True if it was.
      */
     private boolean deferred(Path stateFile) {
-        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win") && !testBusy(stateFile)) {
             return false;
         }
         try {
@@ -2382,6 +2385,15 @@ final class ModCommands {
         } catch (IOException | RuntimeException e) {
             return false;
         }
+    }
+
+    /**
+     * Tests only: while a file named like the state file plus ".test-busy" exists, an in-game
+     * swap (--defer-if-busy) finds the world in use as Windows does, on any system; the swap
+     * after the game exits (no --defer-if-busy) is not affected.
+     */
+    private static boolean testBusy(Path stateFile) {
+        return Files.exists(stateFile.resolveSibling(stateFile.getFileName() + ".test-busy"));
     }
 
     int estimateSize(Main.ArgsView a) {

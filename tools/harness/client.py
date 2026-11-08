@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import fetch
-from .server import REPO
+from .server import REPO, newest_jar
 
 from mcdata.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
 
@@ -107,7 +107,7 @@ def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
 def built_forge_1710_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1710'
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next(p for p in (project / 'build' / 'libs').glob('*.jar') if not p.name.endswith('-dev.jar'))
+    return newest_jar(project / 'build' / 'libs', '*.jar')
 
 
 def built_forge_1102_autopilot_jar(mc_version: str = '1.10.2') -> Path:
@@ -117,14 +117,13 @@ def built_forge_1102_autopilot_jar(mc_version: str = '1.10.2') -> Path:
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL, env=gradle_env({'gradle_java': '21'}))
     tag = mc_version.replace('.', '')
-    return next(p for p in (project / 'build' / 'libs').glob(f'dragonbackup-autopilot-forge-{tag}-*.jar')
-                if not p.name.endswith('-dev.jar'))
+    return newest_jar(project / 'build' / 'libs', f'dragonbackup-autopilot-forge-{tag}-*.jar')
 
 
 def built_forge_1122_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1122'
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return next(p for p in (project / 'build' / 'libs').glob('*.jar') if not p.name.endswith('-dev.jar'))
+    return newest_jar(project / 'build' / 'libs', '*.jar')
 
 
 def install_world(source: Path, saves: Path, name: str, cheats: bool = True) -> Path:
@@ -332,6 +331,15 @@ class TestClient:
     def line_count(self) -> int:
         with self._lock:
             return len(self.lines)
+
+    def lines_since(self, start: int, pattern: str, until: Optional[str] = None) -> list:
+        """The log lines from line start on that match pattern (up to the first that matches until)."""
+        with self._lock:
+            lines = self.lines[start:]
+        if until is not None:
+            end = next((i for i, line in enumerate(lines) if re.search(until, line)), len(lines))
+            lines = lines[:end]
+        return [line for line in lines if re.search(pattern, line)]
 
     def wait_log(self, pattern: str, timeout: float = 600, start: int = 0) -> str:
         regex = re.compile(pattern)

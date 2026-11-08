@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.compat;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.GenericMessageScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 
 /** Singleplayer client actions for Minecraft 1.20.6-1.21.5, in Mojang names (1.20.6 renamed WorldOpenFlows.checkForBackupAndLoad to openWorld). */
@@ -14,8 +15,27 @@ public final class SingleplayerCompat {
 
     /** The pause menu's "Save and Quit to Title": the integrated server saves and stops. */
     public static void leaveToTitle(Minecraft client) {
+        leaveWorld(client);
+        showTitle(client);
+    }
+
+    /** As leaveToTitle, but to a screen saying {@code text} (see showMessage). */
+    public static void leaveToMessage(Minecraft client, String text) {
+        leaveWorld(client);
+        showMessage(client, text);
+    }
+
+    private static void leaveWorld(Minecraft client) {
         client.level.disconnect();
         client.disconnect();
+    }
+
+    /** The game's own screen with a message and no buttons, as for "Saving world". */
+    public static void showMessage(Minecraft client, String text) {
+        client.setScreen(new GenericMessageScreen(ChatCompat.literal(text)));
+    }
+
+    public static void showTitle(Minecraft client) {
         client.setScreen(new TitleScreen());
     }
 

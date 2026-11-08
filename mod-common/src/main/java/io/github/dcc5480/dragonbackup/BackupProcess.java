@@ -518,22 +518,24 @@ public class BackupProcess {
     /**
      * After the engine left a world restore prepared because Windows found the world still in
      * use (see ModCommands.deferred): it is swapped once the game lets go of the world, by a
-     * helper after the server process exits, or in singleplayer by tries a moment later (the
-     * last of which marks it failed if the world is still in use). False if the restore is not
-     * waiting.
+     * helper after the server process exits. In singleplayer it is tried again for a few
+     * seconds, as the game may only be about to let go; then the game closes, which lets go
+     * of everything, and the helper swaps it in after that (closeToFinishRestore). False if
+     * the restore is not waiting.
      */
     private static boolean swapLater(final ServerPlatform server, boolean client) {
         JsonObject state = preparedRestore(server);
         if (state == null) {
             return false;
         }
+        final Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
         if (client) {
             Thread retry = new Thread(() -> {
                 boolean swapped = false;
                 for (int attempt = 1; attempt <= SWAP_RETRIES && !swapped; attempt++) {
                     try {
                         Thread.sleep(2000L);
-                        swapped = applyDeferredRestoreSwap(server, attempt < SWAP_RETRIES);
+                        swapped = applyDeferredRestoreSwap(server, true);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;
@@ -544,14 +546,15 @@ public class BackupProcess {
                         }
                     }
                 }
-                SingleplayerRestoreFlow.swapFinished(swapped);
+                if (swapped || preparedRestore(server) == null || !closeToFinishRestore(server, restoreSessionRoot)) {
+                    SingleplayerRestoreFlow.swapFinished(swapped);
+                }
             }, "DragonBackup-RestoreSwap");
             retry.setDaemon(true);
             retry.start();
             Log.info("The world is still in use; the restored world is swapped in as soon as the game lets go of it");
             return true;
         }
-        final Path restoreSessionRoot = pathFromJson(state, "restore_session_root");
         if (restoreSessionRoot == null) {
             return false;
         }
@@ -561,7 +564,54 @@ public class BackupProcess {
         return true;
     }
 
-    private static final int SWAP_RETRIES = 10;
+    private static final int SWAP_RETRIES = 3;
+    // One short line each: the game's message screen does not wrap. Why, and whether it worked,
+    // is in the log and in what the next start says.
+    static final String CLOSING_TO_FINISH = "Minecraft closes in a moment to finish the restore";
+    static final String CLOSE_TO_FINISH = "Close Minecraft to finish the restore";
+
+    /**
+     * Singleplayer, when Windows still finds the world in use after the tries: closes the game,
+     * and a helper started as it exits swaps the restored world in once it has (as for a
+     * server, or an environment restore). The restore screen says so first, and asks the
+     * player to close the game if it cannot be closed from here. False if the helper could
+     * not be arranged (the swap then counts as failed, the restore left prepared).
+     */
+    private static boolean closeToFinishRestore(ServerPlatform server, final Path restoreSessionRoot) {
+        if (restoreSessionRoot == null) {
+            return false;
+        }
+        Log.warn("The world is still in use after {} tries; closing the game to finish the restore", SWAP_RETRIES);
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> startDetachedWorldRestoreHelper(server, restoreSessionRoot, true),
+                "DragonBackup-WorldRestoreShutdownHook"));
+        } catch (IllegalStateException e) {
+            return false;  // the game is exiting already
+        }
+        try {
+            JsonObject state = preparedRestore(server);
+            if (state != null) {
+                state.addProperty("closed_to_finish", Instant.now().toString());  // for what the next start says
+                writeRestoreState(server, state);
+            }
+        } catch (IOException e) {
+            Log.warn("Could not note in the restore state that the game closes to finish it: {}", e.getMessage());
+        }
+        SingleplayerRestoreFlow.closing(CLOSING_TO_FINISH);
+        boolean closing = false;
+        try {
+            Thread.sleep(5000L);  // time to read it
+            closing = server.requestClientExit();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            Log.error("Could not close the game to finish the restore", t);
+        }
+        if (!closing) {
+            SingleplayerRestoreFlow.closing(CLOSE_TO_FINISH);
+        }
+        return true;
+    }
 
     /** The restore state if a world restore is prepared (not yet swapped), else null. */
     private static JsonObject preparedRestore(ServerPlatform server) {
@@ -1574,6 +1624,9 @@ public class BackupProcess {
             enqueueStartupNotification("The last restore was cut short while it swapped folders (the game or the computer stopped);"
                 + " it was finished at this start.");
         }
+        if (jsonString(state, "closed_to_finish") != null) {
+            enqueueStartupNotification("The restore was finished after Minecraft closed (Windows had kept some of the world's files in use).");
+        }
 
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
         Path rollbackWorldRoot = pathFromJson(state, "rollback_world_path");
@@ -1893,6 +1946,11 @@ public class BackupProcess {
     private static void notifyDeferredRestoreFailure(ServerPlatform server, JsonObject state) {
         String reason = jsonString(state, "swap_failure_reason");
         enqueueStartupNotification("DragonBackup could not finish the previous restore swap: " + (reason != null ? reason : "unknown error."));
+        Path session = pathFromJson(state, "restore_session_root");
+        Path helperLog = session == null ? null : session.resolve("world-restore-helper.log");
+        if (helperLog != null && Files.isRegularFile(helperLog)) {
+            enqueueStartupNotification("What happened is in " + helperLog.toAbsolutePath() + ".");
+        }
 
         Path restoredEnvironmentRoot = pathFromJson(state, "restored_environment_path");
         Path restoredWorldRoot = pathFromJson(state, "restored_world_path");
@@ -3519,11 +3577,11 @@ public class BackupProcess {
                     return;
                 }
                 if (DragonBackupWorldSettings.isSingleplayerServer(server) && restoreSessionRoot != null && server.isClient()) {
-                    // World-only restore: back to the title screen; the swap runs when the
+                    // World-only restore: to the restore screen; the swap runs when the
                     // integrated server has finished shutting down, and the world reopens.
                     String worldFolder = liveWorldFolderName();
                     if (server.requestLeaveToTitle(worldFolder, DragonBackupConfig.load().reopenWorldAfterRestore)) {
-                        Log.info("Requested leaving world {} to the title screen for the restore swap", worldFolder);
+                        Log.info("Requested leaving world {} for the restore screen and the swap", worldFolder);
                         return;
                     }
                 }
@@ -3921,7 +3979,7 @@ public class BackupProcess {
 
     private static void deleteTreeOnce(Path root) throws IOException {
         if (!Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            Files.deleteIfExists(root);  // a file or a link itself
+            deleteFile(root);  // a file or a link itself
             return;
         }
         Files.walkFileTree(root, new java.nio.file.SimpleFileVisitor<Path>() {
@@ -3938,7 +3996,7 @@ public class BackupProcess {
             @Override
             public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs)
                     throws IOException {
-                Files.deleteIfExists(file);
+                deleteFile(file);
                 return java.nio.file.FileVisitResult.CONTINUE;
             }
 
@@ -3951,6 +4009,26 @@ public class BackupProcess {
                 return java.nio.file.FileVisitResult.CONTINUE;
             }
         });
+    }
+
+    /**
+     * Deletes a file or a link. Windows refuses a file marked read-only (as a copy of one in a
+     * world is): that mark is taken off and the file deleted, never through a link, which
+     * would change what it leads to. (The engine's FileOps.deleteWithRetries does the same.)
+     */
+    private static void deleteFile(Path file) throws IOException {
+        try {
+            Files.deleteIfExists(file);
+        } catch (java.nio.file.AccessDeniedException e) {
+            if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || !Files.getFileStore(file).supportsFileAttributeView(java.nio.file.attribute.DosFileAttributeView.class)
+                || !Files.readAttributes(file, java.nio.file.attribute.DosFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS).isReadOnly()) {
+                throw e;
+            }
+            Files.setAttribute(file, "dos:readonly", false, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            Files.deleteIfExists(file);
+        }
     }
 
     /** Renames a file or folder, retrying while another program holds a file in it open (Windows). */

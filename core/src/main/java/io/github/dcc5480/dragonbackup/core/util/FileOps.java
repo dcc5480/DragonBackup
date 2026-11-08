@@ -331,7 +331,9 @@ public final class FileOps {
             return;
         }
         if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-            makeWritable(path);
+            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                makeWritable(path);  // never through a link, which would change what it leads to
+            }
             Files.deleteIfExists(path);
             return;
         }
@@ -347,7 +349,9 @@ public final class FileOps {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                makeWritable(file);
+                if (attrs.isRegularFile()) {
+                    makeWritable(file);
+                }
                 Files.deleteIfExists(file);
                 return FileVisitResult.CONTINUE;
             }
