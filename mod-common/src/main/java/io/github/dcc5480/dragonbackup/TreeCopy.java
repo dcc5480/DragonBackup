@@ -1,11 +1,13 @@
 package io.github.dcc5480.dragonbackup;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -82,6 +84,55 @@ final class TreeCopy {
     /** Copies everything in {@code source} into {@code dest}, session.lock included (a closed world). */
     static void copyAll(Path source, Path dest) throws IOException {
         copy(source, dest, null, false, null, null);
+    }
+
+    /**
+     * Makes every file and folder under root survive a power cut: written to the disk for
+     * good, not only to a cache (FileChannel.force; on macOS F_FULLFSYNC from Java 9 on),
+     * folders only where the system lets a program open one (not Windows, whose renames reach
+     * the disk with the file system's journal). (The engine's FileOps.forceTree.)
+     */
+    static void forceAll(Path root) throws IOException {
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (attrs.isRegularFile()) {
+                    force(file);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, IOException e) throws IOException {
+                if (e != null) {
+                    throw e;
+                }
+                force(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    /** forceAll for one file or folder. */
+    static void force(Path path) throws IOException {
+        if (Files.isDirectory(path)) {
+            try (FileChannel ch = FileChannel.open(path, StandardOpenOption.READ)) {
+                ch.force(true);
+            } catch (IOException e) {
+                // Windows
+            }
+            return;
+        }
+        try (FileChannel ch = FileChannel.open(path, StandardOpenOption.WRITE)) {
+            ch.force(true);
+        } catch (java.nio.file.AccessDeniedException e) {
+            // A read-only file: macOS and Linux force it through a read channel too.
+            try (FileChannel ch = FileChannel.open(path, StandardOpenOption.READ)) {
+                ch.force(true);
+            } catch (IOException notHere) {
+                // Windows, which forces only a file it may write
+            }
+        }
     }
 
     /**

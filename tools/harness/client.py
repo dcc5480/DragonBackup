@@ -235,7 +235,9 @@ class TestClient:
 
     def _start_once(self, timeout: float, server: Optional[tuple]) -> None:
         java = fetch.java_for(fetch.required_java(self.mc_version))
-        if platform.system() == 'Darwin' and (8, 0) <= fetch.release(self.mc_version) < (13, 0):
+        if platform.system() == 'Darwin' and not (6, 0) <= fetch.release(self.mc_version) < (8, 0) \
+                and fetch.release(self.mc_version) < (13, 0):
+            # 1.6 and 1.7 need the flag: without it, LWJGL 2.9.0 can crash creating their window.
             java = fetch.lwjgl2_java(java)
         if self.loader == 'forge':
             version = f'forge:{self.loader_version or self.mc_version}'

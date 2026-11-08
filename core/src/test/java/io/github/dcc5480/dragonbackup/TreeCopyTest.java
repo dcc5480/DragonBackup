@@ -82,6 +82,29 @@ class TreeCopyTest {
         assertTrue(Files.isDirectory(to.resolve("data/empty")));
     }
 
+    @Test
+    void aSmallFileWrittenDurablyReplacesTheOldOneWhole() throws IOException {
+        Path queue = dir.resolve("backups/orphaned-data.json");
+        BackupProcess.writeDurably(queue, "{\"entries\":[1]}");
+        BackupProcess.writeDurably(queue, "{\"entries\":[]}");
+        assertEquals("{\"entries\":[]}", new String(Files.readAllBytes(queue), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(dir.resolve("backups/orphaned-data.json.tmp")));
+    }
+
+    @Test
+    void aRestoreSessionHoldingWhatItReplacedIsToldApart() throws IOException {
+        Path session = dir.resolve("dragonbackup_restore_1");
+        Files.createDirectories(session.resolve("My World"));
+        Files.createDirectories(session.resolve("rollback"));
+        assertFalse(BackupProcess.holdsReplaced(session), "only the restored world, and nothing moved aside yet");
+        Files.createDirectories(session.resolve("rollback/My World__dragonbackup_old_1"));
+        assertTrue(BackupProcess.holdsReplaced(session));
+        Path chunks = dir.resolve("dragonbackup_restore_2/rollback-chunks");
+        Files.createDirectories(chunks);
+        Files.write(chunks.resolve("r.0.0.mca"), new byte[1]);
+        assertTrue(BackupProcess.holdsReplaced(chunks.getParent()));
+    }
+
     /** What the default rules and a rule file leave out of a world's backup, as the engine decides it. */
     private Predicate<String> engineFilter(Path world) throws IOException {
         Path rules = dir.resolve("world-backup.txt");

@@ -456,8 +456,9 @@ def portablemc_start_options(mc_version: str, loader: str = 'fabric') -> list:
 
 def lwjgl2_java(java: Path) -> Path:
     """A wrapper around java that drops -XstartOnFirstThread, which portablemc passes on
-    macOS for every version. That flag is meant for LWJGL 3; Forge 1.12.2 (LWJGL 2) then
-    starts without a usable OpenGL context ("glGenLists returned an ID of 0")."""
+    macOS for every version. That flag is meant for LWJGL 3; with LWJGL 2, Forge 1.12.2
+    starts without a usable OpenGL context ("glGenLists returned an ID of 0"), and Forge
+    1.5.2 never closes its setup window (AWT on the main thread)."""
     wrapper = CACHE / 'java-wrappers' / (hashlib.sha1(str(java).encode()).hexdigest()[:12] + '-lwjgl2-java')
     script = ('#!/bin/sh\n'
               'for a in "$@"; do shift; [ "$a" = "-XstartOnFirstThread" ] || set -- "$@" "$a"; done\n'

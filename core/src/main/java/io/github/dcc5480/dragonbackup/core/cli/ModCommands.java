@@ -558,14 +558,16 @@ final class ModCommands {
                     verbose(verbose, "[mod-backup] Environment snapshot version: " + environmentVersion);
                 } catch (IOException | RuntimeException e) {
                     Log.exception("Environment backup failed: " + e.getMessage(), e);
-                    if (!freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath)) {
+                    boolean freed = freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, environmentStorePath, storePath);
+                    if (!freed) {
                         Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", "environment backup failed: " + e.getMessage(),
                                 displayName, storePath, environmentStorePath, null, null, environmentCleanupRoot);
                     }
                     Map<String, Object> n = new LinkedHashMap<>();
                     n.put("status", "backup_failed");
                     n.put("timestamp", Orphans.now());
-                    n.put("reason", "environment backup failed: " + DiskFull.message(e, environmentStorePath, tempCopyRoot, storePath));
+                    n.put("reason", "environment backup failed: " + DiskFull.message(e, environmentStorePath, tempCopyRoot, storePath)
+                            + (freed ? TEMP_COPIES_FREED : ""));
                     n.put("store_path", storePath.toString());
                     n.put("environment_store_path", environmentStorePath.toString());
                     n.put("temp_copy_path", tempCopyRoot != null ? tempCopyRoot.toString() : null);
@@ -646,14 +648,15 @@ final class ModCommands {
                 }
             } catch (IOException | RuntimeException e) {
                 Log.exception("Backup failed: " + e.getMessage(), e);
-                if (!freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, storePath, environmentStorePath)) {
+                boolean freed = freedWhenFull(e, orphanManifest, tempCopyRoot, environmentCleanupRoot, storePath, environmentStorePath);
+                if (!freed) {
                     Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "orphaned", String.valueOf(e.getMessage()), displayName, storePath,
                             environmentStorePath, null, environmentVersion, environmentCleanupRoot);
                 }
                 Map<String, Object> n = new LinkedHashMap<>();
                 n.put("status", "backup_failed");
                 n.put("timestamp", Orphans.now());
-                n.put("reason", DiskFull.message(e, storePath, tempCopyRoot, environmentStorePath));
+                n.put("reason", DiskFull.message(e, storePath, tempCopyRoot, environmentStorePath) + (freed ? TEMP_COPIES_FREED : ""));
                 n.put("store_path", storePath.toString());
                 n.put("environment_store_path", environmentStorePath != null ? environmentStorePath.toString() : null);
                 writeNotification(notifyPath, n);
@@ -993,9 +996,13 @@ final class ModCommands {
     // restore (mod options), snapshot-counts, list --json, restore-files
     // ------------------------------------------------------------------------------
 
+    /** What a full-disk failure's reason adds once freedWhenFull deleted the temp copies. */
+    static final String TEMP_COPIES_FREED = " The backup's temp copy of the world was deleted at once, so the game has room to save.";
+
     /**
      * A backup that failed because a disk is full deletes its temp copies at once instead of
-     * keeping them for a later look: the game needs that space to save the world.
+     * keeping them for a later look: the game needs that space to save the world. (They are
+     * copies of the world as it is, which stays where it was.)
      */
     private static boolean freedWhenFull(Throwable e, Path orphanManifest, Path tempCopyRoot, Path environmentCopyRoot,
                                          Path... stores) {

@@ -84,10 +84,13 @@ class FileOpsTest {
         Files.write(from.resolve("level.dat"), new byte[] {1, 2, 3});
         Files.write(from.resolve("region/r.0.0.mca"), new byte[4096]);
         Files.setLastModifiedTime(from.resolve("level.dat"), FileTime.fromMillis(1_600_000_000_000L));
+        Files.write(from.resolve("data/locked.dat"), new byte[] {7});
+        assertTrue(from.resolve("data/locked.dat").toFile().setReadOnly());  // forced and deleted all the same
         Path to = dir.resolve("other/World__old");
         Files.createDirectories(to.getParent());
 
         assertEquals(to, FileOps.copyThenDelete(from, to));
+        assertArrayEquals(new byte[] {7}, Files.readAllBytes(to.resolve("data/locked.dat")));
         assertFalse(Files.exists(from));
         assertFalse(Files.exists(dir.resolve("other/World__old.dragonbackup-moving")));
         assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(to.resolve("level.dat")));

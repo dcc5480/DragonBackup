@@ -1599,7 +1599,7 @@ public class BackupProcess {
         }
         for (Path path : replaced) {
             if (!queueForDeletion(server, liveWorldRoot, PRE_RESTORE_CATEGORY, path, "Replaced by a restore", null)) {
-                deleteRecursively(path);
+                Log.warn("Could not queue {} for deletion: it is kept", path);
             }
         }
         Path oldCopy = rollbackEnvironmentRoot != null && Files.exists(rollbackEnvironmentRoot) ? rollbackEnvironmentRoot
@@ -1920,11 +1920,17 @@ public class BackupProcess {
         queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Deferred restore swap failed");
     }
 
-    /** Deletes restore sessions left behind, except those the deletion queue keeps for now. */
+    /**
+     * Deletes restore sessions left behind, except those the deletion queue keeps for now. One
+     * holding what a restore replaced is queued instead: the queue may have lost it (written
+     * when the disk was full, or cut short by a power cut), and it may be the only copy left
+     * of the world as it was before the restore.
+     */
     private static void cleanupRestoreSessionDirectories(ServerPlatform server) throws IOException {
         AbstractBackupTask helper = new AbstractBackupTask(server);
         Set<Path> queued = new HashSet<Path>();
-        Path manifestPath = orphanManifestPath(server, helper.resolveWorldRoot());
+        Path worldRoot = helper.resolveWorldRoot();
+        Path manifestPath = orphanManifestPath(server, worldRoot);
         if (manifestPath != null && Files.exists(manifestPath)) {
             for (JsonElement element : loadOrphanManifest(manifestPath).getAsJsonArray("entries")) {
                 String path = element.isJsonObject() ? jsonString(element.getAsJsonObject(), "path") : null;
@@ -1933,20 +1939,46 @@ public class BackupProcess {
                 }
             }
         }
-        cleanupRestoreDirectories(helper.resolveRestoreSessionBase(), queued);
+        for (Path session : staleRestoreDirectories(helper.resolveRestoreSessionBase(), queued)) {
+            if (!holdsReplaced(session)) {
+                deleteRecursively(session);
+            } else if (!queueForDeletion(server, worldRoot, PRE_RESTORE_CATEGORY, session, "Left by an earlier restore", null)) {
+                Log.warn("Kept {}: it holds what an earlier restore replaced", session);
+            }
+        }
+    }
+
+    /** Whether a restore session holds what its restore replaced (a world or region files moved aside). */
+    static boolean holdsReplaced(Path session) {
+        for (String name : new String[] {"rollback", "rollback-chunks"}) {
+            try (java.util.stream.Stream<Path> children = Files.list(session.resolve(name))) {
+                if (children.findAny().isPresent()) {
+                    return true;
+                }
+            } catch (IOException e) {
+                // not there
+            }
+        }
+        return false;
     }
 
     private static void cleanupLegacyRestoreDirectoriesInSaves(Path savesDir) throws IOException {
-        cleanupRestoreDirectories(savesDir, Collections.<Path>emptySet());
+        for (Path session : staleRestoreDirectories(savesDir, Collections.<Path>emptySet())) {
+            if (holdsReplaced(session)) {
+                Log.warn("Kept {}: it holds what an earlier restore replaced", session);
+            } else {
+                deleteRecursively(session);
+            }
+        }
     }
 
-    private static void cleanupRestoreDirectories(Path baseDir, Set<Path> keep) throws IOException {
+    private static List<Path> staleRestoreDirectories(Path baseDir, Set<Path> keep) throws IOException {
+        List<Path> staleDirs = new ArrayList<Path>();
         if (baseDir == null || !Files.isDirectory(baseDir)) {
-            return;
+            return staleDirs;
         }
 
         try (java.util.stream.Stream<Path> children = Files.list(baseDir)) {
-            List<Path> staleDirs = new ArrayList<Path>();
             children.filter(Files::isDirectory)
                 .filter(path -> {
                     String name = path.getFileName() != null ? path.getFileName().toString() : "";
@@ -1954,10 +1986,8 @@ public class BackupProcess {
                         && !keep.contains(path.toAbsolutePath().normalize());
                 })
                 .forEach(staleDirs::add);
-            for (Path staleDir : staleDirs) {
-                deleteRecursively(staleDir);
-            }
         }
+        return staleDirs;
     }
 
     private static JsonObject readRestoreState(ServerPlatform server) throws IOException {
@@ -1976,11 +2006,32 @@ public class BackupProcess {
     }
 
     private static void writeRestoreState(ServerPlatform server, JsonObject state) throws IOException {
-        Path path = getRestoreStatePath(server);
-        Files.createDirectories(path.getParent());
-        try (java.io.Writer writer = Files.newBufferedWriter(path)) {
-            writer.write(state.toString());
+        writeDurably(getRestoreStatePath(server), state.toString());
+    }
+
+    /**
+     * Writes a small file whole: on the disk for good before it replaces the old one, so a
+     * power cut or a full disk leaves the old file or the new one, never a cut-short one (the
+     * deletion queue and the restore state go by theirs; a lost queue entry is a folder the
+     * startup cleanup would otherwise take for a leftover).
+     */
+    static void writeDurably(Path path, String text) throws IOException {
+        Files.createDirectories(path.toAbsolutePath().getParent());
+        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
+            while (buffer.hasRemaining()) {
+                ch.write(buffer);
+            }
+            ch.force(true);
         }
+        try {
+            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            moveWithRetries(tmp, path);  // no atomic rename here, or another program has the file open (Windows)
+        }
+        TreeCopy.force(path.toAbsolutePath().getParent());
     }
 
     private static void deleteRestoreState(ServerPlatform server) throws IOException {
@@ -2102,10 +2153,7 @@ public class BackupProcess {
         manifest.addProperty("version", 1);
         manifest.addProperty("updated_at", Instant.now().toString());
         manifest.add("entries", entries);
-        Files.createDirectories(manifestPath.getParent());
-        try (java.io.Writer writer = Files.newBufferedWriter(manifestPath)) {
-            writer.write(manifest.toString());
-        }
+        writeDurably(manifestPath, manifest.toString());
         return true;
     }
 
@@ -3288,7 +3336,8 @@ public class BackupProcess {
             } else {
                 message.append("\nThe world/server will now close automatically so DragonBackup can swap the restored world into place safely.");
             }
-            message.append("\nAfter the world/server starts again, DragonBackup will remove the preserved old on-disk copy if startup succeeds.");
+            message.append("\nWhat the restore replaces is kept for a while, in case something went wrong: DragonBackup says where once the"
+                + " world/server starts again.");
 
             helper.runServerTaskSafely(() -> {
                 helper.broadcastMultilineMessage("§a[DragonBackup] ✓ ", message.toString(), DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
@@ -3931,15 +3980,17 @@ public class BackupProcess {
 
     /**
      * Moves a folder by copying: in full beside the target first, renamed into place once
-     * complete, and only then is the original deleted. A failed copy leaves the original
-     * as it was and no partial target.
+     * complete and on the disk for good (a power cut must not take both), and only then is the
+     * original deleted. A failed copy leaves the original as it was and no partial target.
      */
     static void moveByCopying(Path from, Path to) throws IOException {
         Path partial = to.resolveSibling(to.getFileName() + ".dragonbackup-moving");
         deleteRecursively(partial);
         try {
             TreeCopy.copyAll(from, partial);
+            TreeCopy.forceAll(partial);  // on the disk for good before the original goes
             Files.move(partial, to, StandardCopyOption.ATOMIC_MOVE);
+            TreeCopy.force(to.toAbsolutePath().getParent());
         } catch (IOException e) {
             try {
                 deleteRecursively(partial);
@@ -4506,7 +4557,8 @@ public class BackupProcess {
             }
             if (scheduledBackup && lowest < reserve + worldBytes) {
                 final String warning = "§eLow disk space: " + formatBytes(lowest) + " free on the disk holding " + lowestPlace
-                    + "; backups stop before less than " + formatBytes(reserve) + " is left there.";
+                    + "; backups stop before less than " + formatBytes(reserve) + " is left there, and delete a temp copy cut"
+                    + " short at once (it is a copy of the world as it is) so the game has room to save.";
                 Log.warn(warning.substring(2));
                 runServerTaskSafely(() -> broadcastMessage("§e[DragonBackup] " + warning.substring(2),
                     DragonBackupWorldSettings.shouldNotifyOpsOnly(server)), "broadcast low space");

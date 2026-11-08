@@ -4,7 +4,6 @@
 
 These versions have no /setblock; the change the restore must undo is the world time.
 """
-import platform
 import time
 
 import pytest
@@ -19,10 +18,6 @@ WORLD = 'SpLegacy'
 
 @pytest.mark.parametrize('mc_version', sorted(FORGE))
 def test_legacy_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
-    if mc_version == '1.5.2' and platform.system() == 'Darwin':
-        # 1.5.2 puts its window in an AWT canvas, and LWJGL 2.9.0 never finishes creating
-        # it on current macOS (MacOSXCanvasPeerInfo.nInitHandle); unrelated to the mod.
-        pytest.skip('Minecraft 1.5.2 cannot open its window on current macOS')
     gen = TestServer(tmp_path / 'gen', mc_version, loader='vanilla')
     with gen:
         gen.command('save-all')

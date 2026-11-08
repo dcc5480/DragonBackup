@@ -232,7 +232,36 @@ public final class FileOps {
         }
         try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(path, StandardOpenOption.WRITE)) {
             ch.force(true);
+        } catch (java.nio.file.AccessDeniedException e) {
+            // A read-only file: macOS and Linux force it through a read channel too.
+            try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(path, StandardOpenOption.READ)) {
+                ch.force(true);
+            } catch (IOException notHere) {
+                // Windows, which forces only a file it may write
+            }
         }
+    }
+
+    /** force for every file and folder under root (links are left as they are). */
+    public static void forceTree(Path root) throws IOException {
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (attrs.isRegularFile()) {
+                    force(file);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, IOException e) throws IOException {
+                if (e != null) {
+                    throw e;
+                }
+                force(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     /**
@@ -248,15 +277,17 @@ public final class FileOps {
 
     /**
      * Moves a folder by copying: in full beside the target first, renamed into place once
-     * complete, and only then is the original deleted. A failed copy leaves the original
-     * as it was and no partial target.
+     * complete and on the disk for good (a power cut must not take both), and only then is the
+     * original deleted. A failed copy leaves the original as it was and no partial target.
      */
     static Path copyThenDelete(Path from, Path to) throws IOException {
         Path partial = to.resolveSibling(to.getFileName() + ".dragonbackup-moving");
         deleteWithRetries(partial);
         try {
             copyTree(from, partial);
+            forceTree(partial);  // on the disk for good before the original goes
             Files.move(partial, to, StandardCopyOption.ATOMIC_MOVE);
+            force(to.toAbsolutePath().getParent());
         } catch (IOException e) {
             try {
                 deleteWithRetries(partial);

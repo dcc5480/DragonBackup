@@ -235,9 +235,7 @@ final class StoreMove {
             entries.add(entry);
         }
         manifest.add("entries", entries);
-        Path tmp = queue.resolveSibling(queue.getFileName() + ".tmp");
-        Files.write(tmp, GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
-        Files.move(tmp, queue, StandardCopyOption.REPLACE_EXISTING);
+        BackupProcess.writeDurably(queue, GSON.toJson(manifest));
     }
 
     /** path at its new place if it was inside from, else null. */
