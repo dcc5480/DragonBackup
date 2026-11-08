@@ -265,13 +265,17 @@ _FML_152_DEOBF_URL = ('https://web.archive.org/web/20140626042316id_/'
 _FML_152_DEOBF_SHA1 = '446e55cd986582c70fcf12cb27bc00114c5adfd9'
 
 
+def fml_152_deobfuscation_data() -> Path:
+    """FML 1.5.2's deobfuscation data, which a client needs in lib/ too."""
+    return download(_FML_152_DEOBF_URL, CACHE / 'forge' / 'deobfuscation_data_1.5.2.zip', _FML_152_DEOBF_SHA1)
+
+
 def _prepare_fml_152_server(target: Path) -> None:
     lib = target / 'lib'
     lib.mkdir(exist_ok=True)
     for name, path in _FML_152_LIBS.items():
         shutil.copy2(target / 'libraries' / path, lib / name)
-    shutil.copy2(download(_FML_152_DEOBF_URL, CACHE / 'forge' / 'deobfuscation_data_1.5.2.zip', _FML_152_DEOBF_SHA1),
-                 lib / 'deobfuscation_data_1.5.2.zip')
+    shutil.copy2(fml_152_deobfuscation_data(), lib / 'deobfuscation_data_1.5.2.zip')
     # The Forge jar's manifest puts minecraft_server.jar on its class path.
     shutil.copy2(target / 'minecraft_server.1.5.2.jar', target / 'minecraft_server.jar')
 
@@ -370,14 +374,15 @@ def portablemc_command(mc_version: str) -> list:
     x86_64 so it installs Intel natives to match the (Intel) Java 8.
     """
     minor = release(mc_version)[0]
+    run = str(Path(__file__).with_name('portablemc_run.py'))
     if not (platform.system() == 'Darwin' and platform.machine() == 'arm64' and minor <= 12):
-        return [sys.executable, str(Path(__file__).with_name('portablemc_run.py'))]
+        return [sys.executable, run]
     venv = CACHE / 'portablemc-x86_64'
     python = venv / 'bin' / 'python3'
     if not python.exists():
         subprocess.run(['arch', '-x86_64', '/usr/bin/python3', '-m', 'venv', str(venv)], check=True)
         subprocess.run(['arch', '-x86_64', str(python), '-m', 'pip', 'install', '-q', 'portablemc>=4.4,<5'], check=True)
-    return ['arch', '-x86_64', str(python), '-m', 'portablemc']
+    return ['arch', '-x86_64', str(python), run]
 
 
 LWJGL2_090_MAC_NATIVES = 'https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.0/lwjgl-platform-2.9.0-natives-osx.jar'

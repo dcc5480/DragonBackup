@@ -174,6 +174,13 @@ class TestClient:
             from .server import forge_modern_runtime_versions
             entry = forge_modern_runtime_versions().get(mc_version)
             self.loader_version = f"{mc_version}-{entry[1]}" if entry else None
+        self.home: Optional[Path] = None
+        if loader == 'forge' and mc_version == '1.5.2':
+            # FML 1.5.2 sets up its folder (mods, config, saves) before the launcher's game
+            # folder applies, where the game keeps it by default: the user's own. Here that
+            # default is the game folder, under a home of its own (APPDATA on Windows).
+            self.home = self.root
+            self.root = self.home / {'Darwin': 'Library/Application Support/minecraft'}.get(platform.system(), '.minecraft')
         self.process: Optional[subprocess.Popen] = None
         self.lines: List[str] = []
         self._lock = threading.Lock()
@@ -189,6 +196,10 @@ class TestClient:
         self.saves.mkdir(exist_ok=True)
         for mod in self.mods:
             shutil.copy2(mod, self.root / 'mods' / mod.name)
+        if self.loader == 'forge' and self.mc_version == '1.5.2':
+            # FML downloads it from a server long gone; the legacy fixer handles its libraries.
+            (self.root / 'lib').mkdir(exist_ok=True)
+            shutil.copy2(fetch.fml_152_deobfuscation_data(), self.root / 'lib' / 'deobfuscation_data_1.5.2.zip')
         if self.dragonbackup_config is not None:
             config_dir = self.root / 'config' / 'dragonbackup'
             config_dir.mkdir(parents=True, exist_ok=True)
@@ -240,7 +251,8 @@ class TestClient:
         if self.loader == 'forge' and self.mc_version in ('1.5.2', '1.6.4'):
             # portablemc's copy of the client jar has no Mojang signature, which FML's
             # tamper check for these versions rejects; FML's own flag skips that check.
-            cmd += ['--jvm-args=-Dfml.ignoreInvalidMinecraftCertificates=true']
+            cmd += ['--jvm-args=-Dfml.ignoreInvalidMinecraftCertificates=true'
+                    + (f' -Duser.home={self.home}' if self.home and platform.system() != 'Windows' else '')]
         if server is not None:
             cmd += ['-s', str(server[0]), '-p', str(server[1])]
         with self._lock:
@@ -251,7 +263,8 @@ class TestClient:
         previous_log = self._latest_log_identity()
         # Own process group: portablemc starts the game as a child process, and cleanup
         # must kill that too (killing only portablemc leaves an orphaned game window).
-        self.process = subprocess.Popen(cmd, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env = dict(os.environ, APPDATA=str(self.home)) if self.home and platform.system() == 'Windows' else None
+        self.process = subprocess.Popen(cmd, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=True)
         if platform.system() == 'Darwin':
             # Keep the display awake while the client runs, so an idle screen does not lock

@@ -696,15 +696,29 @@ public final class Restorer {
         }
     }
 
+    private static final String FAT32_LIMIT = " (the disk restored to cannot hold a file this large: FAT32 drives hold"
+            + " files up to 4 GB; restore to another disk, or reformat this one as exFAT or NTFS)";
+
     /** An exception's message without the class name when it has one. */
     static String message(Throwable e) {
         String m = e.getMessage() != null && e instanceof java.io.IOException ? e.getMessage() : e.toString();
         // EFBIG: what a FAT32 drive (4 GB at most per file) says, in any system's words.
         if (m.contains("File too large") || m.contains("file size exceeds the limit")) {
-            m += " (the disk restored to cannot hold a file this large: FAT32 drives hold files up to 4 GB; restore to"
-                    + " another disk, or reformat this one as exFAT or NTFS)";
+            m += FAT32_LIMIT;
         }
         return m;
+    }
+
+    /** Windows says a FAT32 drive is full when a file reaches the 4 GB limit: a file that
+     * stopped just short of it on a FAT drive (not exFAT) met that limit. */
+    private static boolean atFat32Limit(Path path) {
+        try {
+            String type = Files.getFileStore(path).type().toUpperCase(java.util.Locale.ROOT);
+            return Files.size(path) > 0xFFFFFFFFL - (1 << 20)
+                    && (type.equals("FAT") || type.equals("FAT32") || type.equals("VFAT") || type.equals("MSDOS"));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /** Restores one file entry; true on success (removed entries count as success). */
@@ -755,7 +769,11 @@ public final class Restorer {
             return true;
         } catch (Exception | StackOverflowError e) {
             if (result != null) {
-                result.errors.add("file " + key + " v" + ref.version + ": " + message(e));
+                String m = message(e);
+                if (sink == null && e instanceof IOException && !m.endsWith(FAT32_LIMIT) && atFat32Limit(dest)) {
+                    m += FAT32_LIMIT;
+                }
+                result.errors.add("file " + key + " v" + ref.version + ": " + m);
             }
             return false;
         }
