@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import fetch
-from .server import REPO, newest_jar
+from .server import REPO, project_jar
 
 from mcdata.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
 
@@ -107,7 +107,7 @@ def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
 def built_forge_1710_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1710'
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return newest_jar(project / 'build' / 'libs', '*.jar')
+    return project_jar(project, 'dragonbackup-autopilot-forge-1710')
 
 
 def built_forge_1102_autopilot_jar(mc_version: str = '1.10.2') -> Path:
@@ -117,13 +117,13 @@ def built_forge_1102_autopilot_jar(mc_version: str = '1.10.2') -> Path:
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL, env=gradle_env({'gradle_java': '21'}))
     tag = mc_version.replace('.', '')
-    return newest_jar(project / 'build' / 'libs', f'dragonbackup-autopilot-forge-{tag}-*.jar')
+    return project_jar(project, f'dragonbackup-autopilot-forge-{tag}')
 
 
 def built_forge_1122_autopilot_jar() -> Path:
     project = REPO / 'test-mods' / 'autopilot-forge-1122'
     subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
-    return newest_jar(project / 'build' / 'libs', '*.jar')
+    return project_jar(project, 'dragonbackup-autopilot-forge-1122')
 
 
 def install_world(source: Path, saves: Path, name: str, cheats: bool = True) -> Path:
@@ -254,7 +254,11 @@ class TestClient:
             # tamper check for these versions rejects; FML's own flag skips that check.
             cmd += ['--jvm-args=-Dfml.ignoreInvalidMinecraftCertificates=true'
                     + (f' -Duser.home={self.home}' if self.home and platform.system() != 'Windows' else '')]
-        if server is not None:
+        # A 1.14 client given --server joins while it still loads its block models, and
+        # crashes rendering blocks without one (every time on slower machines): it joins
+        # from the title screen instead, once loading is done.
+        join_from_title = server is not None and self.loader == 'fabric' and fetch.release(self.mc_version) < (15, 0)
+        if server is not None and not join_from_title:
             cmd += ['-s', str(server[0]), '-p', str(server[1])]
         with self._lock:
             self.lines = []
@@ -287,6 +291,9 @@ class TestClient:
             # (Neo)Forge stops writing the game log to stdout once the game starts; follow
             # logs/latest.log (recreated at each start) as well.
             threading.Thread(target=self._follow_latest_log, args=(self.process, previous_log), daemon=True).start()
+        if join_from_title:
+            self.wait_log(r'\[Autopilot\] event title_screen', timeout=timeout)
+            self.request('connect', f'{server[0]} {server[1]}')
         if server is not None:
             self.wait_log(r'\[Autopilot\] event joined', timeout=timeout)
             # Vanilla 1.14 clients sometimes crash a moment after joining (render races).

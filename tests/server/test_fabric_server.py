@@ -403,10 +403,10 @@ def test_environment_restore_on_dedicated_server(tmp_path, mc_version):
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
-def test_a_restore_swap_cut_short_is_finished_before_the_world_opens(tmp_path, mc_version):
+def test_a_restore_swap_cut_short_is_undone_before_the_world_opens(tmp_path, mc_version):
     """The server (or the computer) stopped while a restore swapped folders: the state file
-    still says "swapping". At the next start the mod finishes the swap before the world
-    opens, and tells the operators."""
+    still says "swapping". At the next start the mod moves the folders back before the world
+    opens, and tells the operators to run the restore again."""
     import json
     server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
                         dragonbackup_config=TestServer.engine_config())
@@ -429,8 +429,8 @@ def test_a_restore_swap_cut_short_is_finished_before_the_world_opens(tmp_path, m
         'restore_session_root': str(session), 'snapshot_version': 0}))
     mark = server.line_count()
     with server:
-        server.wait_for_log(r'finishing it before any world opens', timeout=1, start=mark)
-        server.wait_for_log(r'Deferred restore cleanup completed', timeout=60, start=mark)
-    assert (world / 'restored-marker.txt').read_text() == 'restored\n'
+        server.wait_for_log(r'undoing or finishing it before any world opens', timeout=1, start=mark)
+        server.wait_for_log(r'cut short while it swapped folders and was undone', timeout=60, start=mark)
+    assert not (world / 'restored-marker.txt').exists()
     assert (world / 'backups' / 'other-mod.zip').read_text() == 'kept through restores\n'
     assert not state_file.exists(), 'cleaned up once the world started'

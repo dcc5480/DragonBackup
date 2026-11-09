@@ -16,7 +16,8 @@ import java.nio.file.Paths;
  * The harness writes one request at a time to autopilot/request.txt as
  * "<id> <op> <argument>"; ops are open_world, command, leave_world, quit, lan ("<port>" or
  * "<port> commands": open the world to LAN, with commands for those who join),
- * server_command (run a command as the server) and screenshot (save one to screenshots/, as
+ * server_command (run a command as the server), connect ("<host> <port>": join a server
+ * from the title screen; Minecraft 1.14 only) and screenshot (save one to screenshots/, as
  * F2 does). Each request
  * runs once on the client thread, and the result is printed to the log as
  * "[Autopilot] ack <id> ok|error <detail>". State changes are printed as
@@ -34,7 +35,9 @@ public final class Autopilot {
     }
 
     public static void tick(MinecraftClient client) {
-        if (client.currentScreen instanceof TitleScreen && !announcedTitle) {
+        // Not while the game still loads its resources behind the loading overlay: a world
+        // joined then can have blocks without models yet (1.14 crashes rendering them).
+        if (client.currentScreen instanceof TitleScreen && client.getOverlay() == null && !announcedTitle) {
             announcedTitle = true;
             log("event title_screen");
         }
@@ -80,6 +83,11 @@ public final class Autopilot {
                 case "lan": {
                     String[] lan = argument.split(" ");
                     ClientCompat.openToLan(client, Integer.parseInt(lan[0]), lan.length > 1 && lan[1].equals("commands"));
+                    break;
+                }
+                case "connect": {
+                    String[] address = argument.split(" ");
+                    ClientCompat.connect(client, address[0], Integer.parseInt(address[1]));
                     break;
                 }
                 case "server_command":

@@ -1,8 +1,9 @@
-"""The test harness's reading of the CI matrix and of the Minecraft ranges jars declare."""
+"""The test harness's reading of the CI matrix, of the Minecraft ranges jars declare, and of the jars builds make."""
+import os
 import re
 
 from harness.server import (ci_targets, fabric_runtime_versions, fabric_targets, forge_modern_runtime_versions,
-                            in_range, neoforge_runtime_versions, version_key)
+                            in_range, neoforge_runtime_versions, project_jar, version_key)
 
 from build_fabric_matrix import fabric_matrix
 
@@ -64,3 +65,19 @@ def test_forge_family_ranges():
         for target, entry in targets.items():
             ends = entry.get('minecraft_range', f'[{target}]').strip('[]').split(',')
             assert all(end in runtime for end in ends), (target, ends)
+
+
+def test_the_jar_a_build_made_is_taken_whatever_else_is_beside_it(tmp_path):
+    """Jars of older versions or names stay in build/libs, and may look newer (a copied folder)."""
+    libs = tmp_path / 'build' / 'libs'
+    libs.mkdir(parents=True)
+    (tmp_path / 'gradle.properties').write_text('mod_version = 0.9.0\n')
+    for name in ('dragonbackup-forge-152-0.9.0.jar', 'dragonbackup-forge-152-0.9.0-dev.jar',
+                 'dragonbackup-forge-152-0.1.0.jar', 'dragonbackup-forge-152-0.10.0.jar', 'mcbackup-forge-152-0.9.0.jar'):
+        (libs / name).write_bytes(b'')
+    os.utime(libs / 'dragonbackup-forge-152-0.9.0.jar', (1, 1))
+    assert project_jar(tmp_path, 'dragonbackup-forge-152').name == 'dragonbackup-forge-152-0.9.0.jar'
+
+    (tmp_path / 'gradle.properties').unlink()
+    (tmp_path / 'build.gradle').write_text("version = '0.10.0'\n")
+    assert project_jar(tmp_path, 'dragonbackup-forge-152').name == 'dragonbackup-forge-152-0.10.0.jar'

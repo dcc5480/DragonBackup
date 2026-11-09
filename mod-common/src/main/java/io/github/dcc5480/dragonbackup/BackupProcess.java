@@ -1879,10 +1879,11 @@ public class BackupProcess {
     }
 
     /**
-     * Finishes a restore swap the last run left half done (state "swapping": the engine
+     * Settles a restore swap the last run left half done (state "swapping": the engine
      * records each step before taking it), so no world opens half moved and no later
-     * shutdown swaps again: the engine's complete-restore-swap goes on from the step it was
-     * at, or puts everything back if it cannot. Operators hear which at startup.
+     * shutdown swaps again: the engine's complete-restore-swap moves the folders back if it
+     * was cut short while moving them (the restore is then to be run again), or finishes it
+     * if it was carrying over what persists. Operators hear which at startup.
      */
     private static void resumeInterruptedSwap(Path stateFile) {
         try {
@@ -1891,7 +1892,7 @@ public class BackupProcess {
             if (!"swapping".equals(status) || helperHolds(helperLock(stateFile))) {
                 return;
             }
-            Log.warn("The last restore was cut short while it swapped folders; finishing it before any world opens");
+            Log.warn("The last restore was cut short while it swapped folders; undoing or finishing it before any world opens");
             DragonBackupConfig cfg = DragonBackupConfig.load();
             List<String> command = new ArrayList<String>(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads,
                 cfg.engineMemoryMB));
@@ -1945,6 +1946,13 @@ public class BackupProcess {
 
     private static void notifyDeferredRestoreFailure(ServerPlatform server, JsonObject state) {
         String reason = jsonString(state, "swap_failure_reason");
+        if (state.has("swap_interrupted") && reason != null && reason.endsWith("put back as it was before the restore")) {
+            String what = pathFromJson(state, "restored_environment_path") != null ? "the game folder" : "the world";
+            Log.warn("The last restore was cut short while it swapped folders and was undone");
+            enqueueStartupNotification("The last restore was cut short while it swapped folders (the game or the computer stopped),"
+                + " so it was undone: " + what + " is as it was before the restore. Run the restore again to restore it.");
+            return;
+        }
         enqueueStartupNotification("DragonBackup could not finish the previous restore swap: " + (reason != null ? reason : "unknown error."));
         Path session = pathFromJson(state, "restore_session_root");
         Path helperLog = session == null ? null : session.resolve("world-restore-helper.log");

@@ -28,6 +28,11 @@ public final class ClientCompat {
         CommandCompat.openToLan(client, port, commands);
     }
 
+    /** Joins a server from the title screen (1.14: see the harness's TestClient.start). */
+    public static void connect(MinecraftClient client, String host, int port) {
+        ConnectCompat.connect(client, host, port);
+    }
+
     public static void serverCommand(MinecraftClient client, String command) {
         CommandCompat.serverCommand(client, command);
     }

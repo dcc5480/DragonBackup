@@ -1124,6 +1124,12 @@ final class ModCommands {
             if (!r.ok()) {
                 return 1;
             }
+            if (a.one("--swap-into") != null) {
+                // Restored for a swap (the mods restore while the game goes on): on the disk for
+                // good before the swap renames it into place, so that after a power cut the world
+                // is whole, either as restored or as it was (docs/java-engine.md, Power cuts).
+                FileOps.forceTree(output);
+            }
             if (restoreEnvironment && "world".equals(manifest.getOrDefault("snapshot_kind", "world"))) {
                 if (linked == null) {
                     if (!quiet) {
@@ -1765,14 +1771,19 @@ final class ModCommands {
     }
 
     private static Path move(Path from, Path to) throws IOException {
-        return FileOps.moveWithRetries(from, to);
+        Path moved = FileOps.moveWithRetries(from, to);
+        // The rename on the disk for good before the state file records the next step.
+        FileOps.force(to.toAbsolutePath().getParent());
+        FileOps.force(from.toAbsolutePath().getParent());
+        return moved;
     }
 
     /**
      * A swap's progress, in its state file: before each step the state says "swapping", which
      * folder (swap_entry) and which step (swap_step), so a swap cut short by the game or the
-     * computer stopping is finished from there by the next complete-restore-swap (the mods
-     * run one at startup, before any world opens). Steps, in order, for each folder swapped:
+     * computer stopping is undone or finished from there by the next complete-restore-swap
+     * (the mods run one at startup, before any world opens; see undoable). Steps, in order,
+     * for each folder swapped:
      * delete a rollback copy left from before, move the live folder to the rollback place,
      * move the restored folder into place, then carry over what persists, in two halves
      * (preserve, preserve_moves; see Preserve.movePreserved), for each folder carried over
@@ -1913,7 +1924,19 @@ final class ModCommands {
             if (entries.isEmpty()) {
                 entries.add(new Path[]{live, restored, rollback});
             }
+            for (Path[] e : entries) {
+                // A world folder that is a link (or junction) to a folder elsewhere, on another
+                // drive say: the folder it leads to is swapped, and the link stays as it is.
+                if (Files.exists(e[0]) && !FileOps.isRealDirectory(e[0])) {
+                    e[0] = e[0].toRealPath();
+                }
+            }
         }
+        // Every folder is moved before anything is carried over, so a swap cut short while it
+        // moves folders can be undone by moving them back (undoCutShortSwap). Swaps journaled
+        // before 2026-11 carried each folder over right after moving it.
+        boolean movesFirst = !journal.resumed() || MOVES_FIRST.equals(state.get("swap_order"));
+        state.put("swap_order", movesFirst ? MOVES_FIRST : "folder_by_folder");
         for (int i = 0; i < entries.size(); i++) {
             Path liveRoot = entries.get(i)[0];
             Path restoredRoot = entries.get(i)[1];
@@ -1930,16 +1953,90 @@ final class ModCommands {
                     + describe(restoredRoot) + "; rollback=" + describe(rollbackRoot));
             moveIntoPlace(journal, i, entries, liveRoot, restoredRoot, rollbackRoot);
             helperDiagnostic("World swap moved into place: live=" + describe(liveRoot) + "; rollback=" + describe(rollbackRoot));
-            Map<String, Object> stats = preserveStep(journal, i, entries, "preserve", rollbackRoot, liveRoot,
-                    Preserve.backupPolicy(rollbackRoot, "world", backupPolicyFile, null),
-                    Preserve.restorePolicy(rollbackRoot, "world", restorePolicyFile),
-                    Collections.<String>emptyList(), Collections.<String>emptyList());
-            addStats(total, stats);
-            helperDiagnostic("World preserve complete for " + liveRoot.getFileName() + ": " + stats);
+            if (!movesFirst) {
+                addStats(total, worldPreserveStep(journal, i, i, entries, backupPolicyFile, restorePolicyFile));
+            }
+        }
+        for (int i = 0; movesFirst && i < entries.size(); i++) {
+            addStats(total, worldPreserveStep(journal, entries.size() + i, i, entries, backupPolicyFile, restorePolicyFile));
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("world_preserve", total);
         return out;
+    }
+
+    private static final String MOVES_FIRST = "moves_first";
+
+    /** What persists of folder i's rollback copy carried over into it, journaled as entry at. */
+    private Map<String, Object> worldPreserveStep(SwapJournal journal, int at, int i, List<Path[]> entries, Path backupPolicyFile,
+                                                  Path restorePolicyFile) throws IOException {
+        Path liveRoot = entries.get(i)[0];
+        Path rollbackRoot = entries.get(i)[2];
+        Map<String, Object> stats = preserveStep(journal, at, entries, "preserve", rollbackRoot, liveRoot,
+                Preserve.backupPolicy(rollbackRoot, "world", backupPolicyFile, null),
+                Preserve.restorePolicy(rollbackRoot, "world", restorePolicyFile),
+                Collections.<String>emptyList(), Collections.<String>emptyList());
+        helperDiagnostic("World preserve complete for " + liveRoot.getFileName() + ": " + stats);
+        return stats;
+    }
+
+    /**
+     * Whether a swap cut short (state "swapping") is undone rather than finished: while it
+     * moved folders, nothing was carried over yet, so moving them back gives the world (or
+     * game folder) as it was, and the restore can simply be run again. Cut short later, while
+     * carrying over what persists, it is finished: every folder is in place, and the restored
+     * copy was forced to disk before the swap began. Chunk restores are run again (each
+     * region file is replaced whole).
+     */
+    private static boolean undoable(Map<String, Object> state, Object kind) {
+        if (!SwapJournal.MOVES.contains(String.valueOf(state.get("swap_step")))) {
+            return false;
+        }
+        if ("prepared".equals(kind)) {
+            // Journaled folder by folder (before 2026-11), the folders before this one were carried over already.
+            return MOVES_FIRST.equals(state.get("swap_order"))
+                    || (state.get("swap_entry") instanceof Number && ((Number) state.get("swap_entry")).intValue() == 0);
+        }
+        return "prepared_external_swap".equals(kind) || "prepared_environment_swap".equals(kind);
+    }
+
+    /** Undoes a swap cut short while it moved folders; returns what to add to the reason (as putBack). */
+    private String undoCutShortSwap(Map<String, Object> state, SwapJournal journal) {
+        List<Path[]> entries = journal.recordedEntries();
+        int i = ((Number) state.get("swap_entry")).intValue();
+        String step = String.valueOf(state.get("swap_step"));
+        List<String> sides = stringList(state.get("swap_entry_sides"));
+        String side = sides == null || i >= sides.size() ? BOTH : sides.get(i);
+        try {
+            Path live = entries.get(i)[0];
+            Path restored = entries.get(i)[1];
+            Path rollback = entries.get(i)[2];
+            if (step.equals("clear_rollback") && Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                FileOps.deleteWithRetries(rollback);  // left from before this restore
+            } else if (step.equals("move_live") && !RESTORED_ONLY.equals(side)) {
+                settleMove(live, rollback);
+            } else if (step.equals("move_restored") && !LIVE_ONLY.equals(side)) {
+                settleMove(restored, live);
+            }
+        } catch (IOException | RuntimeException e) {
+            return "; putting things back failed too (" + e.getMessage() + "): the world as it was is in the rollback folder";
+        }
+        return putBack(state);
+    }
+
+    /**
+     * A move cut short, brought to where it can be undone (see swapMove): a copy across drives
+     * not yet renamed into place is dropped, its source being whole; one in place has the
+     * deletion of its source finished.
+     */
+    private static void settleMove(Path from, Path to) throws IOException {
+        Path partial = to.resolveSibling(to.getFileName() + ".dragonbackup-moving");
+        if (Files.exists(partial, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            FileOps.deleteWithRetries(partial);
+        }
+        if (Files.exists(to, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.exists(from, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            FileOps.deleteWithRetries(from);
+        }
     }
 
     /**
@@ -2281,6 +2378,20 @@ final class ModCommands {
             }
             SwapJournal journal = new SwapJournal(stateFile, state);
             Object kind = journal.resumed() ? state.get("swap_of") : status;
+            if (journal.resumed() && undoable(state, kind)) {
+                helperDiagnostic("Undoing a swap cut short at " + state.get("swap_step") + " of folder " + state.get("swap_entry"));
+                String putBack = undoCutShortSwap(state, journal);
+                state.put("status", "swap_failed");
+                state.put("swap_failed_at", Orphans.now());
+                state.put("swap_interrupted", Boolean.TRUE);  // the mods ask for the restore to be run again
+                state.put("swap_failure_reason", "it was cut short while it moved folders (the game or the computer stopped)" + putBack);
+                writeState(stateFile, state);
+                helperDiagnostic("Swap undone" + putBack);
+                if (!quiet) {
+                    out.println("The restore swap was cut short while it moved folders" + putBack + ".");
+                }
+                return EVERYTHING_PUT_BACK.equals(putBack) ? 0 : 1;
+            }
             if (journal.resumed()) {
                 helperDiagnostic("Resuming a swap cut short at " + state.get("swap_step") + " of folder " + state.get("swap_entry"));
             }
@@ -2375,7 +2486,7 @@ final class ModCommands {
                     return false;
                 }
                 state.put("status", "prepared");
-                for (String key : new String[]{"swap_of", "swap_started_at", "swap_entries", "swap_entry", "swap_step"}) {
+                for (String key : new String[]{"swap_of", "swap_started_at", "swap_entries", "swap_entry", "swap_step", "swap_order"}) {
                     state.remove(key);
                 }
                 writeState(stateFile, state);

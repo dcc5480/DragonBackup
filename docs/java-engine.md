@@ -930,15 +930,23 @@ game has exited) records each step in the restore's state file before taking it,
 flushed to disk first (`ModCommands.SwapJournal`): status `swapping`, the folders swapped
 (`swap_entries`), which one (`swap_entry`) and the step (`swap_step`): delete a rollback
 copy left from before, move the live folder to the rollback place, move the restored
-folder into place, then carry over what persists. A game folder swaps entry by entry (the
+folder into place, then carry over what persists; a world of several folders (Bukkit's)
+moves every folder before carrying any over (`swap_order`: `moves_first`; a state without it
+was journaled folder by folder). A world folder that is a link or junction to a folder
+elsewhere is swapped where it leads, and the link stays. A game folder swaps entry by entry (the
 folder itself stays, as Windows cannot rename a folder a program works in), and an entry
 may exist on one side only (`swap_entry_sides`: `both`, `live`, `restored`); what stays in
 place is `swap_kept_in_place`. A state recorded before these two fields is a swap of the
 whole folder, and resumes as one. At startup, before any world opens, the
-mods run it again on a state still `swapping` (`BackupProcess.resumeInterruptedSwap`), and it
-goes on from that step: a move cut short is finished (a target that exists is complete, as
-moves across drives copy beside it and rename; what is left of the source is deleted), and
-carrying over runs in two recorded halves (`Preserve.movePreserved`): removing restored
+mods run it again on a state still `swapping` (`BackupProcess.resumeInterruptedSwap`).
+Cut short while moving folders, the swap is undone (`undoable`, `undoCutShortSwap`): the
+move cut short is first settled (a copy across drives not yet renamed into place is dropped,
+as its source is whole; one in place has what is left of its source deleted), then each
+folder goes back (`putBack`), and the state says `swap_failed` with `swap_interrupted`, for
+the mods to ask for the restore to be run again. Nothing was carried over yet, so moving
+back gives exactly what was there (a folder-by-folder journal undoes only its first
+folder's moves). Cut short while carrying over, every folder is in place, and the swap
+goes on from that step: carrying over runs in two recorded halves (`Preserve.movePreserved`): removing restored
 copies of what persists but is gone from the old folder must not run again once moving has
 begun, or it would remove what was just moved. A chunk restore simply runs again: each
 region file is replaced whole, and the copies of the originals already made are kept
@@ -967,6 +975,19 @@ running it again finishes it. Flushing only before the files that rely on the da
 the cost out of a backup's many commits: a first backup of a 5.5 GB world took as long as
 before (2026-11-07, 9.8 s against 8.5-10.2 s), and incremental ones 3.3-4.2 s against
 3.0-3.4 s. `tools/kill_loop.py engine --power` checks it on a disk image whose power is cut.
+
+Restores the mods swap in follow the same rule, with the cost moved to where nobody waits.
+Writing a file only hands its data to the operating system, which keeps it in memory (the
+page cache) and writes it to the disk in the background, usually within 5 to 30 seconds;
+every program reads through that same cache, so the game sees a file just written exactly
+as if it were on the disk, and a power cut is the only thing that tells the two apart. A
+rename may reach the disk before the data it names. So `restore --swap-into` (a restore
+made for a swap) flushes everything it wrote before it returns (`FileOps.forceTree`), while
+the game still runs the world being replaced; the swap's moves are renames of data already
+on the disk, each flushed with its folders before the next step is recorded
+(`ModCommands.move`), and a swap cut short is undone or finished as above, from either side
+whole. A move across drives copies, flushes the copy and renames it into place before it
+deletes the source (`FileOps.copyThenDelete`): that wait falls inside the swap.
 
 ## Snapshot metadata kept for people
 

@@ -461,8 +461,13 @@ public final class FileOps {
             }
         });
         for (Path p : all) {
-            BasicFileAttributes attrs = followed.contains(p) ? Files.readAttributes(p, BasicFileAttributes.class)
-                    : Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            BasicFileAttributes attrs;
+            try {
+                attrs = followed.contains(p) ? Files.readAttributes(p, BasicFileAttributes.class)
+                        : Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (NoSuchFileException e) {
+                continue;  // deleted since the walk: the running game (or a player) removed it
+            }
             boolean dir = attrs.isDirectory() && !redirects(p, attrs);
             String rel = SourceScan.relative(source, p);
             if (compiled.excludes(dir ? rel + "/" : rel)) {
@@ -497,7 +502,14 @@ public final class FileOps {
                 }
             }
             if (!linked) {
-                Files.copy(p, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                try {
+                    Files.copy(p, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                } catch (NoSuchFileException e) {
+                    if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
+                        throw e;
+                    }
+                    continue;  // deleted while being copied
+                }
             }
             stats[0]++;
             try {
