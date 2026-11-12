@@ -42,6 +42,16 @@ public final class ClientCompat {
         ScreenshotCompat.take(client);
     }
 
+    /** Presses the active button labelled {@code label} on the current screen; false if it has none. */
+    public static boolean press(MinecraftClient client, String label) {
+        return PressCompat.press(client, label);
+    }
+
+    /** The current screen's class name ("none" without one): the mod's own keep their names. */
+    public static String screen(MinecraftClient client) {
+        return client.currentScreen == null ? "none" : client.currentScreen.getClass().getSimpleName();
+    }
+
     public static void leaveWorld(MinecraftClient client) {
         SingleplayerCompat.leaveToTitle(client);
     }

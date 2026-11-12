@@ -87,7 +87,14 @@ The adapter also:
    close the world. The hook must fire after the worlds are closed: Fabric
    uses a mixin at the end of `MinecraftServer.shutdown()`, Forge `FMLServerStoppedEvent`;
 5. on clients, calls `SingleplayerRestoreFlow.takeLeaveRequest` and `takeWorldToReopen`
-   every client tick, and performs "Save and Quit to Title" and "open world".
+   every client tick, and performs "Save and Quit to Title" and "open world"; while
+   `coversWorld` says so, it keeps the restore screen over the world, and takes it away once
+   the restore ends there. The restore screen (`RestoreScreen`, per family of Minecraft
+   versions) shows `title`, `detail`, a bar from `progress` and a Cancel button
+   (`cancellable`, `cancel`): Fabric's `singleplayer-v114` to `v117`, `v1203` and `v1216`
+   compat folders and the Forge 1.5.2-1.12.2 mods; versions without one (Fabric 1.19-1.20.2,
+   the `mojang-compat` ones) show the game's message screen with `line`, put up again as it
+   changes.
 
 Minecraft versions without a server-thread executor (1.7.10 and older) queue tasks in a
 `ServerTaskQueue` and run them from the server tick.

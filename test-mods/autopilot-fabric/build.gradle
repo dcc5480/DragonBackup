@@ -30,6 +30,8 @@ def compatVariants = [
     'command': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(21, 2) ? 'v1212' : mcAtLeast(19, 0) ? 'v119' : 'v114',
     'screenshot': mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114',
     'connect': mcAtLeast(15, 0) ? 'v115' : 'v114',
+    // Pressing a button: 1.16 made labels Text, 1.21.9 gave a press its input.
+    'press': mcAtLeast(21, 9) ? 'v1219' : mcAtLeast(16, 0) ? 'v116' : 'v114',
 ]
 // Opening and leaving worlds: the mod's own variant (same rule as fabric-mod/build.gradle).
 def singleplayerVariant = mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(19, 0) ? 'v119'
@@ -41,14 +43,17 @@ if (unobfuscated) {
     // 26.1 keeps screens on Minecraft; 26.2 moved them to Gui.
     def unobfSingleplayer = mcVersionParts[1] >= 2 ? 'singleplayer-v262' : 'singleplayer-v1216'
     sourceSets.main.java.srcDirs = ['src/unobf/java', "../../mojang-compat/${unobfSingleplayer}/java", '../../mojang-compat/chat-v26/java']
-    // Compiled against, not packaged: the mod ships these classes.
-    jar { exclude 'io/github/dcc5480/dragonbackup/compat/**' }
 } else {
     compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
     sourceSets.main.java.srcDir "../../fabric-mod/src/compat/singleplayer-${singleplayerVariant}/java"
     sourceSets.main.java.srcDir "../../fabric-mod/src/compat/chat-${chatVariant}/java"
-    // Compiled against, not packaged: the mod ships these classes.
-    jar { exclude 'io/github/dcc5480/dragonbackup/compat/**' }
+}
+// The compat calls use the mod's shared code (the restore screen follows SingleplayerRestoreFlow).
+sourceSets.main.java.srcDir '../../mod-common/src/main/java'
+// Compiled against, not packaged: the mod ships these classes.
+jar {
+    // Files only: an excluded folder would take the autopilot's own classes with it.
+    exclude { !it.directory && it.path.startsWith('io/github/dcc5480/dragonbackup/') && !it.path.startsWith('io/github/dcc5480/dragonbackup/autopilot/') }
 }
 
 repositories {

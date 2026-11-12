@@ -17,8 +17,9 @@ import java.nio.file.Paths;
  * "<id> <op> <argument>"; ops are open_world, command, leave_world, quit, lan ("<port>" or
  * "<port> commands": open the world to LAN, with commands for those who join),
  * server_command (run a command as the server), connect ("<host> <port>": join a server
- * from the title screen; Minecraft 1.14 only) and screenshot (save one to screenshots/, as
- * F2 does). Each request
+ * from the title screen; Minecraft 1.14 only), screenshot (save one to screenshots/, as
+ * F2 does), press ("<label>": press that button on the current screen) and screen (the ack
+ * names the current screen's class). Each request
  * runs once on the client thread, and the result is printed to the log as
  * "[Autopilot] ack <id> ok|error <detail>". State changes are printed as
  * "[Autopilot] event title_screen|joined|left". Everything else (chat, backup results)
@@ -96,6 +97,15 @@ public final class Autopilot {
                 case "screenshot":
                     ClientCompat.screenshot(client);
                     break;
+                case "press":
+                    if (!ClientCompat.press(client, argument)) {
+                        log("ack " + id + " error no active button " + argument);
+                        return;
+                    }
+                    break;
+                case "screen":
+                    log("ack " + id + " ok screen " + ClientCompat.screen(client));
+                    return;
                 case "quit":
                     client.scheduleStop();
                     break;

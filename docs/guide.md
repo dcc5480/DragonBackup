@@ -204,7 +204,8 @@ left. The estimate is the work left over the speed so far, and it learns this wo
 speeds from earlier backups, so it is rough for the first backup and close after that.
 
 During a restore, players who see backup messages also see a progress bar above the
-hotbar (anything done in the world meanwhile is about to be replaced anyway). Backups show
+hotbar (anything done in the world meanwhile is about to be replaced anyway); in
+singleplayer the restore screen shows the progress instead. Backups show
 none, since the world stays in use. Each player can change that for themselves:
 
 ```text
@@ -299,9 +300,18 @@ can always be undone by restoring that one. Then:
   the environment snapshot holds an old copy of one because a rule let it in; restoring a
   world together with the environment gives exactly the restored world.
 
-The restore is written to a new folder, saved to the disk for good while you keep playing,
-and swapped in once the game has closed. Leaving the world (or stopping the server) before
-the restore is ready cancels it, and chat says so at the next start. If the game, the
+In singleplayer, the restore screen covers the world from the moment you confirm, since
+nothing done in the world until the restore is done would be kept: it shows what the restore
+is doing, a progress bar and a Cancel button, which stops the restore and takes you back to
+the world as it was. (From Minecraft 1.14 the game is paused meanwhile; before, it keeps
+running behind the screen, as pausing would also stop the restore. Fabric 1.19-1.20.2,
+Forge from 1.17, NeoForge and Minecraft 26 show the game's own message screen instead, with
+the progress as text and no Cancel button.) On a server, players
+keep playing until the server closes for the swap; what they do meanwhile is not kept.
+The restore is written to a new folder, saved to the disk for good, and swapped in once the
+world has closed; in singleplayer the world then opens again. Quitting the game (or
+stopping the server) before the restore is ready cancels it, and chat says so at the next
+start. If the game, the
 server or the computer stops during the swap (killed, or a power cut), the next start puts
 everything back as it was before the restore, before it opens a world, and chat asks you to
 run the restore again; if it stopped only once the restored world was in place, the next

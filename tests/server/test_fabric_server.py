@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
-                            wait_for_restore_state)
+                            held_lock, wait_for_restore_state)
 from harness.world import block_at, day_time, entities_in_chunk
 from java_cli import cli
 
@@ -436,27 +436,6 @@ def test_a_restore_swap_cut_short_is_undone_before_the_world_opens(tmp_path, mc_
     assert not state_file.exists(), 'cleaned up once the world started'
     queue = next(server.root.glob('dragon_backups/**/orphaned-data.json'))
     assert str(session) in queue.read_text(), 'the restored copy is queued for deletion, kept in case the undo went wrong'
-
-
-class held_lock:
-    """Holds a file's lock as another program would, the way the engine waits for a store's write.lock."""
-
-    def __init__(self, path: Path):
-        self.file = open(path, 'a+b')
-
-    def __enter__(self):
-        if os.name == 'nt':
-            import msvcrt
-            self.file.seek(0)
-            msvcrt.locking(self.file.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.lockf(self.file, fcntl.LOCK_EX)
-        return self
-
-    def __exit__(self, *exc):
-        self.file.close()  # releases the lock
-        return False
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])

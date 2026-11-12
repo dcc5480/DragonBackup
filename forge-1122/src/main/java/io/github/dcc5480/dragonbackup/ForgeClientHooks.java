@@ -23,7 +23,7 @@ public class ForgeClientHooks {
         if (mc.world == null && (opening == null || opening instanceof GuiMainMenu)) {
             String text = SingleplayerRestoreFlow.textInsteadOfTitle();
             if (text != null) {
-                ClientCalls.openInstead(event, new RestoreScreen(text));
+                ClientCalls.openInstead(event, new RestoreScreen());
             }
         }
     }
@@ -43,14 +43,25 @@ public class ForgeClientHooks {
                 // player and the worlds as it stops.
                 Log.info("Leaving the singleplayer world to swap in the restored world");
                 mc.loadWorld((WorldClient) null);
-                mc.displayGuiScreen(new RestoreScreen(SingleplayerRestoreFlow.screenText(true)));
+                mc.displayGuiScreen(new RestoreScreen());
+            }
+            return;
+        }
+        if (mc.world != null && !SingleplayerRestoreFlow.waiting()) {
+            // A restore being prepared: its screen covers the world, and goes once the restore ends.
+            if (SingleplayerRestoreFlow.coversWorld()) {
+                if (!(mc.currentScreen instanceof RestoreScreen)) {
+                    mc.displayGuiScreen(new RestoreScreen());
+                }
+            } else if (mc.currentScreen instanceof RestoreScreen) {
+                mc.displayGuiScreen(null);
             }
             return;
         }
         if (mc.world == null && SingleplayerRestoreFlow.waiting()) {
             String text = SingleplayerRestoreFlow.screenText(mc.currentScreen instanceof GuiMainMenu);
             if (text != null) {
-                mc.displayGuiScreen(new RestoreScreen(text));
+                mc.displayGuiScreen(new RestoreScreen());
             }
             String folder = SingleplayerRestoreFlow.takeWorldToReopen();
             if (folder != null) {

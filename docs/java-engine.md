@@ -989,7 +989,9 @@ every program reads through that same cache, so the game sees a file just writte
 as if it were on the disk, and a power cut is the only thing that tells the two apart. A
 rename may reach the disk before the data it names. So `restore --swap-into` (a restore
 made for a swap) flushes everything it wrote before it returns (`FileOps.forceTree`), while
-the game still runs the world being replaced; the swap's moves are renames of data already
+the game still runs the world being replaced (on macOS a plain sync per file and one drive
+flush at the end, which empties the drive's whole cache: a 3,370-file world took 0.16 s
+instead of 19 s with a drive flush per file); the swap's moves are renames of data already
 on the disk, each flushed with its folders before the next step is recorded
 (`ModCommands.move`), and a swap cut short is undone or finished as above, from either side
 whole. A move across drives copies, flushes the copy and renames it into place before it

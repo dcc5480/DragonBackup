@@ -43,4 +43,32 @@ public final class SingleplayerCompat {
     public static void openWorld(Minecraft client, String worldFolder) {
         client.createWorldOpenFlows().loadLevel(new TitleScreen(), worldFolder);
     }
+
+    // The restore screen while a restore is prepared over the world: here the game's message
+    // screen, with the progress in its one line, put up again as the line changes.
+    private static net.minecraft.client.gui.screens.Screen restoreScreen;
+    private static String restoreLine;
+
+    /** Whether the restore screen is up, and shows what it should. */
+    public static boolean showsRestoreScreen(Minecraft client) {
+        return isRestoreScreen(client) && io.github.dcc5480.dragonbackup.SingleplayerRestoreFlow.line().equals(restoreLine);
+    }
+
+    /** Whether the screen up is the restore screen, current or not. */
+    public static boolean isRestoreScreen(Minecraft client) {
+        return restoreScreen != null && client.screen == restoreScreen;
+    }
+
+    /** Puts up the restore screen. */
+    public static void showRestoreScreen(Minecraft client) {
+        restoreLine = io.github.dcc5480.dragonbackup.SingleplayerRestoreFlow.line();
+        showMessage(client, restoreLine);
+        restoreScreen = client.screen;
+    }
+
+    /** Back to the world. */
+    public static void closeScreen(Minecraft client) {
+        restoreScreen = null;
+        client.setScreen(null);
+    }
 }

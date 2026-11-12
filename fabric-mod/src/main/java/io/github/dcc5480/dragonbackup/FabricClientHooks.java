@@ -16,6 +16,17 @@ public final class FabricClientHooks {
             }
             return;
         }
+        if (client.world != null && !SingleplayerRestoreFlow.waiting()) {
+            // A restore being prepared: its screen covers the world, and goes once the restore ends.
+            if (SingleplayerRestoreFlow.coversWorld()) {
+                if (!SingleplayerCompat.showsRestoreScreen(client)) {
+                    SingleplayerCompat.showRestoreScreen(client);
+                }
+            } else if (SingleplayerCompat.isRestoreScreen(client)) {
+                SingleplayerCompat.closeScreen(client);
+            }
+            return;
+        }
         if (client.world == null && SingleplayerRestoreFlow.waiting()) {
             String text = SingleplayerRestoreFlow.screenText(SingleplayerCompat.isAtTitleScreen(client));
             if (text != null) {

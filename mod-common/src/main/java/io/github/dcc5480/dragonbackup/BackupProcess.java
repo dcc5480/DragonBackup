@@ -862,6 +862,10 @@ public class BackupProcess {
             return by != null;
         }
 
+        synchronized boolean committed() {
+            return committed;
+        }
+
         private boolean halted;
 
         /** Stops the running copy for a reason other than a cancel (too little space left). */
@@ -2660,6 +2664,12 @@ public class BackupProcess {
             helper.startTime = startTime;
             helper.restoreForceHint = restoreForceHint();
 
+            boolean screen = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
+            if (screen) {
+                // Its screen covers the world from now on (SingleplayerRestoreFlow), with a Cancel button.
+                String player = helper.request != null && helper.request.name != null ? helper.request.name : "the player";
+                SingleplayerRestoreFlow.preparing(() -> helper.canceller.cancel(player), helper.canceller::committed);
+            }
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
                 String storeMissing = StoreLocation.unavailable();
@@ -2875,6 +2885,9 @@ public class BackupProcess {
                     }
                     helper.finishCancelled((chunks != null ? "Chunk restore" : "Restore") + " cancelled by " + helper.canceller.by()
                         + "; the world was not changed.");
+                }
+                if (screen && !prepared) {
+                    SingleplayerRestoreFlow.ended();  // back to the world, with what happened in chat
                 }
                 helper.activeBackupProcess = null;
                 currentRestoreTask = null;

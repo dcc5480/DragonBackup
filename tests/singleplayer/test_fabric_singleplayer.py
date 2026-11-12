@@ -11,7 +11,7 @@ import pytest
 
 from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
-                            wait_for_restore_state)
+                            held_lock, wait_for_restore_state)
 from harness.world import block_at, day_time
 
 # Every Fabric target, plus the ends of each jar's declared range (see test_fabric_server).
@@ -133,6 +133,57 @@ def test_restore_closes_the_game_when_the_world_stays_in_use(tmp_path):
         mark = client.line_count()
         client.open_world(WORLD)
         client.wait_log(r'restore was finished after Minecraft closed', timeout=60, start=mark)
+        client.leave_world()
+    finally:
+        client.quit()
+
+
+# One version for each RestoreScreen of fabric-mod/src/compat/singleplayer-*; the others show
+# the game's message screen, without Cancel.
+@pytest.mark.parametrize('mc_version', ['1.14.4', '1.16.5', '1.17.1', '1.20.4', '1.21.11'])
+def test_the_restore_screen_covers_the_world_from_the_start_and_cancels(tmp_path, mc_version):
+    """From the moment a restore is confirmed, its screen covers the world (nothing done there
+    meanwhile would be kept), with the progress and a Cancel button. The pre-restore backup is
+    kept waiting here (the store held, as by another program) so the screen can be looked at:
+    Cancel stops the restore and goes back to the world, unchanged; the restore asked for
+    again then runs through. Screenshots of the screen go to the test's folder."""
+    mods = [built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version), built_autopilot_jar(mc_version)]
+    client = TestClient(tmp_path / 'client', mc_version, mods, dragonbackup_config=TestServer.engine_config())
+    client.prepare()
+    install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
+    world = client.saves / WORLD
+
+    client.start()
+    try:
+        client.open_world(WORLD)
+        client.command('forceload add 0 0')
+        client.command(f'setblock {X} {Y} {Z} minecraft:gold_block')
+        time.sleep(1)
+        mark = client.command('dragonbackup start')
+        assert 'succeeded' in client.wait_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+        client.command(f'setblock {X} {Y} {Z} minecraft:diamond_block')
+        store_lock = next(client.root.glob('dragon_backups/**/write.lock'))
+        with held_lock(store_lock):
+            client.command('dragonbackup restore 0')
+            mark = client.command('dragonbackup restore confirm')
+            client.wait_log(r'Spawning backup process', timeout=300, start=mark)
+            time.sleep(3)
+            assert 'screen RestoreScreen' in client.request('screen'), 'no restore screen over the world'
+            client.screenshot(tmp_path / 'screenshots' / 'restore-preparing.png')
+            client.request('press', 'Cancel')
+            client.wait_log(r'Restore cancelled by', timeout=120, start=mark)
+            deadline = time.time() + 30
+            while 'screen none' not in client.request('screen') and time.time() < deadline:
+                time.sleep(0.5)
+            assert 'screen none' in client.request('screen'), 'the restore screen stayed after the cancel'
+            assert not client.lines_since(mark, r'\[Autopilot\] event left'), 'the world closed although cancelled'
+        client.screenshot(tmp_path / 'screenshots' / 'after-cancel.png')
+
+        mark = client.command('dragonbackup restore 0')
+        mark = client.command('dragonbackup restore confirm')
+        client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
+        client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
+        assert block_at(world, X, Y, Z) == 'minecraft:gold_block', 'the restore asked for again did not run through'
         client.leave_world()
     finally:
         client.quit()

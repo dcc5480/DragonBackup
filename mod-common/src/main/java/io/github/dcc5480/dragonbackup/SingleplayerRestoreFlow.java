@@ -6,6 +6,10 @@ package io.github.dcc5480.dragonbackup;
  * {@link #takeWorldToReopen} every client tick and performs the actions itself.
  *
  * <ol>
+ *   <li>From the moment the restore starts, its screen covers the world ({@link #coversWorld}),
+ *       with the progress and a Cancel button: nothing done in the world meanwhile would be
+ *       kept. From 1.14 on the screen pauses the game (the server still runs the mod's
+ *       tasks); before, pausing would stop those too, so it does not.</li>
  *   <li>The restore task prepares the restored world, then the platform calls
  *       {@link #requestLeave}.</li>
  *   <li>On the next client tick the client leaves the world, as the pause menu's "Save and
@@ -35,12 +39,84 @@ public final class SingleplayerRestoreFlow {
     private static volatile String text = RESTORING;
     private static volatile boolean textChanged;
     private static volatile long failedAt;
+    /** A restore is being prepared in the open world: its screen covers the world. */
+    private static volatile boolean preparing;
+    /** Cancels the restore being prepared (null: nothing to cancel). */
+    private static volatile Runnable canceller;
+    /** Whether the restore is prepared, and so can no longer be cancelled. */
+    private static volatile java.util.function.BooleanSupplier committed;
+    private static volatile boolean cancelling;
 
     private SingleplayerRestoreFlow() {
     }
 
+    /** The restore task started in a singleplayer world: its screen covers the world until it closes or the restore ends. */
+    static void preparing(Runnable cancel, java.util.function.BooleanSupplier isCommitted) {
+        canceller = cancel;
+        committed = isCommitted;
+        cancelling = false;
+        preparing = true;
+    }
+
+    /** The restore ended (failed, or cancelled) without the world closing for it: back to the world. */
+    static void ended() {
+        preparing = false;
+        canceller = null;
+    }
+
+    /** Client tick, in a world: whether the restore screen should cover it. */
+    public static boolean coversWorld() {
+        return preparing && !waiting;
+    }
+
+    /** Whether the screen offers Cancel: the restore is still being prepared and not already being cancelled. */
+    public static boolean cancellable() {
+        java.util.function.BooleanSupplier isCommitted = committed;
+        return preparing && !waiting && canceller != null && !cancelling && (isCommitted == null || !isCommitted.getAsBoolean());
+    }
+
+    /** The screen's Cancel button. */
+    public static void cancel() {
+        Runnable cancel = canceller;
+        if (cancel != null && !cancelling) {
+            cancelling = true;
+            cancel.run();
+        }
+    }
+
+    /** The restore's progress for the screen's bar, 0 to 1, or -1 when there is none to show. */
+    public static double progress() {
+        ProgressTracker tracker = ProgressTracker.current();
+        return preparing && !waiting && tracker != null && tracker.isRestore() ? tracker.fraction() : -1;
+    }
+
+    /** The screen's title: what is happening as a whole. */
+    public static String title() {
+        if (preparing && !waiting) {
+            return cancelling ? "Cancelling the restore..." : RESTORING;
+        }
+        return text;
+    }
+
+    /** The line under the title: "Backing up the world first: 42%, about 1 min left", or "" when there is none. */
+    public static String detail() {
+        ProgressTracker tracker = ProgressTracker.current();
+        if (!preparing || waiting || cancelling || tracker == null || !tracker.isRestore()) {
+            return "";
+        }
+        String activity = tracker.activity();
+        return Character.toUpperCase(activity.charAt(0)) + activity.substring(1) + ": " + tracker.describe();
+    }
+
+    /** For a version without a screen of its own: the title and the progress in one line. */
+    public static String line() {
+        String detail = detail();
+        return detail.isEmpty() ? title() : title() + " " + detail;
+    }
+
     /** Asks the client to leave the current world; {@code worldFolder} is reopened if {@code reopen}. */
     public static void requestLeave(String worldFolder, boolean reopen) {
+        canceller = null;
         reopenWorldFolder = reopen ? worldFolder : null;
         swapSucceeded = false;
         swapPending = true;
@@ -52,6 +128,7 @@ public final class SingleplayerRestoreFlow {
 
     /** Called after the integrated server stopped, whether or not a swap ran. */
     static void swapFinished(boolean succeeded) {
+        preparing = false;
         swapSucceeded = succeeded;
         if (!succeeded && waiting) {
             failedAt = System.currentTimeMillis();

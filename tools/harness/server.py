@@ -165,6 +165,28 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     return jar
 
 
+class held_lock:
+    """Holds a file's lock as another program would: a store's write.lock held keeps a backup
+    (the engine waits for it) from finishing, so a test can act while one runs."""
+
+    def __init__(self, path: Path):
+        self.file = open(path, 'a+b')
+
+    def __enter__(self):
+        if os.name == 'nt':
+            import msvcrt
+            self.file.seek(0)
+            msvcrt.locking(self.file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.lockf(self.file, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()  # releases the lock
+        return False
+
+
 def wait_for_restore_state(root: Path, statuses, timeout: float = 600) -> dict:
     """The restore state the mod writes beside the game folder, once its status is one of
     statuses. Any end but "swapped" is printed with why and the restore helper's log (pytest

@@ -23,6 +23,17 @@ final class ForgeClient {
             }
             return;
         }
+        if (client.level != null && !SingleplayerRestoreFlow.waiting()) {
+            // A restore being prepared: its screen covers the world, and goes once the restore ends.
+            if (SingleplayerRestoreFlow.coversWorld()) {
+                if (!SingleplayerCompat.showsRestoreScreen(client)) {
+                    SingleplayerCompat.showRestoreScreen(client);
+                }
+            } else if (SingleplayerCompat.isRestoreScreen(client)) {
+                SingleplayerCompat.closeScreen(client);
+            }
+            return;
+        }
         if (client.level == null && SingleplayerRestoreFlow.waiting()) {
             String text = SingleplayerRestoreFlow.screenText(SingleplayerCompat.isAtTitleScreen(client));
             if (text != null) {

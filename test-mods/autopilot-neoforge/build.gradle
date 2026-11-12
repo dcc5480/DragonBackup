@@ -22,6 +22,8 @@ java {
     toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
 }
 sourceSets.main.java.srcDir "../../mojang-compat/${singleplayer}/java"
+// The compat calls use the mod's shared code (the restore screen follows SingleplayerRestoreFlow).
+sourceSets.main.java.srcDir '../../mod-common/src/main/java'
 sourceSets.main.java.srcDir(release >= 2600 ? '../../mojang-compat/chat-v26/java' : '../../mojang-compat/chat-v121/java')
 sourceSets.main.java.srcDir(release >= 2005 ? 'src/ticks-v205/java' : 'src/ticks-v202/java')
 // The mod's pack.mcmeta for NeoForge 20.3-20.4 (see ../../neoforge-mod/build.gradle).
@@ -34,9 +36,10 @@ neoForge {
 }
 
 // Compiled against, not packaged: the mod ships these classes, and NeoForge refuses two
-// mods with the same package. The autopilot is only ever installed next to the mod.
+// mods with the same package. The autopilot is only ever installed next to the mod. Files
+// only: an excluded folder would take the autopilot's own classes with it.
 jar {
-    exclude 'io/github/dcc5480/dragonbackup/compat/**'
+    exclude { !it.directory && it.path.startsWith('io/github/dcc5480/dragonbackup/') && !it.path.startsWith('io/github/dcc5480/dragonbackup/autopilot/') }
 }
 
 processResources {

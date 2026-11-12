@@ -1,7 +1,6 @@
 package io.github.dcc5480.dragonbackup.compat;
 
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.SaveLevelScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
 
 /** Singleplayer client actions for Minecraft 1.16 (see build.gradle for the version rule). */
@@ -30,9 +29,9 @@ public final class SingleplayerCompat {
         client.disconnect();
     }
 
-    /** The game's own screen with a message and no buttons, as for "Saving world". */
+    /** The restore screen saying {@code text} (SingleplayerRestoreFlow's), as the game's "Saving world" does. */
     public static void showMessage(MinecraftClient client, String text) {
-        client.openScreen(new SaveLevelScreen(ChatCompat.literal(text)));
+        client.openScreen(new RestoreScreen());
     }
 
     public static void showTitle(MinecraftClient client) {
@@ -42,5 +41,25 @@ public final class SingleplayerCompat {
     /** Opens a singleplayer world by its folder name in the saves directory. */
     public static void openWorld(MinecraftClient client, String worldFolder) {
         client.startIntegratedServer(worldFolder);
+    }
+
+    /** Whether the restore screen is up, and shows what it should. */
+    public static boolean showsRestoreScreen(MinecraftClient client) {
+        return client.currentScreen instanceof RestoreScreen;
+    }
+
+    /** Whether the screen up is the restore screen, current or not. */
+    public static boolean isRestoreScreen(MinecraftClient client) {
+        return client.currentScreen instanceof RestoreScreen;
+    }
+
+    /** Puts up the restore screen; it follows the restore by itself. */
+    public static void showRestoreScreen(MinecraftClient client) {
+        client.openScreen(new RestoreScreen());
+    }
+
+    /** Back to the world. */
+    public static void closeScreen(MinecraftClient client) {
+        client.openScreen(null);
     }
 }

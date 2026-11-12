@@ -1,7 +1,6 @@
 package io.github.dcc5480.dragonbackup.compat;
 
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.MessageScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.world.ClientWorld;
 
@@ -31,9 +30,29 @@ public final class SingleplayerCompat {
         client.disconnectWithSavingScreen();
     }
 
-    /** The game's own screen with a message and no buttons, as for "Saving world". */
+    /** The restore screen saying {@code text} (SingleplayerRestoreFlow's), as the game's "Saving world" does. */
     public static void showMessage(MinecraftClient client, String text) {
-        client.setScreen(new MessageScreen(ChatCompat.literal(text)));
+        client.setScreen(new RestoreScreen());
+    }
+
+    /** Whether the restore screen is up, and shows what it should. */
+    public static boolean showsRestoreScreen(MinecraftClient client) {
+        return client.currentScreen instanceof RestoreScreen;
+    }
+
+    /** Whether the screen up is the restore screen, current or not. */
+    public static boolean isRestoreScreen(MinecraftClient client) {
+        return client.currentScreen instanceof RestoreScreen;
+    }
+
+    /** Puts up the restore screen; it follows the restore by itself. */
+    public static void showRestoreScreen(MinecraftClient client) {
+        client.setScreen(new RestoreScreen());
+    }
+
+    /** Back to the world. */
+    public static void closeScreen(MinecraftClient client) {
+        client.setScreen(null);
     }
 
     public static void showTitle(MinecraftClient client) {

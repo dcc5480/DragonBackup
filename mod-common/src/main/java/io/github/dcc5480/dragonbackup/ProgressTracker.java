@@ -198,6 +198,15 @@ final class ProgressTracker {
         return restore ? "backing up the world first" : "backing up";
     }
 
+    /** How far it is, 0 to 1. */
+    double fraction() {
+        return estimate.fraction();
+    }
+
+    boolean isRestore() {
+        return restore;
+    }
+
     /** "42%, about 3 min left" (or "estimating the time left" while it settles). */
     String describe() {
         long left = estimate.secondsLeft();

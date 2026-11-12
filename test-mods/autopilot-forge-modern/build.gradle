@@ -30,13 +30,17 @@ legacyForge {
     version = "${mcVersion}-${project.forge_version}"
 }
 
+// The compat calls use the mod's shared code (the restore screen follows SingleplayerRestoreFlow).
+sourceSets.main.java.srcDir '../../mod-common/src/main/java'
+
 // Compiled against, not packaged: the mod ships these classes, and Forge refuses two mods
-// with the same package. The autopilot is only ever installed next to the mod.
+// with the same package. The autopilot is only ever installed next to the mod. Files only:
+// an excluded folder would take the autopilot's own classes with it.
 tasks.named('reobfJar') {
-    exclude 'io/github/dcc5480/dragonbackup/compat/**'
+    exclude { !it.directory && it.path.startsWith('io/github/dcc5480/dragonbackup/') && !it.path.startsWith('io/github/dcc5480/dragonbackup/autopilot/') }
 }
 jar {
-    exclude 'io/github/dcc5480/dragonbackup/compat/**'
+    exclude { !it.directory && it.path.startsWith('io/github/dcc5480/dragonbackup/') && !it.path.startsWith('io/github/dcc5480/dragonbackup/autopilot/') }
 }
 
 processResources {
