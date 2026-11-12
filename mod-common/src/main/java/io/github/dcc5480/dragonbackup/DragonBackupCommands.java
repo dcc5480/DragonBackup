@@ -950,7 +950,7 @@ public final class DragonBackupCommands {
                         pendingRestoreRequest = null;
                         source.sendMessage(problem);
                     } else {
-                        awaitRestoreConfirmation(source, request);
+                        awaitRestoreConfirmation(server, source, request);
                     }
                 } finally {
                     request.checking = false;
@@ -963,7 +963,7 @@ public final class DragonBackupCommands {
         return 1;
     }
 
-    private static void awaitRestoreConfirmation(CommandSender source, PendingRestoreRequest request) {
+    private static void awaitRestoreConfirmation(ServerPlatform server, CommandSender source, PendingRestoreRequest request) {
         if (BackupProcess.isOperationRunning()) {
             // Started while the snapshots were being looked up.
             pendingRestoreRequest = null;
@@ -985,7 +985,8 @@ public final class DragonBackupCommands {
             source.sendMessage(ENVIRONMENT_TRUST_WARNING);
         }
         source.sendMessage("§6[DragonBackup] To start a restore, read the instructions by running '/dragonbackup restore help (page)'.");
-        if (snapshotVersion != null) {
+        // Alone in a singleplayer world, the restore screen covers the world from the confirm on.
+        if (snapshotVersion != null && (!(server.isSingleplayer() && server.isClient()) || server.onlinePlayers().size() > 1)) {
             source.sendMessage("§6[DragonBackup] Once it starts, nothing done in the world until it is done is kept: the restore replaces it.");
         }
         source.sendMessage("§6[DragonBackup] Run /dragonbackup restore confirm within 10m to begin (/dragonbackup restore cancel: don't).");

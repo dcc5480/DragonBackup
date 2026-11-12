@@ -521,3 +521,38 @@ def test_a_linked_world_is_restored_only_when_allowed(tmp_path, mc_version):
     assert server.world.is_symlink() or getattr(os.path, 'isjunction', lambda p: False)(server.world)
     assert (elsewhere / 'level.dat').is_file()
     assert not (elsewhere / 'made-after-the-backup.txt').exists()
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='makes a second disk with hdiutil (macOS)')
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_restore_with_the_backups_on_another_drive_is_prepared_beside_the_world(tmp_path, mc_version):
+    """With the store and temp copies on another drive, a world restore is prepared on the
+    world's drive (.dragonbackup-restore-sessions beside it), so the swap renames: what it
+    replaced is kept there, and the world is restored."""
+    image, volume = tmp_path / 'disk.sparseimage', tmp_path / 'volume'
+    subprocess.run(['hdiutil', 'create', '-size', '3g', '-fs', 'APFS', '-volname', 'DBOTHER', '-type', 'SPARSE', str(image)],
+                   check=True, capture_output=True)
+    volume.mkdir()
+    subprocess.run(['hdiutil', 'attach', '-nobrowse', '-mountpoint', str(volume), str(image)], check=True, capture_output=True)
+    try:
+        store = volume / 'store'
+        store.mkdir()  # backupStore outside the game folder must exist
+        server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                            dragonbackup_config=TestServer.engine_config(backupStore=str(store), tempCopyBase=str(volume / 'temp')))
+        with server:
+            assert 'succeeded' in start_backup(server)
+            (server.world / 'made-after-the-backup.txt').write_text('gone after the restore\n')
+            server.command('dragonbackup restore 0')
+            server.command('dragonbackup restore confirm')
+            server.wait_for_exit(900)
+        state = wait_for_restore_state(server.root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
+        assert state['status'] == 'swapped', state
+        sessions = server.world.parent / '.dragonbackup-restore-sessions'
+        assert Path(state['restore_session_root']).parent == sessions, state['restore_session_root']
+        kept = list(sessions.glob('dragonbackup_restore_*/rollback/*/made-after-the-backup.txt'))
+        assert kept, 'what the restore replaced is not kept beside the world'
+        assert not (server.world / 'made-after-the-backup.txt').exists()
+        assert (server.world / 'level.dat').is_file()
+        assert not list((volume / 'temp').glob('restore-sessions/dragonbackup_restore_*')), 'prepared on the other drive'
+    finally:
+        subprocess.run(['hdiutil', 'detach', '-force', str(volume)], capture_output=True)

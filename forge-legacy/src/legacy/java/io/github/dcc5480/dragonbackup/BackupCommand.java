@@ -116,6 +116,13 @@ public class BackupCommand extends CommandBase {
             }
 
             @Override
+            public void disconnect(String reason) {
+                if (sender instanceof EntityPlayerMP) {
+                    ((EntityPlayerMP) sender).playerNetServerHandler.kickPlayerFromServer(reason);
+                }
+            }
+
+            @Override
             public String name() {
                 return sender.getCommandSenderName();
             }

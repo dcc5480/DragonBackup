@@ -30,4 +30,9 @@ final class VersionCalls {
     static void actionBar(EntityPlayerMP player, String message) {
         player.connection.sendPacket(new SPacketChat(new TextComponentString(message), (byte) 2));
     }
+
+    /** Disconnects a player, showing them {@code reason}. */
+    static void disconnect(EntityPlayerMP player, String reason) {
+        player.connection.disconnect(reason);
+    }
 }

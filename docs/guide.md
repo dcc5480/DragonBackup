@@ -304,10 +304,13 @@ In singleplayer, the restore screen covers the world from the moment you confirm
 nothing done in the world until the restore is done would be kept: it shows what the restore
 is doing, a progress bar and a Cancel button, which stops the restore and takes you back to
 the world as it was. (From Minecraft 1.14 the game is paused meanwhile; before, it keeps
-running behind the screen, as pausing would also stop the restore. Fabric 1.19-1.20.2,
-Forge from 1.17, NeoForge and Minecraft 26 show the game's own message screen instead, with
-the progress as text and no Cancel button.) On a server, players
-keep playing until the server closes for the swap; what they do meanwhile is not kept.
+running behind the screen, as pausing would also stop the restore.) On a server, a world or
+environment restore first disconnects the players without a Dragon Backup permission
+level, and anyone without one who joins until it is done ("This server is restoring a
+backup"), since what they did would not be kept; players with a level stay to follow it
+(and those who may, to cancel it) until the server closes for the swap, and are told that
+nothing done meanwhile is kept. A chunk restore keeps everything outside its chunks, and
+disconnects no one.
 The restore is written to a new folder, saved to the disk for good, and swapped in once the
 world has closed; in singleplayer the world then opens again. Quitting the game (or
 stopping the server) before the restore is ready cancels it, and chat says so at the next
@@ -545,6 +548,28 @@ wait while the move runs. Nothing is ever merged: if the new folder already hold
 or the move fails, the backups stay where they were, new backups go there too, and chat
 says why each time a world opens, until the move succeeds or `backupStore` is set back.
 Where the backups are now is recorded in `store-location.json` next to the settings.
+
+**Backups on a separate drive.** With the store (or `tempCopyBase`) on another drive than
+the world:
+
+- Each backup copies the world to `tempCopyBase` (the store's drive by default) while
+  saving is paused, then stores only what changed. The copy is a full one across drives, so
+  `tempCopyBase` on the world's drive keeps that pause shorter; on APFS (macOS), Btrfs and
+  XFS the copy is then instant and takes no space.
+- A world restore is prepared on the world's own drive when it has room for a copy of the
+  world and the usual reserve (1 GB, or a tenth of the world if more): in
+  `.dragonbackup-restore-sessions`, a hidden folder in the folder holding the world (`saves/`
+  in singleplayer, the server folder on a server). The restore reads the backups from the
+  other drive and writes the restored world there while the game still runs, so the swap,
+  once the world closes, only renames: the world aside, the restored one into its place.
+  What it replaced stays there until the second backup after, as always.
+- Without that room it is prepared on the backups' drive instead, and the swap copies both
+  worlds across drives while the world is closed (each copy written to the disk for good
+  before the original goes), which takes longer.
+- An environment restore is always prepared beside the game folder, on its drive.
+
+Environment backups leave `.dragonbackup-restore-sessions` out, and environment restores keep
+it, so a restore's copy is never backed up or removed by mistake.
 
 A folder outside the game folder must exist: the path given as `backupStore` is not created
 (create it once), and once backups are there, a missing folder is never made again in its

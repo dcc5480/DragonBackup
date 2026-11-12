@@ -52,4 +52,10 @@ public interface CommandSender {
      * after their Dragon Backup level changed. Nothing to do for others.
      */
     void refreshCommands();
+
+    /**
+     * Disconnects a player from the server, showing them {@code reason}; nothing for the
+     * console and command blocks. (Not a default method either.)
+     */
+    void disconnect(String reason);
 }

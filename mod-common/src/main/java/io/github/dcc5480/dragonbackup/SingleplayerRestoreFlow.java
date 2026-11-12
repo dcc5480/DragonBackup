@@ -108,12 +108,6 @@ public final class SingleplayerRestoreFlow {
         return Character.toUpperCase(activity.charAt(0)) + activity.substring(1) + ": " + tracker.describe();
     }
 
-    /** For a version without a screen of its own: the title and the progress in one line. */
-    public static String line() {
-        String detail = detail();
-        return detail.isEmpty() ? title() : title() + " " + detail;
-    }
-
     /** Asks the client to leave the current world; {@code worldFolder} is reopened if {@code reopen}. */
     public static void requestLeave(String worldFolder, boolean reopen) {
         canceller = null;

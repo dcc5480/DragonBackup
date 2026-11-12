@@ -19,7 +19,7 @@ import java.nio.file.Paths;
 /**
  * Test-only driver for a singleplayer client, controlled by the test harness (same protocol
  * as the Fabric autopilot): the harness writes "<id> <op> <argument>" to
- * autopilot/request.txt, with ops open_world, command, leave_world and quit; each runs once
+ * autopilot/request.txt, with ops open_world, command, leave_world, screenshot, press, screen and quit; each runs once
  * on the client thread and is acknowledged in the log as "[Autopilot] ack <id> ok|error",
  * and state changes are logged as "[Autopilot] event title_screen|joined|left".
  * While a world it was asked to open loads, it answers the "Worlds using Experimental
@@ -90,6 +90,19 @@ public final class Autopilot {
                 case "leave_world":
                     SingleplayerCompat.leaveToTitle(client);
                     break;
+                case "screenshot":  // saved to screenshots/, as F2 does
+                    net.minecraft.client.Screenshot.grab(client.gameDirectory, mainRenderTarget(client), message -> { });
+                    break;
+                case "press":
+                    if (!pressLabelled(screen(client), argument)) {
+                        log("ack " + id + " error no active button " + argument);
+                        return;
+                    }
+                    break;
+                case "screen":
+                    Screen shown = screen(client);
+                    log("ack " + id + " ok screen " + (shown == null ? "none" : shown.getClass().getSimpleName()));
+                    return;
                 case "quit":
                     client.stop();
                     break;
@@ -135,6 +148,29 @@ public final class Autopilot {
             return (Screen) gui.getClass().getMethod("screen").invoke(gui);
         } catch (ReflectiveOperationException | ClassCastException e) {
             return null;
+        }
+    }
+
+    /** Presses the screen's active button labelled {@code label}; false if it has none. */
+    private static boolean pressLabelled(Screen screen, String label) {
+        if (screen != null) {
+            for (GuiEventListener child : screen.children()) {
+                if (child instanceof Button button && button.active && label.equals(button.getMessage().getString())) {
+                    press(button);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The game's picture: Minecraft.getMainRenderTarget() up to 26.1, GameRenderer.mainRenderTarget() since 26.2. */
+    private static com.mojang.blaze3d.pipeline.RenderTarget mainRenderTarget(Minecraft client) throws ReflectiveOperationException {
+        try {
+            return (com.mojang.blaze3d.pipeline.RenderTarget) Minecraft.class.getMethod("getMainRenderTarget").invoke(client);
+        } catch (NoSuchMethodException e) {
+            Object renderer = Minecraft.class.getField("gameRenderer").get(client);
+            return (com.mojang.blaze3d.pipeline.RenderTarget) renderer.getClass().getMethod("mainRenderTarget").invoke(renderer);
         }
     }
 

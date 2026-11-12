@@ -34,7 +34,7 @@ def compatVariants = [
     'chat': mcAtLeast(20, 0) ? 'v120' : mcAtLeast(19, 0) ? 'v119' : mcAtLeast(17, 0) ? 'v117'
         : mcAtLeast(16, 0) ? 'v116' : mcAtLeast(14, 4) ? 'v1144' : 'v1141',
     // Leaving a singleplayer world to the title screen and opening one again.
-    'singleplayer': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(19, 0) ? 'v119'
+    'singleplayer': mcAtLeast(21, 6) ? 'v1216' : mcAtLeast(20, 3) ? 'v1203' : mcAtLeast(20, 0) ? 'v120' : mcAtLeast(19, 0) ? 'v119'
         : mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'v114',
     // A player's address: Yarn names 1.14's method getServerBrand.
     'player': mcAtLeast(16, 0) ? 'v116' : 'v114',
@@ -46,7 +46,7 @@ if (unobfuscated) {
     // 26.1 keeps screens on Minecraft; 26.2 moved them to Gui.
     def singleplayer = mcVersionParts[1] >= 2 ? 'singleplayer-v262' : 'singleplayer-v1216'
     sourceSets.main.java.srcDirs = ['src/unobf/java'] +
-        ['chat-v26', 'permission-v12111', singleplayer, 'worldroot'].collect { "../mojang-compat/${it}/java" }
+        ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26'].collect { "../mojang-compat/${it}/java" }
 } else {
     compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
 }

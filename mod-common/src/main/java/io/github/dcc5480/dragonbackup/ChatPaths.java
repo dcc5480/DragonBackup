@@ -196,6 +196,11 @@ final class ChatPaths {
         }
 
         @Override
+        public void disconnect(String reason) {
+            inner.disconnect(reason);
+        }
+
+        @Override
         public boolean equals(Object o) {
             return o instanceof Shortened ? inner.equals(((Shortened) o).inner) : inner.equals(o);
         }

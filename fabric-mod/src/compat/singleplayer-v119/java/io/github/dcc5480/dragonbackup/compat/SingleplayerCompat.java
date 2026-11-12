@@ -1,10 +1,9 @@
 package io.github.dcc5480.dragonbackup.compat;
 
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.MessageScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
 
-/** Singleplayer client actions for Minecraft 1.19–1.20.2 (see build.gradle for the version rule). */
+/** Singleplayer client actions for Minecraft 1.19–1.19.4 (see build.gradle for the version rule). */
 public final class SingleplayerCompat {
     private SingleplayerCompat() {
     }
@@ -30,9 +29,9 @@ public final class SingleplayerCompat {
         client.disconnect();
     }
 
-    /** The game's own screen with a message and no buttons, as for "Saving world". */
+    /** The restore screen saying {@code text} (SingleplayerRestoreFlow's), as the game's "Saving world" does. */
     public static void showMessage(MinecraftClient client, String text) {
-        client.setScreen(new MessageScreen(ChatCompat.literal(text)));
+        client.setScreen(new RestoreScreen());
     }
 
     public static void showTitle(MinecraftClient client) {
@@ -44,31 +43,23 @@ public final class SingleplayerCompat {
         client.createIntegratedServerLoader().start(new TitleScreen(), worldFolder);
     }
 
-    // The restore screen while a restore is prepared over the world: here the game's message
-    // screen, with the progress in its one line, put up again as the line changes.
-    private static net.minecraft.client.gui.screen.Screen restoreScreen;
-    private static String restoreLine;
-
     /** Whether the restore screen is up, and shows what it should. */
     public static boolean showsRestoreScreen(MinecraftClient client) {
-        return isRestoreScreen(client) && io.github.dcc5480.dragonbackup.SingleplayerRestoreFlow.line().equals(restoreLine);
+        return client.currentScreen instanceof RestoreScreen;
     }
 
     /** Whether the screen up is the restore screen, current or not. */
     public static boolean isRestoreScreen(MinecraftClient client) {
-        return restoreScreen != null && client.currentScreen == restoreScreen;
+        return client.currentScreen instanceof RestoreScreen;
     }
 
-    /** Puts up the restore screen. */
+    /** Puts up the restore screen; it follows the restore by itself. */
     public static void showRestoreScreen(MinecraftClient client) {
-        restoreLine = io.github.dcc5480.dragonbackup.SingleplayerRestoreFlow.line();
-        showMessage(client, restoreLine);
-        restoreScreen = client.currentScreen;
+        client.setScreen(new RestoreScreen());
     }
 
     /** Back to the world. */
     public static void closeScreen(MinecraftClient client) {
-        restoreScreen = null;
         client.setScreen(null);
     }
 }

@@ -80,6 +80,8 @@ sourceSets.main.java.srcDir new File(forgeModern, 'src/ticks-v115/java')
 if (v115) {
     sourceSets.main.java.srcDir 'src/compat-v115/java'
 }
+// The restore screen, written in this build's own names (1.15 and 1.16 differ from both Mojang's later ones).
+sourceSets.main.java.srcDir(v115 ? 'src/screen-v115/java' : 'src/screen-v116/java')
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'
 // mods.toml from forge-modern; this project's pack.mcmeta (1.16's pack format, or 1.15's from

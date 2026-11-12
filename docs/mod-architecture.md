@@ -72,7 +72,15 @@ A loader adapter implements two small interfaces from `mod-common/.../platform`:
   - `/save-all flush` + `/save-off`, and `/save-on`;
   - world time;
   - stopping the server, closing the client, or leaving to the title screen.
-- **`CommandSender`**, for whoever ran `/dragonbackup`: send a message, operator check, name.
+- **`CommandSender`**, for whoever ran `/dragonbackup` (and each online player): send a
+  message, operator check, name, and disconnect a player. While a world or environment
+  restore runs, `RestoreLockout` disconnects every second the players without a Dragon Backup
+  level, so no loader needs a join hook.
+
+A world (or chunk) restore is prepared in a session folder under the temp-copy base, or,
+when that is on another drive than the world, in `.dragonbackup-restore-sessions` beside the
+world when its drive has room (`worldRestoreSessionBase`), so the swap renames instead of
+copying across drives.
 
 The adapter also:
 
@@ -91,10 +99,12 @@ The adapter also:
    `coversWorld` says so, it keeps the restore screen over the world, and takes it away once
    the restore ends there. The restore screen (`RestoreScreen`, per family of Minecraft
    versions) shows `title`, `detail`, a bar from `progress` and a Cancel button
-   (`cancellable`, `cancel`): Fabric's `singleplayer-v114` to `v117`, `v1203` and `v1216`
-   compat folders and the Forge 1.5.2-1.12.2 mods; versions without one (Fabric 1.19-1.20.2,
-   the `mojang-compat` ones) show the game's message screen with `line`, put up again as it
-   changes.
+   (`cancellable`, `cancel`) on every version: Fabric's own in its `singleplayer-*` compat
+   folders, the Mojang-name builds' in `mojang-compat/screen-*` (by drawing API: 1.17-1.19.4,
+   1.20-1.20.1, 1.20.2-1.21.11, 26.x), Forge 1.15 and 1.16's in `forge-1165/src/screen-*`, and
+   the Forge 1.5.2-1.12.2 mods' own. A jar runs every version in its range, so where a range
+   crosses an API change (Fabric 1.19-1.19.4 and Forge 1.19-1.19.4 buttons, Fabric 1.20.2's
+   background) the screen tries the newer call and falls back to the older.
 
 Minecraft versions without a server-thread executor (1.7.10 and older) queue tasks in a
 `ServerTaskQueue` and run them from the server tick.

@@ -194,6 +194,13 @@ public class DragonBackupPlugin extends JavaPlugin {
             }
 
             @Override
+            public void disconnect(String reason) {
+                if (sender instanceof Player) {
+                    ((Player) sender).kickPlayer(reason);
+                }
+            }
+
+            @Override
             public String name() {
                 return sender.getName();
             }

@@ -81,9 +81,10 @@ public final class ScanPolicy {
         // as map mods' explored maps. Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
         // which it recreates) and saved logins of account mods (ReAuth's .ReAuth.cfg, OAuth's
-        // config/oauth.cfg).
+        // config/oauth.cfg). Last, where the mods prepare a world restore beside a server's
+        // world when the backups are on another drive (a copy of the world while it lasts).
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/cache/", "/coretweaks/cache/",
-                "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg"));
+                "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg", "/.dragonbackup-restore-sessions/"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 

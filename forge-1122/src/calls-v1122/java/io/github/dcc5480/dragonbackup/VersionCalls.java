@@ -29,4 +29,9 @@ final class VersionCalls {
     static void actionBar(EntityPlayerMP player, String message) {
         player.sendStatusMessage(new TextComponentString(message), true);
     }
+
+    /** Disconnects a player, showing them {@code reason}. */
+    static void disconnect(EntityPlayerMP player, String reason) {
+        player.connection.disconnect(new TextComponentString(reason));
+    }
 }

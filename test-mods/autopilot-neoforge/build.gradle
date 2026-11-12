@@ -22,6 +22,7 @@ java {
     toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
 }
 sourceSets.main.java.srcDir "../../mojang-compat/${singleplayer}/java"
+sourceSets.main.java.srcDir(release >= 2601 ? '../../mojang-compat/screen-v26/java' : '../../mojang-compat/screen-v1202/java')
 // The compat calls use the mod's shared code (the restore screen follows SingleplayerRestoreFlow).
 sourceSets.main.java.srcDir '../../mod-common/src/main/java'
 sourceSets.main.java.srcDir(release >= 2600 ? '../../mojang-compat/chat-v26/java' : '../../mojang-compat/chat-v121/java')

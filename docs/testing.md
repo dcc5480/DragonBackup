@@ -2,6 +2,8 @@
 
 Testing runs in layers, from fast checks that CI runs to real Minecraft servers. Automated layers should catch data-integrity problems before anything is tested by hand in game.
 
+**Sample data.** The repository holds everything the CI tests need: the chunk corpus in `tests/fixtures` and the generator that builds test worlds on a vanilla server ([below](#generated-sample-series)). Some tools also take larger sample worlds by preset name (`--preset lotr-1710`, for example): those are the maintainer's own worlds, kept in a gitignored `Sample Worlds/` folder and not published, so on another machine those steps are skipped and say so. `tmp/` is a gitignored scratch folder the tools make as needed for their outputs and logs.
+
 ## 1. Engine tests (CI, about 5 minutes)
 
 ```bash

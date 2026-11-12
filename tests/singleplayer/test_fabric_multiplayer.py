@@ -7,7 +7,7 @@ import time
 import pytest
 
 from harness.client import TestClient, built_autopilot_jar
-from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for
+from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for, held_lock
 
 VERSIONS = ['1.14.1', '1.21.5', '1.21.10', '1.21.11', '26.3']  # 1.21.2-1.21.10: the operator check's calls differ
 
@@ -40,5 +40,65 @@ def test_non_operators_cannot_use_dragonbackup(tmp_path, mc_version):
             time.sleep(3)
             allowed = chat_lines(client, mark)
             assert any('backup' in l.lower() for l in allowed), allowed
+        finally:
+            client.quit()
+
+
+# 1.20.2: the 1.20.1 jar disconnects through the method 1.20.2 moved; 26.3: Mojang's names.
+@pytest.mark.parametrize('mc_version', ['1.20.2', '1.21.11', '26.3'])
+def test_a_restore_disconnects_players_without_a_level(tmp_path, mc_version):
+    """A world restore on a server disconnects players without a Dragon Backup level, and
+    anyone without one who joins until it is done, as nothing they did would be kept; a player
+    with a level stays. The store is held (as by another program) so the restore stays in its
+    pre-restore backup, and each restore is cancelled from the console."""
+    mod, api = built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)
+    server = TestServer(tmp_path / 'server', mc_version, mods=[mod, api], dragonbackup_config=TestServer.engine_config())
+    client = TestClient(tmp_path / 'client', mc_version, [mod, api, built_autopilot_jar(mc_version)])
+    client.prepare()
+    with server:
+        address = f"127.0.0.1 {server.properties['server-port']}"
+        client.start(server=tuple(address.split(' ')))
+        try:
+            time.sleep(3)
+            mark = server.line_count()
+            server.command('dragonbackup start')
+            assert 'succeeded' in server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+            store_lock = next(p for p in server.root.glob('dragon_backups/*/write.lock') if p.parent.name != '_environments')
+
+            def restore_held(check):
+                with held_lock(store_lock):
+                    mark = server.line_count()
+                    server.command('dragonbackup restore 0')
+                    server.command('dragonbackup restore confirm')
+                    server.wait_for_log(r'Spawning backup process', timeout=300, start=mark)
+                    check(mark)
+                    server.command('dragonbackup cancel')
+                    server.wait_for_log(r'Restore cancelled by', timeout=120, start=mark)
+
+            # With a level (0: info and notifications), the player stays.
+            server.command(f'dragonbackup op {client.username} 0')
+            restore_held(lambda mark: (time.sleep(3), None)[1])
+            assert not server.lines_since(mark, r'Disconnecting .* for the restore'), 'a player with a level was disconnected'
+
+            # Without one, they are disconnected (the game shows why), and again when they come
+            # back meanwhile (a new client: the test autopilot joins servers only at its start).
+            server.command(f'dragonbackup deop {client.username}')
+
+            def kicked_twice(mark):
+                server.wait_for_log(rf'Disconnecting {client.username} for the restore', timeout=60, start=mark)
+                client.wait_log(r'disconnected with reason: This server is restoring a backup', timeout=60)
+                client.quit()
+                again = server.line_count()
+                client.start(server=tuple(address.split(' ')))
+                server.wait_for_log(rf'Disconnecting {client.username} for the restore', timeout=300, start=again)
+            restore_held(kicked_twice)
+
+            # Once it is over they may join again.
+            client.quit()
+            mark = server.line_count()
+            client.start(server=tuple(address.split(' ')))
+            server.wait_for_log(rf'{client.username} joined the game', timeout=300, start=mark)
+            time.sleep(3)
+            assert not server.lines_since(mark, r'Disconnecting .* for the restore'), 'the player was kept out after the restore ended'
         finally:
             client.quit()

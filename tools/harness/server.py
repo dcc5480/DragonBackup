@@ -550,6 +550,12 @@ class TestServer:
         with self._lock:
             return len(self.lines)
 
+    def lines_since(self, start: int, pattern: str) -> list:
+        """The log lines from line start on that match pattern."""
+        with self._lock:
+            lines = self.lines[start:]
+        return [line for line in lines if re.search(pattern, line)]
+
     def wait_for_exit(self, timeout: float = 900) -> None:
         """Wait for a server the mod is stopping (e.g. for a restore) to exit. The RCON
         connection is closed first: Minecraft 1.15 does not finish shutting down while an

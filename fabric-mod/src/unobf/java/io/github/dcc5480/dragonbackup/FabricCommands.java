@@ -111,6 +111,13 @@ public final class FabricCommands {
             }
 
             @Override
+            public void disconnect(String reason) {
+                if (source.getEntity() instanceof ServerPlayer) {
+                    ((ServerPlayer) source.getEntity()).connection.disconnect(ChatCompat.literal(reason));
+                }
+            }
+
+            @Override
             public String name() {
                 return source.getTextName();
             }

@@ -12,7 +12,7 @@ import java.nio.file.Paths;
 /**
  * Test-only driver for a Minecraft 26.x singleplayer client in Mojang names, controlled by
  * the test harness (same protocol as src/main's Autopilot): the harness writes "<id> <op> <argument>" to
- * autopilot/request.txt, with ops open_world, command, leave_world and quit; each runs once
+ * autopilot/request.txt, with ops open_world, command, leave_world, screenshot, press, screen and quit; each runs once
  * on the client thread and is acknowledged in the log as "[Autopilot] ack <id> ok|error",
  * and state changes are logged as "[Autopilot] event title_screen|joined|left".
  */
@@ -73,6 +73,16 @@ public final class Autopilot {
                 case "screenshot":  // saved to screenshots/, as F2 does
                     net.minecraft.client.Screenshot.grab(client.gameDirectory, mainRenderTarget(client), message -> { });
                     break;
+                case "press":
+                    if (!press(screen(client), argument)) {
+                        log("ack " + id + " error no active button " + argument);
+                        return;
+                    }
+                    break;
+                case "screen":
+                    Object screen = screen(client);
+                    log("ack " + id + " ok screen " + (screen == null ? "none" : screen.getClass().getSimpleName()));
+                    return;
                 case "quit":
                     client.stop();
                     break;
@@ -83,6 +93,33 @@ public final class Autopilot {
             log("ack " + id + " ok " + op);
         } catch (Throwable t) {
             log("ack " + id + " error " + t);
+        }
+    }
+
+    /** Presses the screen's active button labelled {@code label} (as Enter would); false if it has none. */
+    private static boolean press(Object screen, String label) {
+        if (!(screen instanceof net.minecraft.client.gui.screens.Screen)) {
+            return false;
+        }
+        for (Object element : ((net.minecraft.client.gui.screens.Screen) screen).children()) {
+            if (element instanceof net.minecraft.client.gui.components.Button) {
+                net.minecraft.client.gui.components.Button button = (net.minecraft.client.gui.components.Button) element;
+                if (button.active && label.equals(button.getMessage().getString())) {
+                    button.onPress(new net.minecraft.client.input.KeyEvent(257, 0, 0));
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The screen up, or null: Minecraft.screen on 26.1, Gui.screen() since 26.2 (by name, as below). */
+    private static Object screen(Minecraft client) throws ReflectiveOperationException {
+        try {
+            return Minecraft.class.getField("screen").get(client);
+        } catch (NoSuchFieldException e) {
+            Object gui = Minecraft.class.getField("gui").get(client);
+            return gui.getClass().getMethod("screen").invoke(gui);
         }
     }
 

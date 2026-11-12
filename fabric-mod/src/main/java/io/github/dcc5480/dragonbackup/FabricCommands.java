@@ -115,9 +115,44 @@ public final class FabricCommands {
             }
 
             @Override
+            public void disconnect(String reason) {
+                if (source.getEntity() instanceof ServerPlayerEntity) {
+                    FabricCommands.disconnect((ServerPlayerEntity) source.getEntity(), reason);
+                }
+            }
+
+            @Override
             public String name() {
                 return source.getName();
             }
         };
+    }
+
+    /**
+     * Disconnects a player with a reason. 1.20.2 moved disconnect to the handler's new
+     * superclass (intermediary class_8609.method_52396), which the 1.20.1 jar also runs:
+     * there it is found by its intermediary name.
+     */
+    static void disconnect(ServerPlayerEntity player, String reason) {
+        try {
+            player.networkHandler.disconnect(ChatCompat.literal(reason));
+        } catch (NoSuchMethodError v1202) {
+            String name = net.fabricmc.loader.api.FabricLoader.getInstance().getMappingResolver()
+                .mapMethodName("intermediary", "net.minecraft.class_8609", "method_52396", "(Lnet/minecraft/class_2561;)V");
+            try {
+                for (Class<?> c = player.networkHandler.getClass(); c != null; c = c.getSuperclass()) {
+                    for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                        if (m.getName().equals(name) && m.getParameterCount() == 1) {
+                            m.setAccessible(true);
+                            m.invoke(player.networkHandler, ChatCompat.literal(reason));
+                            return;
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Could not disconnect a player", e);
+            }
+            throw v1202;
+        }
     }
 }

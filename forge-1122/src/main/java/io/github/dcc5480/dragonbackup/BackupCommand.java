@@ -112,6 +112,13 @@ public class BackupCommand extends CommandBase {
             }
 
             @Override
+            public void disconnect(String reason) {
+                if (sender instanceof EntityPlayerMP) {
+                    VersionCalls.disconnect((EntityPlayerMP) sender, reason);
+                }
+            }
+
+            @Override
             public String name() {
                 return sender.getName();
             }

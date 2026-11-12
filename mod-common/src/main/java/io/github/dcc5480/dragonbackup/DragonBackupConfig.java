@@ -102,7 +102,8 @@ public class DragonBackupConfig {
         "/coretweaks/cache/",
         "/launcher_*",
         ".ReAuth.cfg",
-        "/config/oauth.cfg"
+        "/config/oauth.cfg",
+        "/.dragonbackup-restore-sessions/"
     };
     // Restore rules (see core's Preserve.java): kept through a restore, then dropped ("!").
     private static final String[] DEFAULT_WORLD_RESTORE_PATTERNS = {
@@ -138,6 +139,7 @@ public class DragonBackupConfig {
         "/config/oauth.cfg",
         "/config/dragonbackup/",
         "/plugins/DragonBackup/",
+        "/.dragonbackup-restore-sessions/",
         "!.temp-copies/",
         "!/coretweaks/cache/"
     };

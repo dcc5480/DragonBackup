@@ -57,6 +57,8 @@ public class BackupProcess {
     private static volatile EnvironmentBackupTask currentEnvironmentBackupTask = null;
     private static volatile RestoreTask currentRestoreTask = null;
     private static final String RESTORE_STATE_FILE_PREFIX = "dragonbackup_restore_state_";
+    /** Restore sessions beside a world on a drive the temp-copy base is not on (see worldRestoreSessionBase). */
+    static final String WORLD_SIDE_SESSIONS = ".dragonbackup-restore-sessions";
     private static final String ORPHAN_MANIFEST_FILE_NAME = "orphaned-data.json";
     /** The folders a restore replaced, in the deletion queue (core's Orphans.PRE_RESTORE). */
     private static final String PRE_RESTORE_CATEGORY = "pre-restore";
@@ -2121,11 +2123,34 @@ public class BackupProcess {
                 }
             }
         }
-        for (Path session : staleRestoreDirectories(helper.resolveRestoreSessionBase(), queued)) {
-            if (!holdsReplaced(session)) {
-                deleteRecursively(session);
-            } else if (!queueForDeletion(server, worldRoot, PRE_RESTORE_CATEGORY, session, "Left by an earlier restore", null)) {
-                Log.warn("Kept {}: it holds what an earlier restore replaced", session);
+        List<Path> bases = new ArrayList<Path>();
+        bases.add(helper.resolveRestoreSessionBase());
+        Path worldParent = worldRoot.toAbsolutePath().getParent();
+        if (worldParent != null) {
+            bases.add(worldParent.resolve(WORLD_SIDE_SESSIONS));
+            try {
+                Path realParent = worldRoot.toRealPath().getParent();
+                if (realParent != null && !realParent.equals(worldParent)) {
+                    bases.add(realParent.resolve(WORLD_SIDE_SESSIONS));
+                }
+            } catch (IOException e) {
+                // no world yet
+            }
+        }
+        for (Path base : bases) {
+            for (Path session : staleRestoreDirectories(base, queued)) {
+                if (!holdsReplaced(session)) {
+                    deleteRecursively(session);
+                } else if (!queueForDeletion(server, worldRoot, PRE_RESTORE_CATEGORY, session, "Left by an earlier restore", null)) {
+                    Log.warn("Kept {}: it holds what an earlier restore replaced", session);
+                }
+            }
+            if (base.getFileName() != null && base.getFileName().toString().equals(WORLD_SIDE_SESSIONS)) {
+                try {
+                    Files.deleteIfExists(base);  // only once nothing is left in it
+                } catch (IOException notEmpty) {
+                    // sessions still queued for deletion
+                }
             }
         }
     }
@@ -2647,6 +2672,10 @@ public class BackupProcess {
         ChunkRestoreRequest chunks;
         /** What the restore writes (the engine's snapshot-counts), once seedRestoreProgressTotals has run. */
         private long restoreBytes;
+        /** World and environment restores: players without a Dragon Backup level are kept out meanwhile. */
+        private RestoreLockout lockout;
+        /** Where a world (or chunk) restore is prepared: on the world's drive when it can be (worldRestoreSessionBase). */
+        private Path sessionBase;
 
         RestoreTask(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion) {
             super("DragonBackup-RestoreTask");
@@ -2682,6 +2711,10 @@ public class BackupProcess {
                     helper.notifyOps("§cRestore aborted: " + linked);  // the link appeared, or the setting changed, since it was asked for
                     return;
                 }
+                if (chunks == null) {
+                    // A chunk restore keeps what happens outside its chunks; this one replaces everything.
+                    lockout = RestoreLockout.start(server, helper::notifyOps);
+                }
                 helper.announceTempCopyQueueSummary(advanceTempCopyQueue(helper, cfg));
 
                 Path liveWorldRoot = helper.liveWorldRoot != null ? helper.liveWorldRoot : helper.resolveWorldRoot();
@@ -2693,6 +2726,9 @@ public class BackupProcess {
                 Files.deleteIfExists(progressFilePath);
                 Path liveEnvironmentRoot = helper.resolveGameRoot();
                 seedRestoreProgressTotals(liveWorldRoot, liveEnvironmentRoot);
+                if (environmentSnapshotVersion == null) {
+                    sessionBase = helper.worldRestoreSessionBase(liveWorldRoot, restoreBytes);
+                }
                 if (!checkRestoreSpace(liveWorldRoot, liveEnvironmentRoot)) {
                     return;
                 }
@@ -2779,7 +2815,7 @@ public class BackupProcess {
                     restoredEnvironmentRoot = restoreSessionRoot.resolve(liveEnvironmentRoot.getFileName().toString());
                     restoredWorldRoot = restoredEnvironmentRoot.resolve(worldRelativePath);
                 } else {
-                    restoreSessionRoot = helper.resolveRestoreSessionBase().resolve("dragonbackup_restore_" + startTime);
+                    restoreSessionRoot = sessionBase.resolve("dragonbackup_restore_" + startTime);
                     restoredWorldRoot = restoreSessionRoot.resolve(liveWorldRoot.getFileName().toString());
                 }
                 Files.createDirectories(restoreSessionRoot);
@@ -2889,6 +2925,9 @@ public class BackupProcess {
                 if (screen && !prepared) {
                     SingleplayerRestoreFlow.ended();  // back to the world, with what happened in chat
                 }
+                if (lockout != null && !prepared) {
+                    lockout.stop();  // prepared: it lasts until the server closes for the swap
+                }
                 helper.activeBackupProcess = null;
                 currentRestoreTask = null;
                 running = false;
@@ -2938,7 +2977,7 @@ public class BackupProcess {
             if (!helper.canceller.commit()) {
                 return;
             }
-            restoreSessionRoot = helper.resolveRestoreSessionBase().resolve("dragonbackup_restore_" + startTime);
+            restoreSessionRoot = sessionBase.resolve("dragonbackup_restore_" + startTime);
             Files.createDirectories(restoreSessionRoot);
             recordPreparedChunkRestoreState(liveWorldRoot);
             boolean reopen = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient()
@@ -3231,15 +3270,30 @@ public class BackupProcess {
             }
             Path place = chunks != null ? liveWorldRoot : environmentSnapshotVersion != null
                 ? (liveEnvironmentRoot.getParent() != null ? liveEnvironmentRoot.getParent() : liveEnvironmentRoot)
-                : helper.resolveRestoreSessionBase();
-            Path existing = existingPathForUsage(place);
-            long free = existing.toFile().getUsableSpace();  // 0: unknown
+                : sessionBase;
             long reserve = AbstractBackupTask.reserveFor(restoreBytes);
-            if (free <= 0L || free - restoreBytes >= reserve) {
-                return true;
+            // Where the restore is written, then where its pre-restore backup copies the world and
+            // stores it (on another drive when the restore is prepared beside the world).
+            List<Path> places = new ArrayList<Path>();
+            places.add(place);
+            if (chunks == null) {
+                places.add(new File(DragonBackupConfig.getTempCopyBase()).toPath());
+                places.add(new File(DragonBackupConfig.getBackupStore()).toPath());
             }
+            for (int i = 0; i < places.size(); i++) {
+                Path existing = existingPathForUsage(places.get(i));
+                long free = existing.toFile().getUsableSpace();  // 0: unknown
+                long written = i == 0 ? restoreBytes : 0L;
+                if (free > 0L && free - written < reserve) {
+                    return refuseForSpace(existing, free, written, reserve);
+                }
+            }
+            return true;
+        }
+
+        private boolean refuseForSpace(Path existing, long free, long written, long reserve) {
             String message = "Restore not started: only " + formatBytes(free) + " is free on the disk holding " + existing
-                + (restoreBytes > 0L ? ", the restore writes " + formatBytes(restoreBytes) + " there," : ",")
+                + (written > 0L ? ", the restore writes " + formatBytes(written) + " there," : ",")
                 + " and restores keep at least " + formatBytes(reserve) + " free there (1 GB, or a tenth of what is restored if"
                 + " more) so the game and other programs can still save. Free some space there. " + restoreForceHint();
             Log.error(message);
@@ -5578,6 +5632,34 @@ public class BackupProcess {
 
         private Path resolveGameRoot() {
             return server.gameRoot().toAbsolutePath().normalize();
+        }
+
+        /**
+         * Where a world restore is prepared (and what it replaces is kept): under the temp-copy
+         * base when that is on the world's drive, as by default. Otherwise beside the world
+         * ({@value #WORLD_SIDE_SESSIONS} in the folder holding it) when its drive has room for
+         * {@code bytes} and the reserve, so the swap renames the worlds instead of copying
+         * them across drives while the world is closed; else the temp-copy base after all.
+         */
+        private Path worldRestoreSessionBase(Path liveWorldRoot, long bytes) {
+            Path base = resolveRestoreSessionBase();
+            try {
+                Path world = liveWorldRoot.toRealPath();
+                Path parent = world.getParent();
+                if (parent == null || Files.getFileStore(existingPathForUsage(base)).equals(Files.getFileStore(world))) {
+                    return base;
+                }
+                long free = parent.toFile().getUsableSpace();
+                if (free > 0L && free - bytes >= reserveFor(bytes)) {
+                    Path beside = parent.resolve(WORLD_SIDE_SESSIONS);
+                    Files.createDirectories(beside);
+                    return beside;
+                }
+                Log.info("Preparing the restore on the temp-copy drive: the world's drive has too little room ({} free)", formatBytes(free));
+            } catch (IOException e) {
+                Log.warn("Could not compare the drives of {} and {}: {}", liveWorldRoot, base, e.getMessage());
+            }
+            return base;
         }
 
         private Path resolveRestoreSessionBase() {

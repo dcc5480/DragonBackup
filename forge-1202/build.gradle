@@ -23,8 +23,8 @@ if (release < 2002) {
 def singleplayer = release >= 2602 ? 'singleplayer-v262' : release >= 2106 ? 'singleplayer-v1216'
     : release >= 2006 ? 'singleplayer-v1206' : release >= 2003 ? 'singleplayer-v1203' : 'singleplayer-v1202'
 def compat = release >= 2601
-    ? ['chat-v26', 'permission-v12111', singleplayer, 'worldroot']
-    : ['chat-v121', release >= 2111 ? 'permission-v12111' : 'permission-legacy', singleplayer, 'worldroot']
+    ? ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26']
+    : ['chat-v121', release >= 2111 ? 'permission-v12111' : 'permission-legacy', singleplayer, 'worldroot', 'screen-v1202']
 
 version = project.mod_version
 group = project.maven_group

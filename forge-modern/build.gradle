@@ -23,7 +23,8 @@ if (release < 1700) {
     throw new GradleException("forge-modern has compat variants for Minecraft 1.17-1.20.1 only, not ${mcVersion}")
 }
 def compat = [release < 1900 ? 'chat-v118' : release < 2000 ? 'chat-v119' : 'chat-v121', 'permission-legacy',
-              release < 1900 ? 'singleplayer-v118' : 'singleplayer-v119', 'worldroot']
+              release < 1900 ? 'singleplayer-v118' : 'singleplayer-v119', 'worldroot',
+              release < 2000 ? 'screen-v117' : 'screen-v120']
 
 version = project.mod_version
 group = project.maven_group

@@ -10,7 +10,7 @@ import time
 import pytest
 
 from harness.client import TestClient, built_forge_modern_autopilot_jar, built_neoforge_autopilot_jar, install_world
-from harness.server import (TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar,
+from harness.server import (TestServer, built_forge_modern_mod_jar, built_neoforge_mod_jar, held_lock,
                             forge_modern_runtime_versions, neoforge_runtime_versions, version_key)
 from harness.world import block_at, day_time
 
@@ -93,5 +93,48 @@ def test_singleplayer_backup_and_restore(tmp_path, loader, mc_version):
         with client._lock:
             errors = [l for l in client.lines[mark:] if re.search(r"Couldn't load chunk|Invalid length|Failed to load|corrupt", l)]
         assert not errors, errors[:5]
+    finally:
+        client.quit()
+
+
+# NeoForge versions for each of mojang-compat's screens it uses (screen-v1202, screen-v26), at
+# the ends of jars' ranges; the Forge autopilot has no screen ops (its sources compile for 1.16 too).
+@pytest.mark.parametrize('mc_version', ['1.20.3', '1.21.1', '1.21.6', '1.21.11', '26.3'])
+def test_the_restore_screen_covers_the_world_and_cancels_on_neoforge(tmp_path, mc_version):
+    """As the Fabric test of the same name: from the confirm on the restore screen covers the
+    world, with the progress and Cancel, which stops the restore and leaves the world as it was.
+    Screenshots go to the test's folder."""
+    client = TestClient(tmp_path / 'client', mc_version, client_mods('neoforge', mc_version),
+                        dragonbackup_config=TestServer.engine_config(), loader='neoforge')
+    client.prepare()
+    install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
+    world = client.saves / WORLD
+
+    client.start()
+    try:
+        client.open_world(WORLD)
+        client.command('forceload add 0 0')
+        client.command(f'setblock {X} {Y} {Z} minecraft:gold_block')
+        time.sleep(1)
+        mark = client.command('dragonbackup start')
+        assert 'succeeded' in client.wait_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
+        client.command(f'setblock {X} {Y} {Z} minecraft:diamond_block')
+        store_lock = next(client.root.glob('dragon_backups/**/write.lock'))
+        with held_lock(store_lock):
+            client.command('dragonbackup restore 0')
+            mark = client.command('dragonbackup restore confirm')
+            client.wait_log(r'Spawning backup process', timeout=300, start=mark)
+            time.sleep(3)
+            assert 'screen RestoreScreen' in client.request('screen'), 'no restore screen over the world'
+            client.screenshot(tmp_path / 'screenshots' / 'restore-preparing.png')
+            client.request('press', 'Cancel')
+            client.wait_log(r'Restore cancelled by', timeout=120, start=mark)
+            deadline = time.time() + 30
+            while 'screen none' not in client.request('screen') and time.time() < deadline:
+                time.sleep(0.5)
+            assert 'screen none' in client.request('screen'), 'the restore screen stayed after the cancel'
+            assert not client.lines_since(mark, r'\[Autopilot\] event left'), 'the world closed although cancelled'
+        client.leave_world()
+        assert block_at(world, X, Y, Z) == 'minecraft:diamond_block', 'the cancelled restore changed the world'
     finally:
         client.quit()

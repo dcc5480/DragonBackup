@@ -323,6 +323,10 @@ class DragonBackupPermissionsTest {
         public void refreshCommands() {
             refreshes++;
         }
+
+        @Override
+        public void disconnect(String reason) {
+        }
     }
 
     static final class FakeServer implements ServerPlatform {
