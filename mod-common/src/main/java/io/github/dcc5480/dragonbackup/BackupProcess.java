@@ -253,7 +253,7 @@ public class BackupProcess {
      * Why a restore that would replace a world folder that is a symbolic link (or junction)
      * is not started, or null. Its swap would move aside, and in time delete, the folder the
      * link leads to, outside the game folder, and a link someone else made (in a world or
-     * pack of theirs) could choose that folder: only with restoreLinkedWorlds, and never
+     * pack of theirs) could choose that folder: only with linkedWorlds "on", and never
      * together with the game folder, whose swap would put a real folder in the link's place
      * (docs/guide.md, links). A chunk restore rewrites region files where the game does, and
      * is not refused.
@@ -280,16 +280,41 @@ public class BackupProcess {
                 return what + ". Restore the world and the game folder one at a time: restoring the game folder would put a"
                     + " folder of its own in the link's place.";
             }
-            if (!DragonBackupConfig.load().restoreLinkedWorlds) {
-                Path gameRoot = server.gameRoot().toAbsolutePath().normalize();
-                Path configFile = DragonBackupConfig.getConfigFile().toAbsolutePath().normalize();
+            if (!"on".equals(DragonBackupConfig.load().linkedWorldsMode())) {
                 return what + ", so a restore would replace that folder, outside the game folder. If you made that link"
-                    + " yourself, set restoreLinkedWorlds to true in "
-                    + (configFile.startsWith(gameRoot) ? gameRoot.relativize(configFile) : configFile)
+                    + " yourself, set linkedWorlds to \"on\" in " + configFileShown(server)
                     + ", then restart the game (or server) and ask again.";
             }
         }
         return null;
+    }
+
+    /**
+     * Why a backup of a world whose folder (or one of its folders) is a symbolic link or
+     * junction is not made, or null: a link that came with a world or pack from someone else
+     * could lead anywhere, such as a folder of theirs to fill the store with. Backed up
+     * through it with linkedWorlds "backup" or "on".
+     */
+    static String linkedWorldBackupRefusal(ServerPlatform server, List<Path> roots) {
+        if (!"off".equals(DragonBackupConfig.load().linkedWorldsMode())) {
+            return null;
+        }
+        for (Path folder : roots) {
+            Path target = linkTarget(folder);
+            if (target != null) {
+                return "The world folder " + folder.getFileName() + " is a link to " + target + ", which is backed up only"
+                    + " when allowed. If you made that link yourself, set linkedWorlds to \"backup\" (backups only) or \"on\""
+                    + " (restores too) in " + configFileShown(server) + ", then restart the game (or server).";
+            }
+        }
+        return null;
+    }
+
+    /** The config file, as from the game folder when it is in it. */
+    private static Path configFileShown(ServerPlatform server) {
+        Path gameRoot = server.gameRoot().toAbsolutePath().normalize();
+        Path configFile = DragonBackupConfig.getConfigFile().toAbsolutePath().normalize();
+        return configFile.startsWith(gameRoot) ? gameRoot.relativize(configFile) : configFile;
     }
 
     /** Where a folder that is a symbolic link (or a Windows junction) leads, or null for a folder of its own. */
@@ -976,16 +1001,26 @@ public class BackupProcess {
         }
 
         try {
+            // Asked every tick (the schedule): the last world's key, without looking at the disk again.
+            Path root = server.worldRoot();
+            Object[] last = lastWorldKey;
+            if (root != null && last != null && root.equals(last[0])) {
+                return (String) last[1];
+            }
             AbstractBackupTask probe = new AbstractBackupTask(server);
             Path worldRoot = probe.resolveWorldRoot();
             if (!probe.isWorldRoot(worldRoot)) {
                 return null;
             }
-            return probe.resolveWorldName(worldRoot);
+            String key = probe.resolveWorldName(worldRoot);
+            lastWorldKey = new Object[] {root, key};
+            return key;
         } catch (Exception ignored) {
             return null;
         }
     }
+
+    private static volatile Object[] lastWorldKey;
 
     public static List<String> getBackupSpaceWarnings(ServerPlatform server) {
         List<String> warnings = new ArrayList<String>();
@@ -1994,6 +2029,25 @@ public class BackupProcess {
             }
         }
         resumeInterruptedSwap(stateFile);
+        forgetSettledHelper(stateFile);
+    }
+
+    /** The helper settleAfterExit started has done its work: its log goes to the game's, its folder away. */
+    private static void forgetSettledHelper(Path stateFile) {
+        Path helperRoot = stateFile.resolveSibling(stateFile.getFileName() + ".helper");
+        if (!Files.isDirectory(helperRoot) || "swapping".equals(swapStatus(stateFile)) || helperHolds(helperLock(stateFile))) {
+            return;
+        }
+        try {
+            Path log = helperRoot.resolve("restore-helper.log");
+            if (Files.isRegularFile(log)) {
+                Log.info("The restore helper that settled the last swap said: {}",
+                    new String(Files.readAllBytes(log), StandardCharsets.UTF_8).trim());
+            }
+            deleteRecursively(helperRoot);
+        } catch (IOException | RuntimeException e) {
+            Log.warn("Could not remove {}: {}", helperRoot, e.getMessage());
+        }
     }
 
     /**
@@ -2004,13 +2058,11 @@ public class BackupProcess {
      * if it was carrying over what persists. Operators hear which at startup.
      */
     private static void resumeInterruptedSwap(Path stateFile) {
+        if (!"swapping".equals(swapStatus(stateFile)) || helperHolds(helperLock(stateFile))) {
+            return;
+        }
+        Log.warn("The last restore was cut short while it swapped folders; undoing or finishing it before any world opens");
         try {
-            String status = Files.isRegularFile(stateFile) ? jsonString(new JsonParser().parse(
-                new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8)).getAsJsonObject(), "status") : null;
-            if (!"swapping".equals(status) || helperHolds(helperLock(stateFile))) {
-                return;
-            }
-            Log.warn("The last restore was cut short while it swapped folders; undoing or finishing it before any world opens");
             DragonBackupConfig cfg = DragonBackupConfig.load();
             List<String> command = new ArrayList<String>(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads,
                 cfg.engineMemoryMB));
@@ -2020,6 +2072,45 @@ public class BackupProcess {
         } catch (Exception e) {
             Log.error("Could not finish the restore swap the last run left half done (see the state file " + stateFile + ")", e);
         }
+        if ("swapping".equals(swapStatus(stateFile))) {
+            settleAfterExit(stateFile);
+        }
+    }
+
+    private static String swapStatus(Path stateFile) {
+        try {
+            return Files.isRegularFile(stateFile) ? jsonString(new JsonParser().parse(
+                new String(Files.readAllBytes(stateFile), StandardCharsets.UTF_8)).getAsJsonObject(), "status") : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The swap could not be settled from inside the game: on Windows a game folder restore
+     * moves files this process has open (its own jars), which cannot be moved while it runs.
+     * No world may open half moved, so a helper, run from a copy of the engine outside the
+     * game folder, settles it once this process has exited, and the game stops now.
+     */
+    private static void settleAfterExit(Path stateFile) {
+        boolean started = false;
+        try {
+            Path helperRoot = Files.createDirectories(stateFile.resolveSibling(stateFile.getFileName() + ".helper"));
+            DragonBackupConfig cfg = DragonBackupConfig.load();
+            List<String> engine = runFromCopy(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads,
+                cfg.engineMemoryMB), helperRoot);
+            started = startDetachedWorldRestoreHelper(engine, stateFile, helperRoot.resolve("restore-helper.log").toFile(), true);
+        } catch (Exception e) {
+            Log.error("Could not start a helper to finish the restore swap", e);
+        }
+        Log.error(started
+            ? "The last restore swap could not be settled while the game runs (its files are in use): the game stops now, and a"
+                + " helper settles it once the game has closed. Start the game again in a minute (the helper's log: "
+                + stateFile.resolveSibling(stateFile.getFileName() + ".helper").resolve("restore-helper.log") + ")."
+            : "The last restore swap could not be settled while the game runs, and no helper could be started: the game stops"
+                + " rather than open a half moved folder. With the game closed, run the engine's complete-restore-swap --state-file "
+                + stateFile + ".");
+        Runtime.getRuntime().halt(1);  // System.exit is trapped on some loaders
     }
 
     private static boolean pendingSwap(Path stateFile) {
@@ -2684,6 +2775,18 @@ public class BackupProcess {
             this.environmentSnapshotVersion = environmentSnapshotVersion;
             this.helper = new AbstractBackupTask(server);
             this.setDaemon(false);
+        }
+
+        /** Running from here on, so a cancel or another start right after this one sees it. */
+        @Override
+        public synchronized void start() {
+            running = true;
+            try {
+                super.start();
+            } catch (RuntimeException | Error e) {
+                running = false;
+                throw e;
+            }
         }
 
         @Override
@@ -3613,7 +3716,7 @@ public class BackupProcess {
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
             }
-            if (DragonBackupConfig.load().restoreLinkedWorlds) {
+            if ("on".equals(DragonBackupConfig.load().linkedWorldsMode())) {
                 state.addProperty("swap_through_link", true);  // the engine swaps a linked world folder only then
             }
             writeRestoreState(server, state);
@@ -3921,6 +4024,18 @@ public class BackupProcess {
             this.setDaemon(false);
         }
 
+        /** Running from here on, so a cancel or another start right after this one sees it. */
+        @Override
+        public synchronized void start() {
+            running = true;
+            try {
+                super.start();
+            } catch (RuntimeException | Error e) {
+                running = false;
+                throw e;
+            }
+        }
+
         @Override
         public void run() {
             running = true;
@@ -3959,7 +4074,15 @@ public class BackupProcess {
                         break;
                     }
                     StandaloneBackupResult result;
+                    List<Path> roots = new ArrayList<Path>();
+                    roots.add(target.worldRoot);
                     if (target.currentWorld) {
+                        roots.addAll(helper.additionalWorldRoots(target.worldRoot));
+                    }
+                    String linked = linkedWorldBackupRefusal(server, roots);
+                    if (linked != null) {
+                        result = StandaloneBackupResult.failed(target.worldName, linked, false);
+                    } else if (target.currentWorld) {
                         helper.startTime = System.currentTimeMillis();
                         helper.liveWorldRoot = target.worldRoot;
                         helper.backupWorldName = target.worldName;
@@ -4083,6 +4206,18 @@ public class BackupProcess {
             this.request = request;
             this.startTimeMillis = System.currentTimeMillis();
             this.setDaemon(false);
+        }
+
+        /** Running from here on, so a cancel or another start right after this one sees it. */
+        @Override
+        public synchronized void start() {
+            running = true;
+            try {
+                super.start();
+            } catch (RuntimeException | Error e) {
+                running = false;
+                throw e;
+            }
         }
 
         @Override
@@ -4314,6 +4449,9 @@ public class BackupProcess {
         /** Follows this operation's progress (its engine processes report into the tracker's file); may be null. */
         ProgressTracker tracker;
 
+        /** The server's ticks around this backup (run only). */
+        private LagMeter.Measurement lag;
+
         public AbstractBackupTask(ServerPlatform server) {
             this(server, null);
         }
@@ -4328,6 +4466,18 @@ public class BackupProcess {
             this.defaultSnapshotName = defaultSnapshotName;
             this.scheduledBackup = scheduledBackup;
             this.setDaemon(false);
+        }
+
+        /** Running from here on, so a cancel or another start right after this one sees it. */
+        @Override
+        public synchronized void start() {
+            running = true;
+            try {
+                super.start();
+            } catch (RuntimeException | Error e) {
+                running = false;
+                throw e;
+            }
         }
 
         @Override
@@ -4345,6 +4495,17 @@ public class BackupProcess {
                     Log.error("Backup failed: {}", storeMissing);
                     return;
                 }
+                Path root = resolveWorldRoot();
+                if (root != null) {
+                    List<Path> roots = new ArrayList<Path>();
+                    roots.add(root);
+                    roots.addAll(additionalWorldRoots(root));
+                    String linked = linkedWorldBackupRefusal(server, roots);
+                    if (linked != null) {
+                        notifyFailure(linked);
+                        return;
+                    }
+                }
                 tracker = ProgressTracker.begin(server, false, progressFile(resolveWorldRoot()), ProgressTracker.backupPlan(true, cfg.validate));
                 tracker.copying(true);
                 TempCopyQueueSummary tempCopyQueueSummary = advanceTempCopyQueue(this, cfg);
@@ -4353,11 +4514,14 @@ public class BackupProcess {
                     return;
                 }
                 announceStart();
+                lag = LagMeter.begin(chunkRange != null ? "Chunk backup" : scheduledBackup ? "Scheduled backup" : "Backup");
 
                 // Step 1: Save-off on the server thread (flush and pause writes)
+                lag.phase("save");
                 pauseSavingAndWait("backup");
 
                 // Step 2: Create temp world copy while saves are paused
+                lag.phase("copy");
                 if (!createTempWorldCopy()) {
                     // Re-enable saving before aborting
                     enableWorldSaving();
@@ -4373,6 +4537,7 @@ public class BackupProcess {
                 }
 
                 // Step 4: Run the backup engine on the temp copy
+                lag.phase("engine");
                 Process backupProcess = spawnBackupProcess(defaultSnapshotName);
                 if (backupProcess == null) {
                     notifyFailure("Failed to spawn backup process");
@@ -4399,6 +4564,13 @@ public class BackupProcess {
                 }
                 if (tracker != null) {
                     tracker.end(succeeded);
+                }
+                if (lag != null) {
+                    Path root = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
+                    int threads = DragonBackupConfig.load().backupThreads;
+                    lag.end(root == null ? null : new File(DragonBackupConfig.getBackupStore(),
+                        backupWorldName != null ? backupWorldName : resolveWorldName(root)).toPath(),
+                        threads > 0 ? threads : EmbeddedEngine.defaultThreads());
                 }
                 activeBackupProcess = null;
                 running = false;
@@ -4907,6 +5079,7 @@ public class BackupProcess {
                 tempCopyDir.mkdirs();
 
                 long copyStart = System.nanoTime();
+                awaitLevelDat(worldRoot);
                 if (extraWorldRoots.isEmpty()) {
                     Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
                     if (!copyTree(worldRoot, tempCopyDir.toPath())) {
@@ -5535,6 +5708,23 @@ public class BackupProcess {
                 TimeUnit.MILLISECONDS.sleep(350L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+        }
+
+        /**
+         * The game replaces level.dat by moving it to level.dat_old and the new one in: a copy
+         * made in between would hold only the older one. Waits (at most 10 s) for it to be back.
+         */
+        private void awaitLevelDat(Path worldRoot) {
+            long deadline = System.currentTimeMillis() + 10_000L;
+            while (!Files.exists(worldRoot.resolve("level.dat")) && Files.exists(worldRoot.resolve("level.dat_old"))
+                && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(50L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
         }
 

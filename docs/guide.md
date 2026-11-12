@@ -318,7 +318,10 @@ start. If the game, the
 server or the computer stops during the swap (killed, or a power cut), the next start puts
 everything back as it was before the restore, before it opens a world, and chat asks you to
 run the restore again; if it stopped only once the restored world was in place, the next
-start finishes the swap, and chat says so. What it
+start finishes the swap, and chat says so. On Windows, putting back a game folder (after an
+environment restore) can need the game closed, as its own files are in use: the game then
+closes at that start, says why in its log, and a helper puts everything back once it has;
+start it again a minute later. What it
 replaced (the world, or for an environment restore the game folder) is kept, in case
 something went wrong: chat names where once the restored world has started, and it is
 deleted at the second backup after that (the first says so). Move it elsewhere to keep it;
@@ -471,18 +474,18 @@ before anything changes, and names them. Set `restoreOutsideLinks` in the
 in the log, to be made again by hand), or, if they are your own, such as links to worlds
 or a mods folder on another drive, to `"on"` to make them again. Windows makes links only
 in developer mode or for an administrator; a junction comes back as a link (its target is
-a full path, so it counts as pointing elsewhere). A world folder that is itself a link is
-backed up through it, as the world.
+a full path, so it counts as pointing elsewhere).
 
 A world folder that is itself a link (or junction), such as `saves/World` leading to a
-folder on another drive, is not restored unless you allow it: the restore would move aside
-the folder the link leads to, outside the game folder, and that folder is deleted with the
-rest of what a restore replaced, at the second backup after. A link that came with a
-world or pack from someone else, rather than one you made, could lead anywhere, and the restore
-would then replace that folder instead. So by default such a restore is refused when you
-ask for it, naming the link. If you made the link yourself, set `restoreLinkedWorlds` to
-`true` in the [settings](install.md#configuration) and restart the game (or server): the
-folder the link leads to is then restored in place, and the link stays as it is. A world restored together with the game
+folder on another drive, is neither backed up nor restored unless you allow it. A link
+that came with a world or pack from someone else, rather than one you made, could lead
+anywhere: a backup would store whatever is there, and a restore would move aside the
+folder the link leads to, outside the game folder, which is deleted with the rest of what
+a restore replaced, at the second backup after. So by default both are refused, naming the
+link. If you made the link yourself, set `linkedWorlds` in the
+[settings](install.md#configuration) and restart the game (or server): `"backup"` backs the
+world up through the link and still refuses restores; `"on"` also restores the folder the
+link leads to in place, and the link stays as it is. A world restored together with the game
 folder (`restore N env M`) is refused either way, as the game folder's restore would put a
 folder of its own in the link's place; restore the two one at a time. Chunk restores
 rewrite region files where the game writes them, and are not refused. A folder that cannot be read (no permission) is named
@@ -753,3 +756,20 @@ replaced. Without it, each backup start queues what is left over and the next de
   them (with `autoPruneTempCopies`, they are deleted automatically after later backups).
 - See [troubleshooting](install.md#troubleshooting) for common problems. Each store keeps
   a log, `dragon_backups/<world>/private/logs/dragonbackup-<year>-<month>.log`.
+
+### Lag
+
+Each backup writes a line to the game log and to its store's
+`private/logs/lag.log` saying how the server kept up: the time from one server tick to the
+next (50 ms when it keeps up) in the minute before the backup and in each of its phases,
+with the computer's CPU load and the game's garbage collection while it lasted. The phases
+are `save` (the world is saved before it is copied; the game waits for that), `copy` (the
+world is copied while saving is paused) and `engine` (the backup itself, in its own
+process). For example, `before ... mean 50ms max 61ms; save 0.4s ... max 410ms; copy 2.1s
+... mean 51ms; engine 31.0s ... mean 58ms p95 75ms cpu 70%` says the save held the game for
+0.4 s and the backup made ticks about 16% longer while it ran. Longer ticks during `engine`
+with a high CPU load mean the backup's threads compete with the game: set `backupThreads`
+lower in the [settings](install.md#configuration) (`1` loads the computer least, and
+backups then take longer). A long `save` comes from the world itself (much changed since
+the last save); a slow `copy`, from the disk. In singleplayer a paused game does not tick,
+so gaps over 2 s are counted apart, as `paused-or-stalled`.

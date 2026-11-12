@@ -249,6 +249,30 @@ def test_a_swap_cut_short_while_moving_folders_is_undone(tmp_path, entry, step, 
     assert not list(tmp_path.rglob('*.dragonbackup-moving'))
 
 
+@pytest.mark.skipif(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0), reason='a read-only folder stops a move only for a user')
+def test_a_swap_cut_short_that_cannot_be_put_back_yet_is_tried_again(tmp_path):
+    """Undoing a swap cut short can itself fail (on Windows the game's own files cannot be
+    moved while it runs; here, a folder that cannot be written): the state stays "swapping",
+    journal and all, and the next run puts everything back."""
+    state, paths, entries = _two_folder_restore(tmp_path)
+    (live, restored, rollback), _ = paths
+    _mv(live, rollback)  # cut short after moving the live world away
+    os.chmod(rollback.parent, 0o500)
+    try:
+        path, proc = _cut_short(tmp_path, state, entries, 0, 'move_restored')
+    finally:
+        os.chmod(rollback.parent, 0o700)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swapping' and after['swap_undo_failure'], after
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swap_failed' and after['swap_interrupted'] and 'swap_undo_failure' not in after, after
+    assert (live / 'level.dat').read_text() == 'old'
+
+
+
 # Cut short while carrying over what persists (entries 2 and 3: the two folders' carry-overs, after both moved).
 @pytest.mark.parametrize('entry, step, done', [
     (2, 'preserve', lambda w, n: (_moved(w), _moved(n))),
@@ -448,7 +472,7 @@ def test_a_game_folder_swap_of_entries_that_cannot_be_finished_puts_everything_b
 
 def _linked_world(tmp_path, allowed):
     """saves/World, a link to a folder on another drive, and a restore of it prepared;
-    allowed: swap_through_link, as the mods record it when restoreLinkedWorlds is on."""
+    allowed: swap_through_link, as the mods record it when linkedWorlds is "on"."""
     saves, elsewhere, session = tmp_path / 'saves', tmp_path / 'other-drive', tmp_path / 'session'
     target, live = elsewhere / 'World', saves / 'World'
     restored, rollback = session / 'World', session / 'rollback' / 'World__old'
@@ -494,7 +518,7 @@ def test_a_world_folder_that_is_a_link_is_not_swapped_unless_allowed(tmp_path, d
     assert (restored / 'level.dat').read_text() == 'new'
     assert not rollback.exists()
     state = json.loads(path.read_text())
-    assert state['status'] == 'swap_failed' and 'restoreLinkedWorlds' in state['swap_failure_reason'], state
+    assert state['status'] == 'swap_failed' and 'linkedWorlds' in state['swap_failure_reason'], state
 
 
 @pytest.mark.skipif(os.name == 'nt' or os.geteuid() == 0, reason='needs a folder this user cannot write to')

@@ -87,7 +87,8 @@ The adapter also:
 1. installs a log sink (`Log.setSink`) and the config directory (`DragonBackupConfig.setConfigDirectory`) at startup;
 2. registers `/dragonbackup` and passes the argument words to `DragonBackupCommands.execute`
    (tab completion: `DragonBackupCommands.complete`);
-3. calls `BackupScheduler.onServerTick` every server tick;
+3. calls `BackupScheduler.onServerTick` every server tick (which also times the ticks for
+   `LagMeter`'s line after each backup, docs/guide.md, Lag);
 4. calls `BackupProcess.onServerStarted` when a server has started, and
    `BackupProcess.onServerShutdownComplete` once it has saved and closed its worlds.
    Deferred restore swaps run there, and a restore still being prepared is cancelled there

@@ -280,11 +280,15 @@ public class DragonBackupConfig {
     // again; "on" only for your own backups, as a store from someone else could point the
     // game at a file elsewhere.
     public String restoreOutsideLinks = "off";
-    // A world folder that is itself a symbolic link (or junction) to a folder elsewhere: a
-    // restore would move aside, and later delete, the folder it leads to, outside the game
-    // folder. Off: such a restore is refused, saying why; on: the folder it leads to is
-    // swapped, and the link stays. Only for links you made yourself.
-    public boolean restoreLinkedWorlds = false;
+    // A world folder that is itself a symbolic link (or junction) to a folder elsewhere. A
+    // link that came with a world or pack from someone else could lead anywhere, and a
+    // restore would move aside, and later delete, the folder it leads to. "off": backups and
+    // restores of such a world are refused, naming the link; "backup": it is backed up
+    // through the link, restores are refused; "on": restores too, into the folder the link
+    // leads to, and the link stays. Only for links you made yourself.
+    public String linkedWorlds = "off";
+    // Before 2026-11: true is linkedWorlds "on". Read once, then left out of the file.
+    private Boolean restoreLinkedWorlds;
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;
@@ -330,6 +334,10 @@ public class DragonBackupConfig {
                 if (instance == null) {
                     instance = new DragonBackupConfig();
                 }
+                if (Boolean.TRUE.equals(instance.restoreLinkedWorlds) && "off".equals(instance.linkedWorlds)) {
+                    instance.linkedWorlds = "on";
+                }
+                instance.restoreLinkedWorlds = null;
                 Log.info("Loaded DragonBackup config from: {}", configFile);
                 ensureDefaultPolicyFiles();
                 instance.save();
@@ -606,6 +614,21 @@ public class DragonBackupConfig {
         }
         if (!mode.equals("off") && !mode.equals("false")) {
             Log.warn("restoreOutsideLinks is \"{}\", not off, ignore or on: taken as off", restoreOutsideLinks);
+        }
+        return "off";
+    }
+
+    /** linkedWorlds: off, backup or on (true and false as on and off; anything else, off). */
+    public String linkedWorldsMode() {
+        String mode = linkedWorlds == null ? "off" : linkedWorlds.trim().toLowerCase(java.util.Locale.ROOT);
+        if (mode.equals("true")) {
+            return "on";
+        }
+        if (mode.equals("backup") || mode.equals("on")) {
+            return mode;
+        }
+        if (!mode.equals("off") && !mode.equals("false")) {
+            Log.warn("linkedWorlds is \"{}\", not off, backup or on: taken as off", linkedWorlds);
         }
         return "off";
     }

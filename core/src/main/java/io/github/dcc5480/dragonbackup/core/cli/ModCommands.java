@@ -1934,7 +1934,7 @@ final class ModCommands {
             // A world folder that is a link (or junction) to a folder elsewhere, on another
             // drive say: swapping it would move aside, and in time delete, a folder outside the
             // game folder, which a link someone else made could choose. Only with
-            // swap_through_link (the mods' restoreLinkedWorlds) is the folder it leads to
+            // swap_through_link (the mods' linkedWorlds "on") is the folder it leads to
             // swapped, and the link stays; otherwise nothing is moved (docs/java-engine.md).
             // The live path as recorded, as requireStatePath gives where it leads.
             Path recordedLive = path(String.valueOf(state.get("live_world_path")));
@@ -1943,7 +1943,7 @@ final class ModCommands {
                 if (Files.exists(asRecorded) && !FileOps.isRealDirectory(asRecorded)) {
                     if (!Boolean.TRUE.equals(state.get("swap_through_link"))) {
                         throw new LinkedWorld("the world folder " + asRecorded + " is a link to " + asRecorded.toRealPath()
-                                + ", which a restore replaces only when allowed (restoreLinkedWorlds)");
+                                + ", which a restore replaces only when allowed (linkedWorlds \"on\")");
                     }
                     e[0] = asRecorded.toRealPath();
                 }
@@ -2398,6 +2398,19 @@ final class ModCommands {
             if (journal.resumed() && undoable(state, kind)) {
                 helperDiagnostic("Undoing a swap cut short at " + state.get("swap_step") + " of folder " + state.get("swap_entry"));
                 String putBack = undoCutShortSwap(state, journal);
+                if (!EVERYTHING_PUT_BACK.equals(putBack)) {
+                    // Still "swapping", journal and all, so it is tried again (each step looks
+                    // before it moves): by the mods' helper once the game has closed, on Windows
+                    // where the game's own files cannot be moved, or at the next start.
+                    state.put("swap_undo_failure", putBack.replaceFirst("^; ", ""));
+                    writeState(stateFile, state);
+                    helperDiagnostic("Undo not finished" + putBack);
+                    if (!quiet) {
+                        out.println("The restore swap was cut short while it moved folders" + putBack + "; it is tried again.");
+                    }
+                    return 1;
+                }
+                state.remove("swap_undo_failure");
                 state.put("status", "swap_failed");
                 state.put("swap_failed_at", Orphans.now());
                 state.put("swap_interrupted", Boolean.TRUE);  // the mods ask for the restore to be run again

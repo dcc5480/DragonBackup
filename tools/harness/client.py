@@ -398,6 +398,10 @@ class TestClient:
         return mark
 
     def leave_world(self, timeout: float = 300) -> None:
+        if (18, 0) <= fetch.release(self.mc_version) < (20, 0):
+            # Saving on leaving while world generation still writes a chunk crashes 1.18-1.19
+            # ("Accessing PalettedContainer from multiple threads"); let it settle first.
+            time.sleep(10)
         mark = self.line_count()
         self.request('leave_world')
         self.wait_log(r'\[Autopilot\] event left', timeout=timeout, start=mark)

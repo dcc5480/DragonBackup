@@ -435,7 +435,49 @@ def test_a_restore_swap_cut_short_is_undone_before_the_world_opens(tmp_path, mc_
     assert (world / 'backups' / 'other-mod.zip').read_text() == 'kept through restores\n'
     assert not state_file.exists(), 'cleaned up once the world started'
     queue = next(server.root.glob('dragon_backups/**/orphaned-data.json'))
-    assert str(session) in queue.read_text(), 'the restored copy is queued for deletion, kept in case the undo went wrong'
+    queued = [Path(e['path']).resolve() for e in json.loads(queue.read_text())['entries']]
+    assert session.resolve() in queued, 'the restored copy is queued for deletion, kept in case the undo went wrong'
+
+
+@pytest.mark.skipif(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0), reason='a read-only folder stops a move only for a user')
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_swap_that_cannot_be_settled_at_startup_stops_the_server(tmp_path, mc_version):
+    """A swap cut short that the starting server cannot move back (on Windows: the game
+    folder's files it has open; here: a folder that cannot be written) stops the server
+    before any world opens, and leaves it to a helper run once it has exited; the next
+    start settles it."""
+    import json
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    with server:
+        server.command('save-all flush')
+    world = server.world
+    session = tmp_path / 'session'
+    restored, rollback = session / 'restored' / 'world', session / 'rollback' / 'world'
+    shutil.copytree(world, restored)
+    rollback.parent.mkdir(parents=True)
+    os.rename(world, rollback)
+    state_file = tmp_path / 'dragonbackup_restore_state_server.json'
+    state_file.write_text(json.dumps({
+        'status': 'swapping', 'swap_of': 'prepared', 'swap_entry': 0, 'swap_step': 'move_restored',
+        'swap_entries': [[str(world), str(restored), str(rollback)]],
+        'live_world_path': str(world), 'restored_world_path': str(restored), 'rollback_world_path': str(rollback),
+        'restore_session_root': str(session), 'snapshot_version': 0}))
+    os.chmod(rollback.parent, 0o500)  # the live world cannot be moved back out of it
+    try:
+        mark = server.line_count()
+        with pytest.raises(RuntimeError, match='exited'):
+            server.start()
+        assert server.process.wait(timeout=60) == 1
+        assert server.lines_since(mark, r'the game stops now'), 'no word of why the server stopped'
+        assert not server.lines_since(mark, r'Preparing (level|spawn)'), 'a world opened half moved'
+        assert (tmp_path / (state_file.name + '.helper') / 'restore-helper.log').exists(), 'no helper was started'
+    finally:
+        os.chmod(rollback.parent, 0o700)
+    mark = server.line_count()
+    with server:
+        server.wait_for_log(r'cut short while it swapped folders and was undone', timeout=60, start=mark)
+    assert (world / 'level.dat').exists() and not state_file.exists()
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
@@ -479,11 +521,12 @@ def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_p
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
-def test_a_linked_world_is_restored_only_when_allowed(tmp_path, mc_version):
-    """The world folder is a link (on Windows a junction) to a folder elsewhere: a restore is
-    refused when asked for, naming the link, as it would replace a folder outside the game
-    folder. With restoreLinkedWorlds on, the folder the link leads to is restored, and the
-    link stays."""
+def test_a_linked_world_is_backed_up_and_restored_only_when_allowed(tmp_path, mc_version):
+    """The world folder is a link (on Windows a junction) to a folder elsewhere, which a
+    link that came with a world or pack from someone else could choose. linkedWorlds "off": backups are
+    refused, naming the link; "backup": backed up through it, restores refused; "on" (or
+    restoreLinkedWorlds true, as before 2026-11): the folder the link leads to is restored,
+    and the link stays."""
     server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
                         dragonbackup_config=TestServer.engine_config())
     with server:
@@ -492,24 +535,43 @@ def test_a_linked_world_is_restored_only_when_allowed(tmp_path, mc_version):
     elsewhere.parent.mkdir()
     shutil.move(str(server.world), str(elsewhere))
     link_folder(server.world, elsewhere)
+    config_file = server.root / 'config' / 'dragonbackup' / 'dragonbackup.json'
+
+    def configure(**settings):
+        config = json.loads(config_file.read_text())
+        config.update(settings)
+        config_file.write_text(json.dumps(config, indent=2))
+
+    server.start()
+    try:
+        mark = server.line_count()
+        assert 'failed' in start_backup(server)
+        assert server.lines_since(mark, r'is a link to .*linkedWorlds'), 'the refusal does not name the link and the setting'
+        assert not list(server.root.glob('dragon_backups/*/snapshots/*.json')), 'backed up although refused'
+    finally:
+        server.stop()
+
+    configure(linkedWorlds='backup')
     server.start()
     try:
         assert 'succeeded' in start_backup(server)
         (elsewhere / 'made-after-the-backup.txt').write_text('gone after the restore\n')
         response = server.command('dragonbackup restore 0')
-        assert 'is a link to' in response and 'restoreLinkedWorlds' in response, response
+        assert 'is a link to' in response and 'linkedWorlds' in response and '"on"' in response, response
         assert 'ncorrect' not in server.command('dragonbackup restore confirm')
         time.sleep(5)
         assert (elsewhere / 'made-after-the-backup.txt').exists(), 'restored although refused'
     finally:
         server.stop()
 
-    config_file = server.root / 'config' / 'dragonbackup' / 'dragonbackup.json'
     config = json.loads(config_file.read_text())
+    del config['linkedWorlds']
     config['restoreLinkedWorlds'] = True
     config_file.write_text(json.dumps(config, indent=2))
     server.start()
     try:
+        config = json.loads(config_file.read_text())
+        assert config.get('linkedWorlds') == 'on' and 'restoreLinkedWorlds' not in config, config
         server.command('dragonbackup restore 0')
         server.command('dragonbackup restore confirm')
         server.wait_for_exit(900)

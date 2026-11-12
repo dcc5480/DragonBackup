@@ -87,6 +87,7 @@ public final class BackupScheduler {
 
     /** Called by the platform once per server tick, on the server thread. */
     public static void onServerTick(ServerPlatform server) {
+        LagMeter.tick(server.isSingleplayer() && server.isClient());
         BackupProcess.onServerTick(server);
 
         if (!DragonBackupWorldSettings.areBackupsAllowed(server)) {

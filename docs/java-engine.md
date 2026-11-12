@@ -934,7 +934,7 @@ folder into place, then carry over what persists; a world of several folders (Bu
 moves every folder before carrying any over (`swap_order`: `moves_first`; a state without it
 was journaled folder by folder). A world folder that is a link or junction to a folder
 elsewhere is swapped where it leads, the link staying, only if the state says
-`swap_through_link` (the mods' `restoreLinkedWorlds`, which they also check before a
+`swap_through_link` (the mods' `linkedWorlds` `"on"`, which they also check before a
 restore starts). Without it nothing is moved and the swap fails (`LinkedWorld`, never
 waited out as a world in use): the folder the link leads to is outside the game folder,
 moving it aside means deleting it once the rollback copy goes, and a link that came with a
@@ -949,7 +949,14 @@ Cut short while moving folders, the swap is undone (`undoable`, `undoCutShortSwa
 move cut short is first settled (a copy across drives not yet renamed into place is dropped,
 as its source is whole; one in place has what is left of its source deleted), then each
 folder goes back (`putBack`), and the state says `swap_failed` with `swap_interrupted`, for
-the mods to ask for the restore to be run again. Nothing was carried over yet, so moving
+the mods to ask for the restore to be run again. If putting a folder back fails too (on
+Windows, the game's own files in a game folder being restored cannot be moved while it
+runs), the state stays `swapping`, with why in `swap_undo_failure`, and exits 1: each step
+looks before it moves, so running it again finishes the undo. A mod that cannot settle it
+before any world opens starts a helper that runs it once the game has exited, from a copy
+of the engine beside the state file (`<state file>.helper`), and stops the game
+(`BackupProcess.settleAfterExit`); the next start logs the helper's output and removes the
+folder. Nothing was carried over yet, so moving
 back gives exactly what was there (a folder-by-folder journal undoes only its first
 folder's moves). Cut short while carrying over, every folder is in place, and the swap
 goes on from that step: carrying over runs in two recorded halves (`Preserve.movePreserved`): removing restored
