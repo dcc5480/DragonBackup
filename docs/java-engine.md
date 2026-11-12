@@ -933,7 +933,13 @@ copy left from before, move the live folder to the rollback place, move the rest
 folder into place, then carry over what persists; a world of several folders (Bukkit's)
 moves every folder before carrying any over (`swap_order`: `moves_first`; a state without it
 was journaled folder by folder). A world folder that is a link or junction to a folder
-elsewhere is swapped where it leads, and the link stays. A game folder swaps entry by entry (the
+elsewhere is swapped where it leads, the link staying, only if the state says
+`swap_through_link` (the mods' `restoreLinkedWorlds`, which they also check before a
+restore starts). Without it nothing is moved and the swap fails (`LinkedWorld`, never
+waited out as a world in use): the folder the link leads to is outside the game folder,
+moving it aside means deleting it once the rollback copy goes, and a link that came with a
+world or pack from someone else could have chosen it. `requireStatePath` gives a path's real
+place, so the check looks at the path as recorded. A game folder swaps entry by entry (the
 folder itself stays, as Windows cannot rename a folder a program works in), and an entry
 may exist on one side only (`swap_entry_sides`: `both`, `live`, `restored`); what stays in
 place is `swap_kept_in_place`. A state recorded before these two fields is a swap of the

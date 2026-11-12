@@ -914,6 +914,12 @@ public final class DragonBackupCommands {
             return 0;
         }
 
+        String linked = BackupProcess.linkedWorldRefusal(server, snapshotVersion != null, environmentSnapshotVersion != null);
+        if (linked != null) {
+            source.sendMessage("§c" + linked);
+            return 0;
+        }
+
         // The request counts at once, so a restore confirm sent right after it (by a script, or
         // a quick hand) waits for the check below rather than finding nothing to confirm.
         final PendingRestoreRequest request = new PendingRestoreRequest(snapshotVersion, environmentSnapshotVersion, source,

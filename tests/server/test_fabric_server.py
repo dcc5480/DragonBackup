@@ -497,3 +497,48 @@ def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_p
     assert (server.world / 'made-after-the-backup.txt').read_text() == 'kept\n', 'swapped in when the server next stopped'
     sessions = server.root / 'dragon_backups' / '.temp-copies' / 'restore-sessions'
     assert not sessions.exists() or not any(sessions.iterdir()), 'the cancelled restore left its files'
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_linked_world_is_restored_only_when_allowed(tmp_path, mc_version):
+    """The world folder is a link (on Windows a junction) to a folder elsewhere: a restore is
+    refused when asked for, naming the link, as it would replace a folder outside the game
+    folder. With restoreLinkedWorlds on, the folder the link leads to is restored, and the
+    link stays."""
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    with server:
+        server.command('save-all flush')
+    elsewhere = tmp_path / 'other-drive' / 'world'
+    elsewhere.parent.mkdir()
+    shutil.move(str(server.world), str(elsewhere))
+    link_folder(server.world, elsewhere)
+    server.start()
+    try:
+        assert 'succeeded' in start_backup(server)
+        (elsewhere / 'made-after-the-backup.txt').write_text('gone after the restore\n')
+        response = server.command('dragonbackup restore 0')
+        assert 'is a link to' in response and 'restoreLinkedWorlds' in response, response
+        assert 'ncorrect' not in server.command('dragonbackup restore confirm')
+        time.sleep(5)
+        assert (elsewhere / 'made-after-the-backup.txt').exists(), 'restored although refused'
+    finally:
+        server.stop()
+
+    config_file = server.root / 'config' / 'dragonbackup' / 'dragonbackup.json'
+    config = json.loads(config_file.read_text())
+    config['restoreLinkedWorlds'] = True
+    config_file.write_text(json.dumps(config, indent=2))
+    server.start()
+    try:
+        server.command('dragonbackup restore 0')
+        server.command('dragonbackup restore confirm')
+        server.wait_for_exit(900)
+    finally:
+        server.stop()
+    state = wait_for_restore_state(server.root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
+    assert state['status'] == 'swapped', state
+    assert os.path.samefile(server.world, elsewhere), 'the link still leads to the restored world'
+    assert server.world.is_symlink() or getattr(os.path, 'isjunction', lambda p: False)(server.world)
+    assert (elsewhere / 'level.dat').is_file()
+    assert not (elsewhere / 'made-after-the-backup.txt').exists()

@@ -1886,6 +1886,13 @@ final class ModCommands {
     private static final String LIVE_ONLY = "live";
     private static final String RESTORED_ONLY = "restored";
 
+    /** A world folder that is a link, swapped only with swap_through_link: never waited out as a world in use. */
+    static final class LinkedWorld extends IOException {
+        LinkedWorld(String message) {
+            super(message);
+        }
+    }
+
     private static void swapMove(Path from, Path to, boolean cutShort) throws IOException {
         if (cutShort) {
             FileOps.deleteWithRetries(to.resolveSibling(to.getFileName() + ".dragonbackup-moving"));
@@ -1924,11 +1931,21 @@ final class ModCommands {
             if (entries.isEmpty()) {
                 entries.add(new Path[]{live, restored, rollback});
             }
+            // A world folder that is a link (or junction) to a folder elsewhere, on another
+            // drive say: swapping it would move aside, and in time delete, a folder outside the
+            // game folder, which a link someone else made could choose. Only with
+            // swap_through_link (the mods' restoreLinkedWorlds) is the folder it leads to
+            // swapped, and the link stays; otherwise nothing is moved (docs/java-engine.md).
+            // The live path as recorded, as requireStatePath gives where it leads.
+            Path recordedLive = path(String.valueOf(state.get("live_world_path")));
             for (Path[] e : entries) {
-                // A world folder that is a link (or junction) to a folder elsewhere, on another
-                // drive say: the folder it leads to is swapped, and the link stays as it is.
-                if (Files.exists(e[0]) && !FileOps.isRealDirectory(e[0])) {
-                    e[0] = e[0].toRealPath();
+                Path asRecorded = e[0].equals(live) ? recordedLive : e[0];
+                if (Files.exists(asRecorded) && !FileOps.isRealDirectory(asRecorded)) {
+                    if (!Boolean.TRUE.equals(state.get("swap_through_link"))) {
+                        throw new LinkedWorld("the world folder " + asRecorded + " is a link to " + asRecorded.toRealPath()
+                                + ", which a restore replaces only when allowed (restoreLinkedWorlds)");
+                    }
+                    e[0] = asRecorded.toRealPath();
                 }
             }
         }
@@ -2435,7 +2452,7 @@ final class ModCommands {
             }
             return 0;
         } catch (IOException | RuntimeException e) {
-            if (a.flag("--defer-if-busy") && deferred(stateFile)) {
+            if (!(e instanceof LinkedWorld) && a.flag("--defer-if-busy") && deferred(stateFile)) {
                 helperDiagnostic("Swap deferred (nothing moved): " + e.getMessage());
                 if (!quiet) {
                     out.println("The world is still in use (" + e.getMessage() + "): nothing was moved, and the restore is still prepared.");

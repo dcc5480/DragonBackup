@@ -247,6 +247,69 @@ public class BackupProcess {
         return "Pre-restore env " + environmentSnapshotVersion;
     }
 
+    /**
+     * Why a restore that would replace a world folder that is a symbolic link (or junction)
+     * is not started, or null. Its swap would move aside, and in time delete, the folder the
+     * link leads to, outside the game folder, and a link someone else made (in a world or
+     * pack of theirs) could choose that folder: only with restoreLinkedWorlds, and never
+     * together with the game folder, whose swap would put a real folder in the link's place
+     * (docs/guide.md, links). A chunk restore rewrites region files where the game does, and
+     * is not refused.
+     */
+    static String linkedWorldRefusal(ServerPlatform server, boolean world, boolean environment) {
+        if (!world) {
+            return null;
+        }
+        AbstractBackupTask helper = new AbstractBackupTask(server);
+        Path root = helper.resolveWorldRoot();
+        if (root == null) {
+            return null;
+        }
+        List<Path> roots = new ArrayList<Path>();
+        roots.add(root);
+        roots.addAll(helper.additionalWorldRoots(root));
+        for (Path folder : roots) {
+            Path target = linkTarget(folder);
+            if (target == null) {
+                continue;
+            }
+            String what = "The world folder " + folder.getFileName() + " is a link to " + target;
+            if (environment) {
+                return what + ". Restore the world and the game folder one at a time: restoring the game folder would put a"
+                    + " folder of its own in the link's place.";
+            }
+            if (!DragonBackupConfig.load().restoreLinkedWorlds) {
+                Path gameRoot = server.gameRoot().toAbsolutePath().normalize();
+                Path configFile = DragonBackupConfig.getConfigFile().toAbsolutePath().normalize();
+                return what + ", so a restore would replace that folder, outside the game folder. If you made that link"
+                    + " yourself, set restoreLinkedWorlds to true in "
+                    + (configFile.startsWith(gameRoot) ? gameRoot.relativize(configFile) : configFile)
+                    + ", then restart the game (or server) and ask again.";
+            }
+        }
+        return null;
+    }
+
+    /** Where a folder that is a symbolic link (or a Windows junction) leads, or null for a folder of its own. */
+    static Path linkTarget(Path folder) {
+        try {
+            java.nio.file.attribute.BasicFileAttributes attrs = Files.readAttributes(folder,
+                java.nio.file.attribute.BasicFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            Path parent = folder.toAbsolutePath().getParent();
+            if (attrs.isSymbolicLink()) {
+                return Files.isDirectory(folder) ? folder.toRealPath() : null;
+            }
+            // A junction (Java calls it "other"); so are OneDrive's folders, which lead nowhere else.
+            if (attrs.isOther() && attrs.isDirectory() && parent != null) {
+                Path real = folder.toRealPath();
+                return real.equals(parent.toRealPath().resolve(folder.getFileName().toString())) ? null : real;
+            }
+            return null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     private static synchronized boolean startRestoreInternal(ServerPlatform server, Integer snapshotVersion, Integer environmentSnapshotVersion,
                                                              BackupRequest request) {
         if (isOperationRunning()) {
@@ -2604,6 +2667,11 @@ public class BackupProcess {
                     helper.notifyOps("§cRestore aborted: " + storeMissing);
                     return;
                 }
+                String linked = chunks == null ? linkedWorldRefusal(server, snapshotVersion != null, environmentSnapshotVersion != null) : null;
+                if (linked != null) {
+                    helper.notifyOps("§cRestore aborted: " + linked);  // the link appeared, or the setting changed, since it was asked for
+                    return;
+                }
                 helper.announceTempCopyQueueSummary(advanceTempCopyQueue(helper, cfg));
 
                 Path liveWorldRoot = helper.liveWorldRoot != null ? helper.liveWorldRoot : helper.resolveWorldRoot();
@@ -3477,6 +3545,9 @@ public class BackupProcess {
             state.addProperty("world_restore_policy_file", DragonBackupConfig.getWorldRestorePolicyFile().toAbsolutePath().toString());
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
+            }
+            if (DragonBackupConfig.load().restoreLinkedWorlds) {
+                state.addProperty("swap_through_link", true);  // the engine swaps a linked world folder only then
             }
             writeRestoreState(server, state);
         }

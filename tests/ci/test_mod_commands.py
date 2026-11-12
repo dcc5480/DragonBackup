@@ -446,9 +446,9 @@ def test_a_game_folder_swap_of_entries_that_cannot_be_finished_puts_everything_b
     assert (restored / 'config' / 'mod.cfg').read_text() == 'old config', 'the restored copy, back where it was prepared'
 
 
-def test_a_world_folder_that_is_a_link_stays_one(tmp_path):
-    """saves/World links to a folder on another drive: that folder is swapped, and the link
-    still leads to it, rather than being moved aside for a folder on the link's drive."""
+def _linked_world(tmp_path, allowed):
+    """saves/World, a link to a folder on another drive, and a restore of it prepared;
+    allowed: swap_through_link, as the mods record it when restoreLinkedWorlds is on."""
     saves, elsewhere, session = tmp_path / 'saves', tmp_path / 'other-drive', tmp_path / 'session'
     target, live = elsewhere / 'World', saves / 'World'
     restored, rollback = session / 'World', session / 'rollback' / 'World__old'
@@ -459,14 +459,42 @@ def test_a_world_folder_that_is_a_link_stays_one(tmp_path):
         os.symlink(target, live, target_is_directory=True)
     except OSError:
         pytest.skip('this system makes no symbolic links here')
+    state = {'status': 'prepared', 'live_world_path': str(live), 'restored_world_path': str(restored),
+             'rollback_world_path': str(rollback)}
+    if allowed:
+        state['swap_through_link'] = True
     path = tmp_path / 'restore-state.json'
-    path.write_text(json.dumps({'status': 'prepared', 'live_world_path': str(live), 'restored_world_path': str(restored),
-                                'rollback_world_path': str(rollback)}))
+    path.write_text(json.dumps(state))
+    return path, live, target, restored, rollback
+
+
+def test_a_world_folder_that_is_a_link_stays_one_when_allowed(tmp_path):
+    """With swap_through_link, the folder the link leads to is swapped, and the link still
+    leads to it, rather than being moved aside for a folder on the link's drive."""
+    path, live, target, restored, rollback = _linked_world(tmp_path, allowed=True)
     proc = cli('complete-restore-swap', '--state-file', str(path))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert live.is_symlink() and os.path.samefile(live, target)
     assert (target / 'level.dat').read_text() == 'new'
     assert (rollback / 'level.dat').read_text() == 'old'
+
+
+@pytest.mark.parametrize('defer', [False, True])
+def test_a_world_folder_that_is_a_link_is_not_swapped_unless_allowed(tmp_path, defer):
+    """Without swap_through_link nothing is moved, the link nor what it leads to: the swap
+    fails saying why, even where a failed swap would otherwise wait for the world
+    (--defer-if-busy, Windows)."""
+    path, live, target, restored, rollback = _linked_world(tmp_path, allowed=False)
+    args = ['--defer-if-busy'] if defer else []
+    proc = cli('complete-restore-swap', '--state-file', str(path), *args, jvm_args=['-Dos.name=Windows 10'] if defer else ())
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert 'is a link to' in proc.stderr
+    assert live.is_symlink() and os.path.samefile(live, target)
+    assert (target / 'level.dat').read_text() == 'old'
+    assert (restored / 'level.dat').read_text() == 'new'
+    assert not rollback.exists()
+    state = json.loads(path.read_text())
+    assert state['status'] == 'swap_failed' and 'restoreLinkedWorlds' in state['swap_failure_reason'], state
 
 
 @pytest.mark.skipif(os.name == 'nt' or os.geteuid() == 0, reason='needs a folder this user cannot write to')

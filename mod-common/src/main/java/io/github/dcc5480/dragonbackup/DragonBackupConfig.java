@@ -278,6 +278,11 @@ public class DragonBackupConfig {
     // again; "on" only for your own backups, as a store from someone else could point the
     // game at a file elsewhere.
     public String restoreOutsideLinks = "off";
+    // A world folder that is itself a symbolic link (or junction) to a folder elsewhere: a
+    // restore would move aside, and later delete, the folder it leads to, outside the game
+    // folder. Off: such a restore is refused, saying why; on: the folder it leads to is
+    // swapped, and the link stays. Only for links you made yourself.
+    public boolean restoreLinkedWorlds = false;
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;

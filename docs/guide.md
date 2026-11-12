@@ -459,7 +459,20 @@ in the log, to be made again by hand), or, if they are your own, such as links t
 or a mods folder on another drive, to `"on"` to make them again. Windows makes links only
 in developer mode or for an administrator; a junction comes back as a link (its target is
 a full path, so it counts as pointing elsewhere). A world folder that is itself a link is
-backed up through it, as the world. A folder that cannot be read (no permission) is named
+backed up through it, as the world.
+
+A world folder that is itself a link (or junction), such as `saves/World` leading to a
+folder on another drive, is not restored unless you allow it: the restore would move aside
+the folder the link leads to, outside the game folder, and that folder is deleted with the
+rest of what a restore replaced, at the second backup after. A link that came with a
+world or pack from someone else, rather than one you made, could lead anywhere, and the restore
+would then replace that folder instead. So by default such a restore is refused when you
+ask for it, naming the link. If you made the link yourself, set `restoreLinkedWorlds` to
+`true` in the [settings](install.md#configuration) and restart the game (or server): the
+folder the link leads to is then restored in place, and the link stays as it is. A world restored together with the game
+folder (`restore N env M`) is refused either way, as the game folder's restore would put a
+folder of its own in the link's place; restore the two one at a time. Chunk restores
+rewrite region files where the game writes them, and are not refused. A folder that cannot be read (no permission) is named
 in a warning too, and is not in that backup.
 
 To back up what a link leads to instead, name the link in a rule starting with `>`, in
