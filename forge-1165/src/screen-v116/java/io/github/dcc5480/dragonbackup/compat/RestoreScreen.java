@@ -36,10 +36,10 @@ public final class RestoreScreen extends Screen {
     public void render(MatrixStack matrices, int mouseX, int mouseY, float delta) {
         renderBackground(matrices);
         int middle = width / 2;
-        drawCenteredString(matrices, font, SingleplayerRestoreFlow.title(), middle, height / 2 - 34, 0xFFFFFF);
+        centered(matrices, SingleplayerRestoreFlow.title(), height / 2 - 34, 0xFFFFFF);
         String detail = SingleplayerRestoreFlow.detail();
         if (!detail.isEmpty()) {
-            drawCenteredString(matrices, font, detail, middle, height / 2 - 18, 0xA0A0A0);
+            centered(matrices, detail, height / 2 - 18, 0xA0A0A0);
         }
         double progress = SingleplayerRestoreFlow.progress();
         if (progress >= 0) {
@@ -51,6 +51,11 @@ public final class RestoreScreen extends Screen {
             fill(matrices, left + 1, top + 1, left + 1 + (int) Math.round((barWidth - 2) * Math.min(1.0, progress)), top + 7, 0xFFFFFFFF);
         }
         super.render(matrices, mouseX, mouseY, delta);
+    }
+
+    /** drawCenteredString became static in 1.16.2, so a jar built for 1.16.5 cannot call it on 1.16.0/1.16.1. */
+    private void centered(MatrixStack matrices, String text, int y, int color) {
+        font.drawShadow(matrices, text, (width - font.width(text)) / 2f, y, color);
     }
 
     @Override

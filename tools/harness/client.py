@@ -211,16 +211,18 @@ class TestClient:
     TRANSIENT_START_FAILURES = re.compile(r'Connection reset|OS error happened|No route to host|timed out|'
                                           r'Tesselating block in world|Playing level event')
 
-    def start(self, timeout: float = 1800, server: Optional[tuple] = None, attempts: int = 3) -> None:
+    def start(self, timeout: float = 1800, server: Optional[tuple] = None, attempts: int = 3,
+              until: Optional[str] = None) -> None:
         """Launch the client (relaunching on transient failures); with server=(host, port)
-        it connects straight to that server (the autopilot reports 'event joined')."""
+        it connects straight to that server (the autopilot reports 'event joined'), or
+        waits for the log line until matches instead (a server that turns it away)."""
         if platform.system() == 'Darwin' and fetch.release(self.mc_version) < (13, 0) and screen_locked():
             # An LWJGL 2 client hangs creating its window while the screen is locked, and a
             # hung one cannot be killed (only a logout clears it): refuse instead.
             raise ScreenLockedError(f'the screen is locked: a {self.mc_version} client (LWJGL 2) would hang starting')
         for attempt in range(attempts):
             try:
-                return self._start_once(timeout, server)
+                return self._start_once(timeout, server, until)
             except (RuntimeError, TimeoutError) as e:
                 if isinstance(e, TimeoutError):
                     self.thread_dump()  # where a game that never got ready is stuck
@@ -232,7 +234,7 @@ class TestClient:
                     raise
                 time.sleep(5)
 
-    def _start_once(self, timeout: float, server: Optional[tuple]) -> None:
+    def _start_once(self, timeout: float, server: Optional[tuple], until: Optional[str] = None) -> None:
         java = fetch.java_for(fetch.required_java(self.mc_version))
         if platform.system() == 'Darwin' and not (6, 0) <= fetch.release(self.mc_version) < (8, 0) \
                 and fetch.release(self.mc_version) < (13, 0):
@@ -294,7 +296,9 @@ class TestClient:
         if join_from_title:
             self.wait_log(r'\[Autopilot\] event title_screen', timeout=timeout)
             self.request('connect', f'{server[0]} {server[1]}')
-        if server is not None:
+        if server is not None and until is not None:
+            self.wait_log(until, timeout=timeout)
+        elif server is not None:
             self.wait_log(r'\[Autopilot\] event joined', timeout=timeout)
             # Vanilla 1.14 clients sometimes crash a moment after joining (render races).
             time.sleep(5)

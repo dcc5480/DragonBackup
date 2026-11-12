@@ -5542,10 +5542,13 @@ public class BackupProcess {
             if (candidate == null || !Files.isDirectory(candidate)) {
                 return false;
             }
-            if (Files.exists(candidate.resolve("level.dat"))) {
+            // level.dat is briefly absent while the game replaces it (level.dat_old stays), and
+            // 26.x keeps the region folders under dimensions/.
+            if (Files.exists(candidate.resolve("level.dat")) || Files.exists(candidate.resolve("level.dat_old"))) {
                 return true;
             }
             return Files.isDirectory(candidate.resolve("region"))
+                || Files.isDirectory(candidate.resolve("dimensions"))
                 || Files.isDirectory(candidate.resolve("DIM-1"))
                 || Files.isDirectory(candidate.resolve("DIM1"));
         }

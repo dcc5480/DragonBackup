@@ -31,29 +31,34 @@ public final class RestoreScreen extends Screen {
     /**
      * Button's public constructor went in 1.19.3, which the 1.19.2 jar also runs: there, the
      * protected one that also takes how the button is narrated, given the default (its label).
+     * Both are found by reflection, so this compiles against 1.19.4 too (the test autopilot).
      */
     private static Button button(int x, int y, int width, int height, Component label, Button.OnPress press) {
         try {
-            return new Button(x, y, width, height, label, press);
-        } catch (NoSuchMethodError v1193) {
-            try {
-                for (Constructor<?> constructor : Button.class.getDeclaredConstructors()) {
-                    Class<?>[] types = constructor.getParameterTypes();
-                    if (types.length == 7 && types[6].isInterface()) {
-                        Object narration = Proxy.newProxyInstance(types[6].getClassLoader(), new Class<?>[] {types[6]},
-                            (proxy, method, args) -> method.getDeclaringClass() == Object.class
-                                ? (method.getName().equals("equals") ? Boolean.valueOf(proxy == args[0])
-                                    : method.getName().equals("hashCode") ? Integer.valueOf(System.identityHashCode(proxy)) : "narration")
-                                : ((Supplier<?>) args[0]).get());
-                        constructor.setAccessible(true);
-                        return (Button) constructor.newInstance(x, y, width, height, label, press, narration);
-                    }
+            Constructor<?> narrated = null;
+            for (Constructor<?> constructor : Button.class.getDeclaredConstructors()) {
+                Class<?>[] types = constructor.getParameterTypes();
+                if (types.length == 6 && types[4] == Component.class) {
+                    return (Button) constructor.newInstance(x, y, width, height, label, press);
                 }
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException("No way to make a button on this Minecraft version", e);
+                if (types.length == 7 && types[6].isInterface()) {
+                    narrated = constructor;  // before 1.19.3 this is the tooltip one, but the public one is there
+                }
             }
-            throw v1193;
+            if (narrated != null) {
+                Class<?> narration = narrated.getParameterTypes()[6];
+                Object byLabel = Proxy.newProxyInstance(narration.getClassLoader(), new Class<?>[] {narration},
+                    (proxy, method, args) -> method.getDeclaringClass() == Object.class
+                        ? (method.getName().equals("equals") ? Boolean.valueOf(proxy == args[0])
+                            : method.getName().equals("hashCode") ? Integer.valueOf(System.identityHashCode(proxy)) : "narration")
+                        : ((Supplier<?>) args[0]).get());
+                narrated.setAccessible(true);
+                return (Button) narrated.newInstance(x, y, width, height, label, press, byLabel);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("No way to make a button on this Minecraft version", e);
         }
+        throw new IllegalStateException("No way to make a button on this Minecraft version");
     }
 
     @Override

@@ -89,8 +89,9 @@ def test_a_restore_disconnects_players_without_a_level(tmp_path, mc_version):
                 client.wait_log(r'disconnected with reason: This server is restoring a backup', timeout=60)
                 client.quit()
                 again = server.line_count()
-                client.start(server=tuple(address.split(' ')))
-                server.wait_for_log(rf'Disconnecting {client.username} for the restore', timeout=300, start=again)
+                # Kicked as it joins, 1.21.11 sometimes shows only "Disconnected".
+                client.start(server=tuple(address.split(' ')), until=r'disconnected with reason', timeout=300)
+                server.wait_for_log(rf'Disconnecting {client.username} for the restore', timeout=30, start=again)
             restore_held(kicked_twice)
 
             # Once it is over they may join again.
