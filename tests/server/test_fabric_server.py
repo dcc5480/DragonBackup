@@ -434,3 +434,66 @@ def test_a_restore_swap_cut_short_is_undone_before_the_world_opens(tmp_path, mc_
     assert not (world / 'restored-marker.txt').exists()
     assert (world / 'backups' / 'other-mod.zip').read_text() == 'kept through restores\n'
     assert not state_file.exists(), 'cleaned up once the world started'
+    queue = next(server.root.glob('dragon_backups/**/orphaned-data.json'))
+    assert str(session) in queue.read_text(), 'the restored copy is queued for deletion, kept in case the undo went wrong'
+
+
+class held_lock:
+    """Holds a file's lock as another program would, the way the engine waits for a store's write.lock."""
+
+    def __init__(self, path: Path):
+        self.file = open(path, 'a+b')
+
+    def __enter__(self):
+        if os.name == 'nt':
+            import msvcrt
+            self.file.seek(0)
+            msvcrt.locking(self.file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.lockf(self.file, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()  # releases the lock
+        return False
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_path, mc_version):
+    """The server stopped while a restore was still being prepared (its pre-restore backup
+    waiting for the store, held here by another program): the restore is cancelled, rather
+    than prepared after the world closed and swapped in, unasked, when the server next stops.
+    The operators are told at the next start."""
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config())
+    with server:
+        assert 'succeeded' in start_backup(server)
+        (server.world / 'made-after-the-backup.txt').write_text('kept\n')
+        store_lock = next(server.root.glob('dragon_backups/**/write.lock'))
+        with held_lock(store_lock):
+            mark = server.line_count()
+            server.command('dragonbackup restore 0')
+            server.command('dragonbackup restore confirm')
+            server.wait_for_log(r'Spawning backup process', timeout=120, start=mark)
+            time.sleep(2)
+            try:
+                server.command('stop')
+            except (ConnectionError, OSError):
+                pass
+            try:
+                server.process.wait(timeout=60)
+                stopped_in_time = True
+            except subprocess.TimeoutExpired:
+                stopped_in_time = False
+        server.process.wait(timeout=300)
+    state_file = tmp_path / 'dragonbackup_restore_state_server.json'
+    assert json.loads(state_file.read_text())['status'] == 'cancelled', 'prepared after the world closed'
+    assert stopped_in_time, 'the server waited for the restore to be prepared before it stopped'
+    mark = server.line_count()
+    with server:
+        server.wait_for_log(r'The restore of world was cancelled: the server stopped before it was ready', timeout=60, start=mark)
+    assert not state_file.exists()
+    assert (server.world / 'made-after-the-backup.txt').read_text() == 'kept\n', 'swapped in when the server next stopped'
+    sessions = server.root / 'dragon_backups' / '.temp-copies' / 'restore-sessions'
+    assert not sessions.exists() or not any(sessions.iterdir()), 'the cancelled restore left its files'

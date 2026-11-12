@@ -300,11 +300,12 @@ can always be undone by restoring that one. Then:
   world together with the environment gives exactly the restored world.
 
 The restore is written to a new folder, saved to the disk for good while you keep playing,
-and swapped in once the game has closed. If the game, the server or the computer stops
-during that swap (killed, or a power cut), the next start puts everything back as it was
-before the restore, before it opens a world, and chat asks you to run the restore again; if
-it stopped only once the restored world was in place, the next start finishes the swap, and
-chat says so. What it
+and swapped in once the game has closed. Leaving the world (or stopping the server) before
+the restore is ready cancels it, and chat says so at the next start. If the game, the
+server or the computer stops during the swap (killed, or a power cut), the next start puts
+everything back as it was before the restore, before it opens a world, and chat asks you to
+run the restore again; if it stopped only once the restored world was in place, the next
+start finishes the swap, and chat says so. What it
 replaced (the world, or for an environment restore the game folder) is kept, in case
 something went wrong: chat names where once the restored world has started, and it is
 deleted at the second backup after that (the first says so). Move it elsewhere to keep it;

@@ -82,7 +82,9 @@ The adapter also:
 3. calls `BackupScheduler.onServerTick` every server tick;
 4. calls `BackupProcess.onServerStarted` when a server has started, and
    `BackupProcess.onServerShutdownComplete` once it has saved and closed its worlds.
-   Deferred restore swaps run there. The hook must fire after the worlds are closed: Fabric
+   Deferred restore swaps run there, and a restore still being prepared is cancelled there
+   (`cancelRestoreNotReady`; Bukkit's `onDisable` does the same), as it could no longer
+   close the world. The hook must fire after the worlds are closed: Fabric
    uses a mixin at the end of `MinecraftServer.shutdown()`, Forge `FMLServerStoppedEvent`;
 5. on clients, calls `SingleplayerRestoreFlow.takeLeaveRequest` and `takeWorldToReopen`
    every client tick, and performs "Save and Quit to Title" and "open world".

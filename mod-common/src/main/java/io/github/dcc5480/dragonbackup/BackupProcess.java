@@ -499,6 +499,7 @@ public class BackupProcess {
      */
     public static void onServerShutdownComplete(ServerPlatform server) {
         boolean client = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
+        cancelRestoreNotReady(server, client);
         boolean swapped = false;
         boolean later = false;
         try {
@@ -511,6 +512,44 @@ public class BackupProcess {
         } finally {
             if (client && !later) {
                 SingleplayerRestoreFlow.swapFinished(swapped);
+            }
+        }
+    }
+
+    /**
+     * The world closed (or the server stopped) while a restore was still being prepared:
+     * nothing was swapped yet, so the restore is cancelled and its engine stopped, rather than
+     * prepared once the world is gone and swapped in, unasked, when it next closes. A restore
+     * prepared just before is given a moment to record that, and is swapped in as usual. The
+     * cancel is recorded in the restore state ("cancelled"), told at the next start.
+     */
+    private static void cancelRestoreNotReady(ServerPlatform server, boolean client) {
+        RestoreTask restore = currentRestoreTask;
+        if (restore == null || !restore.isRunning()) {
+            return;
+        }
+        boolean cancelled = restore.helper.canceller.cancel(client ? "the world closing" : "the server stopping") == null;
+        try {
+            restore.join(TimeUnit.SECONDS.toMillis(30));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (cancelled) {
+            Log.warn("The world closed before the restore was ready: the restore is cancelled");
+            try {
+                if (readRestoreState(server) == null) {
+                    JsonObject state = new JsonObject();
+                    state.addProperty("status", "cancelled");
+                    state.addProperty("cancelled_at", Instant.now().toString());
+                    state.addProperty("cancelled_because", client ? "the world closed" : "the server stopped");
+                    Path world = restore.helper.resolveWorldRoot();
+                    if (world != null) {
+                        state.addProperty("live_world_path", world.toString());
+                    }
+                    writeRestoreState(server, state);
+                }
+            } catch (IOException e) {
+                Log.warn("Could not record that the restore was cancelled: {}", e.getMessage());
             }
         }
     }
@@ -630,6 +669,7 @@ public class BackupProcess {
      * to end, after the server has saved and closed its worlds.
      */
     public static void onDisabledBeforeWorldsSaved(final ServerPlatform server) {
+        cancelRestoreNotReady(server, false);
         try {
             JsonObject state = readRestoreState(server);
             if (state == null || !("prepared".equals(jsonString(state, "status")) || "prepared_chunks".equals(jsonString(state, "status")))) {
@@ -1604,6 +1644,15 @@ public class BackupProcess {
         }
 
         String status = jsonString(state, "status");
+        if ("cancelled".equals(status)) {
+            Path world = pathFromJson(state, "live_world_path");
+            String message = "The restore" + (world != null ? " of " + world.getFileName() : "") + " was cancelled: "
+                + jsonString(state, "cancelled_because") + " before it was ready, so nothing was changed. Run the restore again to restore it.";
+            Log.warn(message);
+            enqueueStartupNotification(message);
+            deleteRestoreState(server);
+            return;
+        }
         if ("swap_failed".equals(status)) {
             notifyDeferredRestoreFailure(server, state);
             queueFailedDeferredRestore(server, state);
