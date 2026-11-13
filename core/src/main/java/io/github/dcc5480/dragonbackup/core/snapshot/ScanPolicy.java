@@ -187,6 +187,17 @@ public final class ScanPolicy {
         return compiled::follows;
     }
 
+    /**
+     * Whether a link at a path (as Compiled.follows takes it) is named by a ">" rule in this
+     * one rule file: restores go through links only by the mods' shared rule files, never by
+     * a folder's own (ModCommands.throughLinks).
+     */
+    public static java.util.function.Predicate<String> followsByFile(Path root, Path policyFile) throws IOException {
+        Compiled compiled = new ScanPolicy(Collections.<String>emptyList(), Collections.<String>emptyList(),
+                Collections.singletonList(policyFile), Collections.<Path>emptyList()).compile(root);
+        return compiled::follows;
+    }
+
     static Path realPath(Path p) {
         try {
             return p.toRealPath();

@@ -287,6 +287,12 @@ public class DragonBackupConfig {
     // through the link, restores are refused; "on": restores too, into the folder the link
     // leads to, and the link stays. Only for links you made yourself.
     public String linkedWorlds = "off";
+    // Links (and junctions) a ">" rule in the shared rule files names, which backups go
+    // through: off, a restore puts a folder (or file) of its own in the link's place and
+    // leaves what the link leads to as it was; on, it restores what the link leads to, and
+    // the link stays. Rules in a world's or game folder's own rule files never count. Only
+    // for links you made yourself.
+    public boolean restoreThroughLinks = false;
     // Before 2026-11: true is linkedWorlds "on". Read once, then left out of the file.
     private Boolean restoreLinkedWorlds;
     public boolean autoPruneTempCopies = true;

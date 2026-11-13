@@ -1808,6 +1808,12 @@ public class BackupProcess {
                 Log.warn("Could not queue {} for deletion: it is kept", path);
             }
         }
+        for (Path through : queueThroughLinkSessions(server, state, liveWorldRoot, "Replaced by a restore")) {
+            enqueueStartupNotification("What a link led to as it was before the restore is kept at " + through.toAbsolutePath() + " "
+                + (DragonBackupConfig.load().autoPruneTempCopies
+                    ? "until the second backup from now, in case something went wrong. Move it elsewhere to keep it."
+                    : "in case something went wrong; delete it, or run /dragonbackup prune orphaned all, once you no longer need it."));
+        }
         Path oldCopy = rollbackEnvironmentRoot != null && Files.exists(rollbackEnvironmentRoot) ? rollbackEnvironmentRoot
             : rollbackWorldRoot != null && Files.exists(rollbackWorldRoot) ? rollbackWorldRoot : null;
         if (oldCopy != null) {
@@ -2193,6 +2199,35 @@ public class BackupProcess {
         Path liveWorldRoot = pathFromJson(state, "live_world_path");
         Path restoredEnvironmentRoot = pathFromJson(state, "restored_environment_path");
         queueRestoreArtifactsForDeletion(server, liveWorldRoot, restoreSessionRoot, restoredEnvironmentRoot, "Deferred restore swap failed");
+        queueThroughLinkSessions(server, state, liveWorldRoot, "Deferred restore swap failed");
+    }
+
+    /**
+     * The session folders a restore through links (restoreThroughLinks) used beside what each
+     * link leads to: after a swap, they hold what it replaced there; after a failure, the
+     * restored copy. Returns the replaced copies, which are kept for now.
+     */
+    private static List<Path> queueThroughLinkSessions(ServerPlatform server, JsonObject state, Path liveWorldRoot, String reason)
+        throws IOException {
+        List<Path> replaced = new ArrayList<Path>();
+        if (!state.has("through_links") || !state.get("through_links").isJsonArray()) {
+            return replaced;
+        }
+        for (JsonElement element : state.getAsJsonArray("through_links")) {
+            JsonArray entry = element.isJsonArray() ? element.getAsJsonArray() : null;
+            if (entry == null || entry.size() < 5) {
+                continue;
+            }
+            Path rollback = Paths.get(entry.get(3).getAsString());
+            Path session = Paths.get(entry.get(4).getAsString());
+            if (Files.exists(rollback, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                replaced.add(rollback);
+            }
+            if (Files.exists(session) && !queueForDeletion(server, liveWorldRoot, PRE_RESTORE_CATEGORY, session, reason, null)) {
+                Log.warn("Could not queue {} for deletion: it is kept", session);
+            }
+        }
+        return replaced;
     }
 
     /**
@@ -3719,6 +3754,9 @@ public class BackupProcess {
             if ("on".equals(DragonBackupConfig.load().linkedWorldsMode())) {
                 state.addProperty("swap_through_link", true);  // the engine swaps a linked world folder only then
             }
+            if (DragonBackupConfig.load().restoreThroughLinks) {
+                state.addProperty("restore_through_links", true);
+            }
             writeRestoreState(server, state);
         }
 
@@ -3760,6 +3798,9 @@ public class BackupProcess {
                 DragonBackupConfig.getEnvironmentRestorePolicyFile().toAbsolutePath().toString());
             if (restoreSessionRoot != null) {
                 state.addProperty("restore_session_root", restoreSessionRoot.toAbsolutePath().toString());
+            }
+            if (DragonBackupConfig.load().restoreThroughLinks) {
+                state.addProperty("restore_through_links", true);
             }
 
             String worldName = helper.resolveWorldName(liveWorldRoot);
@@ -5896,9 +5937,14 @@ public class BackupProcess {
 
         private void pauseWorldSaving() throws Exception {
             Path worldRoot = resolveWorldRoot();
+            long start = System.nanoTime();
             logWorldFlushDiagnostics("before-save-off", worldRoot);
+            long flushStart = System.nanoTime();
             server.flushAndPauseSaving();
+            long flushEnd = System.nanoTime();
             logWorldFlushDiagnostics("after-save-off", worldRoot);
+            Log.info("World save took {} ms on the server thread (the game's flush {} ms)", (System.nanoTime() - start) / 1000000L,
+                (flushEnd - flushStart) / 1000000L);
         }
 
 

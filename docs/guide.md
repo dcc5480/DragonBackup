@@ -495,9 +495,20 @@ To back up what a link leads to instead, name the link in a rule starting with `
 `world-backup.txt` or `environment-backup.txt` (or a world's own rules): `>region` for a
 world whose `region/` folder is on a faster drive, `>/mods` for a game folder whose mods
 are shared with another. What the link leads to is then backed up as if it were in the
-link's place, and a restore makes **a new folder (or file) in the link's place, not the
+link's place, and by default a restore makes **a new folder (or file) in the link's place, not the
 link**: the link is gone after the restore, and what it led to is left as it was. Make the
-link again by hand if you want it back. A link that leads to a folder holding it (a loop),
+link again by hand if you want it back. If you made the link yourself, set
+`restoreThroughLinks` in the [settings](install.md#configuration) to `true`: a restore then
+restores what the link leads to, and the link stays. That needs the `>` rule in the shared
+rule files in `config/dragonbackup/rules/`, not in a world's own rules, since a world from
+someone else could otherwise choose any folder to restore into. The restore prepares that
+part on the link's drive, beside what the link leads to, so a link to another drive costs a
+copy there as the restore finishes; on the same drive it is a rename, as for the
+rest of the world. What the link led to before is kept beside it (in
+`.dragonbackup-restore-sessions/`) until the second backup after, like the rest of what a
+restore replaces. Minecraft 1.20 and later open a world with a link in it only if
+`allowed_symlinks.txt` in the game (or server) folder names where it leads, such as
+`[prefix]D:/fast/region`. A link that leads to a folder holding it (a loop),
 to a folder already backed up through another link, or nowhere stays a link, and the
 backup's warnings say which and why.
 

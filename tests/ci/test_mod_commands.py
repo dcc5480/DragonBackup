@@ -521,6 +521,90 @@ def test_a_world_folder_that_is_a_link_is_not_swapped_unless_allowed(tmp_path, d
     assert state['status'] == 'swap_failed' and 'linkedWorlds' in state['swap_failure_reason'], state
 
 
+def _world_with_linked_region(tmp_path, through, rule_in='shared'):
+    """saves/World, whose region/ is a link to a folder on another drive that a ">region" rule
+    backs up through, and a restore of it prepared; through: restore_through_links, as the
+    mods record it when restoreThroughLinks is on; rule_in: which rule file holds the rule."""
+    saves, elsewhere, session = tmp_path / 'saves', tmp_path / 'other-drive', tmp_path / 'session'
+    live, target = saves / 'World', elsewhere / 'region'
+    restored, rollback = session / 'World', session / 'rollback' / 'World__old'
+    write(live, {'level.dat': 'old'})
+    write(target, {'r.0.0.mca': 'old region', 'r.9.9.mca': 'added since'})
+    write(restored, {'level.dat': 'new', 'region/r.0.0.mca': 'new region'})
+    rollback.parent.mkdir(parents=True)
+    try:
+        os.symlink(target, live / 'region', target_is_directory=True)
+    except OSError:
+        pytest.skip('this system makes no symbolic links here')
+    shared = tmp_path / 'config' / 'world-backup.txt'
+    write(shared.parent, {shared.name: '>region\n' if rule_in == 'shared' else ''})
+    if rule_in == 'own':
+        write(live, {'dragonbackup/rules/backup.txt': '>region\n'})
+    state = {'status': 'prepared', 'live_world_path': str(live), 'restored_world_path': str(restored),
+             'rollback_world_path': str(rollback), 'world_backup_policy_file': str(shared)}
+    if through:
+        state['restore_through_links'] = True
+    path = tmp_path / 'restore-state.json'
+    path.write_text(json.dumps(state))
+    return path, live, target, restored, rollback
+
+
+def test_a_link_a_shared_rule_names_is_restored_through_when_allowed(tmp_path):
+    """restore_through_links: what the link leads to is restored, on its own drive, and the link
+    stays as it was; what it held before is kept beside it until the deletion queue takes it."""
+    path, live, target, restored, rollback = _world_with_linked_region(tmp_path, through=True)
+    link_text = os.readlink(live / 'region')
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (live / 'level.dat').read_text() == 'new'
+    assert (live / 'region').is_symlink() and os.readlink(live / 'region') == link_text
+    assert sorted(p.name for p in target.iterdir()) == ['r.0.0.mca']
+    assert (target / 'r.0.0.mca').read_text() == 'new region'
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swapped', after
+    [(rel, _, staged, replaced, session)] = after['through_links']
+    assert rel == 'region' and Path(session).parent == target.parent / '.dragonbackup-restore-sessions'
+    assert Path(session).name.startswith('dragonbackup_'), 'a name the deletion queue deletes'
+    assert (Path(replaced) / 'r.9.9.mca').read_text() == 'added since' and not Path(staged).exists()
+    assert (rollback / 'region').is_symlink(), 'the world as it was keeps its link'
+
+
+@pytest.mark.parametrize('through, rule_in', [(False, 'shared'), (True, 'own')])
+def test_a_link_is_replaced_by_a_folder_unless_restored_through(tmp_path, through, rule_in):
+    """Without restore_through_links, or with the rule only in the world's own rule file (a world
+    from someone else could name any link there), the restore puts a folder in the link's place
+    and leaves what the link leads to as it was."""
+    path, live, target, restored, rollback = _world_with_linked_region(tmp_path, through, rule_in)
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not (live / 'region').is_symlink() and (live / 'region' / 'r.0.0.mca').read_text() == 'new region'
+    assert (target / 'r.0.0.mca').read_text() == 'old region' and (target / 'r.9.9.mca').exists()
+    assert 'through_links' not in json.loads(path.read_text())
+    assert not (target.parent / '.dragonbackup-restore-sessions').exists()
+
+
+def test_a_swap_through_a_link_cut_short_is_undone(tmp_path):
+    """Cut short after the world was swapped and what the link leads to moved aside: both go
+    back, and the link still leads to the folder as it was."""
+    path, live, target, restored, rollback = _world_with_linked_region(tmp_path, through=True)
+    session = target.parent / '.dragonbackup-restore-sessions' / 'dragonbackup_through_links_1'
+    staged, replaced = session / 'restored' / 'region', session / 'replaced' / 'region'
+    _mv(restored / 'region', staged)  # prepared beside the link's folder, a link in its place
+    os.symlink(os.readlink(live / 'region'), restored / 'region', target_is_directory=True)
+    state = json.loads(path.read_text())
+    state['through_links'] = [['region', str(target), str(staged), str(replaced), str(session)]]
+    _moved((live, restored, rollback))
+    _mv(target, replaced)
+    entries = [[str(live), str(restored), str(rollback)], [str(target), str(staged), str(replaced)]]
+    path, proc = _cut_short(tmp_path, state, entries, 1, 'move_restored')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    after = json.loads(path.read_text())
+    assert after['status'] == 'swap_failed' and after['swap_interrupted'], after
+    assert (live / 'level.dat').read_text() == 'old' and (live / 'region').is_symlink()
+    assert (target / 'r.0.0.mca').read_text() == 'old region' and (target / 'r.9.9.mca').exists()
+    assert (staged / 'r.0.0.mca').read_text() == 'new region' and (restored / 'level.dat').read_text() == 'new'
+
+
 @pytest.mark.skipif(os.name == 'nt' or os.geteuid() == 0, reason='needs a folder this user cannot write to')
 def test_a_world_still_in_use_on_windows_is_left_prepared(tmp_path):
     """--defer-if-busy (the mods' swap at shutdown, on Windows): a world swap that fails before

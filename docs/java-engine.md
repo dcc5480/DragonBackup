@@ -939,7 +939,18 @@ restore starts). Without it nothing is moved and the swap fails (`LinkedWorld`, 
 waited out as a world in use): the folder the link leads to is outside the game folder,
 moving it aside means deleting it once the rollback copy goes, and a link that came with a
 world or pack from someone else could have chosen it. `requireStatePath` gives a path's real
-place, so the check looks at the path as recorded. A game folder swaps entry by entry (the
+place, so the check looks at the path as recorded. With `restore_through_links` (the mods'
+`restoreThroughLinks`), a link or junction inside the folder restored that a `>` rule in the
+shared rule file names (`world_backup_policy_file`, `environment_backup_policy_file`; never the
+folder's own rules, which a world or pack from someone else brings) and that leads out of
+it is restored through (`throughLinks`): before the first step, the restored part is moved
+into a session folder beside what the link leads to (`.dragonbackup-restore-sessions/dragonbackup_through_links_*`,
+a rename on the same drive, a copy across drives) and a link like the live one is put in its
+place in the restored folder; what the link leads to then swaps as one more entry, after
+the folder's own, with nothing carried over into it. These are recorded as `through_links`
+(path, what it leads to, the restored part, its rollback place, the session folder) before
+anything moves, so a swap run again finds them; the mods queue the session folders for
+deletion like other rollback copies. A game folder swaps entry by entry (the
 folder itself stays, as Windows cannot rename a folder a program works in), and an entry
 may exist on one side only (`swap_entry_sides`: `both`, `live`, `restored`); what stays in
 place is `swap_kept_in_place`. A state recorded before these two fields is a swap of the

@@ -1853,6 +1853,11 @@ final class ModCommands {
             writeState(stateFile, state);
         }
 
+        /** Writes the state as it is now (before the first step: what was prepared for it). */
+        void record() throws IOException {
+            writeState(stateFile, state);
+        }
+
         /** The folders a swap that was cut short recorded (a world's parts move out of their bundle), or null. */
         @SuppressWarnings("unchecked")
         List<Path[]> recordedEntries() {
@@ -1948,7 +1953,16 @@ final class ModCommands {
                     e[0] = asRecorded.toRealPath();
                 }
             }
+            Path restoredWorld = restored;  // a bundle's (Bukkit's several folders) is one of its folders
+            for (Path[] e : entries) {
+                if (e[0].equals(live)) {
+                    restoredWorld = e[1];
+                }
+            }
+            entries.addAll(throughLinks(journal, state, live, restoredWorld, backupPolicyFile));
         }
+        // What links lead to, restored through them (throughLinks): last, and nothing carried over into them.
+        int worldEntries = entries.size() - throughLinkCount(state);
         // Every folder is moved before anything is carried over, so a swap cut short while it
         // moves folders can be undone by moving them back (undoCutShortSwap). Swaps journaled
         // before 2026-11 carried each folder over right after moving it.
@@ -1970,11 +1984,11 @@ final class ModCommands {
                     + describe(restoredRoot) + "; rollback=" + describe(rollbackRoot));
             moveIntoPlace(journal, i, entries, liveRoot, restoredRoot, rollbackRoot);
             helperDiagnostic("World swap moved into place: live=" + describe(liveRoot) + "; rollback=" + describe(rollbackRoot));
-            if (!movesFirst) {
+            if (!movesFirst && i < worldEntries) {
                 addStats(total, worldPreserveStep(journal, i, i, entries, backupPolicyFile, restorePolicyFile));
             }
         }
-        for (int i = 0; movesFirst && i < entries.size(); i++) {
+        for (int i = 0; movesFirst && i < worldEntries; i++) {
             addStats(total, worldPreserveStep(journal, entries.size() + i, i, entries, backupPolicyFile, restorePolicyFile));
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -1983,6 +1997,143 @@ final class ModCommands {
     }
 
     private static final String MOVES_FIRST = "moves_first";
+
+    /** Where restores are prepared beside a folder (the mods' WORLD_SIDE_SESSIONS). */
+    private static final String SIDE_SESSIONS = ".dragonbackup-restore-sessions";
+
+    @SuppressWarnings("unchecked")
+    private static int throughLinkCount(Map<String, Object> state) {
+        Object raw = state.get("through_links");
+        return raw instanceof List ? ((List<Object>) raw).size() : 0;
+    }
+
+    /**
+     * restoreThroughLinks (the mods' setting; restore_through_links in the state): a link
+     * (or junction) that a ">" rule in the shared rule file names and that leads out of the
+     * folder restored is restored through, as it was backed up: what it leads to is swapped
+     * like the folder itself, and the link stays. Rules in the folder's own rule files never
+     * count, as a world or game folder from someone else could name any link in them. The
+     * restored part is first moved beside what the link leads to, into a session folder there
+     * (a rename on the same drive, a copy across drives), and a link like the live one put in
+     * its place in the restored folder, so the swap itself only renames. Recorded in the state
+     * (through_links: path, what it leads to, the restored part, its rollback place and the
+     * session folder) before anything moves, so a swap run again finds them. Returns the
+     * swap's entries for them.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Path[]> throughLinks(SwapJournal journal, Map<String, Object> state, Path live, Path restored, Path sharedRules)
+            throws IOException {
+        List<Path[]> entries = new ArrayList<>();
+        if (!(state.get("through_links") instanceof List)) {
+            if (!Boolean.TRUE.equals(state.get("restore_through_links")) || sharedRules == null) {
+                return entries;
+            }
+            java.util.function.Predicate<String> follows = ScanPolicy.followsByFile(live, sharedRules);
+            Path liveReal = live.toRealPath();
+            String id = "dragonbackup_through_links_" + System.currentTimeMillis();  // the deletion queue deletes only such names
+            List<Object> recorded = new ArrayList<>();
+            for (Path link : links(live, restored)) {
+                String rel = SourceScan.relative(live, link);
+                Path part = restored.resolve(rel);
+                Path target;
+                try {
+                    target = link.toRealPath();
+                } catch (IOException e) {
+                    continue;  // leads nowhere
+                }
+                boolean folder = Files.isDirectory(target);
+                if (!follows.test(rel) || target.startsWith(liveReal) || target.getParent() == null
+                        || !(folder ? FileOps.isRealDirectory(part) : Files.isRegularFile(part, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                    continue;  // not named, inside, or the snapshot holds no folder (or file) for it: restored as it is
+                }
+                Path session = target.getParent().resolve(SIDE_SESSIONS).resolve(id);
+                recorded.add(new ArrayList<Object>(Arrays.asList(rel, target.toString(),
+                        session.resolve("restored").resolve(target.getFileName().toString()).toString(),
+                        session.resolve("replaced").resolve(target.getFileName().toString()).toString(), session.toString())));
+            }
+            if (recorded.isEmpty()) {
+                return entries;
+            }
+            state.put("through_links", recorded);
+            journal.record();
+        }
+        for (Object o : (List<Object>) state.get("through_links")) {
+            List<Object> e = (List<Object>) o;
+            String rel = String.valueOf(e.get(0));
+            Path target = Paths.get(String.valueOf(e.get(1)));
+            Path staged = Paths.get(String.valueOf(e.get(2)));
+            Path part = restored.resolve(rel);
+            boolean partIsLink = Files.isSymbolicLink(part) || (Files.isDirectory(part) && !FileOps.isRealDirectory(part));
+            Path rollback = Paths.get(String.valueOf(e.get(3)));
+            Files.createDirectories(rollback.getParent());
+            if (!partIsLink) {
+                Files.createDirectories(staged.getParent());
+                swapMove(part, staged, true);  // run again, it finishes or redoes a move cut short
+                Path liveLink = live.resolve(rel);
+                if (Files.isSymbolicLink(liveLink)) {
+                    Files.createSymbolicLink(part, Files.readSymbolicLink(liveLink));
+                } else {
+                    makeJunction(part, target);
+                }
+                helperDiagnostic("Restoring through the link " + rel + ": prepared beside " + describe(target));
+            }
+            entries.add(new Path[]{target, staged, rollback});
+        }
+        return entries;
+    }
+
+    /** The links (and junctions) in a folder, not gone through, in the folders a restore of it holds too. */
+    private static List<Path> links(Path root, Path restored) throws IOException {
+        List<Path> out = new ArrayList<>();
+        Files.walkFileTree(root, new java.nio.file.SimpleFileVisitor<Path>() {
+            @Override
+            public java.nio.file.FileVisitResult preVisitDirectory(Path dir, java.nio.file.attribute.BasicFileAttributes attrs) {
+                if (dir.equals(root)) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+                if (FileOps.redirects(dir, attrs)) {
+                    out.add(dir);
+                    return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                }
+                // Nothing in a folder the restore does not hold is restored through (the stores, worlds).
+                return Files.isDirectory(restored.resolve(SourceScan.relative(root, dir)), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        ? java.nio.file.FileVisitResult.CONTINUE : java.nio.file.FileVisitResult.SKIP_SUBTREE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs) {
+                if (attrs.isSymbolicLink()) {
+                    out.add(file);
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException e) {
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
+        return out;
+    }
+
+    /** A Windows junction (which mklink /J makes without special rights) at link, to target. */
+    private static void makeJunction(Path link, Path target) throws IOException {
+        try {
+            Process p = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start();
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            for (int n; (n = p.getInputStream().read(buffer)) > 0; ) {
+                bytes.write(buffer, 0, n);
+            }
+            String output = new String(bytes.toByteArray(), java.nio.charset.StandardCharsets.UTF_8).trim();
+            if (p.waitFor() != 0 || !Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("could not make a junction at " + link + " to " + target + ": " + output);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted making a junction at " + link, e);
+        }
+    }
 
     /** What persists of folder i's rollback copy carried over into it, journaled as entry at. */
     private Map<String, Object> worldPreserveStep(SwapJournal journal, int at, int i, List<Path[]> entries, Path backupPolicyFile,
@@ -2289,6 +2440,10 @@ final class ModCommands {
                 }
                 swapped.add(new Path[]{live, restored, rollbackEnv.resolve(name)});
                 sides.add(inLive ? (inRestored ? BOTH : LIVE_ONLY) : RESTORED_ONLY);
+            }
+            for (Path[] e : throughLinks(journal, state, liveEnv, restoredEnv, beforeMoves(envRules, liveEnv, rollbackEnv))) {
+                swapped.add(e);
+                sides.add(BOTH);
             }
             state.put("swap_entry_sides", new ArrayList<Object>(sides));
             state.put("swap_kept_in_place", new ArrayList<Object>(inPlace));

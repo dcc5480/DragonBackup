@@ -521,6 +521,43 @@ def test_a_restore_still_being_prepared_when_the_server_stops_is_cancelled(tmp_p
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
+def test_a_link_is_restored_through_with_restore_through_links(tmp_path, mc_version):
+    """restoreThroughLinks and a ">" rule in the shared rule file: the restore restores what the
+    link leads to, the link stays, and what it held before is kept beside it, queued for
+    deletion like the rest of what the restore replaced."""
+    server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
+                        dragonbackup_config=TestServer.engine_config(restoreThroughLinks=True))
+    shared = tmp_path / 'shared-data'
+    with server:
+        server.command('forceload add 0 0')
+        shared.mkdir()
+        (shared / 'notes.txt').write_text('as backed up\n')
+        link_folder(server.world / 'linked', shared)
+        rules = server.root / 'config' / 'dragonbackup' / 'rules' / 'world-backup.txt'
+        rules.write_text(rules.read_text() + '\n>linked\n')
+        assert 'succeeded' in start_backup(server)
+        (shared / 'notes.txt').write_text('changed since\n')
+        (shared / 'added.txt').write_text('added since\n')
+        server.command('dragonbackup restore 0')
+        server.command('dragonbackup restore confirm')
+        server.wait_for_exit(900)
+    state = wait_for_restore_state(server.root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=60)
+    assert state['status'] == 'swapped', state
+    linked = server.world / 'linked'
+    assert linked.is_symlink() or getattr(os.path, 'isjunction', lambda p: False)(linked), 'the link stays'
+    assert os.path.samefile(linked, shared)
+    assert (shared / 'notes.txt').read_text() == 'as backed up\n' and not (shared / 'added.txt').exists()
+    [(_, _, _, replaced, session)] = state['through_links']
+    assert (Path(replaced) / 'added.txt').read_text() == 'added since\n'
+    # Minecraft 1.20+ opens a world with a link in it only to where allowed_symlinks.txt allows.
+    (server.root / 'allowed_symlinks.txt').write_text(f'[prefix]{shared.resolve()}\n')
+    with server:
+        pass  # the cleanup after a restore runs at startup
+    queued = [Path(e['path']).resolve() for e in json.loads((server.root / 'dragon_backups' / 'orphaned-data.json').read_text())['entries']]
+    assert Path(session).resolve() in queued
+
+
+@pytest.mark.parametrize('mc_version', ['1.21.11'])
 def test_a_linked_world_is_backed_up_and_restored_only_when_allowed(tmp_path, mc_version):
     """The world folder is a link (on Windows a junction) to a folder elsewhere, which a
     link that came with a world or pack from someone else could choose. linkedWorlds "off": backups are

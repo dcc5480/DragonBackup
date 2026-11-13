@@ -130,7 +130,7 @@ final class LagMeter {
                 }
                 StringBuilder text = new StringBuilder();
                 for (Phase p : phases) {
-                    if (p.ticks > 0 || p.gaps > 0) {
+                    if (p.ticks > 0 || p.gaps > 0 || p.wallNs > 0) {
                         text.append(text.length() == 0 ? "" : "; ").append(p);
                     }
                 }
