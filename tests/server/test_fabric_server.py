@@ -188,8 +188,8 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
             shared.mkdir()
             (shared / 'notes.txt').write_text('through the link\n')
             link_folder(server.world / 'linked', shared)
-            (server.world / 'dragonbackup' / 'rules').mkdir(parents=True, exist_ok=True)
-            (server.world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>linked\n')
+            rules = root / 'config' / 'dragonbackup' / 'rules' / 'world-backup.txt'
+            rules.write_text(rules.read_text() + '\n>linked\n')
             assert 'succeeded' in start_backup(server)
             server.wait_for_log(r'Spawning backup process: \S+ (--enable-native-access=ALL-UNNAMED )?-Xmx768m -jar ', timeout=1)
             server.wait_for_log(r'The world copy leaves out 2 path\(s\) its backup leaves out: backups/, keys_DO_NOT_SEND/', timeout=1)

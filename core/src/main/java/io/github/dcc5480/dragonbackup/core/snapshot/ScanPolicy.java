@@ -261,6 +261,37 @@ public final class ScanPolicy {
         return n;
     }
 
+    /**
+     * ">" rules in the folder's own rule files (root/dragonbackup/rules/backup.txt,
+     * root/.dragonbackupignore), which are left out: a world (or game folder) from someone
+     * else brings those files, and a link in it with such a rule would have backups read
+     * whatever it leads to (another folder of yours, or the whole drive). Only the shared
+     * rule files go through links (command-line patterns refuse rule-file marks).
+     */
+    public List<String> ignoredFollows(Path root) throws IOException {
+        List<String> out = new ArrayList<>();
+        for (Path file : policyFiles) {
+            if (Files.exists(file) && isOwnRuleFile(root, file)) {
+                for (String line : new String(Files.readAllBytes(file), StandardCharsets.UTF_8).split("\\r?\\n|\\r")) {
+                    if (line.trim().startsWith(">")) {
+                        out.add(line.trim());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean isOwnRuleFile(Path root, Path file) {
+        Path f = file.toAbsolutePath().normalize();
+        for (String name : new String[]{DEFAULT_POLICY_FILE, FOLDER_RULES}) {
+            if (f.equals(root.resolve(name).toAbsolutePath().normalize())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public Compiled compile(Path root) throws IOException {
         return compileRules(rules(root));
     }
@@ -279,10 +310,11 @@ public final class ScanPolicy {
             if (!Files.exists(file)) {
                 continue;
             }
+            boolean own = isOwnRuleFile(root, file);
             for (String line : new String(Files.readAllBytes(file), StandardCharsets.UTF_8).split("\\r?\\n|\\r")) {
                 String stripped = line.trim();
-                if (stripped.isEmpty() || stripped.startsWith("#")) {
-                    continue;
+                if (stripped.isEmpty() || stripped.startsWith("#") || (own && stripped.startsWith(">"))) {
+                    continue;  // see ignoredFollows
                 }
                 append(all, stripped);
             }

@@ -4590,7 +4590,12 @@ public class BackupProcess {
                 int exitCode = waitForBackupProcess(backupProcess);
                 succeeded = exitCode == 0;
 
-                // Step 6: Handle result
+                // Step 6: Handle result. The task counts as over before players hear how it
+                // went, so a command sent on that message (a restore, say) is not refused as
+                // coming while a backup still runs.
+                endMeasurements(succeeded);
+                activeBackupProcess = null;
+                running = false;
                 handleBackupResult(exitCode);
 
             } catch (Exception e) {
@@ -4603,19 +4608,26 @@ public class BackupProcess {
                     finishCancelled((chunkRange != null ? "Chunk backup" : scheduledBackup ? "Scheduled backup" : "Backup")
                         + " cancelled by " + canceller.by() + ".");
                 }
-                if (tracker != null) {
-                    tracker.end(succeeded);
-                }
-                if (lag != null) {
-                    Path root = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
-                    int threads = DragonBackupConfig.load().backupThreads;
-                    lag.end(root == null ? null : new File(DragonBackupConfig.getBackupStore(),
-                        backupWorldName != null ? backupWorldName : resolveWorldName(root)).toPath(),
-                        threads > 0 ? threads : EmbeddedEngine.defaultThreads());
-                }
+                endMeasurements(succeeded);
                 activeBackupProcess = null;
                 running = false;
                 completed = true;
+            }
+        }
+
+        /** The progress estimate and the lag line, once (the result is decided). */
+        private void endMeasurements(boolean succeeded) {
+            if (tracker != null) {
+                tracker.end(succeeded);
+                tracker = null;
+            }
+            if (lag != null) {
+                Path root = liveWorldRoot != null ? liveWorldRoot : resolveWorldRoot();
+                int threads = DragonBackupConfig.load().backupThreads;
+                lag.end(root == null ? null : new File(DragonBackupConfig.getBackupStore(),
+                    backupWorldName != null ? backupWorldName : resolveWorldName(root)).toPath(),
+                    threads > 0 ? threads : EmbeddedEngine.defaultThreads());
+                lag = null;
             }
         }
 

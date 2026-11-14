@@ -617,7 +617,11 @@ each recorded link is still the same link in the source. Format 10 stores need n
 format 10 engine refuses a format 11 store, which it would restore without its links.
 
 A rule starting with `>` names links (and junctions) to back up through instead
-(`ScanPolicy.Compiled.follows`; it leaves out or takes back nothing). `SourceScan` walks what
+(`ScanPolicy.Compiled.follows`; it leaves out or takes back nothing). Only the shared rule
+files (`--policy-file`) count (command-line patterns refuse rule-file marks): in the folder's own rule files
+(`dragonbackup/rules/backup.txt`, `.dragonbackupignore`) such rules are dropped and named in
+a warning (`ScanPolicy.ignoredFollows`), as a world from someone else brings those files and
+a link in it could lead anywhere. `SourceScan` walks what
 such a link leads to through the link's own path (`FileOps.walkThrough`, as `walkFileTree`
 visits a link as a file), so every path stays under the link's, and the snapshot holds folders
 and files there, not a link: a restore makes them in the link's place. `FileOps.followable`
@@ -943,10 +947,13 @@ place, so the check looks at the path as recorded. With `restore_through_links` 
 `restoreThroughLinks`), a link or junction inside the folder restored that a `>` rule in the
 shared rule file names (`world_backup_policy_file`, `environment_backup_policy_file`; never the
 folder's own rules, which a world or pack from someone else brings) and that leads out of
-it is restored through (`throughLinks`): before the first step, the restored part is moved
+it is restored through (`throughLinks`), as is a link inside what it leads to that a rule
+names, its path being the one through the outer link (`findThroughLinks`; a rule names
+everything under its path, as the backup went through): before the first step, the restored part is moved
 into a session folder beside what the link leads to (`.dragonbackup-restore-sessions/dragonbackup_through_links_*`,
 a rename on the same drive, a copy across drives) and a link like the live one is put in its
-place in the restored folder; what the link leads to then swaps as one more entry, after
+place in the restored folder, innermost first (`through_links_staged`), so a link's part
+is prepared while the part holding it is still in the restored folder; what the link leads to then swaps as one more entry, after
 the folder's own, with nothing carried over into it. These are recorded as `through_links`
 (path, what it leads to, the restored part, its rollback place, the session folder) before
 anything moves, so a swap run again finds them; the mods queue the session folders for

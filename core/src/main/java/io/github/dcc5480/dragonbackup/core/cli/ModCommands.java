@@ -2029,57 +2029,93 @@ final class ModCommands {
                 return entries;
             }
             java.util.function.Predicate<String> follows = ScanPolicy.followsByFile(live, sharedRules);
-            Path liveReal = live.toRealPath();
             String id = "dragonbackup_through_links_" + System.currentTimeMillis();  // the deletion queue deletes only such names
             List<Object> recorded = new ArrayList<>();
-            for (Path link : links(live, restored)) {
-                String rel = SourceScan.relative(live, link);
-                Path part = restored.resolve(rel);
-                Path target;
-                try {
-                    target = link.toRealPath();
-                } catch (IOException e) {
-                    continue;  // leads nowhere
-                }
-                boolean folder = Files.isDirectory(target);
-                if (!follows.test(rel) || target.startsWith(liveReal) || target.getParent() == null
-                        || !(folder ? FileOps.isRealDirectory(part) : Files.isRegularFile(part, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
-                    continue;  // not named, inside, or the snapshot holds no folder (or file) for it: restored as it is
-                }
-                Path session = target.getParent().resolve(SIDE_SESSIONS).resolve(id);
-                recorded.add(new ArrayList<Object>(Arrays.asList(rel, target.toString(),
-                        session.resolve("restored").resolve(target.getFileName().toString()).toString(),
-                        session.resolve("replaced").resolve(target.getFileName().toString()).toString(), session.toString())));
-            }
+            findThroughLinks(live.toRealPath(), "", restored, follows, id, new ArrayList<Path>(Collections.singletonList(live.toRealPath())),
+                    recorded);
             if (recorded.isEmpty()) {
                 return entries;
             }
             state.put("through_links", recorded);
             journal.record();
         }
-        for (Object o : (List<Object>) state.get("through_links")) {
-            List<Object> e = (List<Object>) o;
+        List<Object> recorded = (List<Object>) state.get("through_links");
+        List<String> staged = stringList(state.get("through_links_staged"));
+        if (staged == null) {
+            staged = new ArrayList<>();
+        }
+        // Innermost first (they were found outer first): a link named inside a folder restored
+        // through is prepared while that folder's restored part is still in the restored copy.
+        for (int i = recorded.size() - 1; i >= 0; i--) {
+            List<Object> e = (List<Object>) recorded.get(i);
             String rel = String.valueOf(e.get(0));
+            if (staged.contains(rel)) {
+                continue;
+            }
             Path target = Paths.get(String.valueOf(e.get(1)));
-            Path staged = Paths.get(String.valueOf(e.get(2)));
+            Path stagedPart = Paths.get(String.valueOf(e.get(2)));
             Path part = restored.resolve(rel);
-            boolean partIsLink = Files.isSymbolicLink(part) || (Files.isDirectory(part) && !FileOps.isRealDirectory(part));
+            Files.createDirectories(stagedPart.getParent());
+            swapMove(part, stagedPart, true);  // run again, it finishes or redoes a move cut short
+            if (Files.exists(part, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                FileOps.deleteWithRetries(part);  // the link made before it was cut short (deletes never follow links)
+            }
+            Path liveLink = live.resolve(rel);
+            if (Files.isSymbolicLink(liveLink)) {
+                Files.createSymbolicLink(part, Files.readSymbolicLink(liveLink));
+            } else {
+                makeJunction(part, target);
+            }
+            staged.add(rel);
+            state.put("through_links_staged", new ArrayList<Object>(staged));
+            journal.record();
+            helperDiagnostic("Restoring through the link " + rel + ": prepared beside " + describe(target));
+        }
+        for (Object o : recorded) {
+            List<Object> e = (List<Object>) o;
             Path rollback = Paths.get(String.valueOf(e.get(3)));
             Files.createDirectories(rollback.getParent());
-            if (!partIsLink) {
-                Files.createDirectories(staged.getParent());
-                swapMove(part, staged, true);  // run again, it finishes or redoes a move cut short
-                Path liveLink = live.resolve(rel);
-                if (Files.isSymbolicLink(liveLink)) {
-                    Files.createSymbolicLink(part, Files.readSymbolicLink(liveLink));
-                } else {
-                    makeJunction(part, target);
-                }
-                helperDiagnostic("Restoring through the link " + rel + ": prepared beside " + describe(target));
-            }
-            entries.add(new Path[]{target, staged, rollback});
+            entries.add(new Path[]{Paths.get(String.valueOf(e.get(1))), Paths.get(String.valueOf(e.get(2))), rollback});
         }
         return entries;
+    }
+
+    /**
+     * The links in dir (the folder restored, or what a link restored through leads to, prefix
+     * being its path in the folder restored) that a shared ">" rule names, that lead outside
+     * every folder already taken (taken: the folder restored and what those links lead to,
+     * so none is swapped twice and no loop is walked) and for which the restored copy holds a
+     * folder or file: added to recorded, then the links named inside what each leads to.
+     */
+    private static void findThroughLinks(Path dir, String prefix, Path restored, java.util.function.Predicate<String> follows, String id,
+                                         List<Path> taken, List<Object> recorded) throws IOException {
+        for (Path link : links(dir, restored.resolve(prefix))) {
+            String rel = prefix + SourceScan.relative(dir, link);
+            Path part = restored.resolve(rel);
+            Path target;
+            try {
+                target = link.toRealPath();
+            } catch (IOException e) {
+                continue;  // leads nowhere
+            }
+            boolean inside = false;
+            for (Path t : taken) {
+                inside |= target.startsWith(t) || t.startsWith(target);
+            }
+            boolean folder = Files.isDirectory(target);
+            if (!follows.test(rel) || inside || target.getParent() == null
+                    || !(folder ? FileOps.isRealDirectory(part) : Files.isRegularFile(part, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                continue;  // not named, inside (or holding) one taken, or the snapshot holds no folder (or file) for it
+            }
+            taken.add(target);
+            Path session = target.getParent().resolve(SIDE_SESSIONS).resolve(id);
+            recorded.add(new ArrayList<Object>(Arrays.asList(rel, target.toString(),
+                    session.resolve("restored").resolve(target.getFileName().toString()).toString(),
+                    session.resolve("replaced").resolve(target.getFileName().toString()).toString(), session.toString())));
+            if (folder) {
+                findThroughLinks(target, rel + "/", restored, follows, id, taken, recorded);
+            }
+        }
     }
 
     /** The links (and junctions) in a folder, not gone through, in the folders a restore of it holds too. */

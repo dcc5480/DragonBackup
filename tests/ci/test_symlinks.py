@@ -212,13 +212,27 @@ def test_the_mods_hear_of_a_link_when_it_first_appears(tmp_path, linked_world):
     assert len(changed) == 1 and '1 new symbolic link(s)' in changed[0] and 'somewhere-else' in changed[0]
 
 
-def test_links_a_rule_names_are_backed_up_through_and_restored_as_folders(tmp_path, linked_world):
-    """">" rules: what the link leads to is backed up in its place; a loop stays a link."""
-    os.symlink('.', linked_world / 'loop', target_is_directory=True)
+def test_a_worlds_own_rules_never_go_through_links(tmp_path, linked_world):
+    """A world from someone else brings its own rule files: a ">" rule there is ignored, with a
+    warning, so its links stay links and what they lead to is not read."""
     (linked_world / 'dragonbackup' / 'rules').mkdir(parents=True)
-    (linked_world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>up-link\n>absolute-link.dat\n>loop\n')
+    (linked_world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>up-link\n')
     store = tmp_path / 'store'
     proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not any(f.startswith('up-link/') for f in payload(store, 0)['other_files'])
+    assert 'up-link' in _private_snapshot(store)['symlinks']
+    assert '1 ">" rule(s) in the folder\'s own rule file were ignored' in proc.stdout + proc.stderr
+
+
+def test_links_a_rule_names_are_backed_up_through_and_restored_as_folders(tmp_path, linked_world):
+    """">" rules in a shared rule file: what the link leads to is backed up in its place; a
+    loop stays a link."""
+    os.symlink('.', linked_world / 'loop', target_is_directory=True)
+    shared = tmp_path / 'world-backup.txt'
+    shared.write_text('>up-link\n>absolute-link.dat\n>loop\n')
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(linked_world), '--no-environment', '--policy-file', str(shared))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     files = set(payload(store, 0)['other_files'])
     assert {'up-link/big.dat', 'absolute-link.dat'} <= files, proc.stdout + proc.stderr

@@ -178,7 +178,8 @@ public class DragonBackupConfig {
         "# Symbolic links (and Windows junctions) are backed up as links, not what they lead to.\n"
         + "# A line starting with \">\" names links to back up through instead, as if what they lead\n"
         + "# to were here (\">region\", \">/mods\"); a restore then makes a folder or file in the link's\n"
-        + "# place, not through the link. Write \"\\>\" for a name starting with \">\".\n";
+        + "# place, or with restoreThroughLinks restores through the link. Only these shared rule\n"
+        + "# files go through links, never a world's own. Write \"\\>\" for a name starting with \">\".\n";
     private static final String WORLD_POLICY_TEMPLATE = buildPolicyTemplate(
         "# What Dragon Backup leaves out of world backups, in every world.",
         SYNTAX + ALWAYS_LEFT_OUT + PRIVATE_SYNTAX + CHUNK_NAMES + FOLLOW_SYNTAX

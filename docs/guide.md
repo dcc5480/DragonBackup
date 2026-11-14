@@ -492,14 +492,17 @@ rewrite region files where the game writes them, and are not refused. A folder t
 in a warning too, and is not in that backup.
 
 To back up what a link leads to instead, name the link in a rule starting with `>`, in
-`world-backup.txt` or `environment-backup.txt` (or a world's own rules): `>region` for a
+`world-backup.txt` or `environment-backup.txt` (a `>` rule in a world's own rules is
+ignored, with a warning, since a world from someone else brings those, and a link in it
+could lead to any folder of yours, or the whole drive): `>region` for a
 world whose `region/` folder is on a faster drive, `>/mods` for a game folder whose mods
 are shared with another. What the link leads to is then backed up as if it were in the
 link's place, and by default a restore makes **a new folder (or file) in the link's place, not the
 link**: the link is gone after the restore, and what it led to is left as it was. Make the
 link again by hand if you want it back. If you made the link yourself, set
 `restoreThroughLinks` in the [settings](install.md#configuration) to `true`: a restore then
-restores what the link leads to, and the link stays. That needs the `>` rule in the shared
+restores what the link leads to, and the link stays, as does a link inside what it leads to
+that the backup went through (a rule names everything under its path). That needs the `>` rule in the shared
 rule files in `config/dragonbackup/rules/`, not in a world's own rules, since a world from
 someone else could otherwise choose any folder to restore into. The restore prepares that
 part on the link's drive, beside what the link leads to, so a link to another drive costs a

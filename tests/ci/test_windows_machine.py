@@ -61,10 +61,10 @@ def test_a_junction_a_rule_names_is_backed_up_through_and_restored_as_a_folder(t
     outside.mkdir()
     (outside / 'big.dat').write_bytes(b'x' * 1000)
     _junction(world / 'linked', outside)
-    (world / 'dragonbackup' / 'rules').mkdir(parents=True)
-    (world / 'dragonbackup' / 'rules' / 'backup.txt').write_text('>linked\n')
+    shared = tmp_path / 'world-backup.txt'
+    shared.write_text('>linked\n')
     store = tmp_path / 'store'
-    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment', '--policy-file', str(shared))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'linked/big.dat' in payload(store, 0)['other_files'], proc.stdout + proc.stderr
     assert cli('--store', str(store), 'validate', '0', str(world)).returncode == 0

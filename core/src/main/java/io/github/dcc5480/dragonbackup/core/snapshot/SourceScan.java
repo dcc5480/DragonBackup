@@ -46,6 +46,8 @@ public final class SourceScan {
     public final List<String> unreadable = new ArrayList<>();
     /** Rules left out as not valid patterns (ScanPolicy.Compiled.invalid). */
     public final List<String> invalidRules = new ArrayList<>();
+    /** ">" rules in the folder's own rule files, which do not count (ScanPolicy.ignoredFollows). */
+    public final List<String> ignoredFollows = new ArrayList<>();
     public final Path root;
     /** The files' lengths as the scan found them (for progress). */
     private final Map<Path, Long> sizes;
@@ -112,6 +114,7 @@ public final class SourceScan {
         main.notFollowed.addAll(notFollowed);
         main.unreadable.addAll(unreadable);
         main.invalidRules.addAll(invalidRules);
+        main.ignoredFollows.addAll(ignoredFollows);
         return new SourceScan[]{main, priv};
     }
 
@@ -120,6 +123,7 @@ public final class SourceScan {
         ScanPolicy.Compiled compiled = policy == null ? null : policy.compile(root);
         if (compiled != null) {
             scan.invalidRules.addAll(compiled.invalid);
+            scan.ignoredFollows.addAll(policy.ignoredFollows(root));
         }
         boolean canPrune = compiled == null || compiled.canPrune();
         Set<Path> seen = compiled != null && compiled.hasFollows() ? FileOps.seenFrom(root) : null;

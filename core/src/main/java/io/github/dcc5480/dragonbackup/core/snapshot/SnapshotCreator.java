@@ -363,6 +363,10 @@ public final class SnapshotCreator {
         if (!scan.unreadable.isEmpty()) {
             warn(scan.unreadable.size() + " path(s) could not be read and are not in this backup: " + some(scan.unreadable, 5));
         }
+        if (!scan.ignoredFollows.isEmpty()) {
+            warn(scan.ignoredFollows.size() + " \">\" rule(s) in the folder's own rule file were ignored: only the shared rule"
+                    + " files go through links, as a world from someone else brings its own rules: " + some(scan.ignoredFollows, 5));
+        }
         if (!scan.invalidRules.isEmpty()) {
             warn(scan.invalidRules.size() + " rule(s) are not valid patterns and were ignored (a \"\\\" must be followed by"
                     + " the character it stands for): " + some(scan.invalidRules, 5));

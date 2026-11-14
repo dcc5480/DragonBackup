@@ -569,6 +569,23 @@ def test_a_link_a_shared_rule_names_is_restored_through_when_allowed(tmp_path):
     assert (rollback / 'region').is_symlink(), 'the world as it was keeps its link'
 
 
+def test_a_link_inside_a_link_restored_through_is_restored_through(tmp_path):
+    """region/ leads to a folder elsewhere, and a link inside that folder leads to another:
+    ">region" names it too (its path through the outer link), as the backup went through it,
+    so what it leads to is restored through as well and both links stay."""
+    path, live, target, restored, rollback = _world_with_linked_region(tmp_path, through=True)
+    inner = tmp_path / 'third-drive' / 'sub'
+    write(inner, {'x.dat': 'old inner'})
+    os.symlink(inner, target / 'sub', target_is_directory=True)
+    write(restored, {'region/sub/x.dat': 'new inner'})
+    proc = cli('complete-restore-swap', '--state-file', str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (live / 'region').is_symlink() and (target / 'r.0.0.mca').read_text() == 'new region'
+    assert (target / 'sub').is_symlink() and os.path.samefile(target / 'sub', inner)
+    assert (inner / 'x.dat').read_text() == 'new inner'
+    assert [e[0] for e in json.loads(path.read_text())['through_links']] == ['region', 'region/sub']
+
+
 @pytest.mark.parametrize('through, rule_in', [(False, 'shared'), (True, 'own')])
 def test_a_link_is_replaced_by_a_folder_unless_restored_through(tmp_path, through, rule_in):
     """Without restore_through_links, or with the rule only in the world's own rule file (a world
