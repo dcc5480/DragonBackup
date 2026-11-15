@@ -5414,7 +5414,7 @@ public class BackupProcess {
 
         /** engineCommand for a restore, which by default uses more threads (EmbeddedEngine.restoreThreads). */
         private List<String> restoreEngineCommand(DragonBackupConfig cfg) throws IOException {
-            return EmbeddedEngine.restoreCommand(DragonBackupConfig.getModDirectory(), cfg.backupThreads, cfg.engineMemoryMB);
+            return EmbeddedEngine.restoreCommand(DragonBackupConfig.getModDirectory(), cfg.restoreThreads, cfg.engineMemoryMB);
         }
 
         /** The engine reported running out of memory (see outOfMemoryMessage). */

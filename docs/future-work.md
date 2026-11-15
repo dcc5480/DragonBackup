@@ -48,18 +48,21 @@ rebuilds them, would save that space; to be collected as cases turn up.
 
 ## File metadata
 
-Backups keep each file's bytes and permission bits, symbolic links as links, and nothing
-else a file system records. Worth keeping, with care:
+Backups keep each file's bytes, permission bits and modification time, a Finder alias's
+flag, and symbolic links as links (store format 12). Worth keeping, with care:
 
-- **Extended attributes** (macOS, Linux) and **alternate data streams** (Windows). Most are
-  noise or private (download quarantine flags and "where from" addresses, Windows' mark on a
-  downloaded file), so a list of the useful ones rather than all: a Finder alias's flag
-  (`com.apple.FinderInfo`, without which a restored alias is a plain file to Finder), Finder
-  tags. Java reads them on Linux and Windows, and on macOS only in newer Java versions than
-  older Minecraft runs on. An alias also holds its target's full path, so it would belong in
-  the private part, as links do.
-- **Modification times**, which some tools compare (a restored file has the time of the
-  restore).
+- **More extended attributes** (macOS, Linux) and **alternate data streams** (Windows). Most
+  are noise or private (download quarantine flags and "where from" addresses, Windows' mark
+  on a downloaded file), so only a list of useful ones: format 12 keeps attributes by name
+  from such a list (`FileAttrs`), so adding one, such as Finder tags, needs no new format,
+  only care with the cost (an alias is found by its first bytes, but tags could be on any
+  file, and Java's view on macOS sees no `com.apple.` names, so each would be a call to
+  `xattr`).
+- **A Finder alias's contents** hold its target's full path (often with the account name),
+  so aliases would belong in the private part, as links do; they are backed up in the main
+  part, as any file.
+- **Empty folders**, which a restore does not make again (the game and mods make the ones
+  they need).
 - **Ownership and access lists**, for servers restored as another user.
 
 ## Privacy
@@ -85,7 +88,8 @@ done: the command-line tool's `remove` and `delete` ([command line](command-line
 - **Deleting in parallel**: `remove` and `delete` go through chunks one at a time on one
   thread; rebuilding the versions built on deleted ones, diffing and verifying them is
   nearly all of their time, and chunks are independent. Workers (as many as `--threads`,
-  the same setting backups and restores use, which the mods pass from `backupThreads`)
+  the setting backups and restores use, which the mods pass from `backupThreads` and
+  `restoreThreads`)
   could each compute a chunk's new rows, with one thread writing them, since the store
   has one writer; each chunk would stay one transaction. Same results, no extra space.
 

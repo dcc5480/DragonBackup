@@ -22,7 +22,8 @@ import java.util.zip.GZIPOutputStream;
  *
  * <p>Chunk references: an int (full version), "D:v:base" (diff), "R:v" / "RD:v:base"
  * (removed since). File references are the same, optionally wrapped as
- * {"ref": ..., "mode": permissions}.
+ * {"ref": ..., "mode": permissions, "mtime": modification time, "attrs": attributes} (store
+ * format 12 adds the last two).
  *
  * <p>Store format 4: a payload may be a delta against the most recent full payload,
  * {@code {"delta_of": <that payload, relative to snapshots/>, "regions": {region: {key:
@@ -50,6 +51,15 @@ public final class Manifests {
     /** Store format 5. ["x,z", ...]: chunks too large for the region file, kept in a
      *  c.&lt;x&gt;.&lt;z&gt;.mcc file beside it; stored like any chunk, written back as that file. */
     public static final String EXTERNAL_KEY = "_ext";
+    /** Store format 12. A region file's modification time, as {@link #MTIME_KEY}. */
+    public static final String REGION_MTIME_KEY = "_mtime";
+    /** Store format 12. A file's modification time, in milliseconds since 1970: a file entry
+     *  {"ref": ..., "mtime": time}. Snapshots from before have none (restored files then have
+     *  the time of the restore). */
+    public static final String MTIME_KEY = "mtime";
+    /** Store format 12. A file's extended attributes, {name: hex value}: only those FileAttrs
+     *  keeps, which restores alone set. */
+    public static final String ATTRS_KEY = "attrs";
 
     /**
      * Store format 9. Changes made to a snapshot after it was taken (by the store editing
@@ -265,6 +275,34 @@ public final class Manifests {
         m.put("ref", ref);
         m.put("mode", (long) mode);
         return m;
+    }
+
+    /** A file entry with its modification time and attributes added (an error entry as it is). */
+    public static Object withFileMeta(Object entry, Long mtime, Map<String, String> attrs) {
+        if (mtime == null && attrs == null || entry instanceof Map && ((Map<?, ?>) entry).containsKey(ERROR_KEY)) {
+            return entry;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        if (entry instanceof Map) {
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) entry).entrySet()) {
+                m.put(String.valueOf(e.getKey()), e.getValue());
+            }
+        } else {
+            m.put("ref", entry);
+        }
+        if (mtime != null) {
+            m.put(MTIME_KEY, mtime);
+        }
+        if (attrs != null) {
+            m.put(ATTRS_KEY, new LinkedHashMap<String, Object>(attrs));
+        }
+        return m;
+    }
+
+    /** A file or region file entry's modification time, or null. */
+    public static Long mtime(Object entry, boolean region) {
+        Object t = entry instanceof Map ? ((Map<?, ?>) entry).get(region ? REGION_MTIME_KEY : MTIME_KEY) : null;
+        return t instanceof Long ? (Long) t : t instanceof Integer ? Long.valueOf((Integer) t) : null;
     }
 
     // ------------------------------------------------------------------------------

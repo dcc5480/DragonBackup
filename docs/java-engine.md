@@ -20,7 +20,7 @@ core/dragonbackup --store ./store list   # runs it
 
 The commands the mods run (`mod-backup` and others) are in [mod-interface.md](mod-interface.md).
 `--threads N` sets the worker threads; the default is the core count, up to 8, and the
-mods pass their `backupThreads` setting.
+mods pass their `backupThreads` setting to backups and `restoreThreads` to restores.
 
 ## How the mods run it
 
@@ -597,6 +597,19 @@ refer to it (by its content hash, which the same index answers) and either keepi
 moving its data to one of them. That is a few index lookups per deleted version, not a scan
 of the store.
 
+## Store format 12: modification times and attributes
+
+A file's entry records its modification time in milliseconds (`{"ref": ..., "mtime":
+time}`) and a region file's entry under `_mtime`, read before the file's bytes; restores set
+them again. Java 8 on macOS (Minecraft 1.16 and older) reads times to the whole second. A chunk range backup leaves `_mtime` out of the region files it merges, as their
+chunks come from two times. A file's entry may also hold `"attrs"`, `{name: hex value}`:
+only extended attributes `FileAttrs` allows, each reduced to what it is kept for, and only
+those are set on restore, so a store from someone else cannot set others. The list holds
+`com.apple.FinderInfo` for macOS Finder aliases (found by their first bytes, bookmark data):
+type, creator and the alias flag. They are read and set with `/usr/bin/xattr` (Java's
+attribute view on macOS sees only names under `user.`), a call only aliases cost. Format 11 stores need no change; a format 11
+engine refuses a format 12 store, which it would restore without its times.
+
 ## Store format 11: symbolic links
 
 Symbolic links (and Windows junctions) in a world or game folder are recorded as links, not
@@ -690,7 +703,7 @@ may have a private part, so that older versions, which would restore without it,
 
 ## Store format 9
 
-The store format to be kept from the first release on (now with format 10's private part and format 11's links). Format 8 stores are upgraded in
+The store format to be kept from the first release on (now with format 10's private part, format 11's links and format 12's times). Format 8 stores are upgraded in
 place the first time a backup or an editing command writes to them. Commands that only
 read a store (`BackupStore.openReadOnly`) never upgrade it: they open it read-only, and
 temporary tables and views stand in for the tables and columns an older store lacks.

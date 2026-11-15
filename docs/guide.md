@@ -520,12 +520,15 @@ junction in it removes the junction, never what it leads to. Folders and files W
 specially but that are where they seem, such as OneDrive's, are backed up like any other.
 
 A macOS Finder alias is not a link but a small file that only Finder can follow (Java,
-Minecraft and mods see a plain file), so it is backed up as a file: byte for byte, but
-without the extended attribute that marks it as an alias, so Finder shows a restored one as a
-document. No extended attributes are kept for any file (on macOS: Finder tags and colors,
-download quarantine flags; on Windows: alternate data streams, such as the mark on a
-downloaded file), nor modification times, ownership or access lists; permission bits (such
-as a server script being executable) are kept.
+Minecraft and mods see a plain file), so it is backed up as a file, byte for byte, with the
+flag that marks it as an alias, so Finder still shows a restored one as an alias.
+
+Backups keep each file's modification time and permission bits (such as a server script
+being executable), and restores set them again; backups from before format 12 (November
+2026) have no times, and files restored from them have the time of the restore. Other
+extended attributes are not kept (on macOS: Finder tags and colors, download quarantine
+flags; on Windows: alternate data streams, such as the mark on a downloaded file), nor
+ownership or access lists.
 
 ## Where backups are kept, and how much space they take
 

@@ -7,6 +7,7 @@ mod for that version, and drives the server over RCON. Run with:
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -129,9 +130,11 @@ def test_start_all_backs_up_the_environment_and_every_world(tmp_path, mc_version
 def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version):
     """Restoring a world together with its environment: the world is the restored one alone
     (a region file written since does not leak into it), the environment comes back, and
-    Dragon Backup's own settings stay as they are."""
+    Dragon Backup's own settings stay as they are. Backups run the engine with backupThreads,
+    the restore with restoreThreads."""
     server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
-                        properties={'level-name': 'survival'}, dragonbackup_config=TestServer.engine_config())
+                        properties={'level-name': 'survival'},
+                        dragonbackup_config=TestServer.engine_config(backupThreads=1, restoreThreads=3))
     server.prepare()
     root = server.root
     (root / 'config' / 'marker_a.txt').write_text('v1\n')
@@ -159,6 +162,10 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
 
     state = wait_for_restore_state(root, {'swapped', 'swapped_preserve_failed', 'swap_failed'}, timeout=10)
     assert state['status'] == 'swapped', state
+    backups = server.lines_since(0, r'Spawning (environment )?backup process: ')
+    restores = server.lines_since(0, r'Spawning (environment )?restore process: ')
+    assert backups and all(' --threads 1 ' in line for line in backups), backups
+    assert restores and all(' --threads 3 ' in line for line in restores), restores
     assert block_at(server.world, x, y, z) == 'minecraft:gold_block'
     assert not explored.exists(), 'a region file written after the snapshot leaked into the restored world'
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'

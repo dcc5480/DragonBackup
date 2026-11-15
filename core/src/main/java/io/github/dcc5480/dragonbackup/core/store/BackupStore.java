@@ -58,9 +58,11 @@ public final class BackupStore implements AutoCloseable {
      * paths, which go with other private data into private/ (see PrivateData); 10 a
      * snapshot's private files may be in the private store (PrivateData.store), which it
      * names by "private_snapshot"; 11 symbolic links are kept as links, in a snapshot's
-     * private data ("symlinks", see Manifests.SYMLINKS_KEY), not followed.
+     * private data ("symlinks", see Manifests.SYMLINKS_KEY), not followed; 12 files and region
+     * files keep their modification times, and files the attributes FileAttrs allows
+     * (Manifests.MTIME_KEY, REGION_MTIME_KEY, ATTRS_KEY).
      */
-    public static final int STORE_FORMAT_VERSION = 11;
+    public static final int STORE_FORMAT_VERSION = 12;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 

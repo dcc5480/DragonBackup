@@ -4,6 +4,7 @@ import io.github.dcc5480.dragonbackup.core.io.RegionWriter;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PortableNames;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+import io.github.dcc5480.dragonbackup.core.util.FileAttrs;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
@@ -12,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -666,6 +668,7 @@ public final class Restorer {
                         }
                         put(regionPath, writer);
                     }
+                    applyMeta(regionPath, entry, true);
                 }
                 return;
             }
@@ -673,6 +676,7 @@ public final class Restorer {
                 writer.setTimestampTable(table);
             }
             put(regionPath, writer);
+            applyMeta(regionPath, entry, true);
         } catch (Exception e) {
             result.chunksFailed.addAndGet(Math.max(1, entry.size()));
             result.errors.add("region " + key + ": " + message(e));
@@ -749,6 +753,7 @@ public final class Restorer {
                     Files.createDirectories(dest.toAbsolutePath().getParent());
                     Files.copy(in, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
+                setMeta(dest, info, false);
                 applyMode(dest, ref.mode);
                 return true;
             }
@@ -765,6 +770,7 @@ public final class Restorer {
             }
             Files.createDirectories(dest.toAbsolutePath().getParent());
             Files.write(dest, data);
+            setMeta(dest, info, false);
             applyMode(dest, ref.mode);
             return true;
         } catch (Exception | StackOverflowError e) {
@@ -776,6 +782,30 @@ public final class Restorer {
                 result.errors.add("file " + key + " v" + ref.version + ": " + m);
             }
             return false;
+        }
+    }
+
+    /**
+     * Store format 12: a restored file's kept attributes and its modification time, set before
+     * its permissions (a read-only file may refuse them after). Best effort, as permissions.
+     */
+    private void applyMeta(Path path, Object entry, boolean region) {
+        if (sink == null) {
+            setMeta(path, entry, region);
+        }
+    }
+
+    static void setMeta(Path path, Object entry, boolean region) {
+        if (!region && entry instanceof Map) {
+            FileAttrs.apply(path, ((Map<?, ?>) entry).get(Manifests.ATTRS_KEY));
+        }
+        Long mtime = Manifests.mtime(entry, region);
+        if (mtime != null) {
+            try {
+                Files.setLastModifiedTime(path, FileTime.fromMillis(mtime));
+            } catch (IOException | RuntimeException ignored) {
+                // best effort, as permissions
+            }
         }
     }
 

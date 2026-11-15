@@ -10,12 +10,14 @@ import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
+import io.github.dcc5480.dragonbackup.core.util.FileAttrs;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.DosFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.ZoneOffset;
@@ -456,6 +458,11 @@ public final class SnapshotCreator {
                         rangeKeys.remove(rr.key);
                     }
                     writeRegion(rr);
+                    if (range != null) {
+                        rr.entry.remove(Manifests.REGION_MTIME_KEY);  // chunks from two times
+                    } else if (rr.mtime != null) {
+                        rr.entry.put(Manifests.REGION_MTIME_KEY, rr.mtime);
+                    }
                     regions.put(rr.key, rr.entry instanceof ChunkMap ? ((ChunkMap) rr.entry).trim() : rr.entry);
                 }
                 if (opt.onRegionProcessed != null) {
@@ -469,6 +476,7 @@ public final class SnapshotCreator {
                     rr.key = key;
                     mergeRange(rr, range);
                     writeRegion(rr);
+                    rr.entry.remove(Manifests.REGION_MTIME_KEY);
                     regions.put(key, rr.entry);
                 }
             } else {
@@ -484,7 +492,7 @@ public final class SnapshotCreator {
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
-                otherFiles.put(fr.key, fr.entry);
+                otherFiles.put(fr.key, Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs));
                 if (!world && fr.key.endsWith("level.dat") && (fr.key.equals("level.dat") || fr.key.endsWith("/level.dat"))
                         && !prevFiles.containsKey(fr.key)) {
                     String dir = fr.key.equals("level.dat") ? "the environment folder" : fr.key.substring(0, fr.key.length() - "level.dat".length());
@@ -705,6 +713,8 @@ public final class SnapshotCreator {
         byte[] timestamps;
         /** The source file's timestamp table (chunk range backups merge it with the previous one). */
         byte[] sourceTable;
+        /** The source file's modification time, read before its bytes. */
+        Long mtime;
         /** This snapshot's chunk_volatile row for the region, if any chunk was re-saved. */
         byte[] volatileRow;
         Map<Integer, Map<String, Long>> newVolatile = new TreeMap<>();
@@ -790,6 +800,7 @@ public final class SnapshotCreator {
         RegionResult rr = new RegionResult();
         rr.key = SourceScan.relative(source, path);
         try {
+            rr.mtime = Files.getLastModifiedTime(path).toMillis();
             byte[] bytes = Files.readAllBytes(path);
             long size = bytes.length;
             rr.sourceBytes = size;
@@ -1307,6 +1318,9 @@ public final class SnapshotCreator {
         int encoding = FileEncoding.RAW;
         Long size;
         Integer mode;
+        /** The file's modification time (read before its bytes) and the attributes kept (FileAttrs). */
+        Long mtime;
+        Map<String, String> attrs;
         /** The file's bytes, while the writer may still find a stored version with the same content. */
         byte[] raw;
         String result = "";
@@ -1484,7 +1498,9 @@ public final class SnapshotCreator {
         fr.key = SourceScan.relative(source, path);
         try {
             Integer mode = fileMode(path);
-            long size = Files.size(path);
+            BasicFileAttributes basic = Files.readAttributes(path, BasicFileAttributes.class);
+            long size = basic.size();
+            fr.mtime = basic.lastModifiedTime().toMillis();
             fr.sourceBytes = size;
             if (LargeFiles.isLarge(size)) {
                 processLargeFile(fr, path, size, mode);
@@ -1492,6 +1508,7 @@ public final class SnapshotCreator {
                 return fr;
             }
             byte[] data = Files.readAllBytes(path);
+            fr.attrs = FileAttrs.read(path, data);
             byte[] hash = XXHash.xxh3Digest(data);
             Object prevInfo = prevFiles.get(fr.key);
             Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);

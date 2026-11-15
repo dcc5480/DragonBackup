@@ -45,7 +45,7 @@ public final class EmbeddedEngine {
         return prefix(configDir, threads > 0 ? threads : defaultThreads(), memoryMb);
     }
 
-    /** As {@link #command(Path, int, int)}, for a restore: 0 or less threads means {@link #restoreThreads}. */
+    /** As {@link #command(Path, int, int)}, for a restore (config {@code restoreThreads}): 0 or less threads means {@link #restoreThreads}. */
     public static List<String> restoreCommand(Path configDir, int threads, int memoryMb) throws IOException {
         return prefix(configDir, threads > 0 ? threads : restoreThreads(), memoryMb);
     }
