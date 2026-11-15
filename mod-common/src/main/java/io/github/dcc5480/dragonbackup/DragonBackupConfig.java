@@ -252,6 +252,10 @@ public class DragonBackupConfig {
     // "Delete Pack" or reinstall) has been shown.
     public boolean storeLocationNoticeShown = false;
     public boolean validate = true;
+    // Read every file at every backup. By default a file whose size and modification time are
+    // as the last backup found them is not read again, except once a day, when it was
+    // modified shortly before that backup, or after a validation found a difference.
+    public boolean readAllFiles = false;
     public float diffThreshold = 0.5f;
     public boolean verbose = true;
     // Notifications in chat only for players with Dragon Backup permission level 0 (false: everyone).

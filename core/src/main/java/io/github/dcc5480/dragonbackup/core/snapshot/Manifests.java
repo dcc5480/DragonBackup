@@ -51,6 +51,21 @@ public final class Manifests {
     /** Store format 5. ["x,z", ...]: chunks too large for the region file, kept in a
      *  c.&lt;x&gt;.&lt;z&gt;.mcc file beside it; stored like any chunk, written back as that file. */
     public static final String EXTERNAL_KEY = "_ext";
+    /** Store format 12. Top level: ["path", ...], the folders with nothing backed up in them,
+     *  which a restore makes again (in each part, its own; see SourceScan.emptyDirs). */
+    public static final String EMPTY_DIRS_KEY = "empty_dirs";
+    /** Store format 12. Top level: when the snapshot's files were read where they change (for
+     *  the mods' temporary copies, when the copy began), ISO 8601; files modified since the
+     *  instant before it are read again (see SnapshotCreator.skipBefore). */
+    public static final String READ_AT_KEY = "read_at";
+    /** Store format 12. Top level: when the last snapshot that read every file was taken. */
+    public static final String FULL_READ_AT_KEY = "full_read_at";
+    /** Store format 12. A file's sample (files of SnapshotCreator.SAMPLE_MIN bytes or more):
+     *  XXH3-64 of its first 8 KiB, 4 KiB from its middle and its last 4 KiB, in hex; a file
+     *  not read again must still have it. */
+    public static final String SAMPLE_KEY = "sample";
+    /** Store format 12. A region file's sample, as {@link #SAMPLE_KEY}. */
+    public static final String REGION_SAMPLE_KEY = "_sample";
     /** Store format 12. A region file's modification time, as {@link #MTIME_KEY}. */
     public static final String REGION_MTIME_KEY = "_mtime";
     /** Store format 12. A file's modification time, in milliseconds since 1970: a file entry
@@ -277,9 +292,9 @@ public final class Manifests {
         return m;
     }
 
-    /** A file entry with its modification time and attributes added (an error entry as it is). */
-    public static Object withFileMeta(Object entry, Long mtime, Map<String, String> attrs) {
-        if (mtime == null && attrs == null || entry instanceof Map && ((Map<?, ?>) entry).containsKey(ERROR_KEY)) {
+    /** A file entry with its modification time, attributes and sample added (an error entry as it is). */
+    public static Object withFileMeta(Object entry, Long mtime, Map<String, String> attrs, String sample) {
+        if (mtime == null && attrs == null && sample == null || entry instanceof Map && ((Map<?, ?>) entry).containsKey(ERROR_KEY)) {
             return entry;
         }
         Map<String, Object> m = new LinkedHashMap<>();
@@ -296,7 +311,30 @@ public final class Manifests {
         if (attrs != null) {
             m.put(ATTRS_KEY, new LinkedHashMap<String, Object>(attrs));
         }
+        if (sample != null) {
+            m.put(SAMPLE_KEY, sample);
+        }
         return m;
+    }
+
+    /** A file entry's attributes ({name: hex value}), or null. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, String> attrs(Object entry) {
+        Object a = entry instanceof Map ? ((Map<?, ?>) entry).get(ATTRS_KEY) : null;
+        if (!(a instanceof Map)) {
+            return null;
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : ((Map<?, ?>) a).entrySet()) {
+            out.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+        }
+        return out;
+    }
+
+    /** A file or region file entry's sample, or null. */
+    public static String sample(Object entry, boolean region) {
+        Object s = entry instanceof Map ? ((Map<?, ?>) entry).get(region ? REGION_SAMPLE_KEY : SAMPLE_KEY) : null;
+        return s instanceof String ? (String) s : null;
     }
 
     /** A file or region file entry's modification time, or null. */

@@ -97,7 +97,25 @@ public final class SnapshotCreator {
          * AUTO_KEEP_FREE: SpaceGuard.reserveFor what is backed up; null: none.
          */
         public Long keepFree;
+        /** Store format 12: read every file, even those unchanged in size and time since the previous snapshot (see skipBefore). */
+        public boolean readAll;
+        /**
+         * When the source's files were read or copied from where they change, in milliseconds
+         * since 1970 (the mods' temporary copy: when it began); null: when this backup starts.
+         */
+        public Long readAt;
     }
+
+    /** Store format 12: every file is read again when the last snapshot that did so is this old. */
+    static final long FULL_READ_EVERY_MS = 24L * 60 * 60 * 1000;
+    /** A file modified this little before the previous snapshot read it is read again (coarse
+     *  file times: FAT's are 2 s, Java 8 on macOS reads whole seconds). */
+    static final long SKIP_MARGIN_MS = 3000;
+    /** Files this large or larger have a sample (Manifests.SAMPLE_KEY), checked before not reading them. */
+    static final long SAMPLE_MIN = 1 << 20;
+    private static final int SAMPLE_PIECE = 4096;
+    /** store_meta: the next snapshot reads every file (a validation found a difference after one that did not). */
+    public static final String READ_ALL_NEXT = "read_all_next";
 
     /** Manifest metadata: the private store's snapshot holding this snapshot's private files. */
     public static final String PRIVATE_SNAPSHOT_KEY = "private_snapshot";
@@ -114,6 +132,14 @@ public final class SnapshotCreator {
     private final Map<String, List<Object[]>> sameFolder = new HashMap<>();
     private final ChunkDiffs.VerifyStats verifyStats = new ChunkDiffs.VerifyStats();
     private final Stats stats = new Stats();
+    /** Files modified before this instant and unchanged in size and time since the previous
+     *  snapshot are not read again (null: every file is read); see skipBefore. */
+    private Long skipBefore;
+    /** The previous snapshot as backUpPrivateFiles loaded it, for createLocked. */
+    private Map<String, Object> loadedPrev;
+    private Integer loadedPrevVersion;
+    private final java.util.concurrent.atomic.AtomicLong skippedFiles = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong skippedBytes = new java.util.concurrent.atomic.AtomicLong();
 
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
@@ -172,8 +198,19 @@ public final class SnapshotCreator {
                 guard.checkNow();
                 store.guardSpace(guard);
             }
+            if (opt.readAt == null) {
+                opt.readAt = System.currentTimeMillis();
+            }
+            if (!opt.privatePart && "1".equals(store.meta(READ_ALL_NEXT))) {
+                opt.readAll = true;
+            }
             backUpPrivateFiles(source.toAbsolutePath().normalize());
-            return createLocked(source);
+            int created = createLocked(source);
+            if (!opt.privatePart && store.meta(READ_ALL_NEXT) != null) {
+                store.setMeta(READ_ALL_NEXT, null);
+                store.flush();
+            }
+            return created;
         } finally {
             store.guardSpace(null);
         }
@@ -195,11 +232,14 @@ public final class SnapshotCreator {
             backUpPrivateRange(source);
             return;
         }
-        java.util.function.Predicate<String> privately = privateRule(source);
-        if (privately == null) {
+        java.util.function.Predicate<String> rules = privateRule(source);
+        SourceScan scan = opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy);
+        Set<String> aliases = aliases(scan, rules);
+        if (rules == null && aliases.isEmpty()) {
             return;
         }
-        SourceScan[] split = (opt.scan != null ? opt.scan : SourceScan.scan(source, true, opt.policy)).split(privately);
+        java.util.function.Predicate<String> privately = rules == null ? aliases::contains : p -> rules.test(p) || aliases.contains(p);
+        SourceScan[] split = scan.split(privately);
         opt.scan = split[0];
         if (!split[1].isEmpty()) {
             createPrivatePart(source, split[1], null);
@@ -258,6 +298,58 @@ public final class SnapshotCreator {
         }
     }
 
+    /**
+     * Store format 12: macOS Finder aliases (bookmark data, FileAttrs.isBookmark) among the files
+     * the rules keep in the main part. An alias holds its target's full path, often with the
+     * account's name, so it goes to the private part, as links' targets go to the private
+     * data. Only on macOS, where aliases are made, and only small files, by their first bytes;
+     * not those still as the previous snapshot listed them in the main part (checked then).
+     */
+    @SuppressWarnings("unchecked")
+    private Set<String> aliases(SourceScan scan, java.util.function.Predicate<String> rules) throws IOException {
+        Set<String> out = new HashSet<>();
+        if (!FileAttrs.MAC) {
+            return out;
+        }
+        Integer prevVersion = store.manifestFiles().lowerKey(opt.version != null ? opt.version : store.nextVersion());
+        Map<String, Object> prev = null;
+        if (prevVersion != null && opt.previous == null) {
+            try {
+                prev = Manifests.load(store, prevVersion, prevFull);
+                loadedPrev = prev;
+                loadedPrevVersion = prevVersion;
+            } catch (IOException e) {
+                prev = null;  // read again (and reported) by createLocked
+            }
+        }
+        Long before = skipBefore(prev);
+        Map<String, Object> prevFiles = prev == null ? Collections.emptyMap() : (Map<String, Object>) prev.get("other_files");
+        for (Path file : scan.otherFiles) {
+            String key = SourceScan.relative(scan.root, file);
+            if (rules != null && rules.test(key)) {
+                continue;
+            }
+            try {
+                BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class);
+                Long prevTime = Manifests.mtime(prevFiles.get(key), false);
+                if (a.size() > FileAttrs.ALIAS_MAX || before != null && prevTime != null
+                        && prevTime == a.lastModifiedTime().toMillis() && prevTime < before) {
+                    continue;
+                }
+                if (FileAttrs.isBookmark(file)) {
+                    out.add(key);
+                }
+            } catch (IOException e) {
+                // unreadable: named by the backup that reads it
+            }
+        }
+        if (!out.isEmpty()) {
+            Log.info(out.size() + " macOS alias(es) backed up in the private part (they hold their targets' full paths): "
+                    + some(out, 5));
+        }
+        return out;
+    }
+
     /** Deletes the private snapshot under a number the store has not used yet (left by a backup that failed after taking it). */
     private static void deleteOrphan(BackupStore priv, int version) throws IOException {
         if (priv.manifestFiles().containsKey(version)) {
@@ -293,6 +385,8 @@ public final class SnapshotCreator {
         p.range = opt.range;
         p.previous = previous;
         p.privatePart = true;
+        p.readAll = opt.readAll;
+        p.readAt = opt.readAt;
         p.version = store.nextVersion();
         try (BackupStore priv = PrivateData.open(store)) {
             deleteOrphan(priv, p.version);
@@ -373,9 +467,12 @@ public final class SnapshotCreator {
             warn(scan.invalidRules.size() + " rule(s) are not valid patterns and were ignored (a \"\\\" must be followed by"
                     + " the character it stands for): " + some(scan.invalidRules, 5));
         }
+        Object prevEmptyDirs = null;
+        Map<String, Object> prev = null;
         if (prevVersion != null) {
             try {
-                Map<String, Object> prev = Manifests.load(store, prevVersion, prevFull);
+                prev = prevVersion.equals(loadedPrevVersion) ? loadedPrev : Manifests.load(store, prevVersion, prevFull);
+                prevEmptyDirs = prev.get(Manifests.EMPTY_DIRS_KEY);
                 prevRegions = (Map<String, Object>) prev.get("regions");
                 prevFiles = (Map<String, Object>) prev.get("other_files");
                 for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
@@ -386,9 +483,11 @@ public final class SnapshotCreator {
                     }
                 }
             } catch (IOException e) {
+                prev = null;
                 opt.log.accept("Previous snapshot unreadable, storing a full snapshot: " + e.getMessage());
             }
         }
+        skipBefore = skipBefore(prev);
 
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("version", (long) version);
@@ -400,6 +499,8 @@ public final class SnapshotCreator {
         manifest.put("created_at", (opt.createdAt != null ? opt.createdAt : ZonedDateTime.now(ZoneOffset.UTC))
                 .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         manifest.put("enable_diffs", opt.enableDiffs);
+        manifest.put(Manifests.READ_AT_KEY, iso(opt.readAt));
+        manifest.put(Manifests.FULL_READ_AT_KEY, skipBefore != null ? prev.get(Manifests.FULL_READ_AT_KEY) : manifest.get("created_at"));
         manifest.put("keys_exact", true);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
         manifest.put("engine", "java");
@@ -408,6 +509,11 @@ public final class SnapshotCreator {
         ChunkRange range = opt.range;
         if (range != null) {
             manifest.put("chunk_range", range.toManifest(prevVersion));
+        }
+        // A chunk range backup lists the rest as in the previous snapshot, its empty folders too.
+        Object emptyDirs = range != null ? prevEmptyDirs : scan.emptyDirs.isEmpty() ? null : new ArrayList<Object>(scan.emptyDirs);
+        if (emptyDirs != null) {
+            manifest.put(Manifests.EMPTY_DIRS_KEY, emptyDirs);
         }
         // A chunk range backup starts from the previous snapshot's listing.
         Map<String, Object> regions = range != null ? new LinkedHashMap<>(prevRegions) : new LinkedHashMap<>();
@@ -460,8 +566,12 @@ public final class SnapshotCreator {
                     writeRegion(rr);
                     if (range != null) {
                         rr.entry.remove(Manifests.REGION_MTIME_KEY);  // chunks from two times
+                        rr.entry.remove(Manifests.REGION_SAMPLE_KEY);
                     } else if (rr.mtime != null) {
                         rr.entry.put(Manifests.REGION_MTIME_KEY, rr.mtime);
+                        if (rr.sample != null) {
+                            rr.entry.put(Manifests.REGION_SAMPLE_KEY, rr.sample);
+                        }
                     }
                     regions.put(rr.key, rr.entry instanceof ChunkMap ? ((ChunkMap) rr.entry).trim() : rr.entry);
                 }
@@ -477,6 +587,7 @@ public final class SnapshotCreator {
                     mergeRange(rr, range);
                     writeRegion(rr);
                     rr.entry.remove(Manifests.REGION_MTIME_KEY);
+                    rr.entry.remove(Manifests.REGION_SAMPLE_KEY);
                     regions.put(key, rr.entry);
                 }
             } else {
@@ -492,7 +603,7 @@ public final class SnapshotCreator {
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
-                otherFiles.put(fr.key, Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs));
+                otherFiles.put(fr.key, Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs, fr.sample));
                 if (!world && fr.key.endsWith("level.dat") && (fr.key.equals("level.dat") || fr.key.endsWith("/level.dat"))
                         && !prevFiles.containsKey(fr.key)) {
                     String dir = fr.key.equals("level.dat") ? "the environment folder" : fr.key.substring(0, fr.key.length() - "level.dat".length());
@@ -713,8 +824,9 @@ public final class SnapshotCreator {
         byte[] timestamps;
         /** The source file's timestamp table (chunk range backups merge it with the previous one). */
         byte[] sourceTable;
-        /** The source file's modification time, read before its bytes. */
+        /** The source file's modification time, read before its bytes, and its sample (Manifests.REGION_SAMPLE_KEY). */
         Long mtime;
+        String sample;
         /** This snapshot's chunk_volatile row for the region, if any chunk was re-saved. */
         byte[] volatileRow;
         Map<Integer, Map<String, Long>> newVolatile = new TreeMap<>();
@@ -800,16 +912,33 @@ public final class SnapshotCreator {
         RegionResult rr = new RegionResult();
         rr.key = SourceScan.relative(source, path);
         try {
-            rr.mtime = Files.getLastModifiedTime(path).toMillis();
+            BasicFileAttributes basic = Files.readAttributes(path, BasicFileAttributes.class);
+            rr.mtime = basic.lastModifiedTime().toMillis();
+            Object prevEntryObj = prevRegions.get(rr.key);
+            Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
+            boolean reusable = prevEntry != null && !prevEntry.containsKey(Manifests.ERROR_KEY)
+                    && !prevEntry.containsKey(Manifests.EXTERNAL_KEY);  // its .mcc files may have changed
+            if (reusable && opt.range == null && unchanged(rr.mtime, basic.size(), Manifests.mtime(prevEntry, true), prevEntry.get(Manifests.FILE_SIZE_KEY))
+                    && sample(path, basic.size()).equals(Manifests.sample(prevEntry, true))) {
+                // Not read again: as in the previous snapshot.
+                rr.entry = new ChunkMap(prevEntry);
+                rr.sample = Manifests.sample(prevEntry, true);
+                rr.sourceBytes = basic.size();
+                skipped(basic.size());
+                int n = countChunkRefs(prevEntry);
+                double t = (System.nanoTime() - regionStart) / 1e9;
+                rr.total = n;
+                rr.unchanged = n;
+                rr.time = t;
+                rr.unchangedTime = t;
+                return rr;
+            }
             byte[] bytes = Files.readAllBytes(path);
             long size = bytes.length;
             rr.sourceBytes = size;
+            rr.sample = sample(bytes);
             String fileHash = hex(XXHash.xxh3Digest(bytes));
-            Object prevEntryObj = prevRegions.get(rr.key);
-            Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
-            if (prevEntry != null && !prevEntry.containsKey(Manifests.ERROR_KEY)
-                    && !prevEntry.containsKey(Manifests.EXTERNAL_KEY)  // its .mcc files may have changed
-                    && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
+            if (reusable && fileHash.equals(prevEntry.get(Manifests.FILE_XXH3_KEY))
                     && Long.valueOf(size).equals(prevEntry.get(Manifests.FILE_SIZE_KEY))) {
                 rr.entry = new ChunkMap(prevEntry);
                 rr.sourceTable = bytes.length >= 2 * RegionFile.SECTOR ? Arrays.copyOfRange(bytes, RegionFile.SECTOR, 2 * RegionFile.SECTOR) : null;
@@ -1318,9 +1447,10 @@ public final class SnapshotCreator {
         int encoding = FileEncoding.RAW;
         Long size;
         Integer mode;
-        /** The file's modification time (read before its bytes) and the attributes kept (FileAttrs). */
+        /** The file's modification time (read before its bytes), the attributes kept (FileAttrs) and its sample (Manifests.SAMPLE_KEY). */
         Long mtime;
         Map<String, String> attrs;
+        String sample;
         /** The file's bytes, while the writer may still find a stored version with the same content. */
         byte[] raw;
         String result = "";
@@ -1441,6 +1571,88 @@ public final class SnapshotCreator {
         }
     }
 
+    // ------------------------------------------------------------------------------
+    // Files not read again (store format 12)
+    // ------------------------------------------------------------------------------
+
+    /**
+     * Files whose size and modification time are those the previous snapshot recorded, and
+     * modified before the instant this returns, are not read again (files of SAMPLE_MIN bytes
+     * or more must also have the same sample): the instant the previous snapshot read its
+     * files, less SKIP_MARGIN_MS, as a file changed later has a later time. Null (every file
+     * read): with readAll, for a chunk range backup or without a previous snapshot of this
+     * format, and once a day (FULL_READ_EVERY_MS since the last snapshot that read every file).
+     */
+    private Long skipBefore(Map<String, Object> prev) {
+        if (opt.readAll || opt.range != null || prev == null) {
+            return null;
+        }
+        Long fullAt = isoMillis(prev.get(Manifests.FULL_READ_AT_KEY));
+        Long readAt = isoMillis(prev.get(Manifests.READ_AT_KEY));
+        long now = opt.createdAt != null ? opt.createdAt.toInstant().toEpochMilli() : System.currentTimeMillis();
+        if (fullAt == null || readAt == null || now < fullAt || now - fullAt >= FULL_READ_EVERY_MS) {
+            return null;
+        }
+        return readAt - SKIP_MARGIN_MS;
+    }
+
+    private boolean unchanged(long mtime, long size, Long prevMtime, Object prevSize) {
+        return skipBefore != null && prevMtime != null && prevMtime == mtime && mtime < skipBefore
+                && prevSize instanceof Long && (Long) prevSize == size;
+    }
+
+    private void skipped(long size) {
+        skippedFiles.incrementAndGet();
+        skippedBytes.addAndGet(size);
+    }
+
+    /** How many files (and region files) this snapshot did not read again, its private part's not counted. */
+    public long filesNotReadAgain() {
+        return skippedFiles.get();
+    }
+
+    /** Offsets and lengths a sample reads: the first 8 KiB (a region file's header), 4 KiB from the middle, the last 4 KiB. */
+    private static long[][] samplePieces(long size) {
+        long mid = Math.max(0, size / 2 - SAMPLE_PIECE / 2);
+        long tail = Math.max(0, size - SAMPLE_PIECE);
+        return new long[][]{{0, Math.min(2L * SAMPLE_PIECE, size)}, {mid, Math.min(SAMPLE_PIECE, size - mid)}, {tail, size - tail}};
+    }
+
+    static String sample(byte[] data) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(4 * SAMPLE_PIECE);
+        for (long[] piece : samplePieces(data.length)) {
+            out.write(data, (int) piece[0], (int) piece[1]);
+        }
+        return hex(XXHash.xxh3Digest(out.toByteArray()));
+    }
+
+    /** As sample(byte[]), reading only the pieces (a file shorter than size has another sample). */
+    static String sample(Path path, long size) throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(4 * SAMPLE_PIECE);
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ)) {
+            for (long[] piece : samplePieces(size)) {
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate((int) piece[1]);
+                while (buf.hasRemaining() && ch.read(buf, piece[0] + buf.position()) > 0) {
+                    // read on
+                }
+                out.write(buf.array(), 0, buf.position());
+            }
+        }
+        return hex(XXHash.xxh3Digest(out.toByteArray()));
+    }
+
+    private static String iso(long millis) {
+        return java.time.Instant.ofEpochMilli(millis).atOffset(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+    }
+
+    private static Long isoMillis(Object value) {
+        try {
+            return value instanceof String ? java.time.OffsetDateTime.parse((String) value).toInstant().toEpochMilli() : null;
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
     /** Permission bits as Python's st_mode & 0o7777 reports them. */
     static Integer fileMode(Path path) {
         try {
@@ -1502,20 +1714,37 @@ public final class SnapshotCreator {
             long size = basic.size();
             fr.mtime = basic.lastModifiedTime().toMillis();
             fr.sourceBytes = size;
-            if (LargeFiles.isLarge(size)) {
-                processLargeFile(fr, path, size, mode);
-                fr.time = (System.nanoTime() - t0) / 1e9;
-                return fr;
-            }
-            byte[] data = Files.readAllBytes(path);
-            fr.attrs = FileAttrs.read(path, data);
-            byte[] hash = XXHash.xxh3Digest(data);
             Object prevInfo = prevFiles.get(fr.key);
             Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
             if (prev != null && prev.version == null) {
                 prev = null;
             }
             BackupStore reader = reader();
+            if (prev != null && !prev.removed && skipBefore != null
+                    && unchanged(fr.mtime, size, Manifests.mtime(prevInfo, false), reader.getFileSize(fr.key, prev.version))) {
+                String prevSample = Manifests.sample(prevInfo, false);
+                if (size < SAMPLE_MIN ? prevSample == null : sample(path, size).equals(prevSample)) {
+                    // Not read again: as in the previous snapshot.
+                    fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), mode);
+                    fr.attrs = Manifests.attrs(prevInfo);
+                    fr.sample = prevSample;
+                    fr.result = "unchanged";
+                    fr.nbt = ChunkDiffs.isNbtFile(fr.key);
+                    skipped(size);
+                    fr.time = (System.nanoTime() - t0) / 1e9;
+                    return fr;
+                }
+            }
+            if (LargeFiles.isLarge(size)) {
+                processLargeFile(fr, path, size, mode);
+                fr.sample = sample(path, size);
+                fr.time = (System.nanoTime() - t0) / 1e9;
+                return fr;
+            }
+            byte[] data = Files.readAllBytes(path);
+            fr.attrs = FileAttrs.read(path, data);
+            fr.sample = data.length >= SAMPLE_MIN ? sample(data) : null;
+            byte[] hash = XXHash.xxh3Digest(data);
             boolean identical = false;
             byte[] prevData = null;
             boolean prevResolved = false;
@@ -1832,6 +2061,8 @@ public final class SnapshotCreator {
         m.put("diff_chunks_size", s.diffChunksSize);
         m.put("diff_chunks_whole_size", s.diffChunksWholeSize);
         m.put("unchanged_chunks", s.unchangedChunks);
+        m.put("files_not_read_again", skippedFiles.get());
+        m.put("bytes_not_read_again", skippedBytes.get());
         m.put("total_chunks_time_sec", s.chunksTime);
         m.put("added_chunks_time_sec", s.addedChunksTime);
         m.put("updated_chunks_time_sec", s.updatedChunksTime);

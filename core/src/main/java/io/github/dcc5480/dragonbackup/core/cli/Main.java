@@ -134,7 +134,7 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free");
+            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
             "--environment-exclude", "--environment-include", "--environment-private");
@@ -470,6 +470,7 @@ public final class Main {
         SnapshotCreator.Options base = new SnapshotCreator.Options();
         base.enableDiffs = !a.flag("--disable-diffs");
         base.keepFree = keepFree(a);
+        base.readAll = a.flag("--read-all");
         if (a.one("--diff-threshold") != null) {
             base.diffThreshold = Double.parseDouble(a.one("--diff-threshold"));
         }
@@ -599,6 +600,7 @@ public final class Main {
         o.enableDiffs = base.enableDiffs;
         o.diffThreshold = base.diffThreshold;
         o.keepFree = base.keepFree;
+        o.readAll = base.readAll;
         o.threads = threads;
         o.log = this::log;
         return o;

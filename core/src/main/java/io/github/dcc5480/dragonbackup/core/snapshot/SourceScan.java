@@ -44,6 +44,12 @@ public final class SourceScan {
     public final List<String> notFollowed = new ArrayList<>();
     /** Paths that could not be read ("path: why"), so not backed up. */
     public final List<String> unreadable = new ArrayList<>();
+    /**
+     * Store format 12. Folders with nothing backed up in them (empty, or only what the rules
+     * leave out), '/'-separated and relative, so a restore makes them again
+     * (Manifests.EMPTY_DIRS_KEY).
+     */
+    public final List<String> emptyDirs = new ArrayList<>();
     /** Rules left out as not valid patterns (ScanPolicy.Compiled.invalid). */
     public final List<String> invalidRules = new ArrayList<>();
     /** ">" rules in the folder's own rule files, which do not count (ScanPolicy.ignoredFollows). */
@@ -96,7 +102,7 @@ public final class SourceScan {
 
     /** Whether the scan found nothing to back up. */
     public boolean isEmpty() {
-        return regionFiles.isEmpty() && otherFiles.isEmpty();
+        return regionFiles.isEmpty() && otherFiles.isEmpty() && emptyDirs.isEmpty();
     }
 
     /** {what goes to the main store, what goes to the private store}, by path (as the rules' "?" marks). */
@@ -108,6 +114,9 @@ public final class SourceScan {
         }
         for (Path p : otherFiles) {
             (privately.test(relative(root, p)) ? priv : main).otherFiles.add(p);
+        }
+        for (String dir : emptyDirs) {
+            (privately.test(dir + "/") ? priv : main).emptyDirs.add(dir);
         }
         main.links.putAll(links);  // links are in the snapshot's private data whatever the rules say
         main.followed.addAll(followed);
@@ -127,6 +136,11 @@ public final class SourceScan {
         }
         boolean canPrune = compiled == null || compiled.canPrune();
         Set<Path> seen = compiled != null && compiled.hasFollows() ? FileOps.seenFrom(root) : null;
+        // Folders walked into, and those holding something kept (a file, a link or a folder):
+        // the rest are kept as empty folders.
+        Set<Path> dirs = new HashSet<>();
+        Set<Path> holding = new HashSet<>();
+        Set<Path> failed = new HashSet<>();
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
             /** A link or junction a ">" rule names, which leads to a folder or file not yet walked. */
             private boolean follow(Path link) {
@@ -154,8 +168,13 @@ public final class SourceScan {
                     // A Windows junction (Java walks into them as folders): kept as a link.
                     if (compiled == null || !compiled.excludes(relative(root, dir) + "/")) {
                         scan.links.put(relative(root, dir), linkTarget(dir));
+                        holding.add(dir.getParent());
                     }
                     return FileVisitResult.SKIP_SUBTREE;
+                }
+                if (compiled == null || !compiled.excludes(relative(root, dir) + "/")) {
+                    dirs.add(dir);  // (one the rules leave out is walked only for what they take back)
+                    holding.add(dir.getParent());
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -180,11 +199,13 @@ public final class SourceScan {
                 }
                 if (attrs.isSymbolicLink()) {
                     scan.links.put(relative(root, file), linkTarget(file));
+                    holding.add(file.getParent());
                     return FileVisitResult.CONTINUE;
                 }
                 if (!FileOps.isFile(attrs)) {
                     return FileVisitResult.CONTINUE;  // devices, sockets: not part of a world
                 }
+                holding.add(file.getParent());
                 scan.sizes.put(file, attrs.size());
                 if (classifyRegions && isRegionFile(file) && holdsChunks(file, attrs)) {
                     scan.regionFiles.add(file);
@@ -196,6 +217,7 @@ public final class SourceScan {
 
             @Override
             public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                failed.add(file);
                 if (!file.equals(root) && (compiled == null || !compiled.excludes(relative(root, file)))) {
                     scan.unreadable.add(relative(root, file) + ": " + exc.getClass().getSimpleName()
                             + (exc.getMessage() != null && !exc.getMessage().equals(file.toString()) ? " (" + exc.getMessage() + ")" : ""));
@@ -206,6 +228,12 @@ public final class SourceScan {
         Comparator<Path> byParts = SourceScan::compareParts;
         scan.regionFiles.sort(byParts);
         scan.otherFiles.sort(byParts);
+        for (Path dir : dirs) {
+            if (!holding.contains(dir) && !failed.contains(dir)) {
+                scan.emptyDirs.add(relative(root, dir));
+            }
+        }
+        java.util.Collections.sort(scan.emptyDirs);
         return scan;
     }
 

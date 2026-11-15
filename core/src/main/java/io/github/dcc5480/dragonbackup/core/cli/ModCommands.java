@@ -348,6 +348,10 @@ final class ModCommands {
         boolean verbose = a.flag("-v") || a.flag("--verbose");
         boolean validate = !a.flag("--no-validate");
         boolean fullValidate = a.flag("--full-validate");
+        boolean readAll = a.flag("--read-all");
+        long startedAt = System.currentTimeMillis();
+        // When the mod's temporary copy began: what the copy holds was read from the world then.
+        Long copiedAt = a.one("--copied-at") != null ? Long.valueOf(a.one("--copied-at")) : null;
         Path worldPath = path(require(a, "--world-path"));
         Path storePath = path(require(a, "--store-path"));
         Path restorePath = path(a.one("--restore-path"));
@@ -535,6 +539,8 @@ final class ModCommands {
                     meta.put("source_size", environmentSourceSize);
                     SnapshotCreator.Options env = options(diffThreshold);
                     env.keepFree = Main.keepFree(a);
+                    env.readAll = readAll;
+                    env.readAt = startedAt;
                     env.snapshotKind = "environment";
                     env.name = name;
                     env.worldName = environmentName != null ? environmentName : environmentPath.getFileName().toString();
@@ -604,6 +610,8 @@ final class ModCommands {
                 meta.put("source_size", worldSourceSize);
                 SnapshotCreator.Options opt = options(diffThreshold);
                 opt.keepFree = Main.keepFree(a);
+                opt.readAll = readAll;
+                opt.readAt = copiedAt != null ? Math.min(copiedAt, startedAt) : startedAt;
                 opt.name = name;
                 opt.worldName = worldName;
                 opt.metadata = meta;
@@ -678,6 +686,7 @@ final class ModCommands {
                         logValidation("Environment", envResult);
                         if (!envResult.valid.get()) {
                             errors.add("environment validation failed");
+                            readAllNext(environmentStore);
                         }
                     } catch (IOException | RuntimeException e) {
                         errors.add("environment validation error: " + e.getMessage());
@@ -694,6 +703,7 @@ final class ModCommands {
                     logValidation("World", worldResult);
                     if (!worldResult.valid.get()) {
                         errors.add("world validation failed");
+                        readAllNext(store);
                     }
                 } catch (IOException | RuntimeException e) {
                     errors.add("world validation error: " + e.getMessage());
@@ -791,6 +801,16 @@ final class ModCommands {
                     // left for the orphan sweep
                 }
             }
+        }
+    }
+
+    /** After a failed validation, the next backup reads every file (a file changed with the same size and time is then read). */
+    private static void readAllNext(BackupStore store) {
+        try {
+            store.setMeta(SnapshotCreator.READ_ALL_NEXT, "1");
+            store.flush();
+        } catch (RuntimeException e) {
+            Log.warning("Could not ask the next backup to read every file: " + e.getMessage());
         }
     }
 

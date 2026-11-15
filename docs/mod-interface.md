@@ -29,9 +29,10 @@ runs are logged (`Spawning backup process: ...`) when `verbose` is on.
    such force, or no Mixin) hands it to the backup, which waits for the writes on its own
    thread with saving paused. The copy reads the files through the operating system, which
    already has every write; the force only matters for a power cut, which changes nothing
-   for a backup. On Paper 1.21 and later the plugin runs `save-all` and waits for Paper's
-   storage threads the same way; Spigot and older Paper keep `save-all flush`, as their
-   save without it leaves out chunks saved in the last seconds.
+   for a backup. On Paper 1.19.4+ and Spigot 1.18+ the plugin runs `save-all` and waits for the storage
+   threads the same way (Paper's own from 1.19.4; Minecraft's on Spigot from 1.18, first
+   clearing the 10 s within which a save without flush skips a chunk it saved); older
+   versions keep `save-all flush` (see mod-architecture.md).
 2. **Copy the world** to `<tempCopyBase>/dragonbackup_<time>_<n>/<world>` (`tempCopyBase`
    defaults to `<backupStore>/.temp-copies`). On APFS, Btrfs and XFS the copy is a
    copy-on-write clone, which is instant and takes no space.
@@ -68,6 +69,7 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--environment-path`, `--environment-name`, `--environment-store-path`, `--environment-policy-file` | Also back up this game folder into the environment store (default `_environments/<name>` next to the store), linked to the world snapshot. |
 | `--validate` / `--no-validate`, `--full-validate` | Check the snapshot against the copy afterwards (the default; see [validation](validation.md)); `--full-validate` rebuilds everything. |
 | `--diff-threshold` | The `diffThreshold` setting. |
+| `--copied-at MS`, `--read-all` | When the temporary copy began (milliseconds since 1970): files modified shortly before it are read again by the next backup; and the `readAllFiles` setting. |
 | `--notify-failure-path` | Where to write the notification file (below), on success too. |
 | `--progress-file` | Where to write progress (below). |
 | `--project-root`, `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |

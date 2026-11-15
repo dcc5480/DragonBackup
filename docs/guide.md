@@ -521,7 +521,11 @@ specially but that are where they seem, such as OneDrive's, are backed up like a
 
 A macOS Finder alias is not a link but a small file that only Finder can follow (Java,
 Minecraft and mods see a plain file), so it is backed up as a file, byte for byte, with the
-flag that marks it as an alias, so Finder still shows a restored one as an alias.
+flag that marks it as an alias, so Finder still shows a restored one as an alias. An
+alias holds the full path of what it points to (often with your account's name), so
+aliases are backed up in the private part, like logs.
+
+Empty folders are kept too, and a restore makes them again.
 
 Backups keep each file's modification time and permission bits (such as a server script
 being executable), and restores set them again; backups from before format 12 (November

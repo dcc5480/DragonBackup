@@ -175,6 +175,7 @@ final class BukkitServerPlatform implements ServerPlatform {
     public void flushAndPauseSaving() throws Exception {
         Bukkit.savePlayers();
         Runnable storageWait = paperStorageWait();
+        VanillaStorage vanilla = storageWait == null && UnforcedSave.deferring() ? VanillaStorage.find(Bukkit.getWorlds(), minorVersion()) : null;
         if (flushLoopsForever()) {
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
             waitForLegacyChunkWrites();
@@ -187,6 +188,13 @@ final class BukkitServerPlatform implements ServerPlatform {
                 throw new IllegalStateException("The server did not run save-all");
             }
             UnforcedSave.defer(() -> CompletableFuture.runAsync(storageWait));
+        } else if (vanilla != null) {
+            // Minecraft's own chunk storage (Spigot, older Paper): see VanillaStorage.
+            vanilla.clearSaveCooldowns();
+            if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all")) {
+                throw new IllegalStateException("The server did not run save-all");
+            }
+            vanilla.deferWrites();
         } else if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all flush")) {
             throw new IllegalStateException("The server did not run save-all flush");
         }
@@ -194,11 +202,11 @@ final class BukkitServerPlatform implements ServerPlatform {
     }
 
     /**
-     * On Paper 1.21 and later (and the servers built on it), a wait until its storage threads
-     * have written everything queued, without forcing it to the disk: 26.x's
-     * MoonriseRegionFileIO.flush(MinecraftServer), 1.21's RegionFileIOThread.flush(). Paper's
-     * own classes keep their names at runtime. Null elsewhere: Spigot's save without flush
-     * leaves out chunks saved in the last seconds, so there "save-all flush" stays.
+     * On Paper 1.19.4 and later (and the servers built on it), a wait until its storage
+     * threads have written everything queued, without forcing it to the disk: 26.x's
+     * MoonriseRegionFileIO.flush(MinecraftServer), RegionFileIOThread.flush() before (in
+     * io.papermc.paper.chunk.system.io until 1.20.6). Paper's own classes keep their names at
+     * runtime, and its save without flush saves every chunk. Null elsewhere (VanillaStorage).
      */
     private static Runnable paperStorageWait() {
         String io = "ca.spottedleaf.moonrise.patches.chunk_system.io.";
@@ -212,12 +220,15 @@ final class BukkitServerPlatform implements ServerPlatform {
         } catch (ReflectiveOperationException | LinkageError e) {
             // not 26.x's chunk system
         }
-        try {
-            Method flush = Class.forName(io + "RegionFileIOThread").getMethod("flush");
-            return () -> invokeStatic(flush);
-        } catch (ReflectiveOperationException | LinkageError e) {
-            return null;
+        for (String pkg : new String[]{io, "io.papermc.paper.chunk.system.io."}) {
+            try {
+                Method flush = Class.forName(pkg + "RegionFileIOThread").getMethod("flush");
+                return () -> invokeStatic(flush);
+            } catch (ReflectiveOperationException | LinkageError e) {
+                // not this version's chunk system
+            }
         }
+        return null;
     }
 
     private static void invokeStatic(Method m, Object... args) {
@@ -225,6 +236,16 @@ final class BukkitServerPlatform implements ServerPlatform {
             m.invoke(null, args);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Could not wait for the server's chunk writes", e);
+        }
+    }
+
+    /** The Minecraft version's second number (21 for 1.21.11; 26.x counts as after 1.21), 0 if unknown. */
+    private int minorVersion() {
+        String[] parts = minecraftVersion().split("\\.");
+        try {
+            return Integer.parseInt(parts[0]) > 1 ? Integer.MAX_VALUE : parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 

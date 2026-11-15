@@ -80,8 +80,9 @@ backs up their worlds).
 `dragonbackup-0.9.0-bukkit.jar` uses only the Spigot API calls of 1.8.8, so one jar runs
 on 1.8.8 and later. Where they exist it also calls a few of the server's own classes by
 reflection, and does without them elsewhere: on 1.8, the wait for chunk writes after a save;
-on Paper 1.21 and later (and Purpur), the wait for its storage threads that lets the save
-before a backup leave out the disk flush (Spigot and older Paper use `save-all flush`). Tested on Paper 1.8.8, 1.12.2, 1.21.1 and 26.3, Purpur 1.21.11 and
+on Paper 1.19.4+ and Spigot 1.18+, the waits for the storage threads that let the save
+before a backup leave out the disk flush (Paper's own; Minecraft's, found by type, on
+Spigot); older versions use `save-all flush`. Tested on Paper 1.8.8, 1.12.2, 1.21.1 and 26.3, Purpur 1.21.11 and
 26.3, and Spigot 1.21.1. Folia is not supported yet ([future work](future-work.md)).
 
 ## Command line

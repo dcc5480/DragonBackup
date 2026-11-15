@@ -4476,6 +4476,8 @@ public class BackupProcess {
         /** Shared with the helpers of the operation this task is part of (a restore's backups). */
         Canceller canceller = new Canceller();
         private String tempCopyPath = null;
+        /** When the world's temporary copy began (System.currentTimeMillis), 0 if none: passed as --copied-at. */
+        private long copyStartedAtMs = 0;
         private String tempCopySessionPath = null;
         private String backupWorldName;
         private Path liveWorldRoot = null;
@@ -5133,6 +5135,7 @@ public class BackupProcess {
                 tempCopyDir.mkdirs();
 
                 long copyStart = System.nanoTime();
+                copyStartedAtMs = System.currentTimeMillis();
                 awaitLevelDat(worldRoot);
                 if (extraWorldRoots.isEmpty()) {
                     Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
@@ -5304,6 +5307,13 @@ public class BackupProcess {
                 command.add(storeDir.getAbsolutePath());
                 command.add("--restore-path");
                 command.add(tempCopyPath);
+                if (copyStartedAtMs > 0) {
+                    command.add("--copied-at");
+                    command.add(Long.toString(copyStartedAtMs));
+                }
+                if (cfg.readAllFiles) {
+                    command.add("--read-all");
+                }
                 command.add("--world-name");
                 command.add(worldName);
                 if (snapshotName != null && !snapshotName.isEmpty()) {

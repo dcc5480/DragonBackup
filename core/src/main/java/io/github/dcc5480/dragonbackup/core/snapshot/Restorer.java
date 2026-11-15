@@ -279,11 +279,39 @@ public final class Restorer {
             pool.shutdownNow();
             closeReaders();
         }
+        if (sink == null && onlyRegions == null && onlyFiles == null) {
+            restoreEmptyDirs(manifest, output, result);
+        }
         restorePrivatePart(manifest, output, onlyRegions, onlyFiles, sink, result);
         if (sink == null && onlyRegions == null && onlyFiles == null) {
             restoreLinks(manifest, output, result);
         }
         return result;
+    }
+
+    /** Store format 12: makes the snapshot's empty folders again (Manifests.EMPTY_DIRS_KEY). */
+    private void restoreEmptyDirs(Map<String, Object> manifest, Path output, Result result) {
+        Object dirs = manifest.get(Manifests.EMPTY_DIRS_KEY);
+        if (!(dirs instanceof List)) {
+            return;
+        }
+        for (Object d : (List<?>) dirs) {
+            String key = String.valueOf(d);
+            if (leaveOut != null && leaveOut.test(key + "/")) {
+                continue;  // the swap keeps what is in its place now
+            }
+            try {
+                Manifests.checkSafeKey(key);
+                String problem = PortableNames.WINDOWS ? PortableNames.windowsProblem(key) : null;
+                if (problem != null) {
+                    result.errors.add("folder " + key + ": not restored, " + problem);
+                    continue;
+                }
+                Files.createDirectories(output.resolve(key));
+            } catch (IOException | RuntimeException e) {
+                result.errors.add("folder " + key + ": " + message(e));
+            }
+        }
     }
 
     private void checkSpace() {

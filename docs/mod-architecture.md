@@ -249,11 +249,21 @@ every later version. Differences from the mods:
 - **Saving.** The plugin runs the console commands an administrator would:
   `save-all flush` (waits for chunk writes; `World.save()` does not on recent servers),
   `save-off`, then `save-on` after the copy. On 1.8, `save-all flush` never returns, so
-  it runs `save-all` and waits for Minecraft's file IO thread instead. On Paper 1.21+
+  it runs `save-all` and waits for Minecraft's file IO thread instead. On Paper 1.19.4+
   (and servers built on it) it runs `save-all`, which there saves every chunk, and the
   backup waits for Paper's storage threads off the server thread, without forcing the
   region files to the disk (Paper's own classes, found by name: 26.x's
-  `MoonriseRegionFileIO.flush`, 1.21's `RegionFileIOThread.flush`).
+  `MoonriseRegionFileIO.flush`, `RegionFileIOThread.flush` before). On Spigot 1.18+, whose
+  chunk storage is Minecraft's own, `VanillaStorage` finds it by type from
+  `CraftWorld.getHandle()` (Spigot renames members), breadth first: each `IOWorker`
+  (chunks, entities, points of interest) and its one `(boolean)` method, `synchronize`,
+  whose `false` wait the backup takes, after clearing the chunk map's one `Long2LongMap`,
+  the 10 s cooldown within which a save without flush skips a chunk (without it the server
+  test's backup lost its change). `save-all flush` stays where any of it is missing, on
+  Spigot 1.16 (its wait always forces) and 1.17 (a save without flush left out the test's
+  chunk entirely: it skips chunks whose save is not ready at once), and on Paper before
+  1.19.4 (chunks are serialized on other threads before its `PaperFileIOThread` writes
+  them, so waiting for that thread is not enough; seen on 1.16.5-1.18.2).
 - **Restores.** Bukkit disables plugins before it saves the worlds, so a world restore
   cannot be swapped in during `onDisable`. The plugin registers a JVM shutdown hook that
   starts the engine's restore helper with `--wait-pid`; the helper swaps the folders once

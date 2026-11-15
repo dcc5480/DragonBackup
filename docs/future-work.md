@@ -49,7 +49,8 @@ rebuilds them, would save that space; to be collected as cases turn up.
 ## File metadata
 
 Backups keep each file's bytes, permission bits and modification time, a Finder alias's
-flag, and symbolic links as links (store format 12). Worth keeping, with care:
+flag (aliases in the private part), empty folders, and symbolic links as links (store
+format 12). Worth keeping, with care:
 
 - **More extended attributes** (macOS, Linux) and **alternate data streams** (Windows). Most
   are noise or private (download quarantine flags and "where from" addresses, Windows' mark
@@ -58,11 +59,6 @@ flag, and symbolic links as links (store format 12). Worth keeping, with care:
   only care with the cost (an alias is found by its first bytes, but tags could be on any
   file, and Java's view on macOS sees no `com.apple.` names, so each would be a call to
   `xattr`).
-- **A Finder alias's contents** hold its target's full path (often with the account name),
-  so aliases would belong in the private part, as links do; they are backed up in the main
-  part, as any file.
-- **Empty folders**, which a restore does not make again (the game and mods make the ones
-  they need).
 - **Ownership and access lists**, for servers restored as another user.
 
 ## Privacy
@@ -156,13 +152,10 @@ restores need the merge.
 
 - **Temporary copies of what did not change**: each backup copies the world (and the game
   folder) to a temporary folder first, which reads and writes every file. Where the copy
-  cannot be a clone (NTFS, ext4), that is a full copy every time. Copying only the files
-  whose size and modified time changed since the last backup, and having the backup take
-  the rest as unchanged (reusing its stored hash instead of reading it again), would save
-  most of it. To keep the risk of missing a change low: read anyway files modified shortly
-  before the last backup started, check a few sampled bytes (start, middle, end) of each
-  skipped file, read everything every Nth backup, and let the config and the command line
-  ask for a full read every time. Measured on a tester's hourly backups on Windows (a
+  cannot be a clone (NTFS, ext4), that is a full copy every time. Since store format 12 the
+  backup itself does not read again files unchanged in size and time (java-engine.md,
+  "Files not read again"), and the validation after it still reads everything; copying
+  only the changed files, and validating only them, would save the rest. Measured on a tester's hourly backups on Windows (a
   0.07-2 GiB world, 57 backups): a median backup took 21 s, of which the world copy took
   3 s (saving is paused only for that), the game folder copy and its snapshot 5 s, the
   world snapshot 6 s and validation 3 s, with 93% of chunks and 99% of game files

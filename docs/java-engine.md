@@ -607,7 +607,37 @@ only extended attributes `FileAttrs` allows, each reduced to what it is kept for
 those are set on restore, so a store from someone else cannot set others. The list holds
 `com.apple.FinderInfo` for macOS Finder aliases (found by their first bytes, bookmark data):
 type, creator and the alias flag. They are read and set with `/usr/bin/xattr` (Java's
-attribute view on macOS sees only names under `user.`), a call only aliases cost. Format 11 stores need no change; a format 11
+attribute view on macOS sees only names under `user.`), a call only aliases cost.
+
+A macOS alias holds its target's full path (often with the account's name), so files
+starting as bookmark data do are backed up in the private part, whatever the rules say:
+on macOS, a backup reads the first bytes of each small file the rules keep in the main
+part, except those as the previous snapshot listed them there (`SnapshotCreator.aliases`).
+
+`empty_dirs` (top level) lists the folders with nothing backed up in them, empty or holding
+only what the rules leave out, so a restore makes them again; each part lists its own (a
+folder the rules mark private is in the private part's), and a chunk range backup keeps
+the previous snapshot's list. A folder the rules leave out is never listed.
+
+### Files not read again
+
+A file whose size and modification time are those the previous snapshot recorded is not
+read again: its entry is the previous one (`files_not_read_again` and
+`bytes_not_read_again` in the stats). Safeguards:
+
+- Only files modified more than 3 s before the previous snapshot read them (`read_at`: when
+  the backup began, or the mods' `--copied-at`, when their temporary copy began; file times
+  can be as coarse as 2 s), as a file changed after it was read has a later time.
+- Files of 1 MiB or more must also have the same sample (`sample`, region files `_sample`):
+  XXH3-64 of the first 8 KiB (a region file's header, which changes with any chunk saved),
+  4 KiB from the middle and the last 4 KiB.
+- Every file is read once a day (`full_read_at`: the last snapshot that read everything),
+  with `--read-all` (the mods' `readAllFiles`), for a chunk range backup, and for the first
+  backup after a validation failed (`read_all_next` in `store_meta`).
+- The validation after a mod's backup still reads every file, so a change it did not read
+  fails that backup (the next one then reads everything).
+
+Format 11 stores need no change; a format 11
 engine refuses a format 12 store, which it would restore without its times.
 
 ## Store format 11: symbolic links

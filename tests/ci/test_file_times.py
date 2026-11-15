@@ -1,11 +1,16 @@
-"""Store format 12: backups record each file's and region file's modification time, and a
-macOS Finder alias's flag (the only extended attribute kept); restores set them again."""
+"""Store format 12: backups record each file's and region file's modification time, a macOS
+Finder alias's flag (the only extended attribute kept, the alias going to the private part)
+and empty folders; restores set them again. Files unchanged in size and time since the last
+backup are not read again, except as the safeguards say."""
+import json
 import os
+import time
+from datetime import datetime
 import subprocess
 import sys
 
 import pytest
-from conftest import cli, corpus_versions, payload
+from conftest import cli, corpus_versions, manifest, payload
 from java_cli import java_env, java_executable
 
 from test_end_to_end import write_world
@@ -15,9 +20,21 @@ BOOKMARK = b'book\0\0\0\0mark'
 FINDER_INFO = 'com.apple.FinderInfo'
 
 
-def backup(store, root):
-    proc = cli('--store', str(store), 'backup', str(root), '--no-environment')
+def backup(store, root, *extra):
+    proc = cli('--store', str(store), 'backup', str(root), '--no-environment', *extra)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def age(root, seconds=3600):
+    """Every file's time set seconds back, as files not touched since well before a backup."""
+    t = time.time() - seconds
+    for p in root.rglob('*'):
+        if p.is_file():
+            os.utime(p, (t, t))
+
+
+def not_read(store, version):
+    return manifest(store, version)['stats']['files_not_read_again']
 
 
 def ms(path):
@@ -104,13 +121,108 @@ def test_a_finder_alias_stays_an_alias(tmp_path):
     xattr_write(unflagged, finder_info(b'TEXT', b'ttxt', 0))
     backup(store, source)
 
+    # The alias (its target's full path) and bookmark-like data go to the private part.
     entries = payload(store, 0)['other_files']
+    assert 'Saves alias' not in entries and 'bookmark-like' not in entries
+    assert 'attrs' not in entries['notes.txt']
+    private = payload(store / 'private' / 'store', 0)['other_files']
     kept = finder_info(b'fdrp', b'MACS', 0x8000)
-    assert entries['Saves alias']['attrs'] == {FINDER_INFO: kept.hex()}
-    assert 'attrs' not in entries['notes.txt'] and 'attrs' not in entries['bookmark-like']
+    assert private['Saves alias']['attrs'] == {FINDER_INFO: kept.hex()}
+    assert 'attrs' not in private['bookmark-like']
 
     proc = cli('--store', str(store), 'restore', '0', str(out))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert xattr_read(out / 'Saves alias') == kept
     assert xattr_read(out / 'notes.txt') is None and xattr_read(out / 'bookmark-like') is None
     assert (out / 'Saves alias').read_bytes() == alias.read_bytes()
+
+
+def test_empty_folders_are_kept(tmp_path):
+    source, store, out = tmp_path / 'source', tmp_path / 'store', tmp_path / 'out'
+    for d in ('empty', 'nested/deeper', 'secret/old', 'only-left-out', 'kept'):
+        (source / d).mkdir(parents=True)
+    (source / 'level.dat').write_bytes(b'level')
+    (source / 'kept' / 'file.txt').write_text('file')
+    (source / 'only-left-out' / 'cache.tmp').write_text('left out')
+    backup(store, source, '--exclude', '*.tmp', '--private', 'secret/')
+    assert manifest(store, 0)['empty_dirs'] == ['empty', 'nested/deeper', 'only-left-out']
+    assert manifest(store / 'private' / 'store', 0)['empty_dirs'] == ['secret/old']
+
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    dirs = sorted(p.relative_to(out).as_posix() for p in out.rglob('*') if p.is_dir())
+    assert dirs == ['empty', 'kept', 'nested', 'nested/deeper', 'only-left-out', 'secret', 'secret/old']
+    assert not any((out / 'only-left-out').iterdir())
+
+
+def test_unchanged_files_are_not_read_again(tmp_path):
+    source, store = tmp_path / 'source', tmp_path / 'store'
+    write_world(source, corpus_versions()[-1], 'a')
+    (source / 'config.txt').write_text('setting=1')
+    big = bytearray(os.urandom(3 << 20))
+    (source / 'big.bin').write_bytes(big)
+    age(source)
+    backup(store, source)
+    assert not_read(store, 0) == 0  # nothing to compare with
+
+    backup(store, source)
+    files = [p for p in source.rglob('*') if p.is_file()]
+    assert not_read(store, 1) == len(files)
+    assert payload(store, 1) == payload(store, 0)
+
+    # A change keeping size and time: a small file is not read again (the validation after a
+    # mod's backup finds it, and the next backup reads everything); a large one changed where
+    # its sample reads is read again, and so is a region file whose header changed.
+    t = (source / 'config.txt').stat().st_mtime
+    for path, change in ((source / 'config.txt', lambda b: b.replace(b'1', b'2')),
+                         (source / 'big.bin', lambda b: b[:len(b) // 2] + bytes([b[len(b) // 2] ^ 1]) + b[len(b) // 2 + 1:]),
+                         (source / 'region' / 'r.0.0.mca', lambda b: b[:4096] + bytes([b[4096] ^ 1]) + b[4097:])):
+        path.write_bytes(change(path.read_bytes()))
+        os.utime(path, (t, t))
+    backup(store, source)
+    assert not_read(store, 2) == len(files) - 2
+    files2 = payload(store, 2)
+    assert files2['other_files']['config.txt'] == payload(store, 1)['other_files']['config.txt']
+    assert files2['other_files']['big.bin'] != payload(store, 1)['other_files']['big.bin']
+
+    backup(store, source, '--read-all')
+    assert not_read(store, 3) == 0
+    out = tmp_path / 'out'
+    assert cli('--store', str(store), 'restore-files', '3', str(out), '--path', 'config.txt').returncode == 0
+    assert (out / 'config.txt').read_text() == 'setting=2'
+
+
+def test_files_modified_just_before_a_backup_are_read_again(tmp_path):
+    source, store = tmp_path / 'source', tmp_path / 'store'
+    source.mkdir()
+    (source / 'level.dat').write_bytes(b'level')
+    (source / 'recent.txt').write_text('recent')
+    backup(store, source)
+    # Modified a second before that backup read them (within the margin): read again.
+    read_at = datetime.fromisoformat(manifest(store, 0)['read_at']).timestamp()
+    for p in source.iterdir():
+        os.utime(p, (read_at - 1, read_at - 1))
+    backup(store, source)
+    assert not_read(store, 1) == 0
+
+
+def test_a_failed_validation_makes_the_next_backup_read_everything(tmp_path):
+    source, store = tmp_path / 'source', tmp_path / 'store'
+    source.mkdir()
+    (source / 'level.dat').write_bytes(b'level')
+    (source / 'config.txt').write_text('setting=1')
+    age(source)
+
+    def mod_backup():
+        return cli('mod-backup', '--world-path', str(source), '--store-path', str(store), '--validate',
+                   '--copied-at', str(int(time.time() * 1000)))
+
+    assert mod_backup().returncode == 0
+    t = (source / 'config.txt').stat().st_mtime
+    (source / 'config.txt').write_text('setting=2')
+    os.utime(source / 'config.txt', (t, t))
+    proc = mod_backup()
+    assert proc.returncode != 0 and not_read(store, 1) == 2, proc.stdout + proc.stderr  # not read again: validation finds it
+    proc = mod_backup()
+    assert proc.returncode == 0 and not_read(store, 2) == 0, proc.stdout + proc.stderr
+    assert payload(store, 2)['other_files']['config.txt'] != payload(store, 1)['other_files']['config.txt']

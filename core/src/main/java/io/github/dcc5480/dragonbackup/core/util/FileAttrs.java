@@ -34,11 +34,31 @@ public final class FileAttrs {
     private static final int IS_ALIAS = 0x8000;
     private static final int FINDER_INFO_SIZE = 32;
     private static final byte[] BOOKMARK = {'b', 'o', 'o', 'k', 0, 0, 0, 0, 'm', 'a', 'r', 'k'};
-    static final boolean MAC = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("mac");
+    public static final boolean MAC = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("mac");
+
+    /** Aliases are bookmark data of a few KiB; files larger than this are never asked. */
+    public static final long ALIAS_MAX = 1 << 20;
+
+    /** Whether data starts as bookmark data does (a Finder alias's contents). */
+    public static boolean isBookmark(byte[] head) {
+        return head != null && head.length >= BOOKMARK.length && Arrays.equals(Arrays.copyOf(head, BOOKMARK.length), BOOKMARK);
+    }
+
+    /** Whether a file starts as bookmark data does, reading only its first bytes. */
+    public static boolean isBookmark(Path path) throws IOException {
+        byte[] head = new byte[BOOKMARK.length];
+        try (InputStream in = java.nio.file.Files.newInputStream(path)) {
+            int n = 0;
+            for (int r; n < head.length && (r = in.read(head, n, head.length - n)) > 0; ) {
+                n += r;
+            }
+            return n == head.length && isBookmark(head);
+        }
+    }
 
     /** The attributes to record for a file whose first bytes are {@code head}, or null for none. */
     public static Map<String, String> read(Path path, byte[] head) {
-        if (!MAC || head == null || head.length < BOOKMARK.length || !Arrays.equals(Arrays.copyOf(head, BOOKMARK.length), BOOKMARK)) {
+        if (!MAC || !isBookmark(head)) {
             return null;
         }
         byte[] info = keptFinderInfo(get(path, FINDER_INFO));

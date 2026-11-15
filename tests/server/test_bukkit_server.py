@@ -50,11 +50,16 @@ def restored_world(restored, mc_version):
 
 def unforced_save(loader, mc_version):
     """Whether the save before a backup leaves out the disk flush: on Paper's chunk system
-    (1.21+, Purpur too), not on Spigot."""
-    return loader in ('paper', 'purpur') and [int(p) for p in mc_version.split('.')][:2] >= [1, 21]
+    (1.19.4 on, Purpur too) and on Spigot from 1.18 (Minecraft's own storage, found by type);
+    not on older Paper (chunks serialized on other threads first) or Spigot 1.16-1.17 (a save
+    without flush leaves out chunks not ready at once)."""
+    v = [int(p) for p in mc_version.split('.')] + [0]
+    return v[:3] >= ([1, 19, 4] if loader in ('paper', 'purpur') else [1, 18, 0])
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.21.1')])
+@pytest.mark.parametrize('loader,mc_version', [
+    ('paper', '1.16.5'), ('paper', '1.17.1'), ('paper', '1.18.2'), ('paper', '1.19.4'), ('paper', '1.20.6'), ('paper', '1.21.1'),
+    ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.17.1'), ('spigot', '1.18.2'), ('spigot', '1.20.4'), ('spigot', '1.21.1')])
 def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
@@ -66,9 +71,13 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
     (root / 'lobby' / 'level.dat').write_bytes(b'\x1f\x8b')
     server.start()
     try:
+        # A save without flush just before (as an autosave) skips, from 1.18 on, chunks it saved
+        # in the last 10 s; the backup's save must still take the change made since.
+        set_blocks(server, 'minecraft:iron_block')
+        server.command('save-all')
         set_blocks(server, 'minecraft:gold_block')
         server.command('time set 1234')
-        # No save-all: the plugin must flush every world before copying it.
+        # No save-all since: the plugin must save every world before copying it.
         mark = server.line_count()
         server.command('dragonbackup start')
         result = server.wait_for_log(r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED',

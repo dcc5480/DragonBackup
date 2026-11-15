@@ -482,6 +482,33 @@ public final class BackupStore implements AutoCloseable {
         spaceGuard = guard;
     }
 
+    /** A store_meta value, or null. */
+    public String meta(String key) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT value FROM store_meta WHERE key = ?")) {
+            ps.setString(1, key);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        } catch (SQLException e) {
+            return null;  // a store from before store_meta
+        }
+    }
+
+    /** Sets a store_meta value (null removes it), committed with the next flush. */
+    public void setMeta(String key, String value) {
+        try (PreparedStatement ps = conn.prepareStatement(value == null ? "DELETE FROM store_meta WHERE key = ?"
+                : "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)")) {
+            ps.setString(1, key);
+            if (value != null) {
+                ps.setString(2, value);
+            }
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Could not record " + key, e);
+        }
+    }
+
     private void afterWrite() throws SQLException {
         if (spaceGuard != null) {
             spaceGuard.check();
