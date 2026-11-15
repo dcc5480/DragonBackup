@@ -22,8 +22,8 @@ def release = parts[0] >= 26 ? 2600 + parts[1] : parts[1] * 100 + parts[2]
 def singleplayer = release >= 2602 ? 'singleplayer-v262' : release >= 2106 ? 'singleplayer-v1216'
     : release >= 2006 ? 'singleplayer-v1206' : 'singleplayer-v1203'
 def compat = release >= 2601
-    ? ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26']
-    : ['chat-v121', release >= 2111 ? 'permission-v12111' : 'permission-legacy', singleplayer, 'worldroot', 'screen-v1202']
+    ? ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26', 'unforced-v117']
+    : ['chat-v121', release >= 2111 ? 'permission-v12111' : 'permission-legacy', singleplayer, 'worldroot', 'screen-v1202', 'unforced-v117']
 
 version = project.mod_version
 group = project.maven_group
@@ -36,6 +36,7 @@ java {
 }
 
 sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
+sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
 // Tick events: one event with a phase before NeoForge 20.5, one event per phase since.
 sourceSets.main.java.srcDir(release >= 2005 ? 'src/ticks-v205/java' : 'src/ticks-v202/java')
 // NeoForge 20.3-20.4's earliest builds warn about a mod jar without pack.mcmeta (later builds

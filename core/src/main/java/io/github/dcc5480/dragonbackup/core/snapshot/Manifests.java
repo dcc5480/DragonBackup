@@ -292,18 +292,33 @@ public final class Manifests {
      * Writes a snapshot's main manifest, its private data (absolute paths, who asked for it,
      * where an import came from) into its private file instead.
      */
-    @SuppressWarnings("unchecked")
     public static long writeMain(BackupStore store, Path path, Map<String, Object> manifest) throws IOException {
         store.durable();
-        Map<String, Object> out = new LinkedHashMap<>(manifest);
-        if (manifest.get("metadata") instanceof Map) {
-            Map<String, Object> metadata = new LinkedHashMap<>((Map<String, Object>) manifest.get("metadata"));
-            PrivateData.write(store.root, path, PrivateData.split(store.root, metadata));
-            out.put("metadata", metadata);
+        Map<String, Object> privateValues = new LinkedHashMap<>();
+        Map<String, Object> out = mainPart(store, manifest, privateValues);
+        if (out.get("metadata") != null) {
+            PrivateData.write(store.root, path, privateValues);
         }
         long size = writeJson(path, out);
         store.durable();  // the manifest itself too, where a file's flush alone is not for good (Java 8 on macOS)
         return size;
+    }
+
+    /** The size writeMain would write, without writing anything. */
+    public static long mainSize(BackupStore store, Map<String, Object> manifest) {
+        return Json.length(mainPart(store, manifest, new LinkedHashMap<String, Object>()), Long.MAX_VALUE);
+    }
+
+    /** The manifest as its main file holds it: privateValues gets what goes to the private file. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> mainPart(BackupStore store, Map<String, Object> manifest, Map<String, Object> privateValues) {
+        Map<String, Object> out = new LinkedHashMap<>(manifest);
+        if (manifest.get("metadata") instanceof Map) {
+            Map<String, Object> metadata = new LinkedHashMap<>((Map<String, Object>) manifest.get("metadata"));
+            privateValues.putAll(PrivateData.split(store.root, metadata));
+            out.put("metadata", metadata);
+        }
+        return out;
     }
 
     public static final double PAYLOAD_DELTA_MAX_RATIO = 0.5;

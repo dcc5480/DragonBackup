@@ -249,7 +249,11 @@ every later version. Differences from the mods:
 - **Saving.** The plugin runs the console commands an administrator would:
   `save-all flush` (waits for chunk writes; `World.save()` does not on recent servers),
   `save-off`, then `save-on` after the copy. On 1.8, `save-all flush` never returns, so
-  it runs `save-all` and waits for Minecraft's file IO thread instead.
+  it runs `save-all` and waits for Minecraft's file IO thread instead. On Paper 1.21+
+  (and servers built on it) it runs `save-all`, which there saves every chunk, and the
+  backup waits for Paper's storage threads off the server thread, without forcing the
+  region files to the disk (Paper's own classes, found by name: 26.x's
+  `MoonriseRegionFileIO.flush`, 1.21's `RegionFileIOThread.flush`).
 - **Restores.** Bukkit disables plugins before it saves the worlds, so a world restore
   cannot be swapped in during `onDisable`. The plugin registers a JVM shutdown hook that
   starts the engine's restore helper with `--wait-pid`; the helper swaps the folders once

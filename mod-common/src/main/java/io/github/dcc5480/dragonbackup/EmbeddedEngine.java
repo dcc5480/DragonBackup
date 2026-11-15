@@ -36,12 +36,21 @@ public final class EmbeddedEngine {
     /**
      * The command prefix that runs the engine CLI: [java, ..., -jar, engine.jar, options].
      *
-     * @param threads worker threads (config {@code backupThreads}); 0 or less means half the
-     *                CPU cores, at most 8 (the game keeps the rest)
+     * @param threads worker threads (config {@code backupThreads}); 0 or less means
+     *                {@link #defaultThreads}
      * @param memoryMb the engine's heap limit in MB (config {@code engineMemoryMB}); 0 or
      *                 less leaves Java's default, a quarter of the computer's memory
      */
-    public static synchronized List<String> command(Path configDir, int threads, int memoryMb) throws IOException {
+    public static List<String> command(Path configDir, int threads, int memoryMb) throws IOException {
+        return prefix(configDir, threads > 0 ? threads : defaultThreads(), memoryMb);
+    }
+
+    /** As {@link #command(Path, int, int)}, for a restore: 0 or less threads means {@link #restoreThreads}. */
+    public static List<String> restoreCommand(Path configDir, int threads, int memoryMb) throws IOException {
+        return prefix(configDir, threads > 0 ? threads : restoreThreads(), memoryMb);
+    }
+
+    private static synchronized List<String> prefix(Path configDir, int threads, int memoryMb) throws IOException {
         Path jar = extract(configDir);
         List<String> cmd = new ArrayList<String>();
         cmd.add(javaExecutable());
@@ -55,16 +64,27 @@ public final class EmbeddedEngine {
         cmd.add("-jar");
         cmd.add(jar.toAbsolutePath().toString());
         cmd.add("--threads");
-        cmd.add(Integer.toString(threads > 0 ? threads : defaultThreads()));
+        cmd.add(Integer.toString(threads));
         return cmd;
     }
 
     /**
-     * Half the CPU cores, at most 8. On a 5.5 GB world, incremental backups took 37 s in
-     * total with 4 threads, 32 s with 6 and 30 s with 8, so the other half is better left
-     * to the game.
+     * Two (one below 4 cores). On a 6 GB 26.3 world the game's ticks during a backup were
+     * p95 55 ms, longest 62-94 ms with 2 threads and the backup took 8 s; with 6, p95 57-67 ms,
+     * longest 145-187 ms and no faster; 1 thread spared little (longest 61-81 ms) for about
+     * 40% more time.
      */
     static int defaultThreads() {
+        return Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() / 2));
+    }
+
+    /**
+     * Half the CPU cores, at most 8: nobody plays during a restore (singleplayer is paused
+     * behind the restore screen, a server locks players out), and diffs make restores
+     * CPU-bound (a 4.9 GB world with 76,000 diffs: 136 s with 1 thread, 70 s with 2, 37 s
+     * with 4, 22 s with 8).
+     */
+    static int restoreThreads() {
         return Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
     }
 

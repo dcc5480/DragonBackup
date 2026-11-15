@@ -302,7 +302,8 @@ public class DragonBackupConfig {
     // Singleplayer: open the world again after a world restore (the game stays open either way).
     public boolean reopenWorldAfterRestore = true;
 
-    // Worker threads for the backup engine: 0 = automatic (half the CPU cores, at most 8).
+    // Worker threads for the backup engine: 0 = automatic (2 for backups, so the game keeps up;
+    // half the CPU cores, at most 8, for restores, during which nobody plays).
     public int backupThreads = 0;
     // The backup engine's memory limit in MB (it runs as its own Java process, which ends after
     // each backup or restore): 0 = Java's default, a quarter of the computer's memory.

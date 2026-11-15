@@ -53,7 +53,8 @@ public interface ServerPlatform {
     /**
      * Server thread: writes players, level data and every chunk to disk (like
      * /save-all flush), then stops further saving (/save-off). Throws on failure so the
-     * backup aborts instead of copying stale files.
+     * backup aborts instead of copying stale files. Called inside UnforcedSave.begin/end:
+     * where the loader can, the wait for the storage threads goes to UnforcedSave.defer.
      */
     void flushAndPauseSaving() throws Exception;
 

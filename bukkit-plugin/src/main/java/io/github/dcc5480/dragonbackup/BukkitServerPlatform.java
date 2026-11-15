@@ -9,6 +9,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.io.File;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * {@link ServerPlatform} for Bukkit servers (Spigot, Paper and forks).
@@ -172,13 +174,58 @@ final class BukkitServerPlatform implements ServerPlatform {
     @Override
     public void flushAndPauseSaving() throws Exception {
         Bukkit.savePlayers();
+        Runnable storageWait = paperStorageWait();
         if (flushLoopsForever()) {
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
             waitForLegacyChunkWrites();
+        } else if (storageWait != null && UnforcedSave.deferring()) {
+            // Paper's chunk system: "save-all" saves every chunk, its entities and points of
+            // interest, queued to Paper's storage threads; "flush" would then wait for them on
+            // the server thread and force every open region file to the disk. The backup
+            // waits for them on its own thread instead, without the force (UnforcedSave).
+            if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all")) {
+                throw new IllegalStateException("The server did not run save-all");
+            }
+            UnforcedSave.defer(() -> CompletableFuture.runAsync(storageWait));
         } else if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all flush")) {
             throw new IllegalStateException("The server did not run save-all flush");
         }
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-off");
+    }
+
+    /**
+     * On Paper 1.21 and later (and the servers built on it), a wait until its storage threads
+     * have written everything queued, without forcing it to the disk: 26.x's
+     * MoonriseRegionFileIO.flush(MinecraftServer), 1.21's RegionFileIOThread.flush(). Paper's
+     * own classes keep their names at runtime. Null elsewhere: Spigot's save without flush
+     * leaves out chunks saved in the last seconds, so there "save-all flush" stays.
+     */
+    private static Runnable paperStorageWait() {
+        String io = "ca.spottedleaf.moonrise.patches.chunk_system.io.";
+        try {
+            Object server = Bukkit.getServer().getClass().getMethod("getServer").invoke(Bukkit.getServer());
+            for (Method m : Class.forName(io + "MoonriseRegionFileIO").getMethods()) {
+                if (m.getName().equals("flush") && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(server)) {
+                    return () -> invokeStatic(m, server);
+                }
+            }
+        } catch (ReflectiveOperationException | LinkageError e) {
+            // not 26.x's chunk system
+        }
+        try {
+            Method flush = Class.forName(io + "RegionFileIOThread").getMethod("flush");
+            return () -> invokeStatic(flush);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return null;
+        }
+    }
+
+    private static void invokeStatic(Method m, Object... args) {
+        try {
+            m.invoke(null, args);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Could not wait for the server's chunk writes", e);
+        }
     }
 
     /** On 1.8 servers "save-all flush" never returns (it logs "All chunks are saved" forever). */

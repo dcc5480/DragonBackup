@@ -777,7 +777,10 @@ Each backup writes a line to the game log and to its store's
 `private/logs/lag.log` saying how the server kept up: the time from one server tick to the
 next (50 ms when it keeps up) in the minute before the backup and in each of its phases,
 with the computer's CPU load and the game's garbage collection while it lasted. The phases
-are `save` (the world is saved before it is copied; the game waits for that), `copy` (the
+are `save` (the world is saved before it is copied: the game waits while it hands every
+changed chunk to its storage threads, and the backup then waits for those to write, without
+making the disk confirm each region file, which matters only for a power cut; on Spigot,
+older Paper and Minecraft before 1.16 the game's own full save runs), `copy` (the
 world is copied while saving is paused) and `engine` (the backup itself, in its own
 process). For example, `before ... mean 50ms max 61ms; save 0.4s ... max 410ms; copy 2.1s
 ... mean 51ms; engine 31.0s ... mean 58ms p95 75ms cpu 70%` says the save held the game for

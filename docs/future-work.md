@@ -202,6 +202,22 @@ restores need the merge.
   with one-time migrations, a note in chat for what changed, and upgrade tests from each
   released jar (an old store, settings and rules, then the new jar) would cover it.
 
+## Damaged stores
+
+`recover` rebuilds a damaged store database from what still reads, and `verify --deep`
+names what does not. Beyond that:
+
+- **A page scan of the database** for rows the tables no longer lead to (rows under a
+  damaged interior page; interior pages are about 1 in 100 or fewer, so most damage hits
+  leaves, which `recover` already handles).
+- **A salvage restore**: everything that still decodes, and for a damaged chunk or file the
+  newest earlier version that does, each named in a report.
+- **Payload and manifest damage**: a damaged base payload loses every delta built on it;
+  keeping a second copy of base payloads, or a way to rebuild a chain from the next full
+  version, would limit that.
+- **The guide on keeping a copy of the store elsewhere** (another drive or computer), the
+  only protection against losing the drive.
+
 ## Import
 
 - **Recovering cut-off zips**: a zip copied while it was still being written (for example

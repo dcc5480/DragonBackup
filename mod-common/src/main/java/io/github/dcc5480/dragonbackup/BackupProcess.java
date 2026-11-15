@@ -3269,7 +3269,7 @@ public class BackupProcess {
         private boolean runRestoreProcess(Path liveWorldRoot, Path outputPath, int version) {
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
-                List<String> enginePrefix = helper.engineCommand(cfg);
+                List<String> enginePrefix = helper.restoreEngineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("Restore failed: the backup engine is unavailable.");
                     return false;
@@ -3318,7 +3318,7 @@ public class BackupProcess {
         private boolean runEnvironmentRestoreProcess(Path liveWorldRoot, Path liveEnvironmentRoot, Path outputPath) {
             try {
                 DragonBackupConfig cfg = DragonBackupConfig.load();
-                List<String> enginePrefix = helper.engineCommand(cfg);
+                List<String> enginePrefix = helper.restoreEngineCommand(cfg);
                 if (enginePrefix == null || enginePrefix.isEmpty()) {
                     helper.notifyOps("Restore failed: the backup engine is unavailable.");
                     return false;
@@ -4757,7 +4757,8 @@ public class BackupProcess {
         /** Runs an engine command on a store and collects its output lines; returns the exit code. */
         int runEngine(Path storeDir, List<String> arguments, List<String> output) throws IOException, InterruptedException {
             DragonBackupConfig cfg = DragonBackupConfig.load();
-            List<String> enginePrefix = engineCommand(cfg);
+            List<String> enginePrefix = !arguments.isEmpty() && arguments.get(0).startsWith("restore")
+                ? restoreEngineCommand(cfg) : engineCommand(cfg);
             if (enginePrefix == null || enginePrefix.isEmpty()) {
                 output.add("Error: the backup engine is unavailable");
                 return 1;
@@ -5411,6 +5412,11 @@ public class BackupProcess {
             return EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads, cfg.engineMemoryMB);
         }
 
+        /** engineCommand for a restore, which by default uses more threads (EmbeddedEngine.restoreThreads). */
+        private List<String> restoreEngineCommand(DragonBackupConfig cfg) throws IOException {
+            return EmbeddedEngine.restoreCommand(DragonBackupConfig.getModDirectory(), cfg.backupThreads, cfg.engineMemoryMB);
+        }
+
         /** The engine reported running out of memory (see outOfMemoryMessage). */
         private volatile boolean ranOutOfMemory;
 
@@ -5918,13 +5924,19 @@ public class BackupProcess {
             return base;
         }
 
-        /** Flush players, level data and all chunks to disk, then disable autosave (server thread). */
+        /** The save's writes the storage threads still do (UnforcedSave), set on the server thread. */
+        private volatile CompletableFuture<?> saveWrites = CompletableFuture.completedFuture(null);
+        private volatile int deferredSaveWaits;
+
         /**
-         * Flushes the world and pauses saving on the server thread, and waits for that. A
+         * Flushes the world and pauses saving on the server thread, and waits for that, then
+         * for the writes it left to the storage threads (without the disk flush). A
          * full save of a large world can take minutes; if it never finishes, the save-on a
          * caller queues on failure still runs after it, so saving is never left paused.
          */
         void pauseSavingAndWait(String purpose) throws Exception {
+            saveWrites = CompletableFuture.completedFuture(null);
+            deferredSaveWaits = 0;
             CompletableFuture<Void> saveOff = new CompletableFuture<Void>();
             server.execute(() -> {
                 try {
@@ -5939,6 +5951,12 @@ public class BackupProcess {
             });
             try {
                 saveOff.get(SAVE_OFF_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+                long writeStart = System.nanoTime();
+                saveWrites.get(SAVE_OFF_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+                if (deferredSaveWaits > 0) {
+                    Log.info("Waited {} ms off the server thread for the save's writes ({} storage waits, without the disk flush)",
+                        (System.nanoTime() - writeStart) / 1000000L, deferredSaveWaits);
+                }
             } catch (java.util.concurrent.TimeoutException e) {
                 throw new IOException("the world save did not finish within " + SAVE_OFF_TIMEOUT_MINUTES + " minutes");
             } catch (java.util.concurrent.ExecutionException e) {
@@ -5952,7 +5970,13 @@ public class BackupProcess {
             long start = System.nanoTime();
             logWorldFlushDiagnostics("before-save-off", worldRoot);
             long flushStart = System.nanoTime();
-            server.flushAndPauseSaving();
+            UnforcedSave.begin();
+            try {
+                server.flushAndPauseSaving();
+            } finally {
+                deferredSaveWaits = UnforcedSave.deferred();
+                saveWrites = UnforcedSave.end();
+            }
             long flushEnd = System.nanoTime();
             logWorldFlushDiagnostics("after-save-off", worldRoot);
             Log.info("World save took {} ms on the server thread (the game's flush {} ms)", (System.nanoTime() - start) / 1000000L,

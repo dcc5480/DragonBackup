@@ -12,7 +12,7 @@ The engine's CLI jar is embedded in every mod jar as `dragonbackup/dragonbackup-
 On first use `EmbeddedEngine` extracts it to `config/dragonbackup/cli/dragonbackup-cli-<crc>.jar`
 (a mod update extracts its own copy next to the old one) and runs it with the game's Java:
 `java -jar dragonbackup-cli-<crc>.jar --threads N <command> ...`, where `N` is the
-`backupThreads` setting (0: half the cores, at most 8).
+`backupThreads` setting (0: 2 for backups, half the cores, at most 8, for restores).
 
 Running the engine as its own process keeps its classes and SQLite's native library out
 of the game, and a failing backup cannot take the server down. The command lines the mod
@@ -21,7 +21,16 @@ runs are logged (`Spawning backup process: ...`) when `verbose` is on.
 ## Backups
 
 1. **Pause saving.** `save-all flush` and `save-off` (the equivalent calls on each
-   loader), so the world on disk is complete and stops changing.
+   loader), so the world on disk is complete and stops changing. The flush's last step,
+   waiting on the server thread for the storage threads and then forcing every open region
+   file to the disk, is left out where it can be (`UnforcedSave`): a mixin on the storage
+   threads' wait (Fabric, Forge and NeoForge from 1.16; Fabric and Forge 1.14-1.15 have no
+   such force, or no Mixin) hands it to the backup, which waits for the writes on its own
+   thread with saving paused. The copy reads the files through the operating system, which
+   already has every write; the force only matters for a power cut, which changes nothing
+   for a backup. On Paper 1.21 and later the plugin runs `save-all` and waits for Paper's
+   storage threads the same way; Spigot and older Paper keep `save-all flush`, as their
+   save without it leaves out chunks saved in the last seconds.
 2. **Copy the world** to `<tempCopyBase>/dragonbackup_<time>_<n>/<world>` (`tempCopyBase`
    defaults to `<backupStore>/.temp-copies`). On APFS, Btrfs and XFS the copy is a
    copy-on-write clone, which is instant and takes no space.

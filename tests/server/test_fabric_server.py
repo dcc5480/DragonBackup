@@ -50,6 +50,14 @@ def start_backup(server: TestServer) -> str:
     return server.wait_for_log(r'Backup (succeeded|failed)|Backup task failed', timeout=900, start=mark)
 
 
+def unforced_save(mc_version: str) -> bool:
+    """Whether the save before a backup leaves out the disk flush (UnforcedSave): the mixins
+    apply from 1.16 on, except 1.17, which keeps its own flush; the 1.14.4 jar (also run on
+    1.15.2) has none."""
+    parts = [int(p) for p in mc_version.split('.')] + [0]
+    return parts[0] > 1 or (parts[1] >= 16 and parts[:3] != [1, 17, 0])
+
+
 @pytest.mark.parametrize('mc_version', FABRIC_TARGETS)
 def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_version):
     # DRAGONBACKUP_TEST_MOD_JAR tests a prebuilt jar instead (e.g. an older release; use -k to pick the version).
@@ -66,8 +74,11 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
                        '{NoGravity:1b,Tags:["dragonbackup_test"],Rotation:[33.0f,0.0f]}')
         server.command('time set 1234')
         # No save-all: the mod itself must flush this state before copying the world.
+        mark = server.line_count()
         result = start_backup(server)
         assert 'succeeded' in result, result
+        unforced = server.lines_since(mark, r'storage waits, without the disk flush')
+        assert bool(unforced) == unforced_save(mc_version), unforced
         server.wait_for_log(r'Spawning backup process: .* --diff-threshold 0\.4 ', timeout=1)
         # Over RCON a command answered later replies at once (some servers send no reply otherwise).
         assert 'Reading the backups' in server.command('dragonbackup list')

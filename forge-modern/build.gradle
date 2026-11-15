@@ -37,6 +37,9 @@ java {
 }
 
 sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
+// The save before a backup without the disk flush: a mixin, its config named in the manifest.
+sourceSets.main.java.srcDir '../mojang-compat/unforced-v117/java'
+sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
 // Server lifecycle events: Forge 37 (1.17.1) still had FML's; Forge 38 renamed them
 // (../forge-1165 has Forge 36's).
 sourceSets.main.java.srcDir(release < 1800 ? 'src/events-v117/java' : 'src/events-v118/java')
@@ -89,7 +92,8 @@ jar {
     // java -jar <mod jar> runs the embedded engine's command-line interface.
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
-                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version
+                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version,
+                'MixinConfigs': 'dragonbackup-unforced.mixins.json'
     }
 }
 

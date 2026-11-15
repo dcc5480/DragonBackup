@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "io.github.dcc5480.dragonbackup.mixin.unforced",
+  "compatibilityLevel": "JAVA_8",
+  "mixins": ["StorageIoWorkerMixin", "RegionBasedStorageMixin"],
+  "injectors": { "defaultRequire": 0 }
+}

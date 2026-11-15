@@ -76,6 +76,12 @@ def renameClasses = tasks.register('renameClassesFor116', Sync) {
 }
 sourceSets.main.java.srcDir(renameClasses)
 sourceSets.main.java.srcDir(v115 ? 'src/events-v115/java' : 'src/events-v116/java')
+if (!v115) {
+    // The save before a backup without the disk flush: mixins (1.15 has no Mixin), their config
+    // named in the manifest.
+    sourceSets.main.java.srcDir 'src/unforced-v116/java'
+    sourceSets.main.resources.srcDir 'src/unforced-v116/resources'
+}
 sourceSets.main.java.srcDir new File(forgeModern, 'src/ticks-v115/java')
 if (v115) {
     sourceSets.main.java.srcDir 'src/compat-v115/java'
@@ -129,6 +135,9 @@ jar {
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
                 'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version
+        if (!v115) {
+            attributes 'MixinConfigs': 'dragonbackup-unforced.mixins.json'
+        }
     }
     finalizedBy 'reobfJar'
 }

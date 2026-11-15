@@ -134,7 +134,9 @@ text and keeps identical files once.
 - **Incremental backups** are 2.5× faster than the retired Python engine on one thread. Only chunks in
   changed region files whose bytes changed are decompressed and diffed. Beyond about 4
   threads the fixed per-backup work dominates: reading and hashing every region file, and
-  the single writer. That is why the mods default to half the CPU cores.
+  the single writer. The mods default to 2 threads for backups: more made the game's longest
+  ticks longer (2 threads: 62-94 ms; 6: 145-187 ms, on a 6 GB world) without making the
+  backup faster there; restores, during which nobody plays, get half the cores, at most 8.
 - **Restores** spend most of their time recompressing chunks rebuilt from diffs. That
   uses zlib level 6, as Minecraft does, so restored chunks get their original bytes back.
 - **Deep verification** hashes full chunk versions as stored and rebuilds only diffs.

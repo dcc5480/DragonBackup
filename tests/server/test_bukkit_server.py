@@ -48,6 +48,12 @@ def restored_world(restored, mc_version):
     return restored if len(save_folders(mc_version)) == 1 else restored / LEVEL
 
 
+def unforced_save(loader, mc_version):
+    """Whether the save before a backup leaves out the disk flush: on Paper's chunk system
+    (1.21+, Purpur too), not on Spigot."""
+    return loader in ('paper', 'purpur') and [int(p) for p in mc_version.split('.')][:2] >= [1, 21]
+
+
 @pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.21.1')])
 def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
@@ -68,6 +74,8 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         result = server.wait_for_log(r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED',
                                      timeout=900, start=mark)
         assert 'complete' in result, result
+        unforced = server.lines_since(mark, r'storage waits, without the disk flush')
+        assert bool(unforced) == unforced_save(loader, mc_version), unforced
 
         store = root / 'dragon_backups' / LEVEL
         restored = tmp_path / 'restored'
@@ -136,7 +144,7 @@ def test_older_paper_backs_up_every_world_folder(tmp_path, mc_version):
     assert dragonbackup_cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
 
 
-@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3')])
+@pytest.mark.parametrize('loader,mc_version', [('paper', '1.21.1'), ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.21.1')])
 def test_world_and_environment_restore(tmp_path, loader, mc_version):
     """Restoring the world with its environment: every folder of the world (split ones
     before 26.1) is the restored one, the environment comes back, the plugin's settings and

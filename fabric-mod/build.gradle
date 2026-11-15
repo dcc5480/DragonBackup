@@ -40,15 +40,22 @@ def compatVariants = [
     'player': mcAtLeast(16, 0) ? 'v116' : 'v114',
     // Saving before a copy: 1.17's flush never finishes.
     'save': mcAtLeast(17, 0) && !mcAtLeast(18, 0) ? 'v117' : 'flush',
+    // The save before a backup without the disk flush (mixins, with their own mixin config in
+    // resources/): 1.14 has no storage threads, 1.16's wait always forces, 1.17.1 can leave it out.
+    'unforced': mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'none',
 ]
 if (unobfuscated) {
     // Version-specific calls in Mojang names, shared with the NeoForge mod (mojang-compat/).
     // 26.1 keeps screens on Minecraft; 26.2 moved them to Gui.
     def singleplayer = mcVersionParts[1] >= 2 ? 'singleplayer-v262' : 'singleplayer-v1216'
     sourceSets.main.java.srcDirs = ['src/unobf/java'] +
-        ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26'].collect { "../mojang-compat/${it}/java" }
+        ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26', 'unforced-v117'].collect { "../mojang-compat/${it}/java" }
+    sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
 } else {
-    compatVariants.each { feature, variant -> sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java" }
+    compatVariants.each { feature, variant ->
+        sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java"
+        sourceSets.main.resources.srcDir "src/compat/${feature}-${variant}/resources"
+    }
 }
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'

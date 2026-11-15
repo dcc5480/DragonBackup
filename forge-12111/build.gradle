@@ -52,6 +52,9 @@ dependencies {
 def forgeModern = file('../forge-modern')
 sourceSets.main.java.srcDir new File(forgeModern, 'src/main/java')
 sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
+// The save before a backup without the disk flush: a mixin, its config named in the manifest.
+sourceSets.main.java.srcDir '../mojang-compat/unforced-v117/java'
+sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
 sourceSets.main.java.srcDirs += ['../forge-1202/src/events-v1216/java', '../forge-1202/src/ticks-v1216/java']
 // Loader-independent mod code (backups, restores, commands), shared with the other loaders.
 sourceSets.main.java.srcDir '../mod-common/src/main/java'
@@ -88,7 +91,8 @@ jar {
     // java -jar <mod jar> runs the embedded engine's command-line interface.
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
-                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version
+                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version,
+                'MixinConfigs': 'dragonbackup-unforced.mixins.json'
     }
 }
 

@@ -43,6 +43,9 @@ minecraft {
 def forgeModern = file('../forge-modern')
 sourceSets.main.java.srcDir new File(forgeModern, 'src/main/java')
 sourceSets.main.java.srcDirs += compat.collect { "../mojang-compat/${it}/java" }
+// The save before a backup without the disk flush: a mixin, its config named in the manifest.
+sourceSets.main.java.srcDir '../mojang-compat/unforced-v117/java'
+sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
 // Forge 56 (1.21.6) gave every event its own bus and split tick events by phase.
 sourceSets.main.java.srcDir(release >= 2106 ? 'src/events-v1216/java' : new File(forgeModern, 'src/events-v118/java'))
 sourceSets.main.java.srcDir(release >= 2106 ? 'src/ticks-v1216/java' : new File(forgeModern, 'src/ticks-v115/java'))
@@ -90,7 +93,8 @@ jar {
     // java -jar <mod jar> runs the embedded engine's command-line interface.
     manifest {
         attributes 'Main-Class': 'io.github.dcc5480.dragonbackup.EmbeddedEngine',
-                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version
+                'Implementation-Title': 'Dragon Backup', 'Implementation-Version': project.mod_version,
+                'MixinConfigs': 'dragonbackup-unforced.mixins.json'
     }
     if (release < 2006) {
         finalizedBy 'reobfJar'

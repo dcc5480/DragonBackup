@@ -12,6 +12,10 @@ description = '''
 Automated world backups with chunk-level deduplication for dedicated and integrated servers.
 '''
 
+# The save before a backup without the disk flush (mojang-compat/unforced-v117).
+[[mixins]]
+config = "dragonbackup-unforced.mixins.json"
+
 [[dependencies.dragonbackup]]
 modId = "neoforge"
 type = "required"

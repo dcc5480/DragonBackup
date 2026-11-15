@@ -545,12 +545,15 @@ public final class SnapshotCreator {
         manifest.put("regions_count", (long) regions.size());
         manifest.put("other_files_count", (long) otherFiles.size());
         long writeStart = System.nanoTime();
+        statsMap.put("manifest_payload_size", payloadSize);
+        statsMap.put("manifest_write_time_sec", (System.nanoTime() - writeStart) / 1e9);
+        statsMap.put("snapshot_total_time_sec", (System.nanoTime() - start) / 1e9);
+        // The manifest records its own size: settled in memory (a few tries, as the number's
+        // own digits count), then written once. Each write waits for the disk, which on a hard
+        // drive takes most of a small backup's time.
         long previous = -1;
         for (int i = 0; i < 6; i++) {
-            statsMap.put("manifest_payload_size", payloadSize);
-            statsMap.put("manifest_write_time_sec", (System.nanoTime() - writeStart) / 1e9);
-            statsMap.put("snapshot_total_time_sec", (System.nanoTime() - start) / 1e9);
-            long mainSize = Manifests.writeMain(store, manifestPath, manifest);
+            long mainSize = Manifests.mainSize(store, manifest);
             statsMap.put("manifest_main_size", mainSize);
             statsMap.put("manifest_size", mainSize + payloadSize);
             if (mainSize == previous) {
@@ -558,6 +561,7 @@ public final class SnapshotCreator {
             }
             previous = mainSize;
         }
+        Manifests.writeMain(store, manifestPath, manifest);
         int errors = 0;
         for (Object entry : regions.values()) {
             if (entry instanceof Map && ((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY)) {

@@ -62,6 +62,12 @@ def check_notify_files(folder):
     assert (folder / 'dragonbackup_notify_1000.json').exists()
 
 
+def unforced_save(loader, mc_version):
+    """Whether the save before a backup leaves out the disk flush (UnforcedSave's mixin):
+    every NeoForge version, Forge from 1.16 on (1.15 has no Mixin)."""
+    return loader == 'neoforge' or version_key(mc_version) >= version_key('1.16')
+
+
 @pytest.mark.parametrize('loader,mc_version', TARGETS, ids=IDS)
 def test_backup_and_in_game_restore(tmp_path, loader, mc_version):
     server = make_server(tmp_path / 'server', loader, mc_version,
@@ -77,8 +83,11 @@ def test_backup_and_in_game_restore(tmp_path, loader, mc_version):
                        '{NoGravity:1b,Tags:["dragonbackup_test"],Rotation:[33.0f,0.0f]}')
         server.command('time set 1234')
         # No save-all: the mod itself must flush this state before copying the world.
+        mark = server.line_count()
         result = start_backup(server)
         assert 'succeeded' in result, result
+        unforced = server.lines_since(mark, r'storage waits, without the disk flush')
+        assert bool(unforced) == unforced_save(loader, mc_version), unforced
         check_notify_files(notify)
 
         store = server.root / 'dragon_backups' / LEVEL
