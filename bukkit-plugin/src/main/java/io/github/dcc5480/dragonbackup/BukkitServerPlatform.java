@@ -195,8 +195,30 @@ final class BukkitServerPlatform implements ServerPlatform {
                 throw new IllegalStateException("The server did not run save-all");
             }
             vanilla.deferWrites();
-        } else if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all flush")) {
-            throw new IllegalStateException("The server did not run save-all flush");
+        } else {
+            // Spigot 1.16-1.17: their own full save, its writes waited for on the server thread,
+            // but region files not forced to the disk (UnforcedRegionFiles). Paper before 1.19.4
+            // forces none on a save unless its flush-regions-on-save option asks.
+            int minor = minorVersion();
+            boolean unforced = UnforcedSave.deferring() && (minor == 16 || minor == 17) && !UnforcedRegionFiles.paper()
+                && UnforcedRegionFiles.wrap(Bukkit.getWorlds()) > 0;
+            long skippedBefore = UnforcedChannel.skipped();
+            if (unforced) {
+                UnforcedChannel.beginSave();
+            }
+            try {
+                if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all flush")) {
+                    throw new IllegalStateException("The server did not run save-all flush");
+                }
+            } finally {
+                if (unforced) {
+                    UnforcedChannel.endSave();
+                }
+            }
+            long skipped = UnforcedChannel.skipped() - skippedBefore;
+            if (skipped > 0) {
+                Log.info("The game's save waited for its writes, without the disk flush ({} region file force(s) left out)", skipped);
+            }
         }
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-off");
     }

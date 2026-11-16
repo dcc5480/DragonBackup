@@ -49,17 +49,18 @@ def restored_world(restored, mc_version):
 
 
 def unforced_save(loader, mc_version):
-    """Whether the save before a backup leaves out the disk flush: on Paper's chunk system
-    (1.19.4 on, Purpur too) and on Spigot from 1.18 (Minecraft's own storage, found by type);
-    not on older Paper (chunks serialized on other threads first) or Spigot 1.16-1.17 (a save
-    without flush leaves out chunks not ready at once)."""
+    """Whether the save before a backup says it left out the disk flush: Paper's chunk system
+    (1.19.4 on, Purpur too) and Minecraft's own storage found by type on Spigot 1.18+, waited
+    for off the server thread; Spigot 1.16-1.17 keep their own full save, with region files
+    whose force is left out. Older Paper forces none by default, so has nothing to leave out."""
     v = [int(p) for p in mc_version.split('.')] + [0]
-    return v[:3] >= ([1, 19, 4] if loader in ('paper', 'purpur') else [1, 18, 0])
+    return v[:3] >= ([1, 19, 4] if loader in ('paper', 'purpur') else [1, 16, 0])
 
 
 @pytest.mark.parametrize('loader,mc_version', [
     ('paper', '1.16.5'), ('paper', '1.17.1'), ('paper', '1.18.2'), ('paper', '1.19.4'), ('paper', '1.20.6'), ('paper', '1.21.1'),
-    ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.17.1'), ('spigot', '1.18.2'), ('spigot', '1.20.4'), ('spigot', '1.21.1')])
+    ('paper', '26.3'), ('purpur', '1.21.11'), ('spigot', '1.16.5'), ('spigot', '1.17.1'), ('spigot', '1.18.2'), ('spigot', '1.20.4'),
+    ('spigot', '1.21.1')])
 def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_version):
     server = TestServer(tmp_path / 'server', mc_version, loader=loader, mods=[built_bukkit_plugin_jar()],
                         properties={'level-name': LEVEL}, dragonbackup_config=TestServer.engine_config())
@@ -83,7 +84,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         result = server.wait_for_log(r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED',
                                      timeout=900, start=mark)
         assert 'complete' in result, result
-        unforced = server.lines_since(mark, r'storage waits, without the disk flush')
+        unforced = server.lines_since(mark, r'without the disk flush')
         assert bool(unforced) == unforced_save(loader, mc_version), unforced
 
         store = root / 'dragon_backups' / LEVEL

@@ -31,8 +31,10 @@ runs are logged (`Spawning backup process: ...`) when `verbose` is on.
    already has every write; the force only matters for a power cut, which changes nothing
    for a backup. On Paper 1.19.4+ and Spigot 1.18+ the plugin runs `save-all` and waits for the storage
    threads the same way (Paper's own from 1.19.4; Minecraft's on Spigot from 1.18, first
-   clearing the 10 s within which a save without flush skips a chunk it saved); older
-   versions keep `save-all flush` (see mod-architecture.md).
+   clearing the 10 s within which a save without flush skips a chunk it saved); Spigot
+   1.16-1.17 keep `save-all flush` with the force left out of their region files, and older
+   Paper forces none by default (see mod-architecture.md, "The save before a backup, by
+   version").
 2. **Copy the world** to `<tempCopyBase>/dragonbackup_<time>_<n>/<world>` (`tempCopyBase`
    defaults to `<backupStore>/.temp-copies`). On APFS, Btrfs and XFS the copy is a
    copy-on-write clone, which is instant and takes no space.

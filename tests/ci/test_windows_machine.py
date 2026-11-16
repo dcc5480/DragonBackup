@@ -55,6 +55,25 @@ def test_links_this_user_cannot_make_are_named_and_the_rest_restored(tmp_path):
         assert 'data-link' in text and 'data/notes-link.txt' in text, text
 
 
+def test_a_file_link_pointing_at_a_folder_is_kept_and_restored_as_a_folder_link(tmp_path):
+    """os.symlink makes a file link unless told the target is a folder; Windows cannot open
+    a folder through such a link. The backup keeps it as a link, and the restore makes it
+    again as the kind of link its target needs (Java picks it), so it opens."""
+    if not _can_link(tmp_path):
+        pytest.skip('this user makes no symbolic links (no developer mode)')
+    world = _world(tmp_path)
+    os.symlink('data', world / 'data-file-link')  # a file link to a folder
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'data-file-link' not in payload(store, 0)['other_files']
+    out = tmp_path / 'out' / 'world'
+    proc = cli('--store', str(store), 'restore', '0', str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert os.path.islink(out / 'data-file-link')
+    assert (out / 'data-file-link' / 'notes.txt').read_text() == 'kept'
+
+
 def test_a_junction_a_rule_names_is_backed_up_through_and_restored_as_a_folder(tmp_path):
     world = _world(tmp_path)
     outside = tmp_path / 'elsewhere'
@@ -115,14 +134,30 @@ def test_alternate_data_streams_are_not_backed_up(tmp_path):
     assert not os.path.exists(str(out / 'data' / 'downloaded.jar') + ':Zone.Identifier')
 
 
-def test_paths_over_260_characters(tmp_path):
+def _long_paths_on():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\FileSystem') as key:
+            return winreg.QueryValueEx(key, 'LongPathsEnabled')[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def _extended(path):
+    """A path Windows takes past 260 characters whether or not long paths are on."""
+    return '\\\\?\\' + str(path.resolve())
+
+
+@pytest.mark.parametrize('long_paths', [_long_paths_on()], ids=lambda on: 'long-paths-on' if on else 'long-paths-off')
+def test_paths_over_260_characters(tmp_path, long_paths):
+    """Java reaches such paths itself, so backups and restores need no Windows setting: run
+    once with long paths on and once off (the test's name says which; turning them off and on
+    takes an administrator, see docs/testing.md)."""
     world = _world(tmp_path)
     deep = world / 'data' / '/'.join(['a-folder-name-of-forty-characters-123456'] * 8)
-    try:
-        deep.mkdir(parents=True)
-        (deep / 'deep.txt').write_text('deep')
-    except OSError:
-        pytest.skip('Windows long paths are off (see docs/testing.md)')
+    os.makedirs(_extended(deep))
+    with open(_extended(deep / 'deep.txt'), 'w') as f:
+        f.write('deep')
     assert len(str(deep / 'deep.txt')) > 300
     store = tmp_path / 'store'
     proc = cli('--store', str(store), 'backup', str(world), '--no-environment')
@@ -131,7 +166,8 @@ def test_paths_over_260_characters(tmp_path):
     out = tmp_path / 'out' / 'world'
     proc = cli('--store', str(store), 'restore', '0', str(out))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert (out / deep.relative_to(world) / 'deep.txt').read_text() == 'deep'
+    with open(_extended(out / deep.relative_to(world) / 'deep.txt')) as f:
+        assert f.read() == 'deep'
     assert cli('--store', str(store), 'validate', '0', str(out)).returncode == 0
 
 

@@ -122,6 +122,30 @@ blocks; fixed in 1.17.1), so `save-v117` saves without flush there, completes th
 running their server tasks itself, saves the chunks they loaded and waits for the writes.
 Its private storage fields and the one method 1.17.1 changed are found by type and shape.
 
+### The save before a backup, by version
+
+Before copying a world, each loader saves it completely and pauses saving (mod-interface.md,
+"Pause saving"). A full save ends, from 1.16, by waiting on the server thread for every
+region file to be forced to the disk, which can take seconds; where the loader allows, that
+force is left out and the wait for the writes moved off the server thread (`UnforcedSave`;
+the server tests check the log line "without the disk flush").
+
+| Loader, versions | How the world is saved | The server thread waits for | Region files forced |
+|---|---|---|---|
+| Forge 1.5.2-1.12.2, Bukkit 1.8.8-1.13 | the game's full save (1.8: `save-all`, then its file IO thread) | the writes | never (before 1.15 none are) |
+| Fabric and Forge 1.14-1.15, Bukkit 1.14-1.15 | the game's full save (Forge 1.15 has no Mixin) | the writes | no (1.14 never; 1.15 only when a file closes) |
+| Fabric and Forge 1.16 | full save; mixins defer the storage wait (`unforced-v116`) and skip `RegionFileStorage.flush()` meanwhile | queued chunks only | left out |
+| Fabric 1.17.0 | `save-v117`: the chunks' full save, then the entity loads its flush cannot finish completed by hand (a 1.17.0 bug) | the writes | yes (1.17.0's only wait forces) |
+| Fabric 1.17.1+, Forge 1.17+, NeoForge | full save; a mixin turns `IOWorker.synchronize(true)` into `synchronize(false)`, waited for off the thread (`unforced-v117`) | queued chunks only | left out |
+| Spigot 1.16-1.17 | `save-all flush`; open region files' channels wrapped to skip `force()` (`UnforcedRegionFiles`) | the writes | left out (files first opened by the save excepted) |
+| Spigot 1.18+ | save cooldowns cleared, `save-all`, each `IOWorker`'s `synchronize(false)` waited for off the thread (`VanillaStorage`) | queued chunks only | not asked |
+| Paper 1.16.5-1.19.3 | `save-all flush` | the writes | no, unless Paper's `flush-regions-on-save` |
+| Paper 1.19.4+, Purpur | `save-all`, Paper's storage thread waited for off the thread (`paperStorageWait`) | queued chunks only | not asked |
+
+Dedicated servers open region files for synchronous writes (`sync-chunk-writes`, on by
+default), so where the server thread waits for the writes, each write already waits for the
+disk.
+
 Each jar declares the range of Minecraft versions it accepts (`minecraft_range` in the CI
 matrix) and the tests run it at both ends of the range (`tested_versions`); the NeoForge
 and Forge jars do the same with a Maven range and the oldest loader build tested
@@ -263,7 +287,12 @@ every later version. Differences from the mods:
   Spigot 1.16 (its wait always forces) and 1.17 (a save without flush left out the test's
   chunk entirely: it skips chunks whose save is not ready at once), and on Paper before
   1.19.4 (chunks are serialized on other threads before its `PaperFileIOThread` writes
-  them, so waiting for that thread is not enough; seen on 1.16.5-1.18.2).
+  them, so waiting for that thread is not enough; seen on 1.16.5-1.18.2). On Spigot 1.16-1.17
+  `UnforcedRegionFiles` then replaces each open region file's `FileChannel` (RegionFile's one
+  such field, found through the region file caches' maps) with an `UnforcedChannel`, which
+  passes every call on and skips `force()` while that save runs. Paper before 1.19.4 forces
+  no region file on a save by default (its `flush-regions-on-save` option; seen on
+  1.16.5-1.18.2: wrapped files, no force called), so it is left as it is.
 - **Restores.** Bukkit disables plugins before it saves the worlds, so a world restore
   cannot be swapped in during `onDisable`. The plugin registers a JVM shutdown hook that
   starts the engine's restore helper with `--wait-pid`; the helper swaps the folders once

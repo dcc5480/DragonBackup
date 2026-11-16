@@ -243,6 +243,8 @@ Some parts need an administrator and run on their own, from an elevated prompt:
 
 ```bat
 python -m pytest tests/ci/test_windows_machine.py -q -rs -k "mounted or fat32"
+reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 0 /f
+python -m pytest tests/ci/test_windows_machine.py -q -rs -k "260"    &REM [long-paths-off]; then /d 1 to turn them back on
 python -m pytest tests/ci/test_symlinks.py -q -rs    &REM the link tests, where links can be made
 python tools/windows_speed.py --exclusion    &REM as is, then with the folders excluded from Defender
 ```
