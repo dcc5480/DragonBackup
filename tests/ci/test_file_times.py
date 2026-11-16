@@ -4,6 +4,7 @@ and empty folders; restores set them again. Files unchanged in size and time sin
 backup are not read again, except as the safeguards say."""
 import json
 import os
+import sqlite3
 import time
 from datetime import datetime
 import subprocess
@@ -206,23 +207,37 @@ def test_files_modified_just_before_a_backup_are_read_again(tmp_path):
     assert not_read(store, 1) == 0
 
 
-def test_a_failed_validation_makes_the_next_backup_read_everything(tmp_path):
+def test_validation_does_not_read_again_what_the_backup_did_not(tmp_path):
     source, store = tmp_path / 'source', tmp_path / 'store'
     source.mkdir()
     (source / 'level.dat').write_bytes(b'level')
     (source / 'config.txt').write_text('setting=1')
     age(source)
 
-    def mod_backup():
-        return cli('mod-backup', '--world-path', str(source), '--store-path', str(store), '--validate',
-                   '--copied-at', str(int(time.time() * 1000)))
+    def mod_backup(*extra):
+        proc = cli('mod-backup', '--world-path', str(source), '--store-path', str(store), '--validate',
+                   '--copied-at', str(int(time.time() * 1000)), *extra)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return proc
 
-    assert mod_backup().returncode == 0
+    mod_backup()
+    # A change keeping size and time: neither the backup nor its validation reads it...
     t = (source / 'config.txt').stat().st_mtime
     (source / 'config.txt').write_text('setting=2')
     os.utime(source / 'config.txt', (t, t))
-    proc = mod_backup()
-    assert proc.returncode != 0 and not_read(store, 1) == 2, proc.stdout + proc.stderr  # not read again: validation finds it
-    proc = mod_backup()
-    assert proc.returncode == 0 and not_read(store, 2) == 0, proc.stdout + proc.stderr
+    mod_backup()
+    assert not_read(store, 1) == 2
+    assert payload(store, 1)['other_files']['config.txt'] == payload(store, 0)['other_files']['config.txt']
+    # ...until a backup reads everything (--read-all, once a day, or after a failed validation).
+    mod_backup('--read-all')
+    assert not_read(store, 2) == 0
     assert payload(store, 2)['other_files']['config.txt'] != payload(store, 1)['other_files']['config.txt']
+
+    mod_backup()
+    assert not_read(store, 3) == 2
+    with sqlite3.connect(store / 'store.db') as db:  # as a failed validation leaves it
+        db.execute("INSERT INTO store_meta (key, value) VALUES ('read_all_next', '1')")
+    mod_backup()
+    assert not_read(store, 4) == 0
+    mod_backup()
+    assert not_read(store, 5) == 2  # once

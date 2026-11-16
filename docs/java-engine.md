@@ -634,8 +634,18 @@ read again: its entry is the previous one (`files_not_read_again` and
 - Every file is read once a day (`full_read_at`: the last snapshot that read everything),
   with `--read-all` (the mods' `readAllFiles`), for a chunk range backup, and for the first
   backup after a validation failed (`read_all_next` in `store_meta`).
-- The validation after a mod's backup still reads every file, so a change it did not read
-  fails that backup (the next one then reads everything).
+- The validation after a mod's backup does not read them either (`Validator.notReadAgain`),
+  and reads everything when the backup did; a validation that fails makes the next backup
+  read everything.
+
+Measured (2026-11-15, Mac SSD, warm cache, 2 threads, backup and validation; this skip
+against `--read-all`): a 1.7.10 modpack world of 6-9 GB, five snapshots into one store,
+months apart then an hour apart: about the same where months passed (60 against 60 s, 43
+against 46 s: diffs take the time), 13.1 against 17.9 s and 7.0 against 12.8 s an hour
+apart (8.5-8.9 GB not read). A tester's 26.3 world of 1.4-2.1 GB, five snapshots one to
+three hours apart: 4.6 against 4.7 s, 14.0 against 15.7, 6.5 against 7.0, 15.1 against
+15.7 (70-85% not read: a world in active play spends its time on changed chunks). Disks
+slower than this one, or Windows' scanning of each opened file, gain more.
 
 Format 11 stores need no change; a format 11
 engine refuses a format 12 store, which it would restore without its times.

@@ -150,6 +150,18 @@ restores need the merge.
 
 ## Backup speed
 
+- **The save without the disk flush on Spigot 1.16-1.17 and Paper before 1.19.4.** Their
+  save without flush skips chunks whose save is not ready at once, and 1.16's wait for the
+  writes always forces them (mod-architecture.md). One way that keeps their own full save:
+  just before `save-all flush`, swap each open region file's `FileChannel` (one field of
+  Minecraft's RegionFile, and the region file cache is one map) for a wrapper that passes
+  everything on but skips `force()` while the backup's save runs. The server thread would
+  still wait for the writes, but not for the force, which is most of that wait. Risks: it
+  replaces a final field of live objects by reflection (allowed up to now, but newer Java
+  warns, and may refuse, see JEP 500), region files opened during the save are still forced,
+  and a wrapper that missed a method would break chunk writes, so it needs tests on each
+  of those versions.
+
 - **Temporary copies of what did not change**: each backup copies the world (and the game
   folder) to a temporary folder first, which reads and writes every file. Where the copy
   cannot be a clone (NTFS, ext4), that is a full copy every time. Since store format 12 the

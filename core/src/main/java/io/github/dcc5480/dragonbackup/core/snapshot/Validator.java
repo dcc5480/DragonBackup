@@ -34,6 +34,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * through their recorded hash: of the compressed bytes for full versions, of the
  * uncompressed NBT for diffs (they were validated when written; {@code verify --deep}
  * re-checks stored data). Full mode rebuilds everything.
+ *
+ * <p>Files and region files the backup did not read again (unchanged in size and time, see
+ * SnapshotCreator.skipBefore; notReadAgain) are not read here either, outside full mode:
+ * their entries are the previous snapshot's, validated then. --read-all reads everything,
+ * so it checks everything.
  */
 public final class Validator {
     /** Validation result. */
@@ -157,6 +162,10 @@ public final class Validator {
      */
     public boolean onlyChunkRange;
 
+    /** Paths (regions and files) the backup did not read again, and those of its private part: not read (see above). */
+    public java.util.Set<String> notReadAgain = Collections.emptySet();
+    public java.util.Set<String> privateNotReadAgain = Collections.emptySet();
+
     public Validator(BackupStore store, int threads, boolean full) {
         this.store = store;
         this.threads = Math.max(1, threads);
@@ -271,6 +280,7 @@ public final class Validator {
         }
         try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store)) {
             Validator part = new Validator(priv, threads, full);
+            part.notReadAgain = privateNotReadAgain;
             part.onlyChunkRange = onlyChunkRange;
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;
@@ -354,12 +364,13 @@ public final class Validator {
             }
             return;
         }
-        byte[] bytes = Files.readAllBytes(regionPath);
+        boolean carried = !full && edited.isEmpty() && !createdHere(entry, snapshotVersion)
+                && !entry.containsKey(Manifests.EXTERNAL_KEY);  // .mcc files are not in the region file's hash
+        byte[] bytes = carried && notReadAgain.contains(key) ? null : Files.readAllBytes(regionPath);
         Object recordedHash = entry.get(Manifests.FILE_XXH3_KEY);
         Object recordedSize = entry.get(Manifests.FILE_SIZE_KEY);
-        if (!full && edited.isEmpty() && recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
-                && recordedHash.equals(hex(XXHash.xxh3Digest(bytes))) && !createdHere(entry, snapshotVersion)
-                && !entry.containsKey(Manifests.EXTERNAL_KEY)) {  // .mcc files are not in the region file's hash
+        if (carried && (bytes == null || recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
+                && recordedHash.equals(hex(XXHash.xxh3Digest(bytes))))) {
             long total = 0;
             long removed = 0;
             for (Map.Entry<String, Object> c : entry.entrySet()) {
@@ -561,6 +572,10 @@ public final class Validator {
         }
         result.filesTotal.incrementAndGet();
         boolean nbtExt = ChunkDiffs.isNbtFile(key);
+        if (!full && ref.version != snapshotVersion && notReadAgain.contains(key)) {
+            countFile(result, nbtExt, true, key);
+            return;
+        }
         byte[] origData;
         try {
             if (LargeFiles.isLarge(Files.size(orig))) {

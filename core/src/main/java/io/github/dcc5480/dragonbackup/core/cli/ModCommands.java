@@ -465,6 +465,9 @@ final class ModCommands {
         BackupStore environmentStore = null;
         Path environmentStorePath = null;
         Integer environmentVersion = null;
+        // What the backups did not read again, which validation then does not read either.
+        SnapshotCreator environmentCreator = null;
+        SnapshotCreator worldCreator = null;
         Path environmentBackupSource = null;
         Path environmentCleanupRoot = null;
         ScanPolicy environmentPolicy = null;
@@ -552,6 +555,7 @@ final class ModCommands {
                         env.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
                     }
                     SnapshotCreator envCreator = new SnapshotCreator(environmentStore, env);
+                    environmentCreator = envCreator;
                     environmentVersion = envCreator.create(environmentBackupSource);
                     // Also in the log; the mod shows these to operators after the backup.
                     for (String warning : envCreator.alerts) {
@@ -631,6 +635,7 @@ final class ModCommands {
                     opt.log = err::println;
                 }
                 SnapshotCreator creator = new SnapshotCreator(store, opt);
+                worldCreator = creator;
                 version = creator.create(backupSource);
                 // Already in the log; the mod shows these to operators after the backup.
                 for (String warning : creator.alerts) {
@@ -682,7 +687,8 @@ final class ModCommands {
                         if (progress != null) {
                             progress.setPhase("validation");
                         }
-                        envResult = validator(environmentStore, fullValidate, progress).validate(environmentVersion, environmentBackupSource, 100);
+                        envResult = validator(environmentStore, fullValidate, progress, environmentCreator)
+                                .validate(environmentVersion, environmentBackupSource, 100);
                         logValidation("Environment", envResult);
                         if (!envResult.valid.get()) {
                             errors.add("environment validation failed");
@@ -697,7 +703,7 @@ final class ModCommands {
                     if (progress != null) {
                         progress.setPhase("validation");
                     }
-                    Validator worldValidator = validator(store, fullValidate, progress);
+                    Validator worldValidator = validator(store, fullValidate, progress, worldCreator);
                     worldValidator.onlyChunkRange = chunkRange;
                     worldResult = worldValidator.validate(version, backupSource, 100);
                     logValidation("World", worldResult);
@@ -814,8 +820,12 @@ final class ModCommands {
         }
     }
 
-    private Validator validator(BackupStore store, boolean full, ProgressReporter progress) {
+    private Validator validator(BackupStore store, boolean full, ProgressReporter progress, SnapshotCreator backup) {
         Validator v = new Validator(store, threads, full);
+        if (backup != null) {
+            v.notReadAgain = backup.notReadAgain;
+            v.privateNotReadAgain = backup.privateNotReadAgain;
+        }
         if (progress != null) {
             v.onRegionProcessed = bytes -> progress.advance("validation", true, bytes);
             v.onFileProcessed = bytes -> progress.advance("validation", false, bytes);
@@ -927,6 +937,7 @@ final class ModCommands {
             SnapshotCreator.Options opt = options(threshold);
             opt.keepFree = Main.keepFree(a);
             opt.snapshotKind = "environment";
+            opt.readAll = a.flag("--read-all");
             opt.name = a.one("--name");
             opt.worldName = environmentName;
             opt.policy = policy;
@@ -949,9 +960,10 @@ final class ModCommands {
                     addTotals(progress, "validation", opt.scan);
                     progress.setPhase("validation");
                 }
-                Validator.Result r = validator(store, a.flag("--full-validate"), progress).validate(version, source, 100);
+                Validator.Result r = validator(store, a.flag("--full-validate"), progress, creator).validate(version, source, 100);
                 logValidation("Environment", r);
                 if (!r.valid.get()) {
+                    readAllNext(store);
                     Map<String, Object> n = new LinkedHashMap<>();
                     n.put("status", "validation_failed");
                     n.put("timestamp", Orphans.now());

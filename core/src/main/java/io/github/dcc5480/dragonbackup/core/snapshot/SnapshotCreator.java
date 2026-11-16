@@ -140,6 +140,10 @@ public final class SnapshotCreator {
     private Integer loadedPrevVersion;
     private final java.util.concurrent.atomic.AtomicLong skippedFiles = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong skippedBytes = new java.util.concurrent.atomic.AtomicLong();
+    /** The paths not read again (regions and files), for the validation after (Validator.notReadAgain). */
+    public final Set<String> notReadAgain = Collections.synchronizedSet(new HashSet<>());
+    /** Those of the private part. */
+    public Set<String> privateNotReadAgain = Collections.emptySet();
 
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
@@ -394,6 +398,7 @@ public final class SnapshotCreator {
             int privateVersion = creator.create(source);
             warnings.addAll(creator.warnings);
             alerts.addAll(creator.alerts);
+            privateNotReadAgain = creator.notReadAgain;
             opt.metadata.put(PRIVATE_SNAPSHOT_KEY, (long) privateVersion);
         }
     }
@@ -924,7 +929,7 @@ public final class SnapshotCreator {
                 rr.entry = new ChunkMap(prevEntry);
                 rr.sample = Manifests.sample(prevEntry, true);
                 rr.sourceBytes = basic.size();
-                skipped(basic.size());
+                skipped(rr.key, basic.size());
                 int n = countChunkRefs(prevEntry);
                 double t = (System.nanoTime() - regionStart) / 1e9;
                 rr.total = n;
@@ -1601,7 +1606,8 @@ public final class SnapshotCreator {
                 && prevSize instanceof Long && (Long) prevSize == size;
     }
 
-    private void skipped(long size) {
+    private void skipped(String key, long size) {
+        notReadAgain.add(key);
         skippedFiles.incrementAndGet();
         skippedBytes.addAndGet(size);
     }
@@ -1730,7 +1736,7 @@ public final class SnapshotCreator {
                     fr.sample = prevSample;
                     fr.result = "unchanged";
                     fr.nbt = ChunkDiffs.isNbtFile(fr.key);
-                    skipped(size);
+                    skipped(fr.key, size);
                     fr.time = (System.nanoTime() - t0) / 1e9;
                     return fr;
                 }

@@ -5224,6 +5224,9 @@ public class BackupProcess {
                     command.addAll(request.engineArguments());
                 }
                 command.add(forceValidate || cfg.validate ? "--validate" : "--no-validate");
+                if (cfg.readAllFiles) {
+                    command.add("--read-all");
+                }
                 command.add("--diff-threshold");
                 command.add(String.valueOf(DragonBackupConfig.load().diffThreshold));
                 command.add("--notify-failure-path");
