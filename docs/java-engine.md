@@ -1053,6 +1053,29 @@ as from any snapshot, so a whole copy of the world after a partial one is stored
 the snapshot before (chunks the partial one listed as before are diffed against their
 versions, not stored again whole).
 
+## Cut-off backups
+
+A backup cut off before its snapshot was written (a crash, a kill, a power cut) leaves rows
+that no snapshot names, under the number it took. It records that number with its first rows
+(store_meta `writing_snapshot`: its manifest without the listing, in the same commit as
+those rows, so no extra write; a backup that writes nothing records nothing), and nothing
+clears it: the next backup finds it, and if no snapshot has that number
+(`CutOffBackups.settle`):
+
+- by default, deletes those rows (each table read once: there is no index by version), and
+  then takes the number itself; before store format 12 they stayed until a `delete` or
+  `remove` collected them;
+- with `--keep-cut-off` (the mods' `keepCutOffBackups`, off by default), makes them a
+  partial snapshot under that number, "Partial: cut-off backup": the snapshot before it,
+  with each chunk, file, timestamp table and re-saved row the backup wrote in place (a
+  region file it wrote anything of loses its whole-file hash, size, time and sample), as a
+  chunk range backup is built. What it had not reached is listed as before, and what it
+  would have marked removed is not known, so nothing is. Its private part is the one taken
+  under its number if the cut came after it (backups take the private part first), else the
+  one before's. The metadata says `"partial": {"reason": "cut-off backup", "name",
+  "chunks_written", "files_written", "listed_as_before_from"}`; restores refuse it unless
+  `--allow-partial`, as any partial snapshot.
+
 ## Restore paths
 
 Every restore checks the paths a snapshot names before writing anything, and refuses one

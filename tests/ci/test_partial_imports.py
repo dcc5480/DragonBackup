@@ -2,12 +2,14 @@
 is imported as a partial snapshot. What it holds whole is backed up; what it lost is listed
 as in the snapshot before, as a chunk range backup lists what is outside its range; a region
 file it was cut in keeps its whole chunks; restores refuse it unless --allow-partial."""
+import json
 import os
 import shutil
 import struct
 import zipfile
 from pathlib import Path
 
+import pytest
 from conftest import cli, corpus_versions, manifest, payload
 
 from mcdata.region import RegionFile
@@ -27,12 +29,12 @@ def world(root, side, played, extra=b''):
     return root
 
 
-def cut_zip(source, dest, last, fraction):
-    """source zipped as world/..., with last written last but for icon.png and data/extra.txt
-    (stored, so what is left of it is its first bytes), cut fraction of the way into last.
-    Returns how many of last's bytes are left."""
+def cut_zip(source, dest, last, fraction, after=('icon.png', 'data/extra.txt')):
+    """source zipped as world/..., with last written last but for those after it (stored, so
+    what is left of it is its first bytes), cut fraction of the way into last. Returns how
+    many of last's bytes are left."""
     names = sorted(p.relative_to(source).as_posix() for p in source.rglob('*') if p.is_file())
-    tail = [last, 'icon.png', 'data/extra.txt']
+    tail = [last, *after]
     names = [n for n in names if n not in tail] + tail
     with zipfile.ZipFile(dest, 'w') as z:
         for n in names:
@@ -83,8 +85,9 @@ def test_a_zip_cut_in_a_region_file_keeps_its_whole_chunks(tmp_path):
     whole, lost = chunks_left((b / 'region' / 'r.1.0.mca').read_bytes(), left)
     assert whole and lost
     m = manifest(store, 1)
-    assert m['name'].startswith('Partial: cut-off zip'), m['name']
+    assert m['name'] == 'Partial: cut-off zip', m['name']
     from storeinfo import metadata
+    assert metadata(store, 1)['note'] == 'world-b: world-b.zip cut off in region/r.1.0.mca'
     info = metadata(store, 1)['partial']
     assert info['reason'] == 'cut-off zip' and info['archive'] == 'world-b.zip'
     assert info['member_cut'] == 'region/r.1.0.mca' and info['member_cut_chunks_lost'] == len(lost), info
@@ -112,10 +115,16 @@ def test_a_zip_cut_in_a_region_file_keeps_its_whole_chunks(tmp_path):
     proc = cli('--store', str(store), 'restore-files', '1', str(tmp_path / 'one'), '--path', 'icon.png')
     assert proc.returncode == 0 and (tmp_path / 'one' / 'icon.png').read_bytes() == (a / 'icon.png').read_bytes()
 
-    # The store's log lists what the zip held whole.
+    # What the zip held whole, in a file of its own beside the store's log.
+    import json
+    listed = json.loads((store / 'private' / 'logs' / 'partial-snapshot-1.json').read_text())
+    assert listed['archive'] == 'world-b.zip' and 'level.dat' in listed['read_whole'] and listed['cut'] == 'region/r.1.0.mca'
+    assert sorted(listed['cut_chunks_lost']) == sorted(f'{x},{z}' for x, z in lost)
     log = ''.join(p.read_text() for p in (store / 'private' / 'logs').glob('*.log'))
-    assert 'partial snapshot from world-b.zip: read whole: [' in log and '"level.dat"' in log, log[-2000:]
-    assert 'cut in: region/r.1.0.mca' in log
+    assert 'partial-snapshot-1.json' in log and 'read_whole' not in log
+    # list --json shows it partial, for the mods to refuse it in game.
+    listing = json.loads(cli('--store', str(store), 'list', '--json').stdout)
+    assert [e.get('partial', {}).get('reason') for e in listing if e['version'] == 1] == ['cut-off zip'], listing
 
     # The whole world next: stored as after the snapshot before the partial one, not again whole.
     proc = cli('--store', str(store), 'import', str(b))
@@ -155,6 +164,37 @@ def test_a_region_file_cut_in_its_header_is_listed_as_before(tmp_path):
     info = metadata(store, 1)['partial']
     assert info['member_cut'] == 'region/r.1.0.mca' and info['member_cut_chunks_lost'] is None, info
     assert payload(store, 1)['regions']['region/r.1.0.mca'] == payload(store, 0)['regions']['region/r.1.0.mca']
+
+
+@pytest.mark.parametrize('sort', ['saved', 'given'])
+def test_a_zip_cut_before_its_level_dat_is_skipped(tmp_path, sort):
+    """No world in what it holds whole: skipped with a warning, without --skip-unreadable,
+    whether ordering by save time or extraction finds it."""
+    a = world(tmp_path / 'a' / 'world', 'a', 1_700_000_000_000)
+    b = world(tmp_path / 'b' / 'world', 'b', 1_700_000_100_000)
+    archive = tmp_path / 'world-b.zip'
+    cut_zip(b, archive, 'region/r.1.0.mca', 0.5, after=('icon.png', 'data/extra.txt', 'level.dat'))
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'import', str(a), str(archive), '--sort', sort)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'skipped the world' in proc.stderr and 'has no world in it' in proc.stderr, proc.stderr
+    assert [e['version'] for e in json.loads(cli('--store', str(store), 'list', '--json').stdout)] == [0]
+
+
+def test_a_zip_cut_before_its_level_dat_keeping_level_dat_old_is_imported(tmp_path):
+    """level.dat_old marks a world too (the game keeps the one before as that, and loads it
+    when level.dat is missing): the zip is imported, ordered by its LastPlayed, partial."""
+    a = world(tmp_path / 'a' / 'world', 'a', 1_700_000_000_000)
+    b = world(tmp_path / 'b' / 'world', 'b', 1_700_000_100_000)
+    shutil.copy(b / 'level.dat', b / 'level.dat_old')
+    archive = tmp_path / 'world-b.zip'
+    cut_zip(b, archive, 'region/r.1.0.mca', 0.5, after=('icon.png', 'data/extra.txt', 'level.dat'))
+    store = tmp_path / 'store'
+    proc = cli('--store', str(store), 'import', str(archive), str(a))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert manifest(store, 1)['name'] == 'Partial: cut-off zip'  # after a, by LastPlayed
+    files = payload(store, 1)['other_files']
+    assert files['level.dat'] == payload(store, 0)['other_files']['level.dat'] and 'level.dat_old' in files
 
 
 def test_no_partial_refuses_a_cut_off_zip(tmp_path):

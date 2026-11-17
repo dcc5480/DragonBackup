@@ -88,18 +88,22 @@ final class SourceTimes {
             Entry level = null;
             int depth = Integer.MAX_VALUE;
             String wanted = worldPath == null ? null : worldPath.replace('\\', '/').replaceAll("^/+|/+$", "") + "/level.dat";
-            for (Entry e : entries) {
-                boolean match = wanted != null ? e.name.equals(wanted) : e.name.equals("level.dat") || e.name.endsWith("/level.dat");
-                int d = e.name.split("/").length;
-                if (match && d < depth) {
-                    level = e;
-                    depth = d;
+            // level.dat, or else level.dat_old (a copy made while the game wrote level.dat again).
+            for (String name : new String[]{"level.dat", "level.dat_old"}) {
+                String want = wanted == null ? null : wanted.substring(0, wanted.length() - "level.dat".length()) + name;
+                for (Entry e : entries) {
+                    boolean match = want != null ? e.name.equals(want) : e.name.equals(name) || e.name.endsWith("/" + name);
+                    int d = e.name.split("/").length;
+                    if (match && d < depth) {
+                        level = e;
+                        depth = d;
+                    }
                 }
             }
             if (level == null) {
                 throw new IOException("no level.dat in " + source + (worldPath != null ? " under " + worldPath : ""));
             }
-            prefix = level.name.substring(0, level.name.length() - "level.dat".length());
+            prefix = level.name.substring(0, level.name.lastIndexOf('/') + 1);
             byte[] bytes = listing.read(level, Integer.MAX_VALUE);
             lastPlayed = bytes == null ? null : ImportSources.lastPlayed(bytes);
             if (lastPlayed == null) {
@@ -327,7 +331,7 @@ final class SourceTimes {
                     }
                     Entry e = new Entry(name.replace('\\', '/').replaceAll("^\\./", ""), size, mtime * 1000);
                     String base = e.name.substring(e.name.lastIndexOf('/') + 1);
-                    if (base.equals("level.dat")) {
+                    if (base.equals("level.dat") || base.equals("level.dat_old")) {
                         e.head = head(data, Integer.MAX_VALUE);
                     } else if ((base.endsWith(".mca") || base.endsWith(".mcr")) && size >= 2 * RegionFile.SECTOR) {
                         e.head = head(data, 2 * RegionFile.SECTOR);

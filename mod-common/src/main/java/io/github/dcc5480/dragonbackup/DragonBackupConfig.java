@@ -256,6 +256,10 @@ public class DragonBackupConfig {
     // as the last backup found them is not read again, except once a day, when it was
     // modified shortly before that backup, or after a validation found a difference.
     public boolean readAllFiles = false;
+    // A backup cut off before it finished (the game or computer stopped mid-backup): false
+    // deletes what it wrote; true keeps it as a partial snapshot ("Partial: cut-off backup"),
+    // the backup before it with what it wrote, which only the command line restores.
+    public boolean keepCutOffBackups = false;
     public float diffThreshold = 0.5f;
     public boolean verbose = true;
     // Notifications in chat only for players with Dragon Backup permission level 0 (false: everyone).

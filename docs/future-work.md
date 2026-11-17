@@ -67,7 +67,12 @@ the move on (its chunks stored under the old one, `_rows`), so `--path /region/`
 the overworld up to 26.1 and leaves it from 26.1 on, and the reverse. Someone erasing a
 dimension may not know it moved. `remove` could name the moved paths it left (from `_rows`:
 "dimensions/minecraft/overworld/region/ goes on from region/; add it to remove both"), or
-an option could follow moves both ways.
+an option could follow moves both ways. One case frees less than it could: removing the
+moved path deletes the versions only it named, but only when every snapshot newer than its
+last one names the old path's stored region through nothing else; after an earlier
+`remove --snapshots` took the moved path out of the newest snapshots only, the old path's
+entries there do, and those versions stay (nothing is lost; the space is not freed) until
+the old path is removed too. Following moves would settle that as well.
 
 **Mods that rewrite rebuildable caches.** Some mods keep large caches they can rebuild
 (map mods' rendered tiles, for example), rewritten as play goes on and stored whole each

@@ -894,7 +894,7 @@ final class ImportSources {
     static Path findWorld(Path root, String worldPath) throws IOException {
         if (worldPath != null) {
             Path w = root.resolve(worldPath).normalize();
-            if (!Files.isRegularFile(w.resolve("level.dat"))) {
+            if (levelDat(w) == null) {
                 throw new IOException("no level.dat in " + worldPath + " inside " + root);
             }
             return w;
@@ -904,7 +904,7 @@ final class ImportSources {
             List<Path> found = new ArrayList<>();
             List<Path> next = new ArrayList<>();
             for (Path dir : level) {
-                if (Files.isRegularFile(dir.resolve("level.dat"))) {
+                if (levelDat(dir) != null) {
                     found.add(dir);
                     continue;
                 }
@@ -927,6 +927,21 @@ final class ImportSources {
         throw new IOException("no world (level.dat) found in " + root);
     }
 
+    /**
+     * A world's level.dat, or else its level.dat_old (the game keeps the one before as that,
+     * and is without level.dat for a moment while it writes it again, so a copy made then has
+     * only the old one, which the game also loads); null if neither is there.
+     */
+    static Path levelDat(Path world) {
+        for (String name : new String[]{"level.dat", "level.dat_old"}) {
+            Path p = world.resolve(name);
+            if (Files.isRegularFile(p)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
     /** level.dat's LastPlayed (milliseconds), or null. */
     static Long lastPlayed(byte[] levelDat) {
         try {
@@ -941,7 +956,10 @@ final class ImportSources {
 
     /** When the world was last saved: LastPlayed, else level.dat's modification time. */
     static long savedAt(Path world) throws IOException {
-        Path levelDat = world.resolve("level.dat");
+        Path levelDat = levelDat(world);
+        if (levelDat == null) {
+            throw new IOException("no level.dat in " + world);
+        }
         Long played = lastPlayed(Files.readAllBytes(levelDat));
         return played != null ? played : Files.getLastModifiedTime(levelDat).toMillis();
     }
@@ -952,8 +970,12 @@ final class ImportSources {
      */
     static String forgeVersion(Path world) {
         try {
+            Path levelDat = levelDat(world);
+            if (levelDat == null) {
+                return null;
+            }
             Map<String, Object> root = Nbt.parse(Compression.decompressNbtContainer(
-                    Files.readAllBytes(world.resolve("level.dat"))).raw).value;
+                    Files.readAllBytes(levelDat)).raw).value;
             Object fml = root.get("FML");
             Object mods = fml instanceof Map ? ((Map<?, ?>) fml).get("ModList") : null;
             if (mods instanceof List) {

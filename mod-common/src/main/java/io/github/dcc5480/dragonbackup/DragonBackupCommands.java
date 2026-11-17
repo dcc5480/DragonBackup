@@ -766,6 +766,27 @@ public final class DragonBackupCommands {
     }
 
     /**
+     * Why a snapshot cannot be restored in game (with § colour), or null: not there, or partial
+     * (from a zip or backup cut off before its end), which only the command line restores.
+     */
+    static String unrestorable(List<BackupProcess.SnapshotListEntry> snapshots, int version, boolean environment) {
+        String missing = missingSnapshot(snapshots, version, environment);
+        if (missing != null) {
+            return missing;
+        }
+        for (BackupProcess.SnapshotListEntry e : snapshots) {
+            com.google.gson.JsonObject partial = e.version == version ? e.object("partial") : null;
+            if (partial != null) {
+                com.google.gson.JsonElement reason = partial.get("reason");
+                return "§cSnapshot #" + version + " is partial (" + (reason != null && reason.isJsonPrimitive() ? reason.getAsString()
+                    : "cut off") + "): what it lost is listed as in the snapshot before, so it is not restored in game."
+                    + " The command line's restore --allow-partial restores it.";
+            }
+        }
+        return null;
+    }
+
+    /**
      * One snapshot in full: name, time, who made it, note, linked snapshot, chunk range and
      * sizes (from the engine's list --json). Runs off the server thread.
      */
@@ -933,9 +954,9 @@ public final class DragonBackupCommands {
             String missing;
             try {
                 missing = snapshotVersion != null
-                    ? missingSnapshot(BackupProcess.listSnapshots(server, false), snapshotVersion.intValue(), false) : null;
+                    ? unrestorable(BackupProcess.listSnapshots(server, false), snapshotVersion.intValue(), false) : null;
                 if (missing == null && environmentSnapshotVersion != null) {
-                    missing = missingSnapshot(BackupProcess.listSnapshots(server, true), environmentSnapshotVersion.intValue(), true);
+                    missing = unrestorable(BackupProcess.listSnapshots(server, true), environmentSnapshotVersion.intValue(), true);
                 }
             } catch (Exception e) {
                 missing = "§cFailed to read the backups: " + e.getMessage();
@@ -1079,7 +1100,7 @@ public final class DragonBackupCommands {
         Thread check = new Thread(() -> {
             String missing;
             try {
-                missing = missingSnapshot(BackupProcess.listSnapshots(server, false), snapshot, false);
+                missing = unrestorable(BackupProcess.listSnapshots(server, false), snapshot, false);
             } catch (Exception e) {
                 missing = "§cFailed to read the backups: " + e.getMessage();
             }
@@ -1137,6 +1158,9 @@ public final class DragonBackupCommands {
                         problem = range == null ? "Snapshot #" + snapshot + " is a backup of the whole world; give the blocks to restore: "
                             + CHUNKS_USAGE : null;
                     }
+                }
+                if (problem == null) {
+                    problem = unrestorable(snapshots, snapshot, false);
                 }
 
             } catch (Exception e) {

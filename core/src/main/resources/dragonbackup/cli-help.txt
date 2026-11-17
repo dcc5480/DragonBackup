@@ -499,6 +499,10 @@ Options:
   --read-all               Read every file, even those whose size and modification time
                            are as the last backup found them (by default those are read
                            again only once a day, or if modified shortly before it)
+  --keep-cut-off           If the backup before this one was cut off before it finished,
+                           keep what it wrote as a partial snapshot ("Partial: cut-off
+                           backup": the snapshot before it with what it wrote; restored
+                           only with --allow-partial) instead of deleting it
   --keep-free SIZE         Space to keep free on the store's disk, such as 2GB or 500MB
                            (default auto: 1 GB, or a tenth of what is backed up if more;
                            0: none). A backup with less free is refused, and one that

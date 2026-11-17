@@ -321,7 +321,9 @@ public final class BackupStore implements AutoCloseable {
                         + (hasData ? 1 : STORE_FORMAT_VERSION) + "')");
                 formatBefore = hasData ? 1 : 0;
             }
-            st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
+            if (current == null || parseFormat(current) != STORE_FORMAT_VERSION) {  // as it is: written again for nothing
+                st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
+            }
             if (!PrivateData.isPrivateStore(root)) {
                 // A private part takes its store's (PrivateData.open).
                 st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('store_id', '" + java.util.UUID.randomUUID() + "')");
@@ -1122,6 +1124,73 @@ public final class BackupStore implements AutoCloseable {
             }
         }
         return copied;
+    }
+
+    /** What versionRows finds: one row of a version (data: the first bytes, enough for the base a diff names). */
+    public interface VersionRowVisitor {
+        void chunk(String region, int cx, int cz, boolean isDiff, byte[] head) throws IOException;
+
+        void file(String path, boolean isDiff, byte[] head);
+
+        /** A region's timestamp table (table "region_timestamps") or re-saved values row ("chunk_volatile"), whole. */
+        void regionRow(String table, String region, byte[] data);
+    }
+
+    /**
+     * Every row stored under a version (a backup cut off before its snapshot was written:
+     * CutOffBackups). There is no index by version, so each table is read through once.
+     */
+    public void versionRows(int version, VersionRowVisitor visitor) throws IOException {
+        try {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT r.path, c.cx, c.cz, c.is_diff, CASE WHEN c.is_diff = 1 "
+                    + "THEN c.data ELSE substr(c.data, 1, 8) END FROM chunks c JOIN regions r USING (region_id) WHERE c.version = ?")) {
+                ps.setInt(1, version);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        visitor.chunk(rs.getString(1), rs.getInt(2), rs.getInt(3), rs.getInt(4) != 0, rs.getBytes(5));
+                    }
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT path, is_diff, CASE WHEN is_diff = 1 THEN data "
+                    + "ELSE substr(data, 1, 8) END FROM files WHERE version = ?")) {
+                ps.setInt(1, version);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        visitor.file(rs.getString(1), rs.getInt(2) != 0, rs.getBytes(3));
+                    }
+                }
+            }
+            for (String table : new String[]{"region_timestamps", "chunk_volatile"}) {
+                try (PreparedStatement ps = conn.prepareStatement("SELECT r.path, t.data FROM " + table
+                        + " t JOIN regions r USING (region_id) WHERE t.version = ?")) {
+                    ps.setInt(1, version);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            visitor.regionRow(table, rs.getString(1), rs.getBytes(2));
+                        }
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the rows of version " + version, e);
+        }
+    }
+
+    /** Deletes every row stored under a version (a backup cut off before its snapshot was written); how many. */
+    public long deleteVersionRows(int version) {
+        long n = 0;
+        try {
+            for (String table : new String[]{"chunks", "files", "region_timestamps", "chunk_volatile"}) {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + table + " WHERE version = ?")) {
+                    ps.setInt(1, version);
+                    n += ps.executeUpdate();
+                }
+            }
+            afterWrite();
+            return n;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot delete the rows of version " + version, e);
+        }
     }
 
     /** Deletes a region's entry (its path) once nothing is stored for it; true if it did. */

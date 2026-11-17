@@ -116,6 +116,8 @@ public final class SnapshotCreator {
          *  (x + 32 z), listed as in the previous snapshot. */
         public String partialRegion;
         public Set<Integer> lostChunks;
+        /** A backup cut off before its snapshot was written: kept as a partial snapshot, not deleted (CutOffBackups). */
+        public boolean keepCutOff;
     }
 
     /** Store format 12: every file is read again when the last snapshot that did so is this old. */
@@ -226,6 +228,7 @@ public final class SnapshotCreator {
             if (!opt.privatePart && "1".equals(store.meta(READ_ALL_NEXT))) {
                 opt.readAll = true;
             }
+            CutOffBackups.settle(store, opt.keepCutOff && !opt.privatePart);
             backUpPrivateFiles(source.toAbsolutePath().normalize());
             int created = createLocked(source);
             if (!opt.privatePart && store.meta(READ_ALL_NEXT) != null) {
@@ -546,6 +549,7 @@ public final class SnapshotCreator {
         if (emptyDirs != null) {
             manifest.put(Manifests.EMPTY_DIRS_KEY, emptyDirs);
         }
+        writingMarker = CutOffBackups.marker(manifest);
         // A chunk range backup starts from the previous snapshot's listing.
         Map<String, Object> regions = range != null ? new LinkedHashMap<>(prevRegions) : new LinkedHashMap<>();
         Map<String, Object> otherFiles = range != null ? new LinkedHashMap<>(prevFiles) : new LinkedHashMap<>();
@@ -801,6 +805,9 @@ public final class SnapshotCreator {
     static Object[] minecraftVersion(Path worldPath) {
         Path levelDat = worldPath.resolve("level.dat");
         if (!Files.exists(levelDat)) {
+            levelDat = worldPath.resolve("level.dat_old");  // copied while the game wrote level.dat again
+        }
+        if (!Files.exists(levelDat)) {
             return new Object[]{null, null};
         }
         try {
@@ -907,7 +914,20 @@ public final class SnapshotCreator {
     /** .mcc files stored with their oversized chunks, so not again as files. */
     private final List<String> consumedMcc = new ArrayList<>();
 
+    /** What this backup records with its first rows, so a backup after it knows if it was cut off (CutOffBackups). */
+    private String writingMarker;
+
+    private void markWriting() {
+        if (writingMarker != null) {
+            store.setMeta(CutOffBackups.WRITING_KEY, writingMarker);
+            writingMarker = null;
+        }
+    }
+
     private void writeRegion(RegionResult rr) {
+        if (rr.timestamps != null || rr.volatileRow != null || !rr.rows.isEmpty()) {
+            markWriting();
+        }
         if (!rr.storedAs.equals(rr.key)) {
             rr.entry.put(Manifests.ROWS_KEY, rr.storedAs);
         }
@@ -1737,6 +1757,9 @@ public final class SnapshotCreator {
     }
 
     private void writeFile(FileResult fr) {
+        if (fr.large != null || fr.data != null) {
+            markWriting();
+        }
         if (fr.large != null) {
             try {
                 LargeFiles.PartWriter parts = new LargeFiles.PartWriter(store);

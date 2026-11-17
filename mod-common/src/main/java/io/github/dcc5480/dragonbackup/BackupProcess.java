@@ -5227,6 +5227,9 @@ public class BackupProcess {
                 if (cfg.readAllFiles) {
                     command.add("--read-all");
                 }
+                if (cfg.keepCutOffBackups) {
+                    command.add("--keep-cut-off");
+                }
                 command.add("--diff-threshold");
                 command.add(String.valueOf(DragonBackupConfig.load().diffThreshold));
                 command.add("--notify-failure-path");
@@ -5316,6 +5319,9 @@ public class BackupProcess {
                 }
                 if (cfg.readAllFiles) {
                     command.add("--read-all");
+                }
+                if (cfg.keepCutOffBackups) {
+                    command.add("--keep-cut-off");
                 }
                 command.add("--world-name");
                 command.add(worldName);

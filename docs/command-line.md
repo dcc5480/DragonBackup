@@ -459,7 +459,8 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
     through the system's `tar` or 7-Zip);
   - `http(s)` links to either;
   - `--sources-file` lists one per line (`#` starts a comment).
-- **Finding the world:** the world is the shallowest folder holding `level.dat`; if several
+- **Finding the world:** the world is the shallowest folder holding `level.dat` (or only
+  `level.dat_old`, as a copy made while the game was writing `level.dat` again has); if several
   are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world PATH`
   picks one, and the others are imported into their own stores.
 - **Environments** (the game folder around a world: mods, configs, server files):

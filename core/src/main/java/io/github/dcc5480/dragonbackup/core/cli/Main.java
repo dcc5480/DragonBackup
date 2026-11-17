@@ -471,6 +471,7 @@ public final class Main {
         base.enableDiffs = !a.flag("--disable-diffs");
         base.keepFree = keepFree(a);
         base.readAll = a.flag("--read-all");
+        base.keepCutOff = a.flag("--keep-cut-off");
         if (a.one("--diff-threshold") != null) {
             base.diffThreshold = Double.parseDouble(a.one("--diff-threshold"));
         }
@@ -601,6 +602,7 @@ public final class Main {
         o.diffThreshold = base.diffThreshold;
         o.keepFree = base.keepFree;
         o.readAll = base.readAll;
+        o.keepCutOff = base.keepCutOff;
         o.threads = threads;
         o.log = this::log;
         return o;

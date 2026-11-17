@@ -52,6 +52,8 @@ final class ImportCommand {
     private final List<String> warnings = new ArrayList<>();
     /** The current item's sources whose zip was cut off, by source key (see partial). */
     private final Map<String, ImportSources.Partial> partials = new HashMap<>();
+    /** What the zip of the snapshot being made held (partial), written beside the store's log once it has a number. */
+    private Map<String, Object> partialList;
     /** The environment store (opened with the first environment), its path and name. */
     private BackupStore envStore;
     private Path envStorePath;
@@ -123,13 +125,22 @@ final class ImportCommand {
         final Source source;
         final boolean world;
         final String problem;
+        /** A zip cut off before its end (read as a partial snapshot) that has no world, or no level.dat whole: skipped with a warning. */
+        final boolean cutOff;
         Item rest;
 
         Unreadable(Source source, boolean world, String problem) {
             this.source = source;
             this.world = world;
-            this.problem = problem;
+            this.cutOff = cutOffZip(source);
+            this.problem = cutOff ? problem + " (the zip is cut off before its end, and what it holds whole has no world in it)" : problem;
         }
+    }
+
+    /** Whether a source is a local zip cut off before its end that the import reads as a partial snapshot. */
+    static boolean cutOffZip(Source s) {
+        return SourceTimes.cutOffZips && !s.isUrl() && ".zip".equals(ImportSources.archiveSuffix(s.key))
+                && ImportSources.cutOff(Paths.get(s.key));
     }
 
     /** A validation or comparison failure: the import stops with exit code 1. */
@@ -221,7 +232,7 @@ final class ImportCommand {
         for (Item it : items) {
             if (it.world != null && it.env != null && !it.world.isUrl() && !it.env.isUrl()) {
                 Path w = Paths.get(it.world.key).toRealPath();
-                if (Files.exists(w.resolve("level.dat")) && Paths.get(it.env.key).toRealPath().startsWith(w)) {
+                if (ImportSources.levelDat(w) != null && Paths.get(it.env.key).toRealPath().startsWith(w)) {
                     throw new Main.UsageException("the environment " + it.env.text + " is the world folder " + it.world.text
                             + " or inside it; an environment is the folder around a world, such as a server folder");
                 }
@@ -240,9 +251,15 @@ final class ImportCommand {
         } else if (!sort.equals("given")) {
             throw new Main.UsageException("--sort must be saved (alias last-played) or given");
         }
-        if (!unreadable.isEmpty() && !skipUnreadable) {
-            StringBuilder msg = new StringBuilder(unreadable.size() + " source(s) cannot be read, so nothing was imported:");
-            for (Unreadable u : unreadable) {
+        List<Unreadable> stopping = new ArrayList<>();
+        for (Unreadable u : unreadable) {
+            if (!u.cutOff) {
+                stopping.add(u);
+            }
+        }
+        if (!stopping.isEmpty() && !skipUnreadable) {
+            StringBuilder msg = new StringBuilder(stopping.size() + " source(s) cannot be read, so nothing was imported:");
+            for (Unreadable u : stopping) {
                 msg.append("\n  ").append(u.problem);
             }
             throw new IOException(msg.append("\nLeave them out, or add --skip-unreadable to import the rest.").toString());
@@ -336,6 +353,7 @@ final class ImportCommand {
                     continue;
                 }
                 partials.clear();
+                partialList = null;
                 prefetch(downloader, downloads, items, i, temp);
                 String prefix = String.format("[%" + String.valueOf(items.size()).length() + "d/%d] %s", i + 1, items.size(), it.label());
                 Map<String, Path> roots = new HashMap<>();   // source key -> fetched or extracted root
@@ -376,8 +394,10 @@ final class ImportCommand {
                                 envDir = environmentRoot(roots.get(s.key), s, world);
                             }
                         } catch (IOException e) {
-                            String problem = describe(s, e);
-                            if (!skipUnreadable) {
+                            boolean cutOff = partials.containsKey(s.key);
+                            String problem = describe(s, e) + (cutOff
+                                    ? " (the zip is cut off before its end, and what it holds whole has no world in it)" : "");
+                            if (!skipUnreadable && !cutOff) {
                                 throw failure(prefix, "cannot be read (add --skip-unreadable to import the rest)",
                                         Collections.singletonList(problem), it, temp);
                             }
@@ -463,6 +483,7 @@ final class ImportCommand {
                         SnapshotCreator creator = new SnapshotCreator(backupStore, opt);
                         try {
                             s.version = creator.create(world);
+                            writePartialList(backupStore, s.version);
                         } finally {
                             if (meter != null) {
                                 meter.finish();
@@ -783,6 +804,7 @@ final class ImportCommand {
             partial(s, envDir, world, opt, meta, prefix + ": environment");
             SnapshotCreator creator = new SnapshotCreator(envStore, opt);
             s.version = creator.create(envDir);
+            writePartialList(envStore, s.version);
             env.unchanged = creator.unchanged;
             for (String warning : creator.warnings) {
                 warnings.add(prefix + ": environment: " + warning);
@@ -1029,15 +1051,47 @@ final class ImportCommand {
         }
         meta.put(Manifests.PARTIAL_KEY, info);
         opt.partial = true;
-        opt.name = "Partial: cut-off zip" + (opt.name != null ? " (" + opt.name + ")" : "");
+        // Short, as the mods' list shows it whole; the source's label goes to the note.
+        String label = opt.name;
+        opt.name = "Partial: cut-off zip";
+        meta.put("note", (label != null ? label + ": " : "") + archive + " cut off" + (cut != null ? " in " + cut : " between files"));
         warn(prefix + ": " + archive + " is cut off" + (cut != null ? " in " + cut : "") + "; " + whole.size()
                 + " file(s) in it read whole. The snapshot is partial: what the zip lost is listed as in the snapshot"
-                + " before, and restores refuse it unless --allow-partial (the store's log lists what it held)", null);
+                + " before, and restores refuse it unless --allow-partial", null);
         Collections.sort(whole);
-        Log.info(prefix + ": partial snapshot from " + archive + ": read whole: " + Json.write(whole, false)
-                + (cut != null ? "; cut in: " + cut + " (" + part.cutBytes + " bytes read"
-                + (part.cutRegion ? (part.lostChunks != null ? ", " + part.lostChunks.size() + " chunk(s) cut off, the rest kept"
-                : ", its header cut: not kept") : ", kept as " + Manifests.PARTIAL_FOLDER + cut) + ")" : "; cut between files"));
+        partialList = new LinkedHashMap<>();
+        partialList.put("archive", archive);
+        partialList.put("source", s.key);
+        partialList.put("read_whole", whole);
+        partialList.put("cut", cut);
+        partialList.put("cut_bytes_read", cut != null ? part.cutBytes : null);
+        if (cut != null && part.cutRegion) {
+            List<Object> lost = new ArrayList<>();
+            if (part.lostChunks != null) {
+                for (int c : part.lostChunks) {
+                    lost.add((c & 31) + "," + (c >> 5));
+                }
+            }
+            partialList.put("cut_chunks_lost", part.lostChunks == null ? null : lost);
+        }
+    }
+
+    /**
+     * Writes what the zip of a partial snapshot held (partial) to
+     * private/logs/partial-snapshot-&lt;number&gt;.json in the store: one file per snapshot, private
+     * (it names the source), apart from the store's log.
+     */
+    private void writePartialList(BackupStore store, int version) throws IOException {
+        if (partialList == null) {
+            return;
+        }
+        Map<String, Object> list = partialList;
+        partialList = null;
+        list.put("snapshot", (long) version);
+        Path file = store.root.resolve("private").resolve("logs").resolve("partial-snapshot-" + version + ".json");
+        Files.createDirectories(file.getParent());
+        Files.write(file, Json.write(list, true).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Log.info("Snapshot " + version + " is partial; what its zip held is listed in " + file.getFileName());
     }
 
     private void warn(String line, List<String> details) {

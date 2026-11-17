@@ -184,12 +184,14 @@ public final class ChunkRestorer {
         }
         String[] parts = regionDir.split("/");
         for (int i = parts.length - 1; i > 0; i--) {
-            String key = String.join("/", Arrays.copyOfRange(parts, 0, i)) + "/level.dat";
-            if (keys.contains(key)) {
-                return key;
+            String dir = String.join("/", Arrays.copyOfRange(parts, 0, i)) + "/";
+            for (String name : new String[]{"level.dat", "level.dat_old"}) {
+                if (keys.contains(dir + name)) {
+                    return dir + name;
+                }
             }
         }
-        return "level.dat";
+        return keys.contains("level.dat") || !keys.contains("level.dat_old") ? "level.dat" : "level.dat_old";
     }
 
     /** Exit code of restore-chunks when a safety check refuses the restore (same as Python). */

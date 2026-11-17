@@ -236,7 +236,8 @@ final class ModCommands {
     }
 
     static boolean looksLikeWorldRoot(Path p) {
-        return Files.isDirectory(p) && (Files.exists(p.resolve("level.dat")) || Files.isDirectory(p.resolve("region"))
+        return Files.isDirectory(p) && (Files.exists(p.resolve("level.dat")) || Files.exists(p.resolve("level.dat_old"))
+                || Files.isDirectory(p.resolve("region"))
                 || Files.isDirectory(p.resolve("DIM-1")) || Files.isDirectory(p.resolve("DIM1")));
     }
 
@@ -543,6 +544,7 @@ final class ModCommands {
                     SnapshotCreator.Options env = options(diffThreshold);
                     env.keepFree = Main.keepFree(a);
                     env.readAll = readAll;
+                    env.keepCutOff = a.flag("--keep-cut-off");
                     env.readAt = startedAt;
                     env.snapshotKind = "environment";
                     env.name = name;
@@ -615,6 +617,7 @@ final class ModCommands {
                 SnapshotCreator.Options opt = options(diffThreshold);
                 opt.keepFree = Main.keepFree(a);
                 opt.readAll = readAll;
+                opt.keepCutOff = a.flag("--keep-cut-off");
                 opt.readAt = copiedAt != null ? Math.min(copiedAt, startedAt) : startedAt;
                 opt.name = name;
                 opt.worldName = worldName;
@@ -938,6 +941,7 @@ final class ModCommands {
             opt.keepFree = Main.keepFree(a);
             opt.snapshotKind = "environment";
             opt.readAll = a.flag("--read-all");
+            opt.keepCutOff = a.flag("--keep-cut-off");
             opt.name = a.one("--name");
             opt.worldName = environmentName;
             opt.policy = policy;
@@ -1372,7 +1376,7 @@ final class ModCommands {
     @SuppressWarnings("unchecked")
     /** Metadata that list --json shows for each snapshot (the mods' info command reads it). */
     static final String[] LISTED_METADATA = {"note", "initiated_by", "source_size", "linked_environment_snapshot_version",
-            "linked_world_snapshot_version"};
+            "linked_world_snapshot_version", Manifests.PARTIAL_KEY};
 
     static List<Object> listSnapshots(BackupStore store) {
         List<Object> out = new ArrayList<>();

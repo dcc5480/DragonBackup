@@ -72,6 +72,7 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--validate` / `--no-validate`, `--full-validate` | Check the snapshot against the copy afterwards (the default; see [validation](validation.md)); `--full-validate` rebuilds everything. |
 | `--diff-threshold` | The `diffThreshold` setting. |
 | `--copied-at MS`, `--read-all` | When the temporary copy began (milliseconds since 1970): files modified shortly before it are read again by the next backup; and the `readAllFiles` setting. |
+| `--keep-cut-off` | The `keepCutOffBackups` setting: a backup that was cut off before it finished is kept as a partial snapshot by the next backup, not deleted. |
 | `--notify-failure-path` | Where to write the notification file (below), on success too. |
 | `--progress-file` | Where to write progress (below). |
 | `--project-root`, `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |

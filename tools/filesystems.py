@@ -1,6 +1,9 @@
 """Backups and restores with the store, or the world, on other filesystems: case-sensitive
-APFS, HFS+ (Mac OS Extended), exFAT and FAT32, each on a small disk image (macOS only;
-python3 tools/filesystems.py [--big]).
+APFS, HFS+ (Mac OS Extended), exFAT and FAT32, each on a small disk image (macOS:
+python3 tools/filesystems.py [--big]); or on folders already mounted, on any system
+(--mounted PATH...: each one's name is its folder's; tools/linux_test_mounts.sh makes FAT32,
+exFAT, Btrfs, XFS, ext4, SMB and NFS ones on Linux). --bind WORLD backs up a world with a
+filesystem mounted inside it, which is walked into like any folder.
 
 For each filesystem:
 - store there: two backups of a world on the main disk, verify --deep, the second restored
@@ -111,6 +114,15 @@ def check_filesystem(name: str, fs: str, world: Path, base: Path, checks: Checks
     mount.mkdir()
     subprocess.run(['hdiutil', 'attach', str(image), '-mountpoint', str(mount), '-nobrowse', '-quiet'], check=True)
     try:
+        check_mounted(name, mount, world, base, checks, big)
+    finally:
+        subprocess.run(['hdiutil', 'detach', str(mount), '-force', '-quiet'])
+        image.unlink(missing_ok=True)
+
+
+def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Checks, big: bool):
+    """The checks on a filesystem mounted at mount (what they write there is removed after)."""
+    try:
         links = holds_links(mount)
         # The store on it: two backups, verify, the second restored to the main disk.
         started = time.monotonic()
@@ -175,11 +187,34 @@ def check_filesystem(name: str, fs: str, world: Path, base: Path, checks: Checks
             checks.add(name, 'file over 4 GB', ok, text.strip().splitlines()[-1][:300] if text.strip() else f'exit {code}',
                        started)
     finally:
-        subprocess.run(['hdiutil', 'detach', str(mount), '-force', '-quiet'])
-        image.unlink(missing_ok=True)
+        for made in ('store', 'world', 'restored', 'with-link', 'big', 'links-probe'):
+            target = mount / made
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            elif target.exists():
+                shutil.rmtree(target, ignore_errors=True)
         # The world changed for the store check: back as it was for the next filesystem.
         (world / 'data' / 'notes.txt').write_text('notes')
         (world / 'data' / 'new.txt').unlink(missing_ok=True)
+
+
+def check_bind(world: Path, base: Path, checks: Checks):
+    """A filesystem mounted inside the world (a bind mount): backed up as if its files were
+    there, unlike a link, and restored as ordinary folders."""
+    started = time.monotonic()
+    inside = [p for p in world.rglob('*') if p.is_dir() and os.path.ismount(p)]
+    if not inside:
+        checks.add('bind', 'mounted inside the world', False, f'nothing is mounted inside {world}', started)
+        return
+    store, out = base / 'bind-store', base / 'bind-restored'
+    code, text = run_cli('--store', store, 'backup', world, '--no-environment')
+    if code == 0:
+        code, text = run_cli('--store', store, 'restore', '0', out)
+    problems = compare(world, out, exact=True)[0] if code == 0 else [text.strip()[-300:]]
+    if code == 0 and not any((out / p.relative_to(world)).is_dir() and not os.path.islink(out / p.relative_to(world))
+                             for p in inside):
+        problems.append('the mounted folder was not restored as a folder')
+    checks.add('bind', 'mounted inside the world', not problems, '; '.join(problems[:3]), started)
 
 
 def main():
@@ -187,17 +222,27 @@ def main():
     parser.add_argument('--work', type=Path, default=REPO / 'tmp' / 'filesystems')
     parser.add_argument('--only', nargs='+', choices=[f[0] for f in FILESYSTEMS])
     parser.add_argument('--big', action='store_true', help='also a file over 4 GB restored onto FAT32')
+    parser.add_argument('--mounted', nargs='+', type=Path, default=[],
+                        help='folders already mounted to check instead of macOS disk images (named after the folder; '
+                             'one named fat32 gets the --big check)')
+    parser.add_argument('--bind', type=Path, help='a world folder with a filesystem mounted inside it')
     args = parser.parse_args()
-    if sys.platform != 'darwin':
-        raise SystemExit('macOS only (disk images through hdiutil)')
+    if not args.mounted and not args.bind and sys.platform != 'darwin':
+        raise SystemExit('disk images through hdiutil are macOS only: give --mounted folders (tools/linux_test_mounts.sh)')
     base = args.work.resolve()
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True, exist_ok=True)  # Finder may write .DS_Store while it is removed
     world = make_world(base)
     checks = Checks()
-    for name, fs in FILESYSTEMS:
-        if not args.only or name in args.only:
-            check_filesystem(name, fs, world, base, checks, args.big)
+    if args.mounted or args.bind:
+        for mount in args.mounted:
+            check_mounted(mount.name, mount.resolve(), world, base, checks, args.big)
+        if args.bind:
+            check_bind(args.bind.resolve(), base, checks)
+    else:
+        for name, fs in FILESYSTEMS:
+            if not args.only or name in args.only:
+                check_filesystem(name, fs, world, base, checks, args.big)
     checks.print()
     shutil.rmtree(base, ignore_errors=True)
     sys.exit(1 if checks.failed else 0)
