@@ -38,7 +38,7 @@ public final class ChunkFinisher {
     @SuppressWarnings("unchecked")
     public ChunkFinisher(BackupStore store, String region, Object entry) {
         this.store = store;
-        this.region = region;
+        this.region = Manifests.rowsRegion(region, entry);
         Map<String, Object> e = entry instanceof Map ? (Map<String, Object>) entry : Collections.emptyMap();
         Object vol = e.get(Manifests.VOLATILE_KEY);
         Object ext = e.get(Manifests.EXTERNAL_KEY);

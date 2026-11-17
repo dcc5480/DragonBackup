@@ -202,7 +202,8 @@ public final class Verifier {
 
     private void verifyRegion(String key, Map<String, Object> entry, boolean deep, Result result) throws IOException {
         BackupStore reader = reader();
-        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(key);
+        String rows = Manifests.rowsRegion(key, entry);
+        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(rows);
         // Re-saved chunks' LastUpdate/InhabitedTime rows: present, intact, and listing them.
         ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
         for (String coord : finisher.volatileRefs.keySet()) {
@@ -240,12 +241,12 @@ public final class Verifier {
                 continue;
             }
             result.chunksFound.incrementAndGet();
-            if (!deep || !checked.add("chunk\0" + key + ":" + coord + "\0" + ref.version)) {
+            if (!deep || !checked.add("chunk\0" + rows + ":" + coord + "\0" + ref.version)) {
                 continue;
             }
             if (!info.isDiff && info.blobHash != null) {
                 // A full version is the region file's compressed bytes: check them directly.
-                BackupStore.Row row = reader.getChunk(key, x, z, ref.version);
+                BackupStore.Row row = reader.getChunk(rows, x, z, ref.version);
                 result.hashChecked.incrementAndGet();
                 if (row == null || !Arrays.equals(XXHash.xxh3Digest(row.data), info.blobHash)) {
                     result.mismatches.add("chunk " + key + ":" + coord + " v" + ref.version + ": full version does not match its recorded hash");
@@ -259,7 +260,7 @@ public final class Verifier {
             result.hashChecked.incrementAndGet();
             String problem;
             try {
-                Chains.Chain chain = Chains.chunkChain(reader, key, x, z, ref.version);
+                Chains.Chain chain = Chains.chunkChain(reader, rows, x, z, ref.version);
                 if (chain == null) {
                     problem = "its diff chain is broken";
                 } else {

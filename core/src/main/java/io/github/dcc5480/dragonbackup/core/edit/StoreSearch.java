@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -522,13 +523,27 @@ public final class StoreSearch {
             Map<String, Object> manifest = Manifests.load(store, snapshot);
             Map<String, Object> regions = (Map<String, Object>) manifest.get("regions");
             Map<String, Object> files = (Map<String, Object>) manifest.get("other_files");
+            // Region files whose chunks are stored under another one's path (moved by Minecraft).
+            Map<String, Object> moved = new HashMap<>();
+            for (Map.Entry<String, Object> r : regions.entrySet()) {
+                String rows = Manifests.rowsRegion(r.getKey(), r.getValue());
+                if (!rows.equals(r.getKey())) {
+                    moved.put(rows, r.getValue());
+                }
+            }
             for (Map.Entry<String, List<Match>> e : byKey.entrySet()) {
                 Match first = e.getValue().get(0);
                 Manifests.Ref ref;
                 if (first.chunk != null) {
-                    Object entry = regions.get(first.key);
-                    Object chunkRef = entry instanceof Map ? ((Map<String, Object>) entry).get(first.chunk) : null;
-                    ref = chunkRef != null ? Manifests.parseChunkRef(chunkRef) : null;
+                    ref = null;
+                    for (Object entry : new Object[]{moved.get(first.key), regions.get(first.key)}) {
+                        Object chunkRef = entry instanceof Map ? ((Map<String, Object>) entry).get(first.chunk) : null;
+                        Manifests.Ref r = chunkRef != null ? Manifests.parseChunkRef(chunkRef) : null;
+                        if (r != null && !r.removed && Manifests.rowsRegion(first.key, entry).equals(first.key)) {
+                            ref = r;
+                            break;
+                        }
+                    }
                 } else {
                     Object fileRef = files.get(first.key);
                     ref = fileRef != null ? Manifests.parseFileRef(fileRef) : null;

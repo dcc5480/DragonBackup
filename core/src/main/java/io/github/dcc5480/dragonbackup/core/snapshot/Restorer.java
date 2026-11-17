@@ -633,12 +633,13 @@ public final class Restorer {
         Path regionPath = output.resolve(key);
         try {
             BackupStore reader = reader();
+            String rows = Manifests.rowsRegion(key, entry);
             RegionWriter writer = new RegionWriter();
             ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
             byte[] table = null;
             Object tsRef = entry.get(Manifests.TIMESTAMPS_KEY);
             if (tsRef instanceof Long) {
-                table = reader.getTimestamps(key, (int) (long) (Long) tsRef);
+                table = reader.getTimestamps(rows, (int) (long) (Long) tsRef);
             }
             for (Map.Entry<String, Object> c : entry.entrySet()) {
                 String coord = c.getKey();
@@ -659,7 +660,7 @@ public final class Restorer {
                 }
                 byte[] blob;
                 try {
-                    blob = Chains.chunkBlob(reader, key, x, z, ref.version);
+                    blob = Chains.chunkBlob(reader, rows, x, z, ref.version);
                     if (blob == null) {
                         result.errors.add("chunk " + key + ":" + coord + " v" + ref.version + ": missing from the store or its diff chain is broken");
                     } else {

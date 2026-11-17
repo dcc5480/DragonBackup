@@ -759,7 +759,7 @@ public final class StoreRewriter {
                     continue;
                 }
                 Integer version = Manifests.parseChunkRef(c.getValue()).version;
-                if (version != null && changedChunkNames.contains(r.getKey() + "|" + c.getKey() + "|" + version)) {
+                if (version != null && changedChunkNames.contains(Manifests.rowsRegion(r.getKey(), r.getValue()) + "|" + c.getKey() + "|" + version)) {
                     coords.add(c.getKey());
                 }
             }
@@ -796,7 +796,7 @@ public final class StoreRewriter {
             Map<String, Object> entry = (Map<String, Object>) r.getValue();
             for (Map.Entry<String, Object> c : entry.entrySet()) {
                 Integer version = c.getKey().startsWith("_") ? null : Manifests.parseChunkRef(c.getValue()).version;
-                if (version != null && changedChunkNames.contains(r.getKey() + "|" + c.getKey() + "|" + version)) {
+                if (version != null && changedChunkNames.contains(Manifests.rowsRegion(r.getKey(), entry) + "|" + c.getKey() + "|" + version)) {
                     Map<String, Object> stripped = new ChunkMap(entry);
                     stripped.remove(Manifests.FILE_XXH3_KEY);
                     stripped.remove(Manifests.FILE_SIZE_KEY);

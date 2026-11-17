@@ -34,6 +34,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -126,6 +128,12 @@ public final class SnapshotCreator {
     private int version;
     private Map<String, Object> prevRegions = new LinkedHashMap<>();
     private Map<String, Object> prevFiles = new LinkedHashMap<>();
+    /** Region files whose chunks are stored under another path (Manifests.ROWS_KEY), by key; see planRows. */
+    private final Map<String, String> regionRows = new HashMap<>();
+    /** Region files Minecraft moved since the previous snapshot: their old path, by key (see movedFrom). */
+    private final Map<String, String> moved = new HashMap<>();
+    /** Region files that start afresh under a path of their own, their previous entry left aside. */
+    private final Set<String> freshRows = new HashSet<>();
     /** The full payload loading the previous snapshot read: the new payload's delta base, not read twice. */
     private final Manifests.FullPayload prevFull = new Manifests.FullPayload();
     /** The previous snapshot's files by folder, {path, version}, for otherPathAppend. */
@@ -546,6 +554,11 @@ public final class SnapshotCreator {
                     }
                 }
             }
+            List<String> regionKeys = new ArrayList<>();
+            for (Path path : regionFiles) {
+                regionKeys.add(SourceScan.relative(src, path));
+            }
+            planRows(regionKeys, rangeKeys);
             runOrdered(pool, regionFiles, path -> processRegion(src, path), result -> {
                 RegionResult rr = (RegionResult) result;
                 if (rr.unreadable != null && range != null) {
@@ -589,6 +602,7 @@ public final class SnapshotCreator {
                 for (String key : rangeKeys) {
                     RegionResult rr = new RegionResult();
                     rr.key = key;
+                    rr.storedAs = Manifests.rowsRegion(key, prevRegions.get(key));
                     mergeRange(rr, range);
                     writeRegion(rr);
                     rr.entry.remove(Manifests.REGION_MTIME_KEY);
@@ -819,6 +833,8 @@ public final class SnapshotCreator {
 
     static final class RegionResult {
         String key;
+        /** The region its chunks are stored under: key, unless Manifests.ROWS_KEY says otherwise. */
+        String storedAs;
         /** The source file's length. */
         long sourceBytes;
         /** Set when the file could not be read as a region file: it is backed up as an ordinary file instead. */
@@ -860,17 +876,20 @@ public final class SnapshotCreator {
     private final List<String> consumedMcc = new ArrayList<>();
 
     private void writeRegion(RegionResult rr) {
+        if (!rr.storedAs.equals(rr.key)) {
+            rr.entry.put(Manifests.ROWS_KEY, rr.storedAs);
+        }
         if (rr.timestamps != null) {
-            store.putTimestamps(rr.key, version, rr.timestamps);
+            store.putTimestamps(rr.storedAs, version, rr.timestamps);
         }
         if (rr.volatileRow != null) {
-            store.putVolatile(rr.key, version, rr.volatileRow);
+            store.putVolatile(rr.storedAs, version, rr.volatileRow);
             stats.resavedChunksSize += rr.volatileRow.length;
         }
         stats.resavedChunks += rr.resaved;
         consumedMcc.addAll(rr.consumedMcc);
         for (ChunkRow row : rr.rows) {
-            store.putChunk(rr.key, row.x, row.z, version, row.data, row.isDiff, row.contentHash, row.blobHash, row.compression);
+            store.putChunk(rr.storedAs, row.x, row.z, version, row.data, row.isDiff, row.contentHash, row.blobHash, row.compression);
         }
         stats.totalChunks += rr.total;
         stats.addedChunks += rr.added;
@@ -897,14 +916,11 @@ public final class SnapshotCreator {
         return sb.toString();
     }
 
+    /** The chunks a region file entry names as there (as a read of the file counts them: not those marked removed). */
     private static int countChunkRefs(Map<?, ?> entry) {
         int n = 0;
-        if (entry instanceof ChunkMap) {
-            n = ((ChunkMap) entry).chunkCount();
-            entry = ((ChunkMap) entry).extras();
-        }
-        for (Object k : entry.keySet()) {
-            if (!((String) k).startsWith("_")) {
+        for (Map.Entry<?, ?> c : entry.entrySet()) {
+            if (!((String) c.getKey()).startsWith("_") && !Manifests.parseChunkRef(c.getValue()).removed) {
                 n++;
             }
         }
@@ -916,10 +932,12 @@ public final class SnapshotCreator {
         long regionStart = System.nanoTime();
         RegionResult rr = new RegionResult();
         rr.key = SourceScan.relative(source, path);
+        rr.storedAs = regionRows.getOrDefault(rr.key, rr.key);
         try {
             BasicFileAttributes basic = Files.readAttributes(path, BasicFileAttributes.class);
             rr.mtime = basic.lastModifiedTime().toMillis();
-            Object prevEntryObj = prevRegions.get(rr.key);
+            // A region file Minecraft moved goes on from its old path's entry.
+            Object prevEntryObj = freshRows.contains(rr.key) ? null : prevRegions.get(moved.getOrDefault(rr.key, rr.key));
             Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
             boolean reusable = prevEntry != null && !prevEntry.containsKey(Manifests.ERROR_KEY)
                     && !prevEntry.containsKey(Manifests.EXTERNAL_KEY);  // its .mcc files may have changed
@@ -962,7 +980,7 @@ public final class SnapshotCreator {
             rr.sourceTable = table;
             if (table != null) {
                 Object prevTs = prevEntry != null ? prevEntry.get(Manifests.TIMESTAMPS_KEY) : null;
-                if (prevTs instanceof Long && Arrays.equals(reader.getTimestamps(rr.key, (int) (long) (Long) prevTs), table)) {
+                if (prevTs instanceof Long && Arrays.equals(reader.getTimestamps(rr.storedAs, (int) (long) (Long) prevTs), table)) {
                     timestampsRef = (Long) prevTs;
                 } else {
                     rr.timestamps = table;
@@ -991,7 +1009,7 @@ public final class SnapshotCreator {
                 }
             }
             Map<Integer, List<BackupStore.VersionInfo>> index = prevRefs.isEmpty()
-                    ? Collections.emptyMap() : reader.regionIndex(rr.key);
+                    ? Collections.emptyMap() : reader.regionIndex(rr.storedAs);
             Object prevVolatileObj = prevEntry != null ? prevEntry.get(Manifests.VOLATILE_KEY) : null;
             Map<String, Object> prevVolatile = prevVolatileObj instanceof Map ? (Map<String, Object>) prevVolatileObj : Collections.emptyMap();
             for (RegionFile.Chunk chunk : region.chunks()) {
@@ -1097,11 +1115,11 @@ public final class SnapshotCreator {
                 } else if (prevInfo != null && prevInfo.blobHash != null) {
                     // A full version known only by its bytes: compare uncompressed NBT. Its
                     // replay is the diff base below (a full previous version is always the base).
-                    prevReplayed = raw != null ? replayOrNull(reader, rr.key, x, z, prev.version) : null;
+                    prevReplayed = raw != null ? replayOrNull(reader, rr.storedAs, x, z, prev.version) : null;
                     identical = prevReplayed != null && Arrays.equals(raw, prevReplayed.state.raw());
                 } else {
                     // Versions stored before content hashes existed: compare contents.
-                    byte[] prevBlob = Chains.chunkBlob(reader, rr.key, x, z, prev.version);
+                    byte[] prevBlob = Chains.chunkBlob(reader, rr.storedAs, x, z, prev.version);
                     identical = prevBlob != null && (Arrays.equals(prevBlob, blob)
                             || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
                 }
@@ -1112,8 +1130,8 @@ public final class SnapshotCreator {
             }
             Map<String, Long> resaved = null;
             if (!identical && raw != null && !prev.removed
-                    && (storedType(reader, rr.key, x, z, versions, prev.version) & 0xFF) == (blob[4] & 0x7F)) {
-                resaved = resavedValues(reader, rr.key, x, z, prev.version, raw);
+                    && (storedType(reader, rr.storedAs, x, z, versions, prev.version) & 0xFF) == (blob[4] & 0x7F)) {
+                resaved = resavedValues(reader, rr.storedAs, x, z, prev.version, raw);
             }
             if (identical) {
                 rr.entry.put(coord, Manifests.sameVersionRef(prev));
@@ -1128,7 +1146,7 @@ public final class SnapshotCreator {
                 if (prevRow instanceof Long) {
                     prevValues = rr.prevVolatileRows.get(prevRow);
                     if (prevValues == null) {
-                        byte[] row = reader.getVolatile(rr.key, (int) (long) (Long) prevRow);
+                        byte[] row = reader.getVolatile(rr.storedAs, (int) (long) (Long) prevRow);
                         prevValues = row != null ? VolatileFields.decodeRow(row) : Collections.emptyMap();
                         rr.prevVolatileRows.put((Long) prevRow, prevValues);
                     }
@@ -1158,10 +1176,10 @@ public final class SnapshotCreator {
                     }
                     base = Chains.jumpBase(upToPrev, prev.version);
                     Replayed replayed = base == prev.version && prevReplayed != null ? prevReplayed
-                            : replayOrNull(reader, rr.key, x, z, base);
+                            : replayOrNull(reader, rr.storedAs, x, z, base);
                     if (replayed == null && base != prev.version) {
                         base = prev.version;
-                        replayed = replayOrNull(reader, rr.key, x, z, base);
+                        replayed = replayOrNull(reader, rr.storedAs, x, z, base);
                     }
                     if (replayed != null) {
                         int mismatches = rr.verify.mismatch;
@@ -1365,7 +1383,7 @@ public final class SnapshotCreator {
             }
         }
         byte[] prevTable = prev.get(Manifests.TIMESTAMPS_KEY) instanceof Long
-                ? reader().getTimestamps(rr.key, (int) (long) (Long) prev.get(Manifests.TIMESTAMPS_KEY)) : null;
+                ? reader().getTimestamps(rr.storedAs, (int) (long) (Long) prev.get(Manifests.TIMESTAMPS_KEY)) : null;
         byte[] table = prevTable != null ? prevTable.clone() : new byte[RegionFile.SECTOR];
         for (int x = 0; x < 32; x++) {
             for (int z = 0; z < 32; z++) {
@@ -1404,33 +1422,159 @@ public final class SnapshotCreator {
         rr.entry = merged;
     }
 
-    @SuppressWarnings("unchecked")
+    /** A dimension's folder from 1.16 on, and in it a region file (region, entities, poi). */
+    private static final Pattern DIMENSION_REGION = Pattern.compile(
+            "(|.*/)dimensions/([^/]+)/([^/]+)/((?:region|entities|poi)/r\\.-?\\d+\\.-?\\d+\\.mca)");
+
+    /**
+     * The path a region file had before Minecraft moved it, or null. 26.1 moved each vanilla
+     * dimension's region, entities and poi folders under dimensions/minecraft/&lt;dimension&gt;/:
+     * the overworld's from the world's top, the nether's from DIM-1/ and the end's from DIM1/.
+     * 1.16 put dimensions added by mods under dimensions/&lt;namespace&gt;/&lt;name&gt;/, where Forge
+     * 1.13-1.15 had them at the world's top, &lt;namespace&gt;/&lt;name&gt;/ (before, DIM&lt;number&gt;/,
+     * which no name maps to). In any folder, as a server's world_nether/ holds DIM-1/.
+     */
+    static String movedFrom(String key) {
+        Matcher m = DIMENSION_REGION.matcher(key);
+        if (!m.matches()) {
+            return null;
+        }
+        String namespace = m.group(2);
+        String dimension = m.group(3);
+        if (!namespace.equals("minecraft")) {
+            return m.group(1) + namespace + "/" + dimension + "/" + m.group(4);
+        }
+        String old = dimension.equals("overworld") ? "" : dimension.equals("the_nether") ? "DIM-1/"
+                : dimension.equals("the_end") ? "DIM1/" : null;
+        return old == null ? null : m.group(1) + old + m.group(4);
+    }
+
+    /**
+     * Where each region file's chunks are stored (Manifests.ROWS_KEY), before any is read: as
+     * the previous snapshot had them; for one Minecraft moved (movedFrom) from a path the source
+     * no longer has, with that path's versions, so its chunks diff against them and unchanged
+     * ones name them, as if it had not moved. Two region files of a snapshot never share where
+     * their chunks are stored: one that would (an old path back beside its moved copy) starts
+     * afresh under a name of its own. Chunk range backups move none (they read only some chunks).
+     */
+    private void planRows(List<String> keys, Set<String> rangeKeys) {
+        regionRows.clear();
+        moved.clear();
+        freshRows.clear();
+        Set<String> present = new HashSet<>(keys);
+        present.addAll(rangeKeys);
+        Map<String, String> claimed = new HashMap<>();
+        List<String> movedKeys = new ArrayList<>();
+        List<String> others = new ArrayList<>();
+        // Those going on from the previous snapshot with chunks first, then those moved.
+        for (String key : keys) {
+            Object prev = prevRegions.get(key);
+            String from = movedFrom(key);
+            if (holdsChunks(prev)) {
+                String rows = Manifests.rowsRegion(key, prev);
+                claimed.put(rows, key);
+                if (!rows.equals(key)) {
+                    regionRows.put(key, rows);
+                }
+            } else if (opt.range == null && !(prev instanceof Map) && from != null && !present.contains(from)
+                    && holdsChunks(prevRegions.get(from))) {
+                movedKeys.add(key);
+            } else {
+                others.add(key);
+            }
+        }
+        for (String key : rangeKeys) {
+            claimed.putIfAbsent(Manifests.rowsRegion(key, prevRegions.get(key)), key);
+        }
+        for (String key : movedKeys) {
+            String from = movedFrom(key);
+            String rows = Manifests.rowsRegion(from, prevRegions.get(from));
+            if (claimed.putIfAbsent(rows, key) == null) {
+                moved.put(key, from);
+                if (!rows.equals(key)) {
+                    regionRows.put(key, rows);
+                }
+            } else {
+                others.add(key);
+            }
+        }
+        for (String key : others) {
+            String rows = Manifests.rowsRegion(key, prevRegions.get(key));
+            if (claimed.containsKey(rows)) {
+                freshRows.add(key);
+                rows = key + "#" + version;
+                for (int n = 2; claimed.containsKey(rows); n++) {
+                    rows = key + "#" + version + "." + n;
+                }
+            }
+            claimed.put(rows, key);
+            if (!rows.equals(key)) {
+                regionRows.put(key, rows);
+            }
+        }
+    }
+
+    /** Whether a region file entry names a chunk that is there (not only removed ones). */
+    private static boolean holdsChunks(Object entry) {
+        if (!(entry instanceof Map) || ((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY)) {
+            return false;
+        }
+        for (Map.Entry<?, ?> c : ((Map<?, ?>) entry).entrySet()) {
+            if (!String.valueOf(c.getKey()).startsWith("_")) {
+                Manifests.Ref ref = Manifests.parseChunkRef(c.getValue());
+                if (ref.version != null && !ref.removed) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private void addRemovedChunks(Map<String, Object> regions) {
         for (Map.Entry<String, Object> e : prevRegions.entrySet()) {
-            if (!(e.getValue() instanceof Map)) {
+            markRemoved(regions, e.getKey(), e.getKey(), e.getValue());
+        }
+        // A moved region file's entry goes on from its old path's: its chunks not there now too.
+        for (Map.Entry<String, String> e : moved.entrySet()) {
+            if (regions.get(e.getKey()) instanceof Map) {
+                markRemoved(regions, e.getKey(), e.getValue(), prevRegions.get(e.getValue()));
+            }
+        }
+    }
+
+    /** Marks removed in the region file's entry the chunks its previous entry (prevKey's) has and it lacks. */
+    @SuppressWarnings("unchecked")
+    private static void markRemoved(Map<String, Object> regions, String key, String prevKey, Object prev) {
+        if (!(prev instanceof Map)) {
+            return;
+        }
+        Map<String, Object> prevChunks = (Map<String, Object>) prev;
+        Object currentObj = regions.get(key);
+        if (currentObj != null && !(currentObj instanceof Map)) {
+            return;
+        }
+        Map<String, Object> current = currentObj instanceof Map ? (Map<String, Object>) currentObj : new ChunkMap();
+        if (current.containsKey(Manifests.ERROR_KEY)) {
+            return;
+        }
+        // Removed chunks are marked with the versions they had, where those are stored.
+        String prevRows = Manifests.rowsRegion(prevKey, prevChunks);
+        if (currentObj == null && !prevRows.equals(key)) {
+            current.put(Manifests.ROWS_KEY, prevRows);
+        } else if (!prevRows.equals(Manifests.rowsRegion(key, current))) {
+            return;
+        }
+        for (Map.Entry<String, Object> c : prevChunks.entrySet()) {
+            if (c.getKey().startsWith("_") || current.containsKey(c.getKey())) {
                 continue;
             }
-            Map<String, Object> prevChunks = (Map<String, Object>) e.getValue();
-            Object currentObj = regions.get(e.getKey());
-            Map<String, Object> current = currentObj instanceof Map ? (Map<String, Object>) currentObj : new ChunkMap();
-            if (current.containsKey(Manifests.ERROR_KEY)) {
-                continue;
+            Object marker = Manifests.removedRef(c.getValue());
+            if (marker != null) {
+                current.put(c.getKey(), marker);
             }
-            if (currentObj != null && !(currentObj instanceof Map)) {
-                continue;
-            }
-            for (Map.Entry<String, Object> c : prevChunks.entrySet()) {
-                if (c.getKey().startsWith("_") || current.containsKey(c.getKey())) {
-                    continue;
-                }
-                Object marker = Manifests.removedRef(c.getValue());
-                if (marker != null) {
-                    current.put(c.getKey(), marker);
-                }
-            }
-            if (!current.isEmpty()) {
-                regions.put(e.getKey(), current);
-            }
+        }
+        if (!current.isEmpty()) {
+            regions.put(key, current);
         }
     }
 

@@ -405,7 +405,7 @@ public final class ChunkRestorer {
                     if (refObj != null) {
                         Manifests.Ref ref = Manifests.parseChunkRef(refObj);
                         if (ref.version != null && !ref.removed) {
-                            blob = Chains.chunkBlob(store, key, local[0], local[1], ref.version);
+                            blob = Chains.chunkBlob(store, Manifests.rowsRegion(key, entry), local[0], local[1], ref.version);
                             if (blob == null) {
                                 throw new IOException("Could not rebuild " + key + ":" + local[0] + "," + local[1] + " from the store");
                             }
@@ -468,7 +468,7 @@ public final class ChunkRestorer {
             Object entry = regions.get(key);
             BackupStore store = parts.storeOf(key);
             if (entry instanceof Map && ((Map<?, ?>) entry).get(Manifests.TIMESTAMPS_KEY) instanceof Long) {
-                snapshotTable = store.getTimestamps(key, (int) (long) (Long) ((Map<?, ?>) entry).get(Manifests.TIMESTAMPS_KEY));
+                snapshotTable = store.getTimestamps(Manifests.rowsRegion(key, entry), (int) (long) (Long) ((Map<?, ?>) entry).get(Manifests.TIMESTAMPS_KEY));
             }
             LinkedHashMap<Integer, byte[]> existing = new LinkedHashMap<>();
             LinkedHashMap<Integer, Integer> existingTs = new LinkedHashMap<>();

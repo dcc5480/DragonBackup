@@ -390,9 +390,10 @@ public final class Validator {
         }
         RegionFile region = new RegionFile(regionPath, bytes);
         BackupStore reader = reader();
+        String rows = Manifests.rowsRegion(key, entry);
         Object tsRef = entry.get(Manifests.TIMESTAMPS_KEY);
         if (tsRef instanceof Long && edited.isEmpty()) {
-            byte[] stored = reader.getTimestamps(key, (int) (long) (Long) tsRef);
+            byte[] stored = reader.getTimestamps(rows, (int) (long) (Long) tsRef);
             byte[] sourceTable = bytes.length >= 8192 ? Arrays.copyOfRange(bytes, 4096, 8192) : Arrays.copyOfRange(bytes, Math.min(4096, bytes.length), bytes.length);
             if (range != null && stored != null && stored.length == 4096 && sourceTable.length == 4096) {
                 for (int x = 0; x < 32; x++) {
@@ -418,7 +419,7 @@ public final class Validator {
                 result.error(result.chunkErrors, key + ":" + chunk.x + "," + chunk.z + " - in source but not in snapshot");
             }
         }
-        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(key);
+        Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(rows);
         ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
         for (Map.Entry<String, Object> c : entry.entrySet()) {
             String coord = c.getKey();
@@ -473,7 +474,7 @@ public final class Validator {
                 boolean ok;
                 try {
                     byte[] origRaw = Compression.decompressChunk(orig);
-                    byte[] storedRaw = Chains.chunkRaw(reader, key, x, z, ref.version);
+                    byte[] storedRaw = Chains.chunkRaw(reader, rows, x, z, ref.version);
                     VolatileFields.Located located = storedRaw != null ? VolatileFields.locate(storedRaw) : null;
                     ok = origRaw != null && located != null
                             && Arrays.equals(origRaw, VolatileFields.patch(storedRaw, located, savedValues));
@@ -514,7 +515,7 @@ public final class Validator {
             // a restore recompresses exactly as Minecraft does.)
             boolean ok;
             try {
-                Chains.Chain chain = Chains.chunkChain(reader, key, x, z, ref.version);
+                Chains.Chain chain = Chains.chunkChain(reader, rows, x, z, ref.version);
                 if (chain == null) {
                     ok = false;
                 } else if (chain.diffs.isEmpty() && Arrays.equals(orig, chain.baseBlob)) {

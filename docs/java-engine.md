@@ -647,6 +647,42 @@ three hours apart: 4.6 against 4.7 s, 14.0 against 15.7, 6.5 against 7.0, 15.1 a
 15.7 (70-85% not read: a world in active play spends its time on changed chunks). Disks
 slower than this one, or Windows' scanning of each opened file, gain more.
 
+### Region files Minecraft moved
+
+Minecraft 26.1 moved each dimension's `region/`, `entities/` and `poi/` folders under
+`dimensions/minecraft/<dimension>/` (the overworld's from the world's top, the nether's from
+`DIM-1/`, the end's from `DIM1/`). 1.16 put dimensions added by mods under
+`dimensions/<namespace>/<name>/`, where Forge 1.13-1.15 kept them at the world's top
+(`<namespace>/<name>/`; before 1.13 they were `DIM<number>/`, which no name maps to).
+Chunks are stored by region path, so before format 12 a world crossing such a move was
+stored again whole.
+
+A region file entry may hold `_rows`: the region its chunks, timestamp and re-saved rows
+are stored under, when not its own path (`Manifests.rowsRegion`). A backup finds the moved
+files before reading any (`SnapshotCreator.planRows`): a path `movedFrom` maps to an old one
+that the previous snapshot holds chunks for, and the source no longer has, gets `_rows`
+naming the old path's region and goes on from the old path's entry. Its unchanged chunks name
+the old versions, changed ones are diffs of them, and later snapshots carry `_rows` on, so
+chains and version numbers continue as if it had not moved, with nothing recorded per chunk
+(one short value per moved region file, written once in a full payload, as payload deltas
+carry only what changed). The old path's entry keeps its chunks marked removed, and the
+moved one marks removed those it no longer has, so a chunk that comes back is compared
+with its old version as for a file that never moved. Two region
+files of a snapshot never share a region: an old path that comes back beside its moved copy
+(an older game opening the world again) starts afresh as `<path>#<snapshot>`. Chunk range
+backups move nothing. Measured on a 1.14.1 world upgraded step by step (85 MB): the step
+from 1.21.11 to 26.3 stored 7.2 MB instead of 53 MB (6.2 instead of 43 MB with
+`--forceUpgrade`); the rest is chunks the game rewrote.
+
+Everything that reads stored chunks goes through `rowsRegion`. Store edits name a version by
+the region it is stored under: `remove` and `delete` keep what an entry stored elsewhere
+still names. `remove` of a moved path deletes its versions in the old path's region only
+where it has seen every entry stored there: it reads snapshots newest first, so a moved path
+comes before its old path's entries; otherwise those versions stay. `move-private` copies the
+old path's region with a moved file, and `find` lists the snapshots a version is in under
+either path. Other data 26.1 moved (players' files, `data/`) is stored again
+([future work](future-work.md)).
+
 Format 11 stores need no change; a format 11
 engine refuses a format 12 store, which it would restore without its times.
 

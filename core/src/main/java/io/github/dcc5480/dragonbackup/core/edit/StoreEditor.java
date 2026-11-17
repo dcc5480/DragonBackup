@@ -125,13 +125,32 @@ public final class StoreEditor {
         boolean legacyKeys = EditFinish.legacyKeys(store, manifests);
         // Snapshot keys are as Manifests.load gives them (legacy keys with '/'); stored keys
         // in a store with legacy keys may still hold backslash separators.
-        Collector collector = new Collector(store, lastSnapshot, legacyKeys,
-                key -> selects.test(key) || (legacyKeys && selects.test(key.replace('\\', '/'))));
+        java.util.function.Predicate<String> scope = key -> selects.test(key) || (legacyKeys && selects.test(key.replace('\\', '/')));
+        Collector collector = new Collector(store, lastSnapshot, legacyKeys, scope);
         collector.progress = progress;
-        for (int v : manifests.keySet()) {
+        // A region file Minecraft moved keeps its chunks under its old path (Manifests.ROWS_KEY):
+        // removing it may delete versions there too, but only where every entry stored under
+        // that path is named. Newest first, so a moved path is seen before its old path's entries.
+        Set<String> movedRows = new java.util.HashSet<>();
+        Set<String> unnamedRows = new java.util.HashSet<>();
+        java.util.function.Predicate<String> regionScope = rows -> scope.test(rows) || movedRows.contains(rows);
+        collector.regionScope = regionScope;
+        for (int v : manifests.descendingKeySet()) {
             Map<String, Object> m = Manifests.load(store, v);
             Map<String, Object> regions = new LinkedHashMap<>(PayloadEdits.section(m, "regions"));
             Map<String, Object> files = new LinkedHashMap<>(PayloadEdits.section(m, "other_files"));
+            for (Map.Entry<String, Object> e : regions.entrySet()) {
+                String rows = Manifests.rowsRegion(e.getKey(), e.getValue());
+                if (!rows.equals(e.getKey()) && selects.test(e.getKey()) && !unnamedRows.contains(rows)) {
+                    movedRows.add(rows);
+                }
+            }
+            for (Map.Entry<String, Object> e : regions.entrySet()) {
+                String rows = Manifests.rowsRegion(e.getKey(), e.getValue());
+                if (!regionScope.test(rows)) {
+                    unnamedRows.add(rows);
+                }
+            }
             if (selected.contains(v)) {
                 Set<String> removed = new TreeSet<>();
                 for (String key : files.keySet()) {
@@ -150,7 +169,7 @@ public final class StoreEditor {
                     result.removed.put(v, new ArrayList<>(removed));
                 }
             }
-            collector.name(regions, files, selects);
+            collector.name(regions, files, selects, regionScope);
         }
         if (dryRun) {
             result.collected = collector.plan();

@@ -68,6 +68,11 @@ public final class Manifests {
     public static final String REGION_SAMPLE_KEY = "_sample";
     /** Store format 12. A region file's modification time, as {@link #MTIME_KEY}. */
     public static final String REGION_MTIME_KEY = "_mtime";
+    /** Store format 12. The region its chunks (and timestamp and re-saved rows) are stored
+     *  under, when not its own path: a region file Minecraft moved (26.1's dimensions/ layout)
+     *  goes on with the versions of its old path, which earlier snapshots name (see
+     *  SnapshotCreator.movedFrom, {@link #rowsRegion}). */
+    public static final String ROWS_KEY = "_rows";
     /** Store format 12. A file's modification time, in milliseconds since 1970: a file entry
      *  {"ref": ..., "mtime": time}. Snapshots from before have none (restored files then have
      *  the time of the restore). */
@@ -335,6 +340,12 @@ public final class Manifests {
     public static String sample(Object entry, boolean region) {
         Object s = entry instanceof Map ? ((Map<?, ?>) entry).get(region ? REGION_SAMPLE_KEY : SAMPLE_KEY) : null;
         return s instanceof String ? (String) s : null;
+    }
+
+    /** The region a region file entry's chunks are stored under: its {@link #ROWS_KEY}, else its own key. */
+    public static String rowsRegion(String key, Object entry) {
+        Object rows = entry instanceof Map ? ((Map<?, ?>) entry).get(ROWS_KEY) : null;
+        return rows instanceof String ? (String) rows : key;
     }
 
     /** A file or region file entry's modification time, or null. */

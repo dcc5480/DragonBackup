@@ -285,8 +285,15 @@ public final class PartMover {
         Predicate<String> moving = key -> regionKeys.contains(key) || fileKeys.contains(key);
 
         // 1. The versions, where they go.
-        progress.stage("Copying", regionKeys.size() + fileKeys.size(), 0);
-        for (String key : regionKeys) {
+        // A region file Minecraft moved has its chunks under its old path (Manifests.ROWS_KEY).
+        Set<String> regionRows = new TreeSet<>();
+        for (Map<String, Object>[] p : plan.values()) {
+            for (Map.Entry<String, Object> e : p[0].entrySet()) {
+                regionRows.add(Manifests.rowsRegion(e.getKey(), e.getValue()));
+            }
+        }
+        progress.stage("Copying", regionRows.size() + fileKeys.size(), 0);
+        for (String key : regionRows) {
             result.rowsCopied += target.copyRowsFrom(source, key, true);
             progress.items(1);
         }

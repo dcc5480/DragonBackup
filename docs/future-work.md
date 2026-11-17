@@ -28,13 +28,23 @@ chain would give that space back, but means decoding and diffing every version a
 (slow for region files), and is rarely needed: an option on the moves, or a separate
 command, if stores show it matters.
 
-**Diffs across a moved path.** Minecraft 26.1 moved the overworld, Nether and End from
-`region/`, `DIM-1/` and `DIM1/` (with their `entities/` and `poi/`) to
-`dimensions/minecraft/<dimension>/`. Chunks are diffed only against the same region file's
-earlier versions, so a world crossing 26.1 is stored whole once. Dimensions added by mods
-were already under `dimensions/` (since 1.16) and do not move. Diffing against the old path
-means recording a diff base's region file, not only its version: a store format change.
-26.1 also moves other world data, which matters far less.
+**Other moved paths.** Region files Minecraft moved (26.1's vanilla dimensions, 1.16's mod
+dimensions) go on with their old path's versions (store format 12, `_rows`; java-engine.md). The rest of what 26.1 moved is stored
+again once: players' files (`playerdata/` to `players/data/`, with `advancements/` and
+`stats/`) and `data/` (per dimension). Identical files of 4 KiB or more are stored once
+wherever they are, so this costs only the small and the changed ones, a few KB to a few MB.
+Diffing a moved file against its old path's version would take the same kind of pairing
+by path. Two other moves could use `_rows` as they are:
+
+- A mod renaming a dimension (its folder under `dimensions/<mod>/`) in an update. No table
+  can list these; a backup could pair a region folder
+  that disappeared with one that appeared in the same snapshot when their region files have
+  the same names and the same content for most chunks (by the content hashes stored).
+  Rare, and a wrong pair costs only time (diffs no smaller than whole chunks are stored
+  whole), never correctness.
+- Worlds from 1.12 and earlier, whose mod dimensions were `DIM<number>/`: the same pairing
+  would find them, but such worlds hardly ever cross into 1.13 or later with their mods (no
+  conversion), and 1.13 rewrites every chunk anyway (next).
 
 **Diffs across a format conversion.** Minecraft converts chunks to new formats (1.13's
 block names, 1.18's taller worlds), and a converted chunk shares almost nothing byte-wise

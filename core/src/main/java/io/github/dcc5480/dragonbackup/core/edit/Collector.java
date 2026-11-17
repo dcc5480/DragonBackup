@@ -101,6 +101,8 @@ public final class Collector {
     private final int lastVersion;
     private final UnaryOperator<String> name;
     private final Predicate<String> scope;
+    /** Which region files as stored may lose versions (scope, unless an edit widens it). */
+    Predicate<String> regionScope;
     private final ChunkDiffs.VerifyStats verify = new ChunkDiffs.VerifyStats();
     private final Map<String, Set<Integer>> namedFiles = new HashMap<>();
     private final Map<String, LongSet> namedChunks = new HashMap<>();
@@ -125,11 +127,21 @@ public final class Collector {
         this.lastVersion = lastVersion;
         this.name = legacyKeys ? k -> k.replace('\\', '/') : k -> k;
         this.scope = scope;
+        this.regionScope = scope;
     }
 
     /** Records what a snapshot that stays names (its payload as it will be). */
-    @SuppressWarnings("unchecked")
     void name(Map<String, Object> regions, Map<String, Object> files, Predicate<String> keys) {
+        name(regions, files, keys, keys);
+    }
+
+    /**
+     * As above, regionKeys telling which regions as stored (a region file's own path, or the one
+     * its chunks are stored under: Manifests.ROWS_KEY) are named: every entry stored under a
+     * region in scope must be, whatever its own path.
+     */
+    @SuppressWarnings("unchecked")
+    void name(Map<String, Object> regions, Map<String, Object> files, Predicate<String> keys, Predicate<String> regionKeys) {
         for (Map.Entry<String, Object> e : files.entrySet()) {
             Integer version = keys.test(e.getKey()) ? Manifests.parseFileRef(e.getValue()).version : null;
             if (version != null) {
@@ -137,10 +149,14 @@ public final class Collector {
             }
         }
         for (Map.Entry<String, Object> r : regions.entrySet()) {
-            if (!(r.getValue() instanceof Map) || !keys.test(r.getKey())) {
+            if (!(r.getValue() instanceof Map)) {
                 continue;
             }
-            String region = name.apply(r.getKey());
+            String rows = Manifests.rowsRegion(r.getKey(), r.getValue());
+            if (!regionKeys.test(rows)) {
+                continue;
+            }
+            String region = name.apply(rows);
             for (Map.Entry<String, Object> c : ((Map<String, Object>) r.getValue()).entrySet()) {
                 String k = c.getKey();
                 if (k.equals(Manifests.TIMESTAMPS_KEY)) {
@@ -189,7 +205,7 @@ public final class Collector {
         }
         List<String> regions = new ArrayList<>();
         for (String region : store.regionPathList()) {
-            if (scope.test(region)) {
+            if (regionScope.test(region)) {
                 regions.add(region);
             }
         }
