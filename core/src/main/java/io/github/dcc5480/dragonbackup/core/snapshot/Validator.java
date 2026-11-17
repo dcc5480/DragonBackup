@@ -161,6 +161,9 @@ public final class Validator {
      * snapshot before it.
      */
     public boolean onlyChunkRange;
+    /** A partial snapshot (Manifests.PARTIAL_KEY): what the source lacks was listed as in the
+     *  snapshot before, so it is not looked for (set from the manifest; the private part's from its snapshot's). */
+    private boolean partial;
 
     /** Paths (regions and files) the backup did not read again, and those of its private part: not read (see above). */
     public java.util.Set<String> notReadAgain = Collections.emptySet();
@@ -185,6 +188,7 @@ public final class Validator {
     @SuppressWarnings("unchecked")
     public Result validate(int version, Path source, int maxErrors) throws IOException {
         Map<String, Object> manifest = Manifests.load(store, version);
+        partial |= Manifests.isPartial(manifest);
         Result result = new Result(maxErrors);
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "dragonbackup-validate");
@@ -282,6 +286,7 @@ public final class Validator {
             Validator part = new Validator(priv, threads, full);
             part.notReadAgain = privateNotReadAgain;
             part.onlyChunkRange = onlyChunkRange;
+            part.partial = partial;
             part.onRegionProcessed = onRegionProcessed;
             part.onFileProcessed = onFileProcessed;
             result.add(part.validate(((Number) version).intValue(), source, maxErrors));
@@ -358,7 +363,7 @@ public final class Validator {
                     live++;
                 }
             }
-            if (live > 0 || (range == null && Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY)))) {
+            if (!partial && (live > 0 || (range == null && Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY))))) {
                 result.chunksInvalid.addAndGet(live);
                 result.error(result.chunkErrors, key + " - region file missing from source");
             }
@@ -446,6 +451,9 @@ public final class Validator {
             int x = Integer.parseInt(coord.substring(0, comma).trim());
             int z = Integer.parseInt(coord.substring(comma + 1).trim());
             byte[] orig = region.chunkBlob(x, z);
+            if (orig == null && partial) {
+                continue;  // cut off: listed as before
+            }
             if (orig == null) {
                 result.chunksInvalid.incrementAndGet();
                 result.error(result.chunkErrors, key + ":" + coord + " - in snapshot but not in source");
@@ -560,7 +568,9 @@ public final class Validator {
         }
         Path orig = source.resolve(key);
         if (!Files.exists(orig)) {
-            result.filesMissingInOriginal.add(key);
+            if (!partial) {
+                result.filesMissingInOriginal.add(key);
+            }
             return;
         }
         Manifests.Ref ref = Manifests.parseFileRef(info);

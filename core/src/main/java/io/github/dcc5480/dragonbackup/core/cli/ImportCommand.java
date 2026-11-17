@@ -6,6 +6,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
@@ -49,6 +50,8 @@ final class ImportCommand {
     private final boolean quiet;
     private final int threads;
     private final List<String> warnings = new ArrayList<>();
+    /** The current item's sources whose zip was cut off, by source key (see partial). */
+    private final Map<String, ImportSources.Partial> partials = new HashMap<>();
     /** The environment store (opened with the first environment), its path and name. */
     private BackupStore envStore;
     private Path envStorePath;
@@ -230,6 +233,7 @@ final class ImportCommand {
             sort = "saved";
         }
         boolean skipUnreadable = a.flag("--skip-unreadable");
+        SourceTimes.cutOffZips = !a.flag("--no-partial");
         List<Unreadable> unreadable = new ArrayList<>();
         if (sort.equals("saved")) {
             orderBySaveTime(items, worldPath, unreadable);
@@ -331,6 +335,7 @@ final class ImportCommand {
                 if (it.done()) {
                     continue;
                 }
+                partials.clear();
                 prefetch(downloader, downloads, items, i, temp);
                 String prefix = String.format("[%" + String.valueOf(items.size()).length() + "d/%d] %s", i + 1, items.size(), it.label());
                 Map<String, Path> roots = new HashMap<>();   // source key -> fetched or extracted root
@@ -355,8 +360,12 @@ final class ImportCommand {
                                 if (ImportSources.isArchive(fetched)) {
                                     root = temp.resolve("extracted-" + roots.size());
                                     ImportSources.deleteTree(root);
-                                    ImportSources.extract(fetched, root);
+                                    ImportSources.Partial part = ImportSources.extract(fetched, root, !a.flag("--no-partial"));
                                     cleanup.add(root);
+                                    if (part != null) {
+                                        part.root = root;
+                                        partials.put(s.key, part);
+                                    }
                                 }
                                 extractSeconds += seconds(t1);
                                 roots.put(s.key, root);
@@ -443,6 +452,7 @@ final class ImportCommand {
                             meta.put("linked_environment_name", envName);
                         }
                         opt.metadata = meta;
+                        partial(s, world, null, opt, meta, prefix);
                         TerminalProgress meter = TerminalProgress.start(err, quiet, prefix);
                         if (meter != null) {
                             opt.scan = io.github.dcc5480.dragonbackup.core.snapshot.SourceScan.scan(world, true, policy);
@@ -770,6 +780,7 @@ final class ImportCommand {
             }
             meta.put("policy_patterns", new ArrayList<Object>(policy.patterns));
             opt.metadata = meta;
+            partial(s, envDir, world, opt, meta, prefix + ": environment");
             SnapshotCreator creator = new SnapshotCreator(envStore, opt);
             s.version = creator.create(envDir);
             env.unchanged = creator.unchanged;
@@ -837,7 +848,8 @@ final class ImportCommand {
                 try {
                     if (rest.world == null) {
                         rest.sortTime = SourceTimes.read(it.env.key, false, null, false).sortTime();
-                    } else if (!it.env.isUrl() && ".zip".equals(ImportSources.archiveSuffix(it.env.key))) {
+                    } else if (!it.env.isUrl() && ".zip".equals(ImportSources.archiveSuffix(it.env.key))
+                            && !(SourceTimes.cutOffZips && ImportSources.cutOff(Paths.get(it.env.key)))) {
                         ImportSources.openZip(Paths.get(it.env.key), StandardCharsets.UTF_8).close();
                     }
                 } catch (IOException e) {
@@ -963,6 +975,69 @@ final class ImportCommand {
             out.println(line);
             out.flush();
         }
+    }
+
+    /**
+     * A snapshot of root (a world, or an environment leaving out world) whose source zip was
+     * cut off (ImportSources.Partial; --no-partial: never): marks it partial
+     * (Manifests.PARTIAL_KEY, and its name says so), so what the zip lost is listed as in the
+     * snapshot before; moves what was read of the member cut, unless a region file (whose whole
+     * chunks are kept in place), to .dragonbackup-partial/, so it is not backed up as the file;
+     * and writes what the zip held whole to the store's log.
+     */
+    private void partial(Source s, Path root, Path leaveOut, SnapshotCreator.Options opt, Map<String, Object> meta, String prefix)
+            throws IOException {
+        ImportSources.Partial part = partials.get(s.key);
+        if (part == null) {
+            return;
+        }
+        String archive = s.key.substring(Math.max(s.key.lastIndexOf('/'), s.key.lastIndexOf('\\')) + 1);
+        List<String> whole = new ArrayList<>();
+        for (String name : part.whole) {
+            Path f = part.root.resolve(name).normalize();
+            if (f.startsWith(root) && (leaveOut == null || !f.startsWith(leaveOut)) && !f.equals(root)) {
+                whole.add(SourceScan.relative(root, f));
+            }
+        }
+        String cut = null;
+        if (part.cut != null) {
+            Path f = part.root.resolve(part.cut).normalize();
+            if (f.startsWith(root) && (leaveOut == null || !f.startsWith(leaveOut))) {
+                cut = SourceScan.relative(root, f);
+                if (part.cutRegion) {
+                    opt.partialRegion = cut;
+                    opt.lostChunks = part.lostChunks;
+                } else if (Files.exists(f)) {
+                    Path kept = root.resolve(Manifests.PARTIAL_FOLDER + cut);
+                    Files.createDirectories(kept.getParent());
+                    Files.move(f, kept);
+                }
+            }
+        }
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("reason", "cut-off zip");
+        info.put("archive", archive);
+        info.put("members_whole", (long) whole.size());
+        info.put("member_cut", cut);
+        if (cut != null) {
+            info.put("member_cut_bytes_read", part.cutBytes);
+            if (part.cutRegion) {
+                info.put("member_cut_chunks_lost", part.lostChunks == null ? null : (long) part.lostChunks.size());
+            } else {
+                info.put("member_cut_kept_as", Manifests.PARTIAL_FOLDER + cut);
+            }
+        }
+        meta.put(Manifests.PARTIAL_KEY, info);
+        opt.partial = true;
+        opt.name = "Partial: cut-off zip" + (opt.name != null ? " (" + opt.name + ")" : "");
+        warn(prefix + ": " + archive + " is cut off" + (cut != null ? " in " + cut : "") + "; " + whole.size()
+                + " file(s) in it read whole. The snapshot is partial: what the zip lost is listed as in the snapshot"
+                + " before, and restores refuse it unless --allow-partial (the store's log lists what it held)", null);
+        Collections.sort(whole);
+        Log.info(prefix + ": partial snapshot from " + archive + ": read whole: " + Json.write(whole, false)
+                + (cut != null ? "; cut in: " + cut + " (" + part.cutBytes + " bytes read"
+                + (part.cutRegion ? (part.lostChunks != null ? ", " + part.lostChunks.size() + " chunk(s) cut off, the rest kept"
+                : ", its header cut: not kept") : ", kept as " + Manifests.PARTIAL_FOLDER + cut) + ")" : "; cut between files"));
     }
 
     private void warn(String line, List<String> details) {

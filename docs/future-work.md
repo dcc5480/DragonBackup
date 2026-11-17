@@ -42,14 +42,32 @@ by path. Two other moves could use `_rows` as they are:
   the same names and the same content for most chunks (by the content hashes stored).
   Rare, and a wrong pair costs only time (diffs no smaller than whole chunks are stored
   whole), never correctness.
-- Worlds from 1.12 and earlier, whose mod dimensions were `DIM<number>/`: the same pairing
-  would find them, but such worlds hardly ever cross into 1.13 or later with their mods (no
-  conversion), and 1.13 rewrites every chunk anyway (next).
+- Mod dimensions across 1.13. Forge 1.12 and earlier kept them as `DIM<number>/`, the
+  number given by each mod's config (or the world's), and Forge 1.13-1.15 as
+  `<namespace>/<name>/`, so no table maps one to the other. The same pairing by content
+  would find them, or the game itself: the mods could record, at each backup, which
+  dimension each folder holds (Forge 1.12's DimensionManager knows each number's dimension
+  type; 1.13 and later give each dimension its registry name), and a later backup would
+  pair the folders whose recorded dimensions match. Names from before and after a mod's
+  1.13 port do not always match, so it would still need the content check. Little would
+  come of it: such worlds hardly ever cross into 1.13 with their mods (most mods offered no
+  conversion), and 1.13 rewrites every chunk anyway (next), so the diffs would be no
+  smaller than whole chunks; the pairing would only keep each dimension's history under
+  one stored region.
 
 **Diffs across a format conversion.** Minecraft converts chunks to new formats (1.13's
 block names, 1.18's taller worlds), and a converted chunk shares almost nothing byte-wise
 with its old version, so it is stored whole. Converting the stored version the same way
-before diffing would need Minecraft's own conversion.
+before diffing would need Minecraft's own conversion. (1.13 also renamed mod dimensions'
+folders, above; vanilla's own kept `DIM-1/` and `DIM1/` until 26.1.)
+
+**`remove` across moved paths.** `remove --path` takes out the paths its patterns select,
+as they are named in each snapshot. A region file Minecraft moved has another path from
+the move on (its chunks stored under the old one, `_rows`), so `--path /region/` removes
+the overworld up to 26.1 and leaves it from 26.1 on, and the reverse. Someone erasing a
+dimension may not know it moved. `remove` could name the moved paths it left (from `_rows`:
+"dimensions/minecraft/overworld/region/ goes on from region/; add it to remove both"), or
+an option could follow moves both ways.
 
 **Mods that rewrite rebuildable caches.** Some mods keep large caches they can rebuild
 (map mods' rendered tiles, for example), rewritten as play goes on and stored whole each
@@ -227,13 +245,11 @@ names what does not. Beyond that:
 
 ## Import
 
-- **Recovering cut-off zips**: a zip copied while it was still being written (for example
-  by rsync while a backup mod was writing it) has no central directory at its end, so
-  `import` names it and skips it (`--skip-unreadable`). The members written before the
-  cut are usually intact, each with its own local header and checksum, so most of such
-  a world could be recovered by reading the local headers in order and keeping each
-  member whose data and CRC check out. The snapshot would then be marked as partial
-  (which files are missing is not knowable from the zip alone).
+- **More from the file a zip was cut in.** A partial snapshot (java-engine.md) keeps what
+  was read of it as `.dragonbackup-partial/<path>`, and of a region file its whole chunks.
+  An NBT file cut short (a `level.dat`, a player file) could give back its tags up to the
+  cut, and the region file's chunk at the cut what of it decompresses; neither is worth
+  it until someone needs it.
 
 ## In game
 

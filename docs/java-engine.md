@@ -1011,6 +1011,48 @@ after a full one gives its range from itself, the first's range (outside the sec
 the first, and the rest from the full backup. `restore-chunks` puts back its chunks, and
 warns when asked for chunks outside its range.
 
+## Partial snapshots (cut-off zips)
+
+A zip copied while it was still being written (by rsync while a backup mod wrote it, say)
+ends early: it has no central directory, and `import` could not read it before store
+format 12. Its members are written one after another, each with its own header and
+checksum, so every member before the cut is whole, the one the cut falls in is not, and
+those after it are gone, with their names. `import` reads such a zip member by member
+(`ImportSources.recoverZip`, Java's ZipInputStream: each member's checksum checked; ordering
+by save time reads it the same way, `SourceTimes`), unless `--no-partial`.
+
+The snapshot is partial, built as a chunk range backup is: what the source has is backed
+up, and what it lacks (region files, files, the empty folders the previous snapshot had)
+is listed as in the previous snapshot (`SnapshotCreator.Options.partial`, `carryMissing*`).
+Nothing in the zip tells a file it lost from one deleted since, so the snapshot does not
+try. A region file the cut falls in keeps the chunks wholly before the cut that decompress
+(each zlib chunk has its own checksum; `keepWholeChunks`), with the header's other entries
+cleared and its timestamp table kept; its other chunks, which the header says were there,
+are listed as before, with their re-saved values and oversized-chunk markers, and the entry
+has no whole-file hash, size, time or sample. Cut in its header (its first 8 KiB), the file
+is left out and listed as before. Any other file the cut falls in is listed as before, and
+what was read of it is kept beside it as `.dragonbackup-partial/<path>`, which no restore
+writes unless a `restore-files` pattern names that folder: a file cut short (a `level.dat`)
+could break the world in its place, while its start may still help someone recover it.
+
+The metadata says so, and so does the name (`Partial: cut-off zip (<the source's label>)`,
+which `list` and the mods show):
+
+```json
+"partial": {"reason": "cut-off zip", "archive": "world-b.zip", "members_whole": 4,
+  "member_cut": "region/r.1.0.mca", "member_cut_bytes_read": 51200, "member_cut_chunks_lost": 10,
+  "listed_as_before_from": 0, "region_files_as_before": 0, "chunks_as_before": 10, "files_as_before": 2}
+```
+
+and the store's log (private, `private/logs/`) lists every member read whole and the one
+cut. `restore` and `restore-chunks` refuse a partial snapshot unless `--allow-partial`,
+which the mods never pass, so it cannot be restored in game; `restore-files` restores its
+files one by one (those listed as before come from the snapshot before). Validation and the
+import's restore check compare only what the source has. The next backup goes on from it
+as from any snapshot, so a whole copy of the world after a partial one is stored as after
+the snapshot before (chunks the partial one listed as before are diffed against their
+versions, not stored again whole).
+
 ## Restore paths
 
 Every restore checks the paths a snapshot names before writing anything, and refuses one

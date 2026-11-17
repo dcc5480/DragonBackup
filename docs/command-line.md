@@ -510,11 +510,22 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
     the same hashes.
   - At the end, `verify all --deep` checks the whole store (and the environment store).
   - The first failure stops the import with exit status 1, and a failed download is kept.
-  - Sources that cannot be read, such as a zip cut off because it was copied while it was
-    still being written, are listed with the reason before anything is imported (with
-    `--sort given`, when their turn comes). `--skip-unreadable` imports the rest instead
-    and lists them as warnings and in the report (`"skipped"`); when only one source of a
-    world and environment pair cannot be read, the other is still imported on its own.
+  - Sources that cannot be read, such as an empty file, are listed with the reason before
+    anything is imported (with `--sort given`, when their turn comes). `--skip-unreadable`
+    imports the rest instead and lists them as warnings and in the report (`"skipped"`);
+    when only one source of a world and environment pair cannot be read, the other is still
+    imported on its own.
+- **Cut-off zips:** a zip copied while it was still being written ends early. Everything
+  in it before the cut is whole, and is imported as a partial snapshot, named `Partial:
+  cut-off zip (...)`. What the zip lost is listed as it was in the snapshot before (as a
+  [chunk range backup](java-engine.md#chunk-range-backups) lists the rest of the world), so the next
+  snapshot is stored as small as usual; a region file the cut falls in keeps its whole
+  chunks. Nothing tells a file the zip lost from one deleted since, so a partial snapshot is
+  not restored unless you ask (`restore --allow-partial`; never in game), and the store's
+  log lists exactly what the zip held. `restore-files` restores its files one by one. What
+  was read of any other file the cut falls in is kept as `.dragonbackup-partial/<path>`,
+  restored only by `restore-files --path /.dragonbackup-partial/`. `--no-partial` treats
+  cut-off zips as unreadable instead.
 - **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
   sources out of order or tied, and damaged region files (kept as ordinary files, see
   [validation](validation.md)) go to the terminal and the store's log. `--exclude`,

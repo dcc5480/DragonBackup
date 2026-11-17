@@ -660,6 +660,11 @@ public final class Main {
                 c2 = new int[]{c2[0] >> 4, c2[1] >> 4};
             }
             String dimension = a.one("--dimension") != null ? a.one("--dimension") : "overworld";
+            Map<String, Object> main = Manifests.loadMain(store, version);
+            if (Manifests.isPartial(main) && !a.flag("--allow-partial")) {
+                err.println("Error: " + ModCommands.partialRefusal(version, main));
+                return 1;
+            }
             Map<String, Object> regions = ChunkRestorer.allRegions(store, Manifests.load(store, version));
             String regionDir;
             try {

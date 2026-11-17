@@ -152,8 +152,8 @@ def test_removing_only_the_moved_path_keeps_the_old_snapshots(tmp_path):
     before = chunk_rows(store, 'region/r.0.0.mca')
     result = json.loads(cli('--store', str(store), 'remove', '--path', 'dimensions/', '--json').stdout)
     assert result['removed'], result
-    # Snapshot 0 still names the old path's versions: none of them go.
-    assert chunk_rows(store, 'region/r.0.0.mca') <= before
+    # Those only the moved path named go; snapshot 0's stay.
+    assert 0 < chunk_rows(store, 'region/r.0.0.mca') < before
     restores_exactly(store, tmp_path, worlds, lambda i, rel: rel.startswith('dimensions/'))
 
 

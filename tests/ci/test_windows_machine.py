@@ -203,18 +203,20 @@ def test_a_drive_mounted_in_the_folder_is_kept_as_a_link(tmp_path):
         subprocess.run(['diskpart', '/s', str(script)], capture_output=True)
 
 
-@pytest.mark.skipif(os.name != 'nt' or not _administrator(), reason='making a FAT32 drive needs an administrator')
-def test_a_fat32_drive_names_the_links_and_files_it_cannot_hold(tmp_path):
-    """Restores onto a FAT32 drive (a USB stick, as Windows formats them), which holds no links
-    and no file over 4 GB: the links are named and the rest restored; a file over 4 GB fails the
-    restore by name, with what FAT32 cannot do (Windows' own words for it may differ from
-    macOS's, which tools/filesystems.py checks). Writes about 8 GB in the temporary folder."""
-    mount = tmp_path / 'fat32'
+@pytest.mark.skipif(os.name != 'nt' or not _administrator(), reason='making a FAT32 or exFAT drive needs an administrator')
+@pytest.mark.parametrize('fs', ['fat32', 'exfat'])
+def test_a_fat32_drive_names_the_links_and_files_it_cannot_hold(tmp_path, fs):
+    """Restores onto a FAT32 drive (a USB stick, as Windows formats them) or an exFAT one (larger
+    sticks and SD cards), which hold no links: the links are named and the rest restored. FAT32
+    holds no file over 4 GB either: such a file fails the restore by name, with what FAT32
+    cannot do (Windows' own words for it may differ from macOS's, which tools/filesystems.py
+    checks). Writes about 8 GB in the temporary folder for FAT32."""
+    mount = tmp_path / fs
     mount.mkdir()
-    disk = tmp_path / 'fat32.vhdx'
+    disk = tmp_path / f'{fs}.vhdx'
     script = tmp_path / 'diskpart.txt'
     script.write_text(f'create vdisk file="{disk}" maximum=4400 type=expandable\nselect vdisk file="{disk}"\n'
-                      f'attach vdisk\ncreate partition primary\nformat fs=fat32 quick\nassign mount="{mount}"\n')
+                      f'attach vdisk\ncreate partition primary\nformat fs={fs} quick\nassign mount="{mount}"\n')
     subprocess.run(['diskpart', '/s', str(script)], check=True, capture_output=True)
     try:
         world = _world(tmp_path)
@@ -229,6 +231,8 @@ def test_a_fat32_drive_names_the_links_and_files_it_cannot_hold(tmp_path):
         assert proc.returncode == 0, text
         assert (mount / 'world' / 'data' / 'notes.txt').read_text() == 'kept'
         assert '1 symbolic link(s) could not be made again' in text and 'data-link' in text, text
+        if fs != 'fat32':
+            return
 
         big = tmp_path / 'big'
         write_world(big, VERSION, 'a')

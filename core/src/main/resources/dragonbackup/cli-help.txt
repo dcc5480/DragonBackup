@@ -387,6 +387,10 @@ Options:
                            restored if more; 0: none). A restore without room for the
                            snapshot and that is refused, writing nothing; one that would
                            leave less stops before it does
+  --allow-partial          Restore a partial snapshot (imported from a zip cut off before
+                           its end; list shows "Partial: cut-off zip"), which lists what
+                           the zip lost as the snapshot before had it. Refused without it,
+                           and never done in game
 
 Examples:
   PROG --store dragon_backups/MyWorld restore 12 restored/MyWorld
@@ -411,6 +415,10 @@ everything. Region files that match are rebuilt whole. SNAPSHOT is a snapshot nu
 
 Use the world's store for world files, and the environment store
 (dragon_backups/_environments/<name>) for mods, configs and other game files.
+
+A partial snapshot (imported from a zip cut off before its end) keeps what was read of the
+file the zip was cut in as .dragonbackup-partial/<its path>, restored only by a pattern
+that names that folder (--path /.dragonbackup-partial/), never in the file's place.
 
 Examples:
   PROG --store dragon_backups/MyWorld restore-files 12 out --path /level.dat
@@ -442,6 +450,7 @@ Options:
   --force                Restore chunks that would otherwise be refused
   --keep-free SIZE       Space to keep free on WORLD's disk (default auto: 1 GB; 0: none);
                          with less the restore is refused, changing nothing
+  --allow-partial        Restore from a partial snapshot (see "help restore")
 
 Examples:
   PROG --store dragon_backups/MyWorld restore-chunks 12 saves/MyWorld --from -4,-4 --to 3,3
@@ -535,8 +544,15 @@ Environments (the game folder around a world):
 Checks and output:
   --restore-check          Also restore each snapshot in memory and compare every file
                            with its source, byte for byte
-  --skip-unreadable        Import the other sources when some cannot be read (such as a
-                           zip cut off while it was being copied), and list those
+  --skip-unreadable        Import the other sources when some cannot be read, and list
+                           those
+  --no-partial             A zip cut off before its end (copied while it was being
+                           written) cannot be read, as other damaged archives. Without
+                           it, what the zip holds whole is imported as a partial snapshot
+                           ("Partial: cut-off zip"): what it lost is listed as in the
+                           snapshot before (a region file it was cut in keeps its whole
+                           chunks), restores refuse it unless --allow-partial, and the
+                           store's log lists what the zip held
   --report F               Append one JSON line per snapshot to F (sizes, timings, stats)
   --temp-base DIR          Where downloads and extracted copies go (default: a folder
                            next to the store)

@@ -1067,6 +1067,16 @@ final class ModCommands {
             "a store from someone else deserves the same care as any modpack or world download.",
             "Nothing was restored. Run the same command again with --confirm to restore it.");
 
+    /** Why a partial snapshot (Manifests.PARTIAL_KEY) is not restored, and how to anyway (the mods never do). */
+    static String partialRefusal(int version, Map<String, Object> manifest) {
+        Object partial = ((Map<?, ?>) manifest.get("metadata")).get(Manifests.PARTIAL_KEY);
+        Object archive = partial instanceof Map ? ((Map<?, ?>) partial).get("archive") : null;
+        return "Snapshot " + version + " is partial: it was imported from " + (archive != null ? archive : "a zip")
+                + ", which was cut off before its end, and lists what it lost as the snapshot before it had it."
+                + " Nothing was restored. To restore it anyway, use the command line with --allow-partial;"
+                + " restore-files restores its files one by one.";
+    }
+
     /** How to restore anyway, after a restore refused for space (the mods name their own way). */
     static final String RESTORE_ANYWAY = "(--keep-free 0 restores anyway, if you accept that the disk may fill up.)";
 
@@ -1093,6 +1103,13 @@ final class ModCommands {
         TerminalProgress meter = TerminalProgress.start(err, quiet, "Restoring");
         try (BackupStore store = BackupStore.openReadOnly(storePath)) {
             Map<String, Object> manifest = Manifests.loadMain(store, version);
+            if (Manifests.isPartial(manifest) && !a.flag("--allow-partial")) {
+                if (meter != null) {
+                    meter.finish();
+                }
+                err.println(partialRefusal(version, manifest));
+                return 1;
+            }
             Map<String, Object> linked = linkedEnvironment(manifest, environmentSource);
             Object kind = manifest.getOrDefault("snapshot_kind", "world");
             if (("environment".equals(kind) || (restoreEnvironment && "world".equals(kind))) && !a.flag("--confirm")) {
@@ -1511,9 +1528,17 @@ final class ModCommands {
      */
     private static List<String> matchingKeys(Map<String, Object> section, List<String> patterns) {
         ScanPolicy.Compiled compiled = ScanPolicy.compilePatterns(patterns);
+        // A partial snapshot's start of the file its zip was cut in: only for a pattern naming its folder.
+        boolean partialNamed = false;
+        for (String p : patterns) {
+            partialNamed |= p.replaceFirst("^/", "").startsWith(Manifests.PARTIAL_FOLDER.substring(0, Manifests.PARTIAL_FOLDER.length() - 1));
+        }
         List<String> matched = new ArrayList<>();
         for (Map.Entry<String, Object> e : new TreeMap<>(section).entrySet()) {
             if (e.getValue() instanceof Map && ((Map<?, ?>) e.getValue()).containsKey(Manifests.ERROR_KEY)) {
+                continue;
+            }
+            if (!partialNamed && e.getKey().startsWith(Manifests.PARTIAL_FOLDER)) {
                 continue;
             }
             if (compiled.excludes(BackupStore.normalizeKey(e.getKey()))) {

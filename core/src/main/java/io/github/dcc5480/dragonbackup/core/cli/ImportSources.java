@@ -4,6 +4,7 @@ import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles;
+import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
@@ -323,12 +324,29 @@ final class ImportSources {
     // Archives
     // ------------------------------------------------------------------------------
 
-    /** Extracts archive into the directory dest (created). Damaged members are errors. */
-    static void extract(Path archive, Path dest) throws IOException {
+    /**
+     * Extracts archive into the directory dest (created). Damaged members are errors. With
+     * partial, a zip cut off before its end gives what it still holds (recoverZip), and what
+     * that is; otherwise null.
+     */
+    static Partial extract(Path archive, Path dest, boolean partial) throws IOException {
         Files.createDirectories(dest);
         String suffix = archiveSuffix(archive.getFileName().toString());
         if (".zip".equals(suffix)) {
-            extractZip(archive, dest);
+            try {
+                extractZip(archive, dest);
+            } catch (IOException e) {
+                if (!partial || !cutOff(archive)) {
+                    throw e;
+                }
+                deleteContents(dest);
+                try {
+                    return recoverZip(archive, dest, StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException names) {  // names that are not UTF-8: old zip tools wrote CP437
+                    deleteContents(dest);
+                    return recoverZip(archive, dest, java.nio.charset.Charset.forName("IBM437"));
+                }
+            }
         } else if (".tar".equals(suffix)) {
             try (InputStream in = new BufferedInputStream(Files.newInputStream(archive), 1 << 16)) {
                 extractTar(in, dest);
@@ -339,6 +357,159 @@ final class ImportSources {
             }
         } else {
             extractExternal(archive, dest);
+        }
+        return null;
+    }
+
+    /**
+     * What a zip cut off before its end still held (store format 12, Manifests.PARTIAL_KEY):
+     * its members are read one by one, each by its own header and checksum, without the
+     * directory at the end the cut lost (ZipInputStream). Every member before the cut is
+     * whole; the one it falls in is not (none if it falls between two, or in a header), and
+     * those after it are gone, with their names.
+     */
+    static final class Partial {
+        /** The members read whole, as the zip names them ('/' between folders). */
+        final List<String> whole = new ArrayList<>();
+        /** The member the zip was cut in, or null. */
+        String cut;
+        /** How many of its bytes were read (extracted where it goes, unless a region file's header was cut: then deleted). */
+        long cutBytes;
+        /** The member cut is a region file: the chunks it had that were cut off (x + 32 z, left out of the
+         *  file as extracted), or null if its header was cut (nothing of it kept). */
+        Set<Integer> lostChunks;
+        boolean cutRegion;
+        /** Where it was extracted (set by the import). */
+        Path root;
+    }
+
+    private static final Pattern REGION_FILE_NAME = Pattern.compile("r\\.-?\\d+\\.-?\\d+\\.mc[ar]");
+
+    private static Partial recoverZip(Path archive, Path dest, java.nio.charset.Charset names) throws IOException {
+        Partial p = new Partial();
+        byte[] buf = new byte[1 << 16];
+        try (java.util.zip.ZipInputStream zin = new java.util.zip.ZipInputStream(
+                new BufferedInputStream(Files.newInputStream(archive), 1 << 16), names)) {
+            while (true) {
+                ZipEntry e;
+                try {
+                    e = zin.getNextEntry();
+                } catch (java.util.zip.ZipException | EOFException cut) {
+                    break;  // cut in a member's header
+                }
+                if (e == null) {
+                    break;  // cut between two members (or at the directory, which is not there)
+                }
+                String name = e.getName();
+                boolean windows = name.indexOf('/') < 0 && name.indexOf('\\') >= 0;
+                Path out = member(dest, name, windows);
+                if (e.isDirectory() || (windows && name.endsWith("\\"))) {
+                    Files.createDirectories(out);
+                    continue;
+                }
+                Files.createDirectories(out.getParent());
+                long n = 0;
+                boolean whole = false;
+                try (OutputStream o = Files.newOutputStream(out)) {
+                    while (true) {
+                        int r;
+                        try {
+                            r = zin.read(buf);
+                        } catch (IOException cut) {
+                            break;  // the end of what is there, or a checksum the rest would have matched
+                        }
+                        if (r < 0) {
+                            whole = true;
+                            break;
+                        }
+                        o.write(buf, 0, r);
+                        n += r;
+                    }
+                }
+                String key = windows ? name.replace('\\', '/') : name;
+                if (whole) {
+                    if (e.getTime() != -1) {
+                        Files.setLastModifiedTime(out, FileTime.fromMillis(e.getTime()));
+                    }
+                    p.whole.add(key);
+                    continue;
+                }
+                p.cut = key;
+                p.cutBytes = n;
+                p.cutRegion = REGION_FILE_NAME.matcher(out.getFileName().toString()).matches();
+                if (p.cutRegion) {
+                    p.lostChunks = keepWholeChunks(out, n);
+                }
+                break;
+            }
+        }
+        return p;
+    }
+
+    /**
+     * A region file cut off after n bytes: keeps the chunks wholly there that decompress (each
+     * zlib chunk has its own checksum), leaves the others out of its header (timestamps kept),
+     * and pads it to whole sectors; returns the chunks left out. Its header cut: the file is
+     * deleted and null returned.
+     */
+    static Set<Integer> keepWholeChunks(Path file, long n) throws IOException {
+        if (n < 2L * RegionFile.SECTOR) {
+            Files.delete(file);
+            return null;
+        }
+        Set<Integer> lost = new java.util.TreeSet<>();
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(file,
+                StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            java.nio.ByteBuffer header = java.nio.ByteBuffer.allocate(RegionFile.SECTOR);
+            readFully(ch, header, 0);
+            for (int i = 0; i < 1024; i++) {
+                int loc = header.getInt(i * 4);
+                if (loc == 0) {
+                    continue;
+                }
+                long offset = (long) (loc >>> 8) * RegionFile.SECTOR;
+                long sectors = loc & 0xFF;
+                boolean kept = false;
+                if (offset >= 2L * RegionFile.SECTOR && offset + 5 <= n) {
+                    java.nio.ByteBuffer head = java.nio.ByteBuffer.allocate(5);
+                    readFully(ch, head, offset);
+                    long length = head.getInt(0) & 0xFFFFFFFFL;
+                    long end = offset + 4 + length;
+                    if (length >= 1 && end <= n && end <= offset + Math.max(1, sectors) * RegionFile.SECTOR) {
+                        java.nio.ByteBuffer blob = java.nio.ByteBuffer.allocate((int) (4 + length));
+                        readFully(ch, blob, offset);
+                        // An oversized chunk's data is in its .mcc file, a member of its own.
+                        kept = (head.get(4) & 0x80) != 0 || decompresses(blob.array());
+                    }
+                }
+                if (!kept) {
+                    lost.add(i);
+                    header.putInt(i * 4, 0);
+                }
+            }
+            header.rewind();
+            ch.write(header, 0);
+            long padded = (n + RegionFile.SECTOR - 1) / RegionFile.SECTOR * RegionFile.SECTOR;
+            if (padded > n) {
+                ch.write(java.nio.ByteBuffer.allocate((int) (padded - n)), n);
+            }
+        }
+        return lost;
+    }
+
+    private static boolean decompresses(byte[] blob) {
+        try {
+            return Compression.decompressChunk(blob) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static void readFully(java.nio.channels.FileChannel ch, java.nio.ByteBuffer buf, long position) throws IOException {
+        while (buf.hasRemaining()) {
+            if (ch.read(buf, position + buf.position()) < 0) {
+                throw new EOFException();
+            }
         }
     }
 
@@ -377,6 +548,13 @@ final class ImportSources {
         }
     }
 
+    /** Whether a zip is cut off before its end (it starts as one, and has no end record). */
+    static boolean cutOff(Path archive) {
+        return CUT_OFF.equals(zipProblem(archive, ""));
+    }
+
+    static final String CUT_OFF = "the zip file is cut off (it has no end record), for example copied while it was still being written";
+
     private static String zipProblem(Path archive, String message) {
         try (java.nio.channels.SeekableByteChannel ch = Files.newByteChannel(archive)) {
             long size = ch.size();
@@ -400,7 +578,7 @@ final class ImportSources {
                     return "not a readable zip file (" + message + ")";
                 }
             }
-            return "the zip file is cut off (it has no end record), for example copied while it was still being written";
+            return CUT_OFF;
         } catch (IOException e) {
             return "not a readable zip file (" + message + ")";
         }
@@ -862,6 +1040,12 @@ final class ImportSources {
         for (Path p : scan.otherFiles) {
             expected.add(SourceScan.relative(world, p));
         }
+        // A partial snapshot: what its zip lost is listed as before, so only what the source has
+        // is compared (and its kept start of the file cut, which restores leave out, is not).
+        boolean partial = Manifests.isPartial(Manifests.loadMain(store, version));
+        if (partial) {
+            expected.removeIf(k -> k.startsWith(Manifests.PARTIAL_FOLDER));
+        }
         Set<String> seen = Collections.newSetFromMap(new ConcurrentHashMap<>());
         Restorer.Result r = new Restorer(store, threads, Log::info).restoreTo(version, new Restorer.Sink() {
             @Override
@@ -869,7 +1053,7 @@ final class ImportSources {
                 Path source = world.resolve(key);
                 if (expected(key)) {
                     if (regionKeys.contains(key)) {
-                        compareRegion(new RegionFile(source), new RegionFile(source, data), key, problems);
+                        compareRegion(new RegionFile(source), new RegionFile(source, data), key, problems, partial);
                     } else if (!Arrays.equals(Files.readAllBytes(source), data)) {
                         problems.add(key + ": restored bytes differ");
                     }
@@ -890,7 +1074,9 @@ final class ImportSources {
             private boolean expected(String key) {
                 seen.add(key);
                 if (!expected.contains(key)) {
-                    problems.add(key + ": restored but not in the world");
+                    if (!partial) {
+                        problems.add(key + ": restored but not in the world");
+                    }
                     return false;
                 }
                 return true;
@@ -910,7 +1096,9 @@ final class ImportSources {
         return out.subList(0, Math.min(max, out.size()));
     }
 
-    private static void compareRegion(RegionFile ra, RegionFile rb, String rel, List<String> problems) throws IOException {
+    /** onlyThere: a partial snapshot's, whose cut-off chunks the world lacks (listed as before). */
+    private static void compareRegion(RegionFile ra, RegionFile rb, String rel, List<String> problems, boolean onlyThere)
+            throws IOException {
         if (ra.isEmpty || rb.isEmpty || ra.damage() != null) {  // a damaged file is restored as it was
             if (!Arrays.equals(ra.data, rb.data)) {
                 problems.add(rel + ": restored bytes differ");
@@ -924,6 +1112,9 @@ final class ImportSources {
             for (int x = 0; x < 32; x++) {
                 byte[] ca = ra.chunkBlob(x, z);
                 byte[] cb = rb.chunkBlob(x, z);
+                if (onlyThere && ca == null) {
+                    continue;
+                }
                 if (!Arrays.equals(ca, cb)) {
                     problems.add(rel + ":" + x + "," + z + ": " + (cb == null ? "chunk not restored"
                             : ca == null ? "chunk restored but not in the world" : "restored chunk bytes differ"));

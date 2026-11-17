@@ -176,6 +176,9 @@ public final class Restorer {
         }
         if (onlyFiles != null) {
             files.keySet().retainAll(onlyFiles);
+        } else {
+            // A partial snapshot's start of the file its zip was cut in: only when named.
+            files.keySet().removeIf(k -> k.startsWith(Manifests.PARTIAL_FOLDER));
         }
         Result result = new Result();
         if (skipLike != null) {

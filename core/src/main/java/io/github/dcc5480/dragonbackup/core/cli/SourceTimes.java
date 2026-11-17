@@ -76,6 +76,9 @@ final class SourceTimes {
      * Reads source. world: whether it holds a world (else an environment); worldPath: the
      * world folder inside it, if given; content: also read chunk save times (for ties).
      */
+    /** A zip cut off before its end is read member by member, the whole ones only (import, unless --no-partial). */
+    static volatile boolean cutOffZips;
+
     static SourceTimes read(String source, boolean world, String worldPath, boolean content) throws IOException {
         Listing listing = listing(source);
         List<Entry> entries = listing.entries();
@@ -196,6 +199,8 @@ final class SourceTimes {
         private final Path path;
         private final Map<String, ZipEntry> byName = new HashMap<>();
         private Charset names = StandardCharsets.UTF_8;
+        /** Cut off before its end (no directory): read member by member, the whole ones only (as the import will). */
+        private boolean cutOff;
 
         LocalZip(Path path) {
             this.path = path;
@@ -204,6 +209,22 @@ final class SourceTimes {
         @Override
         public List<Entry> entries() throws IOException {
             List<Entry> out = new ArrayList<>();
+            if (!cutOff && cutOffZips && ImportSources.cutOff(path)) {
+                cutOff = true;
+            }
+            if (cutOff) {
+                try {
+                    streamed(null, 0, out);
+                } catch (IllegalArgumentException e) {
+                    if (!names.equals(StandardCharsets.UTF_8)) {
+                        throw new IOException(path + ": unreadable file names", e);
+                    }
+                    names = Charset.forName("IBM437");
+                    out.clear();
+                    streamed(null, 0, out);
+                }
+                return out;
+            }
             try (ZipFile zip = ImportSources.openZip(path, names)) {
                 Enumeration<? extends ZipEntry> all = zip.entries();
                 while (all.hasMoreElements()) {
@@ -227,8 +248,60 @@ final class SourceTimes {
 
         @Override
         public byte[] read(Entry e, int max) throws IOException {
+            if (cutOff) {
+                byte[] found = streamed(e.name, max, null);
+                if (found == null) {
+                    throw new IOException(path + ": " + e.name + " is not in it whole");
+                }
+                return found;
+            }
             try (ZipFile zip = ImportSources.openZip(path, names); InputStream in = zip.getInputStream(byName.get(e.name))) {
                 return head(in, max);
+            }
+        }
+
+        /**
+         * One pass over the members of a zip cut off before its end, up to the cut: lists the
+         * whole ones in out, or returns the first max bytes of the one named (null if not there whole).
+         */
+        private byte[] streamed(String wanted, int max, List<Entry> out) throws IOException {
+            byte[] buf = new byte[1 << 16];
+            try (java.util.zip.ZipInputStream zin = new java.util.zip.ZipInputStream(
+                    new BufferedInputStream(Files.newInputStream(path), 1 << 16), names)) {
+                while (true) {
+                    ZipEntry z;
+                    try {
+                        z = zin.getNextEntry();
+                    } catch (java.util.zip.ZipException | java.io.EOFException cut) {
+                        return null;
+                    }
+                    if (z == null) {
+                        return null;
+                    }
+                    String name = z.getName().replace('\\', '/');
+                    if (z.isDirectory()) {
+                        continue;
+                    }
+                    java.io.ByteArrayOutputStream kept = name.equals(wanted) ? new java.io.ByteArrayOutputStream() : null;
+                    long size = 0;
+                    try {
+                        int n;
+                        while ((n = zin.read(buf)) > 0) {
+                            if (kept != null && kept.size() < max) {
+                                kept.write(buf, 0, Math.min(n, max - kept.size()));
+                            }
+                            size += n;
+                        }
+                    } catch (IOException cut) {
+                        return null;  // the member the zip was cut in, and nothing after it
+                    }
+                    if (kept != null) {
+                        return kept.toByteArray();
+                    }
+                    if (out != null) {
+                        out.add(new Entry(name, size, z.getTime()));
+                    }
+                }
             }
         }
     }

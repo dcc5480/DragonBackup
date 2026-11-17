@@ -73,6 +73,14 @@ public final class Manifests {
      *  goes on with the versions of its old path, which earlier snapshots name (see
      *  SnapshotCreator.movedFrom, {@link #rowsRegion}). */
     public static final String ROWS_KEY = "_rows";
+    /** Store format 12. Metadata of a partial snapshot, imported from a zip cut off before its
+     *  end: {"reason": "cut-off zip", "archive", "member_cut", ...}. What the zip lost is listed
+     *  as in the previous snapshot (as a chunk range backup lists what is outside its range);
+     *  restores refuse it unless asked (--allow-partial), and the mods never ask. */
+    public static final String PARTIAL_KEY = "partial";
+    /** Store format 12. In a partial snapshot, where the start of the file the zip was cut in
+     *  is kept (as .dragonbackup-partial/&lt;its path&gt;): restored only when named. */
+    public static final String PARTIAL_FOLDER = ".dragonbackup-partial/";
     /** Store format 12. A file's modification time, in milliseconds since 1970: a file entry
      *  {"ref": ..., "mtime": time}. Snapshots from before have none (restored files then have
      *  the time of the restore). */
@@ -340,6 +348,12 @@ public final class Manifests {
     public static String sample(Object entry, boolean region) {
         Object s = entry instanceof Map ? ((Map<?, ?>) entry).get(region ? REGION_SAMPLE_KEY : SAMPLE_KEY) : null;
         return s instanceof String ? (String) s : null;
+    }
+
+    /** Whether a snapshot (its manifest) is partial: {@link #PARTIAL_KEY} in its metadata. */
+    public static boolean isPartial(Map<String, Object> manifest) {
+        Object meta = manifest.get("metadata");
+        return meta instanceof Map && ((Map<?, ?>) meta).get(PARTIAL_KEY) != null;
     }
 
     /** The region a region file entry's chunks are stored under: its {@link #ROWS_KEY}, else its own key. */

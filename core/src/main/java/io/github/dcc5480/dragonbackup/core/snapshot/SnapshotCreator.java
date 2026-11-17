@@ -106,6 +106,16 @@ public final class SnapshotCreator {
          * since 1970 (the mods' temporary copy: when it began); null: when this backup starts.
          */
         public Long readAt;
+        /**
+         * Store format 12: a partial snapshot (Manifests.PARTIAL_KEY), from a zip cut off before
+         * its end: what the source lacks is listed as in the previous snapshot, as a chunk range
+         * backup lists what is outside its range.
+         */
+        public boolean partial;
+        /** Of a partial snapshot: the region file the zip was cut in, and its chunks cut off
+         *  (x + 32 z), listed as in the previous snapshot. */
+        public String partialRegion;
+        public Set<Integer> lostChunks;
     }
 
     /** Store format 12: every file is read again when the last snapshot that did so is this old. */
@@ -399,6 +409,9 @@ public final class SnapshotCreator {
         p.privatePart = true;
         p.readAll = opt.readAll;
         p.readAt = opt.readAt;
+        p.partial = opt.partial;
+        p.partialRegion = opt.partialRegion;
+        p.lostChunks = opt.lostChunks;
         p.version = store.nextVersion();
         try (BackupStore priv = PrivateData.open(store)) {
             deleteOrphan(priv, p.version);
@@ -525,6 +538,11 @@ public final class SnapshotCreator {
         }
         // A chunk range backup lists the rest as in the previous snapshot, its empty folders too.
         Object emptyDirs = range != null ? prevEmptyDirs : scan.emptyDirs.isEmpty() ? null : new ArrayList<Object>(scan.emptyDirs);
+        if (opt.partial && prevEmptyDirs instanceof List) {
+            Set<Object> both = new java.util.TreeSet<>((List<Object>) prevEmptyDirs);
+            both.addAll(scan.emptyDirs);
+            emptyDirs = both.isEmpty() ? null : new ArrayList<Object>(both);
+        }
         if (emptyDirs != null) {
             manifest.put(Manifests.EMPTY_DIRS_KEY, emptyDirs);
         }
@@ -610,6 +628,9 @@ public final class SnapshotCreator {
                     regions.put(key, rr.entry);
                 }
             } else {
+                if (opt.partial) {
+                    carryMissingRegions(regions);
+                }
                 addRemovedChunks(regions);
             }
             Set<String> consumed = new HashSet<>(consumedMcc);
@@ -634,6 +655,9 @@ public final class SnapshotCreator {
                 }
             });
             if (range == null) {
+                if (opt.partial) {
+                    carryMissingFiles(otherFiles);
+                }
                 addRemovedFiles(otherFiles);
             }
         } finally {
@@ -653,6 +677,14 @@ public final class SnapshotCreator {
 
         Map<String, Object> statsMap = statsMap();
         manifest.put("stats", statsMap);
+        if (opt.partial && opt.metadata != null && opt.metadata.get(Manifests.PARTIAL_KEY) instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> partial = (Map<String, Object>) opt.metadata.get(Manifests.PARTIAL_KEY);
+            partial.put("listed_as_before_from", prevVersion == null ? null : (long) (int) prevVersion);
+            partial.put("region_files_as_before", carriedRegions);
+            partial.put("chunks_as_before", carriedChunks);
+            partial.put("files_as_before", carriedFiles);
+        }
         Path manifestPath = store.newManifestPath(version);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("regions", regions);
@@ -1528,6 +1560,99 @@ public final class SnapshotCreator {
             }
         }
         return false;
+    }
+
+    /** What a partial snapshot lists as before (Options.partial): region files, chunks, files. */
+    private long carriedRegions;
+    private long carriedChunks;
+    private long carriedFiles;
+
+    /**
+     * A partial snapshot (Options.partial): the region files the source lacks, as in the
+     * previous snapshot (not those Minecraft moved: their new path goes on from them), and the
+     * chunks cut off of the region file the zip was cut in. No file has exactly what the
+     * latter's entry lists, so its whole-file hash, size, time and sample go, as for a chunk
+     * range backup.
+     */
+    @SuppressWarnings("unchecked")
+    private void carryMissingRegions(Map<String, Object> regions) {
+        Set<String> movedFrom = new HashSet<>(moved.values());
+        for (Map.Entry<String, Object> e : prevRegions.entrySet()) {
+            if (!regions.containsKey(e.getKey()) && !movedFrom.contains(e.getKey()) && e.getValue() instanceof Map) {
+                regions.put(e.getKey(), e.getValue());
+                carriedRegions++;
+            }
+        }
+        if (opt.partialRegion == null || opt.lostChunks == null || !(regions.get(opt.partialRegion) instanceof Map)) {
+            return;
+        }
+        String prevKey = moved.getOrDefault(opt.partialRegion, opt.partialRegion);
+        Object prevObj = prevRegions.get(prevKey);
+        Map<String, Object> entry = (Map<String, Object>) regions.get(opt.partialRegion);
+        if (!(prevObj instanceof Map) || !Manifests.rowsRegion(prevKey, prevObj).equals(Manifests.rowsRegion(opt.partialRegion, entry))) {
+            return;
+        }
+        Map<String, Object> prev = (Map<String, Object>) prevObj;
+        Object prevVolObj = prev.get(Manifests.VOLATILE_KEY);
+        Map<String, Object> prevVol = prevVolObj instanceof Map ? (Map<String, Object>) prevVolObj : Collections.emptyMap();
+        Map<String, Object> vol = new HashMap<>();
+        if (entry.get(Manifests.VOLATILE_KEY) instanceof Map) {
+            vol.putAll((Map<String, Object>) entry.get(Manifests.VOLATILE_KEY));
+        }
+        Set<String> external = new java.util.TreeSet<>();
+        if (entry.get(Manifests.EXTERNAL_KEY) instanceof List) {
+            for (Object c : (List<Object>) entry.get(Manifests.EXTERNAL_KEY)) {
+                external.add(String.valueOf(c));
+            }
+        }
+        Set<String> prevExternal = new HashSet<>();
+        if (prev.get(Manifests.EXTERNAL_KEY) instanceof List) {
+            for (Object c : (List<Object>) prev.get(Manifests.EXTERNAL_KEY)) {
+                prevExternal.add(String.valueOf(c));
+            }
+        }
+        for (int i : opt.lostChunks) {
+            String coord = (i & 31) + "," + (i >> 5);
+            Object ref = prev.get(coord);
+            if (ref == null || entry.containsKey(coord) || Manifests.parseChunkRef(ref).removed) {
+                continue;
+            }
+            entry.put(coord, ref);
+            carriedChunks++;
+            if (prevVol.containsKey(coord)) {
+                vol.put(coord, prevVol.get(coord));
+            }
+            if (prevExternal.contains(coord)) {
+                external.add(coord);
+            }
+        }
+        if (!vol.isEmpty()) {
+            entry.put(Manifests.VOLATILE_KEY, new ChunkMap(vol).trim());
+        }
+        if (!external.isEmpty()) {
+            Map<String, Object> ext = new HashMap<>();
+            for (String c : external) {
+                ext.put(c, Boolean.TRUE);
+            }
+            entry.put(Manifests.EXTERNAL_KEY, new ArrayList<>(byChunkIndex(ext).keySet()));
+        }
+        if (carriedChunks > 0) {
+            entry.remove(Manifests.EMPTY_KEY);
+        }
+        for (String k : new String[]{Manifests.FILE_XXH3_KEY, Manifests.FILE_SIZE_KEY, Manifests.FILE_HASH_KEY,
+                Manifests.REGION_MTIME_KEY, Manifests.REGION_SAMPLE_KEY}) {
+            entry.remove(k);
+        }
+    }
+
+    /** A partial snapshot (Options.partial): the files the source lacks, as in the previous snapshot. */
+    private void carryMissingFiles(Map<String, Object> otherFiles) {
+        for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
+            if (!otherFiles.containsKey(e.getKey()) && !e.getKey().startsWith(Manifests.PARTIAL_FOLDER)) {
+                otherFiles.put(e.getKey(), e.getValue());
+                carriedFiles++;
+            }
+        }
     }
 
     private void addRemovedChunks(Map<String, Object> regions) {

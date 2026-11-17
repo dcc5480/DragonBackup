@@ -141,9 +141,10 @@ def test_import_refuses_ambiguous_sources(tmp_path):
 
 
 def test_import_names_unreadable_sources(tmp_path):
-    """A zip cut off while it was being written (as a backup copied mid-write leaves it) or an
-    empty one is named with the reason before anything is imported; --skip-unreadable imports
-    the rest and reports what it left out."""
+    """With --no-partial, a zip cut off while it was being written (as a backup copied mid-write
+    leaves it) or an empty one is named with the reason before anything is imported;
+    --skip-unreadable imports the rest and reports what it left out. (Without it, a cut-off zip
+    is a partial snapshot: test_partial_imports.py.)"""
     good = tmp_path / 'good' / 'world'
     write_world(good, VERSION, 'a')
     archive = tmp_path / 'backups' / 'Backup-world-1.zip'
@@ -155,17 +156,17 @@ def test_import_names_unreadable_sources(tmp_path):
     empty.write_bytes(b'')
     store, report = tmp_path / 'store', tmp_path / 'report.jsonl'
 
-    proc = cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good))
+    proc = cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good), '--no-partial')
     assert proc.returncode == 1
     assert '2 source(s) cannot be read, so nothing was imported' in proc.stderr
     assert f'{cut}: the zip file is cut off' in proc.stderr and f'{empty}: the file is empty' in proc.stderr
     assert '--skip-unreadable' in proc.stderr and not store.exists()
 
-    proc = cli('--store', str(store), 'import', str(cut), str(archive), '--sort', 'given')
+    proc = cli('--store', str(store), 'import', str(cut), str(archive), '--sort', 'given', '--no-partial')
     assert proc.returncode == 1 and f'{cut}: the zip file is cut off' in proc.stderr
 
     proc = cli('--store', str(store), 'import', str(archive), str(cut), str(empty), str(good),
-                     '--skip-unreadable', '--report', str(report))
+                     '--skip-unreadable', '--report', str(report), '--no-partial')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stderr.count('skipped the world, which cannot be read') == 2
     assert len(_snapshot_metadata(store)) == 2
@@ -290,7 +291,7 @@ def test_import_with_environments(tmp_path):
 
 @pytest.mark.parametrize('sort', ['saved', 'given'])
 def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
-    """With --skip-unreadable, a world whose zip is cut off still has its environment imported
+    """With --skip-unreadable (and --no-partial), a world whose zip is cut off still has its environment imported
     on its own, and an environment whose zip is cut off still has its world imported, both
     when ordering reads the sources first and when extraction finds the problem."""
     servers = [_server_with_mods(tmp_path / f'hourly.{1 - i}', side, 10 + i) for i, side in enumerate('ab')]
@@ -301,7 +302,7 @@ def test_skip_unreadable_keeps_the_readable_half_of_a_pair(tmp_path, sort):
         cut.append(z)
     store = tmp_path / 'stores' / 'world-store'
     proc = cli('--store', str(store), 'import', str(cut[0]), str(servers[1] / 'world'),
-                     '--environments', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable')
+                     '--environments', str(servers[0]), str(cut[1]), '--sort', sort, '--skip-unreadable', '--no-partial')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert f'skipped the world, which cannot be read: {cut[0]}: the zip file is cut off' in proc.stderr
     assert 'its environment is imported on its own' in proc.stderr
