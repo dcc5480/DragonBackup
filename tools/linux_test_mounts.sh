@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The filesystems the Linux checks of OS-specific behavior need, mounted as root for the tests to run as the user, without installing anything:
 #
-#   sudo bash tools/linux_test_mounts.sh up [--user USER] [--smb //HOST/SHARE [--smb-user NAME]]
+#   sudo bash tools/linux_test_mounts.sh up [--user USER] [--smb //HOST/SHARE [--smb-user NAME] [--smb-options OPTS]]
 #   sudo bash tools/linux_test_mounts.sh down
 #
 # USER: who runs the tests (default: the one running sudo). Nothing goes into the system's
@@ -19,7 +19,8 @@
 #   smb                          with --smb: an SMB share that already exists (a NAS, another
 #                                computer; //HOST/SHARE/FOLDER mounts a folder of it), mounted
 #                                through the kernel's SMB client: as a guest,
-#                                or with --smb-user (the password is asked); the checks write in
+#                                or with --smb-user (the password is asked); --smb-options adds mount
+#                                options (nobrl: locks kept on this machine); the checks write in
 #                                a folder of their own in it and remove it after
 #   world-with-mount             a world folder with /srv/dragonbackup-test/bind-source bind-mounted
 #                                inside it, as mounted/
@@ -36,11 +37,13 @@ shift || true
 TEST_USER=${SUDO_USER:-}
 SMB_SHARE=
 SMB_USER=
+SMB_OPTIONS=
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) TEST_USER=$2; shift 2 ;;
         --smb) SMB_SHARE=$2; shift 2 ;;
         --smb-user) SMB_USER=$2; shift 2 ;;
+        --smb-options) SMB_OPTIONS=$2; shift 2 ;;
         *) echo "Unknown option $1" >&2; exit 1 ;;
     esac
 done
@@ -203,7 +206,7 @@ up)
             creds="username=guest,password="
         fi
         if [ -n "$ip" ] && mount -t cifs "$SMB_SHARE" "$MNT/smb" \
-                -o "ip=$ip,$creds,uid=$uid,gid=$gid,file_mode=0644,dir_mode=0755"; then
+                -o "ip=$ip,$creds,uid=$uid,gid=$gid,file_mode=0644,dir_mode=0755${SMB_OPTIONS:+,$SMB_OPTIONS}"; then
             # The checks write in a folder of their own; filesystems.py removes what it makes there.
             mkdir -p "$MNT/smb/dragonbackup-test"
             echo "smb: mounted; use --mounted $MNT/smb/dragonbackup-test (removed by down)"
@@ -233,7 +236,7 @@ down)
     echo "Removed $MNT and $BASE."
     ;;
 *)
-    echo "Usage: sudo bash $0 up [--user USER] [--smb //HOST/SHARE [--smb-user NAME]] | down" >&2
+    echo "Usage: sudo bash $0 up [--user USER] [--smb //HOST/SHARE [--smb-user NAME] [--smb-options OPTS]] | down" >&2
     exit 1
     ;;
 esac

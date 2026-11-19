@@ -245,7 +245,16 @@ public final class BackupStore implements AutoCloseable {
             // Writers batch commits; readers use autocommit so they never pin an old snapshot.
             conn.setAutoCommit(readOnly);
         } catch (SQLException e) {
-            throw new IOException("Cannot open store database " + db + ": " + e.getMessage(), e);
+            String why = e.getMessage();
+            if ((e.getErrorCode() & 0xff) == 5 && FileOps.onNetworkFilesystem(this.root)) {
+                // SQLITE_BUSY at open, nobody else holding it: the share refuses SQLite's locks
+                // (Linux's SMB client passes them to the server, whose locks do not behave as
+                // SQLite needs; mounting with nobrl keeps them on this computer).
+                why = "the network drive refuses the database's locks (" + why + "): keep the store on a local"
+                        + " drive, or on Linux mount the SMB share with the nobrl option (locks kept on this computer"
+                        + " only, so never use the store from two computers at once)";
+            }
+            throw new IOException("Cannot open store database " + db + ": " + why, e);
         }
     }
 

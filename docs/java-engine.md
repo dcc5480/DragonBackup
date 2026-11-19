@@ -654,7 +654,11 @@ which a network filesystem cannot share (Linux's SMB client answers "database is
 when the store opens). A store whose folder is on SMB, NFS, sshfs or another network
 filesystem (`FileOps.onNetworkFilesystem`: the filesystem's type; on Windows a `\\server`
 path) uses the rollback journal instead (`journal_mode=DELETE`) with every commit flushed
-(`synchronous=FULL`, which that journal needs to survive a power cut). The store's write lock
+(`synchronous=FULL`, which that journal needs to survive a power cut). Linux's SMB client
+still refuses SQLite's locks (it passes them to the server as SMB locks, which do not behave
+as SQLite's need): opening the store fails with "database is locked", which the error then
+explains (keep the store local, or mount the share with `nobrl`, which keeps locks on that
+computer). The store's write lock
 (`write.lock`) is Java's byte-range lock, or where that is refused (macOS's SMB client) SQLite's
 lock on the same file, which uses what the filesystem has.
 

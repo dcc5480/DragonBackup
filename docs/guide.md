@@ -564,7 +564,9 @@ copy the two files at different times, and SQLite's makers advise against networ
 systems, whose locking it cannot rely on. A store on a network drive does work (tested on
 SMB from macOS): there it keeps its journal the slower, older way, which needs no
 memory shared through the disk, and a backup from two computers at once into the same store
-is still something to avoid. A store in a synced folder works on one computer too, but it
+is still something to avoid. On Linux, an SMB share refuses the database's locks unless it
+is mounted with the `nobrl` option (the backup says so); with it the locks stay on that
+computer, so only that computer may use the store. A store in a synced folder works on one computer too, but it
 is in the cloud only once the sync tool has uploaded it: one that cannot (an account that is
 full) says so in its own notifications, not in Dragon Backup's. For a copy elsewhere, copy
 the whole store folder while no backup or restore is running. A game folder in a synced folder works, but each
