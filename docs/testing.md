@@ -204,7 +204,8 @@ python3 tools/filesystems.py --big
 # Linux: the same checks on FAT32, exFAT, Btrfs, XFS, ext4, NFS and an SMB share that exists,
 # and a world with a filesystem mounted inside it (sudo once to make and mount them, installing
 # nothing: missing tools are unpacked into /srv/dragonbackup-test; down undoes it all)
-sudo bash tools/linux_test_mounts.sh up --smb //HOST/SHARE
+sudo bash tools/linux_test_mounts.sh up --smb //HOST/SHARE   # --smb-options nobrl; --nfs-from-source
+                                                              # builds unfs3 where no package has it
 python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs} \
     /mnt/dragonbackup-test/smb/dragonbackup-test --bind /mnt/dragonbackup-test/world-with-mount
 sudo bash tools/linux_test_mounts.sh down

@@ -2,6 +2,7 @@
 # The filesystems the Linux checks of OS-specific behavior need, mounted as root for the tests to run as the user, without installing anything:
 #
 #   sudo bash tools/linux_test_mounts.sh up [--user USER] [--smb //HOST/SHARE [--smb-user NAME] [--smb-options OPTS]]
+#                                            [--nfs-from-source]
 #   sudo bash tools/linux_test_mounts.sh down
 #
 # USER: who runs the tests (default: the one running sudo). Nothing goes into the system's
@@ -14,8 +15,11 @@
 #   fat32 exfat btrfs xfs ext4   disk images (sparse files in /srv/dragonbackup-test) through
 #                                loop devices; FAT32's is 4.4 GB, for the 4 GB file check
 #   nfs                          a folder of /srv/dragonbackup-test served by unfs3 (a user-space
-#                                NFS server run from the tools folder, on ports 2050 and 2051 of
-#                                127.0.0.1 only) and mounted back through the kernel's NFS client
+#                                NFS server run as USER from the tools folder, on ports 2050 and
+#                                2051 of 127.0.0.1 only) and mounted back through the kernel's NFS
+#                                client; with --nfs-from-source, where no unfs3 package is to be
+#                                had, unfs3 is cloned from github.com/unfs3/unfs3 and built as USER
+#                                (needs git, gcc, make, autoconf, automake, flex, bison, libtirpc)
 #   smb                          with --smb: an SMB share that already exists (a NAS, another
 #                                computer; //HOST/SHARE/FOLDER mounts a folder of it), mounted
 #                                through the kernel's SMB client: as a guest,
@@ -38,12 +42,15 @@ TEST_USER=${SUDO_USER:-}
 SMB_SHARE=
 SMB_USER=
 SMB_OPTIONS=
+NFS_FROM_SOURCE=0
+UNFS3_TAG=unfs3-0.11.0
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) TEST_USER=$2; shift 2 ;;
         --smb) SMB_SHARE=$2; shift 2 ;;
         --smb-user) SMB_USER=$2; shift 2 ;;
         --smb-options) SMB_OPTIONS=$2; shift 2 ;;
+        --nfs-from-source) NFS_FROM_SOURCE=1; shift ;;
         *) echo "Unknown option $1" >&2; exit 1 ;;
     esac
 done
@@ -63,9 +70,9 @@ unmount_all() {
             umount "$m" || umount -l "$m"
         fi
     done
-    if [ -f "$BASE/unfs3.pid" ]; then
-        kill "$(cat "$BASE/unfs3.pid")" 2>/dev/null || true
-        rm -f "$BASE/unfs3.pid"
+    if [ -f "$BASE/unfs3/unfsd.pid" ]; then
+        kill "$(cat "$BASE/unfs3/unfsd.pid")" 2>/dev/null || true
+        rm -f "$BASE/unfs3/unfsd.pid"
     fi
 }
 
@@ -165,13 +172,29 @@ up)
     mount --bind "$BASE/bind-source" "$MNT/world-with-mount/mounted"
     echo "world-with-mount: mounted"
 
-    # NFS: unfs3 from the tools folder, serving one folder to this machine only.
+    # NFS: unfs3 from the tools folder (or, with --nfs-from-source, built from its source as
+    # USER), run as USER, serving one folder to this machine only.
+    mkdir -p "$BASE/unfs3"
+    chown "$uid:$gid" "$BASE/unfs3"
     unfsd=$(tool unfsd unfs3)
+    if [ -z "$unfsd" ] && [ "$NFS_FROM_SOURCE" = 1 ]; then
+        echo "nfs: building unfs3 $UNFS3_TAG from source as $TEST_USER (log: $BASE/unfs3/build.log)"
+        if sudo -u "$TEST_USER" bash -c 'set -e; cd "$1"; rm -rf src
+                git clone -q --depth 1 --branch "$2" https://github.com/unfs3/unfs3.git src; cd src
+                if [ -x ./bootstrap ]; then ./bootstrap; else autoreconf -fi; fi
+                ./configure -q --prefix="$1/install"; make -s; make -s install' _ "$BASE/unfs3" "$UNFS3_TAG" \
+                > "$BASE/unfs3/build.log" 2>&1; then
+            unfsd="$BASE/unfs3/install/sbin/unfsd"
+        else
+            echo "nfs: the build failed: $(tail -1 "$BASE/unfs3/build.log")"
+        fi
+    fi
     if [ -n "$unfsd" ]; then
         mkdir -p "$BASE/nfs-share" "$MNT/nfs"
         chown "$uid:$gid" "$BASE/nfs-share"
-        echo "$BASE/nfs-share 127.0.0.1(rw,no_root_squash)" > "$BASE/nfs-exports"
-        if ! run_tool "$unfsd" -e "$BASE/nfs-exports" -n 2050 -m 2051 -l 127.0.0.1 -p -t -i "$BASE/unfs3.pid"; then
+        echo "$BASE/nfs-share 127.0.0.1(rw,insecure)" > "$BASE/nfs-exports"
+        if ! sudo -u "$TEST_USER" LD_LIBRARY_PATH="$ARCH_LIBS" "$unfsd" -e "$BASE/nfs-exports" -n 2050 -m 2051 \
+                -l 127.0.0.1 -p -t -i "$BASE/unfs3/unfsd.pid"; then
             skipped+=("nfs (unfs3 did not start: see above)")
             echo "nfs: skipped (unfs3 did not start)"
             rmdir "$MNT/nfs" 2>/dev/null || true
@@ -188,8 +211,9 @@ up)
             fi
         fi
     else
-        skipped+=("nfs (unfs3 could not be downloaded)")
-        echo "nfs: skipped (unfs3 could not be downloaded: $(tail -1 "$TOOLS/apt-unfs3.log" 2>/dev/null))"
+        skipped+=("nfs (no unfs3: not downloadable; --nfs-from-source builds it)")
+        echo "nfs: skipped (unfs3 could not be downloaded: $(tail -1 "$TOOLS/apt-unfs3.log" 2>/dev/null);"\
+             "--nfs-from-source builds it, which needs git, gcc, make, autoconf, automake, flex, bison and libtirpc's headers)"
     fi
 
     # SMB: a share that already exists, through the kernel's client.
@@ -236,7 +260,7 @@ down)
     echo "Removed $MNT and $BASE."
     ;;
 *)
-    echo "Usage: sudo bash $0 up [--user USER] [--smb //HOST/SHARE [--smb-user NAME] [--smb-options OPTS]] | down" >&2
+    echo "Usage: sudo bash $0 up [--user USER] [--smb //HOST/SHARE [--smb-user NAME] [--smb-options OPTS]] [--nfs-from-source] | down" >&2
     exit 1
     ;;
 esac

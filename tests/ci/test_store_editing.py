@@ -414,8 +414,9 @@ def test_rewrite_dry_run_and_bad_arguments(tmp_path):
 
 
 def test_rewrite_holds_only_the_rows_later_versions_need(tmp_path):
-    """Twelve versions of a 6 MB log (append diffs) rewritten with a 64 MB heap: holding
-    every version, old and new, would need over 140 MB."""
+    """Twelve versions of a 6 MB log (append diffs) rewritten with a 96 MB heap: holding
+    every version, old and new, would need over 140 MB. (It needs about 56 MB on macOS, and
+    a little more than 64 on Linux CI.)"""
     lines = b''.join(b'[%06d] some long log line about nothing in particular, padding\n' % i for i in range(90000))
 
     def write(world, step):
@@ -423,7 +424,7 @@ def test_rewrite_holds_only_the_rows_later_versions_need(tmp_path):
         (world / 'logs' / 'big.log').write_bytes(str(PLAYER).encode() + b'\n' + lines + lines[:8000 * step])
 
     store, _ = backed_up(tmp_path, steps=12, write=write)
-    proc = cli('--store', str(store), 'rewrite', str(PLAYER), str(NEW), jvm_args=('-Xmx64m',))
+    proc = cli('--store', str(store), 'rewrite', str(PLAYER), str(NEW), jvm_args=('-Xmx96m',))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert find(store, PLAYER)['matches'] == []
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0

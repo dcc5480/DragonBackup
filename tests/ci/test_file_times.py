@@ -200,7 +200,7 @@ def test_files_modified_just_before_a_backup_are_read_again(tmp_path):
     (source / 'recent.txt').write_text('recent')
     backup(store, source)
     # Modified a second before that backup read them (within the margin): read again.
-    read_at = datetime.fromisoformat(manifest(store, 0)['read_at']).timestamp()
+    read_at = datetime.fromisoformat(manifest(store, 0)['read_at'].replace('Z', '+00:00')).timestamp()  # Python 3.10
     for p in source.iterdir():
         os.utime(p, (read_at - 1, read_at - 1))
     backup(store, source)
