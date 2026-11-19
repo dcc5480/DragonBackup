@@ -39,6 +39,16 @@ repositories {
     mavenCentral()
 }
 
+// Unimined asks files.betacraft.uk about every version before it makes the run tasks, with no
+// timeout; that server stopped answering (2026-11-19) and builds hung there until the
+// connection timed out. It has no release versions: its answer, which Unimined keeps as an
+// empty file, is written first.
+def betacraftInfo = new File(gradle.gradleUserHomeDir, "caches/unimined/net/minecraft/minecraft/${mcVersion}/${mcVersion}.info")
+if (!betacraftInfo.exists()) {
+    betacraftInfo.parentFile.mkdirs()
+    betacraftInfo.text = ''
+}
+
 unimined.minecraft {
     version mcVersion
     mappings {
