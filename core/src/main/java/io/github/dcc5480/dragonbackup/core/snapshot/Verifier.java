@@ -204,6 +204,18 @@ public final class Verifier {
         BackupStore reader = reader();
         String rows = Manifests.rowsRegion(key, entry);
         Map<Integer, List<BackupStore.VersionInfo>> index = reader.regionIndex(rows);
+        // The timestamp table the snapshot names: present and readable (a restore without it
+        // would write zeros). No checksum covers its values.
+        Object tsRef = entry.get(Manifests.TIMESTAMPS_KEY);
+        if (tsRef instanceof Long) {
+            try {
+                if (reader.getTimestamps(rows, (int) (long) (Long) tsRef) == null) {
+                    result.missing.add(key + ": timestamp table v" + tsRef);
+                }
+            } catch (BackupStore.StoreException e) {
+                result.mismatches.add(key + ": timestamp table v" + tsRef + ": " + e.getMessage());
+            }
+        }
         // Re-saved chunks' LastUpdate/InhabitedTime rows: present, intact, and listing them.
         ChunkFinisher finisher = new ChunkFinisher(reader, key, entry);
         for (String coord : finisher.volatileRefs.keySet()) {

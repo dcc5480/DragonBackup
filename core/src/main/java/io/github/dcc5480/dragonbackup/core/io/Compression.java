@@ -40,6 +40,22 @@ public final class Compression {
     /** Largest inflate buffer kept between calls. */
     private static final int MAX_KEPT_BUFFER = 8 << 20;
 
+    /**
+     * The most any one stream may inflate to where the store records no length: a quarter
+     * of the engine's memory (at least 64 MiB, at most what a Java array holds). Anything
+     * larger could not be worked with anyway, so a damaged or crafted stream (a few MB
+     * that inflate to many GB) fails at once, with a message, instead of when the engine
+     * runs out of memory.
+     */
+    public static final int MAX_INFLATED = (int) Math.max(64L << 20,
+            Math.min(Integer.MAX_VALUE - 64L, Runtime.getRuntime().maxMemory() / 4));
+
+    /** The IOException for a stream that inflates to more than max bytes. */
+    public static IOException tooLarge(long max) {
+        return new IOException("Compressed data inflates to more than " + (max >> 20) + " MB"
+                + " (damaged, or made to fill the memory)");
+    }
+
     private static Inflater inflater(boolean nowrap) {
         Inflater[] cache = INFLATERS.get();
         int i = nowrap ? 1 : 0;
@@ -100,46 +116,61 @@ public final class Compression {
     }
 
     /** Inflates a zlib (nowrap=false) or raw deflate stream; returns [data, bytes consumed]. */
-    private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed) throws IOException {
-        return inflate(data, off, len, nowrap, consumed, null, Integer.MAX_VALUE);
+    private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed, int max) throws IOException {
+        return inflate(data, off, len, nowrap, consumed, null, Integer.MAX_VALUE, max);
     }
 
     /** Inflates a raw deflate stream made with a preset dictionary. */
     public static byte[] inflateRaw(byte[] data, int off, int len, byte[] dictionary) throws IOException {
-        return inflate(data, off, len, true, null, dictionary, Integer.MAX_VALUE);
+        return inflateRaw(data, off, len, dictionary, MAX_INFLATED);
+    }
+
+    /** As inflateRaw, failing if the stream inflates to more than max bytes. */
+    public static byte[] inflateRaw(byte[] data, int off, int len, byte[] dictionary, int max) throws IOException {
+        return inflate(data, off, len, true, null, dictionary, Integer.MAX_VALUE, max);
     }
 
     /** As inflateRaw, but only the first limit bytes (fewer if the stream is shorter). */
     public static byte[] inflateRawHead(byte[] data, int off, int len, byte[] dictionary, int limit) throws IOException {
-        byte[] head = inflate(data, off, len, true, null, dictionary, limit);
+        byte[] head = inflate(data, off, len, true, null, dictionary, limit, MAX_INFLATED);
         return head.length > limit ? Arrays.copyOf(head, limit) : head;
     }
 
-    private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed, byte[] dictionary, int limit)
-            throws IOException {
+    /**
+     * Inflates until the stream ends or limit bytes are out (a head: no error); more than
+     * max bytes is an error (tooLarge).
+     */
+    private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed, byte[] dictionary, int limit,
+                                  int max) throws IOException {
         Inflater inflater = inflater(nowrap);
         if (dictionary != null) {
             inflater.setDictionary(dictionary);
         }
         byte[][] kept = INFLATE_BUFFER.get();
         byte[] buf = kept[0];
-        if (buf == null || buf.length < Math.max(256, len * 4)) {
-            buf = new byte[Math.max(256, len * 4)];
+        int first = (int) Math.min(Math.max(256L, len * 4L), (long) max + 1);
+        if (buf == null || buf.length < first) {
+            buf = new byte[first];
         }
+        boolean padded = false;
         try {
             inflater.setInput(data, off, len);
             int n = 0;
             while (!inflater.finished() && n < limit) {
                 if (n == buf.length) {
-                    buf = Arrays.copyOf(buf, buf.length * 2);
+                    if (n > max) {
+                        throw tooLarge(max);
+                    }
+                    buf = Arrays.copyOf(buf, (int) Math.min(buf.length * 2L, (long) max + 1));
                 }
                 int got = inflater.inflate(buf, n, buf.length - n);
                 n += got;
                 if (got == 0 && !inflater.finished()) {
                     if (inflater.needsInput()) {
-                        if (nowrap && inflater.getRemaining() == 0) {
+                        if (nowrap && inflater.getRemaining() == 0 && !padded) {
                             // Raw deflate needs one extra byte to signal the end on some JDKs.
                             inflater.setInput(new byte[1]);
+                            padded = true;
                             continue;
                         }
                         throw new IOException("Incomplete or truncated compressed stream");
@@ -149,8 +180,11 @@ public final class Compression {
                     }
                 }
             }
+            if (n > max) {
+                throw tooLarge(max);
+            }
             if (consumed != null) {
-                consumed[0] = len - inflater.getRemaining();
+                consumed[0] = padded ? len : len - inflater.getRemaining();  // padded: all of data was read
             }
             return Arrays.copyOf(buf, n);
         } catch (DataFormatException e) {
@@ -163,7 +197,12 @@ public final class Compression {
     }
 
     public static byte[] zlibDecompress(byte[] data, int off, int len) throws IOException {
-        return inflate(data, off, len, false, null);
+        return zlibDecompress(data, off, len, MAX_INFLATED);
+    }
+
+    /** As zlibDecompress, failing if the stream inflates to more than max bytes. */
+    public static byte[] zlibDecompress(byte[] data, int off, int len, int max) throws IOException {
+        return inflate(data, off, len, false, null, max);
     }
 
     // ------------------------------------------------------------------------------
@@ -197,6 +236,11 @@ public final class Compression {
 
     /** Decompresses a (possibly multi-member) gzip stream. */
     public static byte[] gunzip(byte[] data, int off, int len) throws IOException {
+        return gunzip(data, off, len, MAX_INFLATED);
+    }
+
+    /** As gunzip, failing if the members inflate to more than max bytes in all. */
+    public static byte[] gunzip(byte[] data, int off, int len, int max) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(256, len * 4));
         int pos = off;
         int end = off + len;
@@ -219,27 +263,26 @@ public final class Compression {
             }
             int flags = data[pos + 3] & 0xFF;
             int p = pos + 10;
-            if ((flags & 4) != 0) {
+            if ((flags & 4) != 0 && p + 2 <= end) {
                 int xlen = (data[p] & 0xFF) | ((data[p + 1] & 0xFF) << 8);
                 p += 2 + xlen;
             }
-            if ((flags & 8) != 0) {
-                while (data[p] != 0) {
+            for (int field : new int[]{8, 16}) {  // a name, a comment: zero-terminated
+                if ((flags & field) != 0) {
+                    while (p < end && data[p] != 0) {
+                        p++;
+                    }
                     p++;
                 }
-                p++;
-            }
-            if ((flags & 16) != 0) {
-                while (data[p] != 0) {
-                    p++;
-                }
-                p++;
             }
             if ((flags & 2) != 0) {
                 p += 2;
             }
+            if (p >= end) {
+                throw new IOException("Truncated gzip header");
+            }
             int[] consumed = new int[1];
-            byte[] member = inflate(data, p, end - p, true, consumed);
+            byte[] member = inflate(data, p, end - p, true, consumed, max - out.size());
             p += consumed[0];
             if (p + 8 > end) {
                 throw new IOException("Truncated gzip trailer");

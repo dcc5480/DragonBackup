@@ -26,6 +26,8 @@ public final class Lz4Block {
     private static final int BLOCK_SIZE = 1 << 16;
     private static final int LEVEL = 6; // log2(64 KiB) - 10
     private static final int SEED = 0x9747B28C;
+    /** lz4-java's largest block (level 15): a longer one is damaged or crafted. */
+    private static final int MAX_BLOCK_SIZE = 1 << 25;
 
     private Lz4Block() {
     }
@@ -55,8 +57,12 @@ public final class Lz4Block {
             if (originalLen == 0) {
                 break;
             }
-            if (compressedLen < 0 || originalLen < 0 || pos + compressedLen > end) {
+            if (compressedLen < 0 || originalLen < 0 || originalLen > MAX_BLOCK_SIZE || compressedLen > end - pos
+                    || (token & 0xF0) == METHOD_RAW && compressedLen != originalLen) {
                 throw new IOException("Corrupt LZ4Block lengths");
+            }
+            if (originalLen > Compression.MAX_INFLATED - out.size()) {
+                throw Compression.tooLarge(Compression.MAX_INFLATED);
             }
             byte[] block;
             int method = token & 0xF0;

@@ -901,7 +901,8 @@ public final class Main {
             for (int v : store.snapshotVersions()) {
                 try {
                     Map<String, Object> m = Manifests.loadMain(store, v);
-                    Map<String, Object> s = (Map<String, Object>) m.getOrDefault("stats", new HashMap<>());
+                    Object stats = m.get("stats");
+                    Map<String, Object> s = stats instanceof Map ? (Map<String, Object>) stats : new HashMap<>();
                     long added = num(s, "added_chunks_size") + num(s, "updated_chunks_size") + num(s, "diff_chunks_size")
                             + num(s, "added_files_size") + num(s, "updated_files_size") + num(s, "diff_files_size") + num(s, "manifest_size");
                     out.println(String.format("%4d  %s  %-12s %8d chunks %6d files  +%s%s", v, m.get("created_at"),

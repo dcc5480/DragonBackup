@@ -76,6 +76,24 @@ public final class ChunkMap extends AbstractMap<String, Object> {
         }
     }
 
+    private static final java.util.regex.Pattern COORDS = java.util.regex.Pattern.compile("\\s*-?\\d{1,9}\\s*,\\s*-?\\d{1,9}\\s*");
+
+    /**
+     * A key of a region's entry that is neither a chunk's ("x,z") nor a value's ("_" first),
+     * as only a damaged or crafted manifest has; null if there is none.
+     */
+    public static String strayKey(Map<?, ?> entry) {
+        Iterable<?> keys = entry instanceof ChunkMap
+                ? (((ChunkMap) entry).extras == null ? Collections.emptySet() : ((ChunkMap) entry).extras.keySet()) : entry.keySet();
+        for (Object k : keys) {
+            String key = String.valueOf(k);
+            if (!key.startsWith("_") && !COORDS.matcher(key).matches()) {
+                return key;
+            }
+        }
+        return null;
+    }
+
     /** The chunk index of a key as manifests write it ("x,z", 0 to 31 each), or -1. */
     public static int index(Object key) {
         if (!(key instanceof String)) {

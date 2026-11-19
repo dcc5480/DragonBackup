@@ -166,6 +166,39 @@ class CoreFormatsTest {
     }
 
     @Test
+    void streamsThatInflateTooFarFailAtOnce() throws IOException {
+        byte[] zeros = new byte[2 << 20];
+        byte[] zlib = Compression.zlibCompress(zeros, 6);
+        assertEquals(zeros.length, Compression.zlibDecompress(zlib, 0, zlib.length, zeros.length).length);
+        IOException e = assertThrows(IOException.class, () -> Compression.zlibDecompress(zlib, 0, zlib.length, zeros.length - 1));
+        assertTrue(e.getMessage().contains("inflates to more than"), e.getMessage());
+        byte[] raw = Compression.deflate(zeros, 6, true);
+        assertThrows(IOException.class, () -> Compression.inflateRaw(raw, 0, raw.length, null, 1 << 20));
+        assertEquals(100, Compression.inflateRawHead(raw, 0, raw.length, null, 100).length);  // a head is no error
+        // gzip: the members' total counts.
+        byte[] member = Compression.javaGzip(zeros, 0);
+        byte[] two = new byte[member.length * 2];
+        System.arraycopy(member, 0, two, 0, member.length);
+        System.arraycopy(member, 0, two, member.length, member.length);
+        assertEquals(2 * zeros.length, Compression.gunzip(two, 0, two.length, 2 * zeros.length).length);
+        assertThrows(IOException.class, () -> Compression.gunzip(two, 0, two.length, 3 * zeros.length / 2));
+        // A gzip header cut inside its name field.
+        byte[] named = {0x1f, (byte) 0x8b, 8, 8, 0, 0, 0, 0, 0, 0, 'a', 'b'};
+        assertThrows(IOException.class, () -> Compression.gunzip(named, 0, named.length));
+        // An LZ4Block header claiming a 2 GB block: refused before anything is allocated.
+        byte[] lz4 = new byte[21 + 16];
+        System.arraycopy("LZ4Block".getBytes(StandardCharsets.US_ASCII), 0, lz4, 0, 8);
+        lz4[8] = 0x26;
+        lz4[9] = 16;
+        lz4[13] = (byte) 0xF0;
+        lz4[14] = (byte) 0xFF;
+        lz4[15] = (byte) 0xFF;
+        lz4[16] = 0x7F;
+        e = assertThrows(IOException.class, () -> Lz4Block.decompress(lz4, 0, lz4.length));
+        assertTrue(e.getMessage().contains("Corrupt LZ4Block lengths"), e.getMessage());
+    }
+
+    @Test
     void lz4BlockRoundTripAndRealChunks() throws IOException {
         Random rnd = new Random(7);
         for (int size : new int[]{0, 1, 1000, 65536, 65537, 300000}) {

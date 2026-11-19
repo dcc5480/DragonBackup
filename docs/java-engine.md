@@ -1112,6 +1112,27 @@ that is absolute, names a drive or has a `..` part: a store copied from someone 
 not write outside the restore's target. `restore-chunks` checks its region folder the same
 way.
 
+## Damaged and crafted stores
+
+A few MB of deflate can inflate to many GB, so every stream the engine inflates has a bound,
+and a stream that goes past it fails at once ("inflates to more than ... (damaged, or made to
+fill the memory)") instead of when the engine runs out of memory. Where the store records a
+length, that length is the bound: a file's full version its size (`files.size`, format 8 on),
+a large file's part 8 MiB (`LargeFiles.PART_SIZE`), a region's timestamp table 4 KiB, an
+LZ4 block 32 MiB (lz4-java's largest). Elsewhere (chunks, diffs, older rows, gzip members
+together) it is `Compression.MAX_INFLATED`: a quarter of the engine's memory, at least
+64 MiB, as anything larger could not be worked with anyway. Manifest payloads are read as a
+stream; the engine's memory stays their bound. A manifest whose sections, or a region's
+chunk keys, are not what a backup writes is refused as damaged, by snapshot number.
+
+`tools/fuzz_store.py` makes damaged and crafted copies of a small store and runs verify
+--deep, a restore and an edit on each (testing.md). Two changes it cannot catch, as nothing
+records a checksum of them: a region's timestamp table, and a chunk diff's compression code
+(`chunks.compression`, which says how the restore compresses the rebuilt chunk). Either
+restores as changed: the same chunks, with other save times, or compressed another valid
+way. A rebuilt region file is not the backed-up file byte for byte, so its whole-file hash
+(`_file_xxh3`) cannot stand in.
+
 ## Restore swaps that are cut short
 
 `complete-restore-swap` (which the mods run as a world closes, or as a helper once the

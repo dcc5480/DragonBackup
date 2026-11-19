@@ -382,7 +382,14 @@ public final class Manifests {
         if (path == null) {
             throw new IOException("Snapshot not found: version " + version);
         }
-        Map<String, Object> manifest = Json.parseObject(FileOps.readAllBytes(path));
+        Map<String, Object> manifest;
+        try {
+            manifest = Json.parseObject(FileOps.readAllBytes(path));
+        } catch (FileOps.Unavailable e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            throw new IOException("Snapshot " + version + "'s manifest " + path.getFileName() + " is damaged: " + e.getMessage(), e);
+        }
         if (manifest.get("metadata") instanceof Map) {
             PrivateData.merge(store.root, (Map<String, Object>) manifest.get("metadata"), PrivateData.read(store.root, path));
         }
@@ -710,21 +717,49 @@ public final class Manifests {
         Map<String, Object> regions;
         Map<String, Object> otherFiles;
         if (manifest.containsKey("payload_file")) {
-            Map<String, Object> p = loadPayload(store.snapshotsDir, (String) manifest.get("payload_file"), full);
-            regions = (Map<String, Object>) p.getOrDefault("regions", new LinkedHashMap<>());
-            otherFiles = (Map<String, Object>) p.getOrDefault("other_files", new LinkedHashMap<>());
+            Map<String, Object> p = loadPayload(store.snapshotsDir, text(manifest, "payload_file", version), full);
+            regions = section(p, "regions", version);
+            otherFiles = section(p, "other_files", version);
         } else if (manifest.containsKey("regions_file")) {
-            Path payload = store.snapshotsDir.resolve((String) manifest.get("regions_file"));
+            Path payload = store.snapshotsDir.resolve(text(manifest, "regions_file", version));
             regions = readGzip(payload, true);
-            otherFiles = (Map<String, Object>) manifest.getOrDefault("other_files", new LinkedHashMap<>());
+            otherFiles = section(manifest, "other_files", version);
         } else {
-            regions = (Map<String, Object>) manifest.getOrDefault("regions", new LinkedHashMap<>());
-            otherFiles = (Map<String, Object>) manifest.getOrDefault("other_files", new LinkedHashMap<>());
+            regions = section(manifest, "regions", version);
+            otherFiles = section(manifest, "other_files", version);
+        }
+        for (Map.Entry<String, Object> e : regions.entrySet()) {
+            String stray = e.getValue() instanceof Map ? ChunkMap.strayKey((Map<?, ?>) e.getValue()) : null;
+            if (stray != null) {
+                throw new IOException("Snapshot " + version + "'s manifest is damaged: " + e.getKey() + " lists \"" + stray
+                        + "\", which is not a chunk");
+            }
         }
         boolean exact = Boolean.TRUE.equals(manifest.get("keys_exact"));
         manifest.put("regions", exact ? regions : legacyKeys(regions));
         manifest.put("other_files", exact ? otherFiles : legacyKeys(otherFiles));
         return manifest;
+    }
+
+    /** A manifest's section of paths (empty if absent); IOException if it is not one (damaged). */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> section(Map<String, Object> m, String key, int version) throws IOException {
+        Object v = m.get(key);
+        if (v == null) {
+            return new LinkedHashMap<>();
+        }
+        if (!(v instanceof Map)) {
+            throw new IOException("Snapshot " + version + "'s manifest is damaged: its \"" + key + "\" is not a list of paths");
+        }
+        return (Map<String, Object>) v;
+    }
+
+    private static String text(Map<String, Object> m, String key, int version) throws IOException {
+        Object v = m.get(key);
+        if (!(v instanceof String)) {
+            throw new IOException("Snapshot " + version + "'s manifest is damaged: its \"" + key + "\" is not a file name");
+        }
+        return (String) v;
     }
 
     /** Keys of a manifest from before store format 7, as BackupStore.legacyKey. */
@@ -757,6 +792,10 @@ public final class Manifests {
         }
         try (InputStream in = new GZIPInputStream(Files.newInputStream(path), 1 << 16)) {
             return Json.parsePayload(in, regionsAtTop);
+        } catch (java.nio.file.NoSuchFileException | java.nio.file.AccessDeniedException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            throw new IOException("Snapshot payload " + path.getFileName() + " is damaged: " + e.getMessage(), e);
         }
     }
 

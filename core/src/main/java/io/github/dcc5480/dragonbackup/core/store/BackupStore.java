@@ -1550,7 +1550,7 @@ public final class BackupStore implements AutoCloseable {
     public Row getFile(String path, int version) {
         try {
             if (selectFile == null) {
-                selectFile = conn.prepareStatement("SELECT data, is_diff, content_hash, parts, encoding FROM files WHERE path = ? AND version = ?");
+                selectFile = conn.prepareStatement("SELECT data, is_diff, content_hash, parts, encoding, size FROM files WHERE path = ? AND version = ?");
             }
             for (String variant : keyVariants(path)) {
                 selectFile.setString(1, variant);
@@ -1560,6 +1560,7 @@ public final class BackupStore implements AutoCloseable {
                 byte[] hash;
                 boolean parts;
                 int encoding;
+                long size;
                 try (ResultSet rs = selectFile.executeQuery()) {
                     if (!rs.next()) {
                         continue;
@@ -1569,6 +1570,10 @@ public final class BackupStore implements AutoCloseable {
                     hash = rs.getBytes(3);
                     parts = rs.getInt(4) != 0;
                     encoding = rs.getInt(5);
+                    size = rs.getLong(6);
+                    if (rs.wasNull() || size < 0) {
+                        size = -1;  // rows from before format 8
+                    }
                 }
                 if (encoding == FileEncoding.SAME_AS) {
                     FileEncoding.SameAs same = FileEncoding.decodeSameAs(data);
@@ -1586,7 +1591,8 @@ public final class BackupStore implements AutoCloseable {
                     }
                 }
                 if (encoding == FileEncoding.DEFLATE) {
-                    data = FileEncoding.inflate(data, 0);
+                    // No longer than the file was (its recorded size), so a damaged or crafted row fails at once.
+                    data = FileEncoding.inflate(data, 0, size >= 0 && size < Compression.MAX_INFLATED ? (int) size : Compression.MAX_INFLATED);
                 }
                 return new Row(data, isDiff, hash, null, parts);
             }
@@ -1713,6 +1719,9 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** A large file's part's length (the last one's at most): LargeFiles.PART_SIZE. */
+    private static final int PART_SIZE = io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles.PART_SIZE;
+
     /** A part of a large file, or null if none is stored under the key. */
     public byte[] getPart(byte[] key) {
         try {
@@ -1725,7 +1734,7 @@ public final class BackupStore implements AutoCloseable {
                     return null;
                 }
                 byte[] data = rs.getBytes(1);
-                return rs.getInt(2) == FileEncoding.DEFLATE ? FileEncoding.inflate(data, 0) : data;
+                return rs.getInt(2) == FileEncoding.DEFLATE ? FileEncoding.inflate(data, 0, PART_SIZE) : data;
             }
         } catch (SQLException e) {
             throw new StoreException("Cannot read a file part", e);
@@ -1829,7 +1838,7 @@ public final class BackupStore implements AutoCloseable {
                     return null;
                 }
                 byte[] z = rs.getBytes(1);
-                return Compression.zlibDecompress(z, 0, z.length);
+                return Compression.zlibDecompress(z, 0, z.length, 4096);  // a region file's timestamp table
             }
         } catch (SQLException | IOException e) {
             throw new StoreException("Cannot read timestamps for " + region, e);

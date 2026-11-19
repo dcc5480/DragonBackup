@@ -109,6 +109,11 @@ public final class FileEncoding {
         return Compression.inflateRaw(data, offset, data.length - offset, null);
     }
 
+    /** As inflate, failing if the data inflates to more than max bytes. */
+    public static byte[] inflate(byte[] data, int offset, int max) throws IOException {
+        return Compression.inflateRaw(data, offset, data.length - offset, null, max);
+    }
+
     public static byte[] encodeSameAs(String path, int version) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         writeLeb128(out, version);
