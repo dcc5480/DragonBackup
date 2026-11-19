@@ -756,6 +756,15 @@ public final class SnapshotCreator {
         return version;
     }
 
+    /**
+     * A file that cannot be read now, though it is there (FileOps.Unavailable: a sync tool's
+     * online-only file that does not download): the backup stops, naming it, rather than leave
+     * it out or store a region file whole; the next backup reads it again.
+     */
+    private static IOException unavailable(String key, FileOps.Unavailable e) {
+        return new IOException(key + " could not be read: " + e.getMessage() + "; nothing was backed up", e);
+    }
+
     /** Runs tasks on the pool with a bounded window, handing results to the consumer in order. */
     private interface Task {
         Object run(Path path) throws Exception;
@@ -774,6 +783,8 @@ public final class SnapshotCreator {
                 Future<Object> f = pending.poll();
                 consumer.accept(f.get());
             }
+        } catch (java.io.UncheckedIOException e) {
+            throw e.getCause();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Backup interrupted", e);
@@ -988,7 +999,7 @@ public final class SnapshotCreator {
     }
 
     @SuppressWarnings("unchecked")
-    private RegionResult processRegion(Path source, Path path) {
+    private RegionResult processRegion(Path source, Path path) throws IOException {
         long regionStart = System.nanoTime();
         RegionResult rr = new RegionResult();
         rr.key = SourceScan.relative(source, path);
@@ -1100,6 +1111,8 @@ public final class SnapshotCreator {
                 rr.entry.put(Manifests.EXTERNAL_KEY, new ArrayList<>(byChunkIndex(ext).keySet()));
             }
             return rr;
+        } catch (FileOps.Unavailable e) {
+            throw unavailable(rr.key, e);
         } catch (Exception | StackOverflowError e) {
             RegionResult failed = new RegionResult();
             failed.key = rr.key;
@@ -1776,6 +1789,8 @@ public final class SnapshotCreator {
                 store.putFile(fr.key, version, keys, false, fr.hash, true, FileEncoding.RAW, parts.size);
                 warn(String.format("%s (%.2f GB) is backed up in parts; if it is a backup or an archive that need not be kept,"
                         + " an ignore rule can leave it out", fr.key, fr.storedSize / 1e9));
+            } catch (FileOps.Unavailable e) {
+                throw new java.io.UncheckedIOException(unavailable(fr.key, e));
             } catch (IOException | RuntimeException e) {
                 Map<String, Object> err = new LinkedHashMap<>();
                 err.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
@@ -2012,7 +2027,7 @@ public final class SnapshotCreator {
         }
     }
 
-    private FileResult processFile(Path source, Path path) {
+    private FileResult processFile(Path source, Path path) throws IOException {
         long t0 = System.nanoTime();
         FileResult fr = new FileResult();
         fr.key = SourceScan.relative(source, path);
@@ -2133,6 +2148,8 @@ public final class SnapshotCreator {
                     fr.wholeSize = FileEncoding.encodeFull(data).data.length;
                 }
             }
+        } catch (FileOps.Unavailable e) {
+            throw unavailable(fr.key, e);
         } catch (Exception | StackOverflowError e) {
             fr.data = null;
             fr.result = "";

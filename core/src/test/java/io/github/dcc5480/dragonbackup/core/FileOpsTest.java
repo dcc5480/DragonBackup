@@ -4,13 +4,17 @@ import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Deletes and renames that other programs briefly get in the way of. */
@@ -72,5 +76,33 @@ class FileOpsTest {
         holder.join();
         assertTrue(Files.exists(to.resolve("level.dat")));
         assertFalse(Files.exists(from));
+    }
+
+    @Test
+    void aReadThatTimesOutIsTriedAgainAndThenGivenUp() throws Exception {
+        // OneDrive's online-only files on macOS: "Operation timed out" at once, in bursts.
+        AtomicInteger calls = new AtomicInteger();
+        String read = FileOps.readWithRetries(() -> {
+            if (calls.incrementAndGet() < 3) {
+                throw new IOException("Operation timed out");
+            }
+            return "data";
+        });
+        assertEquals("data", read);
+        assertEquals(3, calls.get());
+
+        // Past the limit (3 s here, through the build's dragonbackup.readRetrySeconds): unavailable.
+        FileOps.Unavailable gone = assertThrows(FileOps.Unavailable.class, () -> FileOps.readWithRetries(() -> {
+            throw new IOException("Operation timed out");
+        }));
+        assertTrue(gone.getMessage().contains("check the connection"), gone.getMessage());
+
+        // Other errors at once, as before.
+        calls.set(0);
+        assertThrows(java.nio.file.AccessDeniedException.class, () -> FileOps.readWithRetries(() -> {
+            calls.incrementAndGet();
+            throw new java.nio.file.AccessDeniedException("level.dat");
+        }));
+        assertEquals(1, calls.get());
     }
 }

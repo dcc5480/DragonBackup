@@ -228,7 +228,8 @@ down)
         rmdir "$MNT/smb/dragonbackup-test" 2>/dev/null || rm -rf "${MNT:?}/smb/dragonbackup-test"
     fi
     unmount_all
-    rm -rf "${MNT:?}" "${BASE:?}"
+    # Never into a filesystem still mounted there (the SMB share, should its unmount have failed).
+    rm -rf --one-file-system "${MNT:?}" "${BASE:?}"
     echo "Removed $MNT and $BASE."
     ;;
 *)

@@ -212,6 +212,9 @@ sudo bash tools/linux_test_mounts.sh down
 # Drive, Dropbox): an empty folder in each; also store round trips through online-only files,
 # an online-only world, and a restore swap there
 python3 tools/cloud_folders.py FOLDER... [--world WORLD]
+# The same in game (a game window opens): the game folder and its backups in each synced folder,
+# with the world local, then online-only (os.pathsep between folders)
+DRAGONBACKUP_CLIENT_TESTS=1 DRAGONBACKUP_CLOUD_FOLDERS=FOLDER:FOLDER python3 -m pytest tests/singleplayer/test_cloud_folder_singleplayer.py -s
 ```
 
 They only read their sources and report times, sizes and exact restores. The tools never

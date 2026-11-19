@@ -647,6 +647,20 @@ three hours apart: 4.6 against 4.7 s, 14.0 against 15.7, 6.5 against 7.0, 15.1 a
 15.7 (70-85% not read: a world in active play spends its time on changed chunks). Disks
 slower than this one, or Windows' scanning of each opened file, gain more.
 
+### Files that cannot be read
+
+A file a backup cannot read is named in a warning and left out of the snapshot (a file this
+user may not read, say). A region file that reads but is not a valid region file is backed up
+whole as an ordinary file, so its exact bytes come back. Reads that time out, or end before
+the file's length while that length does not change, are tried again for up to 5 minutes
+(`FileOps.readWithRetries`, 1 to 10 s apart): OneDrive's online-only files on macOS refuse
+reads at once ("Operation timed out") in bursts, seen for most of a minute after many files
+were made online-only, and once read short. A file still refused after that stops the
+backup, naming it and the likely cause (a sync tool that does not download it), with nothing
+backed up: a region file is not stored whole for it, and no file is left out. What the
+backup had written is deleted by the next one, as for a cut-off backup. The mods' world copy
+retries the same way.
+
 ### Region files Minecraft moved
 
 Minecraft 26.1 moved each dimension's `region/`, `entities/` and `poi/` folders under

@@ -24,91 +24,17 @@ Exits 1 if anything fails. Writes only in the FOLDERs and under --work.
 """
 import argparse
 import json
-import os
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / 'tests' / 'ci')]
 from compare_worlds import compare  # noqa: E402
-from filesystems import Checks, check_mounted, copy_world, make_world, run_cli  # noqa: E402
+from filesystems import Checks, check_mounted, copy_world, holds_links, make_world, run_cli  # noqa: E402
+from cloud_evict import SYSTEM_NAMES, Evictor, files_in, online_only  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-SF_DATALESS = 0x40000000  # macOS: the file's data is in the cloud only
-WINDOWS_ONLINE_ONLY = 0x00400000 | 0x00001000  # FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, _OFFLINE
-EVICT_SWIFT = '''
-import Foundation
-var failed = false
-for path in CommandLine.arguments.dropFirst() {
-    do { try FileManager.default.evictUbiquitousItem(at: URL(fileURLWithPath: path)) }
-    catch { print("\\(path)\\t\\(error.localizedDescription)"); failed = true }
-}
-exit(failed ? 1 : 0)
-'''
-
-
-SYSTEM_NAMES = ('.DS_Store', 'Thumbs.db', 'desktop.ini', 'Icon\r')  # which sync tools may never upload
-
-
-def files_in(folder: Path) -> list:
-    """The files in folder that backups keep (not the folder views Finder or Explorer add)."""
-    return sorted(p for p in folder.rglob('*') if p.is_file() and not p.is_symlink()
-                  and p.name not in SYSTEM_NAMES and not p.name.startswith('._'))
-
-
-def online_only(path: Path) -> bool:
-    st = os.stat(path)
-    if os.name == 'nt':
-        return bool(st.st_file_attributes & WINDOWS_ONLINE_ONLY)
-    return bool(getattr(st, 'st_flags', 0) & SF_DATALESS)
-
-
-class Evictor:
-    """Makes files online-only, as far as the folder's sync tool lets it."""
-
-    def __init__(self, work: Path):
-        self.helper = None
-        if sys.platform == 'darwin':
-            source = work / 'evict.swift'
-            source.write_text(EVICT_SWIFT)
-            self.helper = work / 'evict'
-            subprocess.run(['swiftc', '-O', '-o', str(self.helper), str(source)], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    def request(self, paths: list) -> bool:
-        """Asks for paths to be made online-only; False if the sync tool cannot do that at all."""
-        if not paths:
-            return True
-        if os.name == 'nt':
-            for p in paths:
-                subprocess.run(['attrib', '+U', '-P', str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            # FILE_ATTRIBUTE_UNPINNED sticks only on a cloud file (OneDrive's), not on others.
-            return any(os.stat(p).st_file_attributes & 0x00100000 for p in paths)
-        proc = subprocess.run([str(self.helper), *map(str, paths)], capture_output=True, text=True)
-        return 'not supported' not in proc.stdout
-
-    def evict(self, folder: Path, wait: float) -> tuple:
-        """Every file in folder (but empty ones) online-only, retried while the sync tool has
-        not uploaded them (it refuses until then), up to wait seconds. Returns (online-only,
-        files, note)."""
-        files = [p for p in files_in(folder) if p.stat().st_size > 0]
-        deadline = time.monotonic() + wait
-        while True:
-            left = [p for p in files if not online_only(p)]
-            if not left:
-                return len(files), len(files), ''
-            if not self.request(left):
-                return 0, len(files), 'the sync tool cannot make files online-only'
-            # Windows dehydrates in the background; macOS refuses until uploaded.
-            time.sleep(2)
-            left = [p for p in files if not online_only(p)]
-            if not left:
-                return len(files), len(files), ''
-            if time.monotonic() > deadline:
-                return len(files) - len(left), len(files), f'{len(left)} file(s) not uploaded after {wait:.0f} s'
-            time.sleep(5)
 
 
 def renamed_by_sync(problems: list) -> tuple:
@@ -179,12 +105,12 @@ def check_world_online_only(name: str, folder: Path, world: Path, base: Path, ch
     store = base / f'{name}-online-only-store'
     code, text = run_cli('--store', store, 'backup', there, '--no-environment')
     # Files left out are failures; a region file read as an ordinary one (whole, not by chunk) a note.
-    problems = [line for line in text.splitlines() if 'not in this backup' in line]
+    problems = [line for line in text.splitlines() if 'could not be read and are not in this backup' in line]
     notes += [line for line in text.splitlines() if 'could not be read as a region file' in line]
     if code == 0:
         again, _, _ = ev.evict(there, wait)
         code, text = run_cli('--store', store, 'backup', there, '--no-environment')
-        problems += [line for line in text.splitlines() if 'not in this backup' in line]
+        problems += [line for line in text.splitlines() if 'could not be read and are not in this backup' in line]
         notes += [line for line in text.splitlines() if 'could not be read as a region file' in line]
         if code == 0 and again:
             downloaded = again - sum(online_only(p) for p in files_in(there) if p.stat().st_size > 0)
@@ -228,7 +154,10 @@ def check_swap(name: str, folder: Path, world: Path, base: Path, checks: Checks)
         if restored.exists():
             problems.append('the restored folder is still there')
         if not problems:
-            problems = compare(world, live, exact=True)[0]
+            # What the folder could hold of the world: none of its symbolic links on the drive
+            # Google Drive for desktop streams on Windows.
+            no_links = None if holds_links(live) else (lambda p: p.is_symlink())
+            problems = compare(world, live, exact=True, skip=no_links)[0]
     problems, notes = renamed_by_sync(problems)
     checks.add(name, 'swap there', not problems, '; '.join(problems[:3] + notes), started)
 

@@ -342,26 +342,47 @@ public final class FileOps {
     /**
      * read, again while it times out or reads a file short: a sync tool's file (OneDrive's
      * on macOS, seen 2026-11-19: online-only ones while they download, others while they
-     * upload) can time out, or end before its length, and read whole a while later.
+     * upload) can time out, or end before its length, and read whole a while later. Still so
+     * after READ_RETRY_SECONDS, it throws Unavailable, which stops a backup.
      */
     public static <T> T readWithRetries(Read<T> read) throws IOException {
-        for (int attempt = 0; ; attempt++) {
+        long start = System.nanoTime();
+        for (int attempt = 1; ; attempt++) {
             try {
                 return read.run();
             } catch (IOException e) {
                 boolean again = e instanceof ShortRead || (e.getMessage() != null && e.getMessage().contains("timed out"));
-                if (attempt + 1 >= ATTEMPTS || !again) {
+                if (!again) {
                     throw e;
                 }
-                // Longer than other retries: the sync tool may still be uploading the file
-                // (seen for most of a minute); up to 45 s in all.
+                long waited = (System.nanoTime() - start) / 1_000_000_000L;
+                if (waited >= READ_RETRY_SECONDS) {
+                    throw new Unavailable(e, attempt, waited);
+                }
+                // OneDrive refuses at once, in bursts (seen up to most of a minute after many
+                // files were made online-only), so trying again costs little: 1 s, 2 s, ... 10 s
+                // apart, for up to READ_RETRY_SECONDS.
                 try {
-                    Thread.sleep(1000L * (attempt + 1));
+                    Thread.sleep(1000L * Math.min(attempt, 10));
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     throw e;
                 }
             }
+        }
+    }
+
+    /** How long readWithRetries goes on before the file counts as unavailable (a property for tests). */
+    static final int READ_RETRY_SECONDS = Integer.getInteger("dragonbackup.readRetrySeconds", 300);
+
+    /**
+     * A file that kept timing out or reading short through readWithRetries: there, but not to
+     * be read now (a sync tool's online-only file that does not download), unlike a damaged one.
+     */
+    public static final class Unavailable extends IOException {
+        Unavailable(IOException last, int attempts, long seconds) {
+            super(last.getMessage() + ", " + attempts + " times over " + seconds
+                    + " s (a file of a sync tool that did not download? check the connection)", last);
         }
     }
 

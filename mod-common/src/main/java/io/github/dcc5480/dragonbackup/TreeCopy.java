@@ -309,6 +309,7 @@ final class TreeCopy {
                     }
                     return FileVisitResult.CONTINUE;
                 }
+                long start = System.nanoTime();
                 for (int attempt = 1; ; attempt++) {
                     try {
                         Files.copy(file, dest.resolve(source.relativize(file).toString()),
@@ -316,10 +317,12 @@ final class TreeCopy {
                         break;
                     } catch (IOException e) {
                         // A sync tool's file (OneDrive's on macOS) can time out while it
-                        // downloads or uploads, and copy whole a while later (FileOps.readWithRetries).
-                        if (attempt < 10 && e.getMessage() != null && e.getMessage().contains("timed out")) {
+                        // downloads or uploads, and copy whole a while later: up to 5 minutes,
+                        // as the engine's reads (FileOps.readWithRetries).
+                        if (System.nanoTime() - start < 300_000_000_000L && e.getMessage() != null
+                                && e.getMessage().contains("timed out")) {
                             try {
-                                Thread.sleep(1000L * attempt);
+                                Thread.sleep(1000L * Math.min(attempt, 10));
                             } catch (InterruptedException ie) {
                                 Thread.currentThread().interrupt();
                             }

@@ -79,6 +79,18 @@ the old path is removed too. Following moves would settle that as well.
 time. Leaving such folders out by default, mod by mod and after checking that each mod
 rebuilds them, would save that space; to be collected as cases turn up.
 
+- **Online-only files** (a world or game folder in iCloud Drive, OneDrive or Google Drive
+  with files kept in the cloud only): a backup reads a small sample of each unchanged file
+  of 1 MiB or more (`_sample`, java-engine.md "Files not read again"), and on iCloud
+  Drive and OneDrive reading any of a file downloads all of it, so a backup of a world whose
+  region files went online-only downloads most of them again (seen 2026-11-19: 130 of 166;
+  Google Drive for desktop, which reads only what is asked: 3). Such files could be told apart
+  (macOS: the dataless flag, which `find -flags dataless` lists in one call; Windows: the
+  recall-on-data-access attribute, in Java's raw `dos:attributes`) and trusted by size and
+  time alone. The mods' world copy before a backup reads every file anyway, so this would
+  pay off only with the copy limited to changed files (above). A world being played is
+  local; what goes online-only is what the game has not opened for a long time.
+
 ## File metadata
 
 Backups keep each file's bytes, permission bits and modification time, a Finder alias's
@@ -92,6 +104,13 @@ format 12). Worth keeping, with care:
   only care with the cost (an alias is found by its first bytes, but tags could be on any
   file, and Java's view on macOS sees no `com.apple.` names, so each would be a call to
   `xattr`).
+- **Names in another Unicode form**: Dropbox on macOS renames files and folders to NFD
+  (decomposed accents) seconds after they are written, and macOS treats both forms as the
+  same name, so a backup after such a rename stores the file again under its new name, and
+  a restore on Linux, where the forms are different names, gives the NFD one. Matching names
+  across snapshots by their NFC form (as restores already compare names on disks that ignore
+  case) would store nothing again. Rare in worlds, whose names are ASCII but for what players
+  name things (a datapack, a structure file).
 - **Ownership and access lists**, for servers restored as another user.
 
 ## Privacy
