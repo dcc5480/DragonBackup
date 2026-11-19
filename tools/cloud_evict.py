@@ -53,11 +53,11 @@ class Evictor:
         if not paths:
             return True
         if os.name == 'nt':
-            # Folders the Cloud Files API serves (OneDrive's) carry a cloud reparse tag
-            # (IO_REPARSE_TAG_CLOUD_*: 0x9000?01A); files and folders just written get it once
-            # the sync tool takes them, which can take minutes, so an older folder above tells.
-            cloud = any(os.stat(d, follow_symlinks=False).st_reparse_tag & 0xFFFF0FFF == 0x9000001A
-                        for d in paths[0].parents if d != d.parent)
+            # Files just written are OneDrive's only once it takes them, which can take minutes:
+            # a folder under one of OneDrive's own (Windows names them) is waited for.
+            roots = [Path(os.environ[v]).resolve() for v in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')
+                     if os.environ.get(v)]
+            cloud = any(root == d or root in d.parents for root in roots for d in [paths[0].resolve()])
             for p in paths:
                 subprocess.run(['attrib', '+U', '-P', str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             # Else: FILE_ATTRIBUTE_UNPINNED sticks only on the sync tool's files.
