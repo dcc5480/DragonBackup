@@ -96,7 +96,7 @@ public final class PrivateData {
     }
 
     /** Whether a store's root is a private part (as store(storeRoot) names it). */
-    static boolean isPrivateStore(Path root) {
+    public static boolean isPrivateStore(Path root) {
         Path parent = root.toAbsolutePath().normalize().getParent();
         return root.getFileName() != null && root.getFileName().toString().equals("store") && parent != null
                 && parent.getFileName() != null && parent.getFileName().toString().equals(DIR);
@@ -224,7 +224,7 @@ public final class PrivateData {
         if (!Files.isRegularFile(file)) {
             return new LinkedHashMap<>();
         }
-        return Json.parseObject(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+        return Json.parseObject(new String(FileOps.readAllBytes(file), StandardCharsets.UTF_8));
     }
 
     /** Writes a snapshot's private data, keeping keys it already had that values does not set. */
@@ -254,7 +254,7 @@ public final class PrivateData {
                 s.forEach(manifests::add);
             }
             for (Path manifestPath : manifests) {
-                Map<String, Object> manifest = Json.parseObject(new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8));
+                Map<String, Object> manifest = Json.parseObject(new String(FileOps.readAllBytes(manifestPath), StandardCharsets.UTF_8));
                 if (!(manifest.get("metadata") instanceof Map)) {
                     continue;
                 }

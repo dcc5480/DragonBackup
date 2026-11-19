@@ -4,7 +4,7 @@
 Region files (.mca/.mcr) are compared chunk by chunk on uncompressed NBT bytes plus the
 region timestamp table, because restores rewrite the sector layout (--exact compares the
 compressed chunk bytes instead, which restores also reproduce). Everything else is
-compared byte for byte. Files the backup deliberately skips (session.lock, .DS_Store)
+compared byte for byte. Files the backup deliberately skips (session.lock, .DS_Store, ._ files)
 are ignored.
 
     python3 tools/compare_worlds.py ORIGINAL RESTORED
@@ -62,7 +62,7 @@ def compare(original: Path, restored: Path, max_report: int = 20, exact: bool = 
     """skip(path) -> bool leaves out original files the backup excluded on purpose."""
     def files(root, skip=None):
         return {p.relative_to(root) for p in sensitive.files(root)
-                if p.name not in IGNORED_NAMES and not (skip and skip(p))}
+                if p.name not in IGNORED_NAMES and not p.name.startswith('._') and not (skip and skip(p))}
 
     files_a, files_b = files(original, skip), files(restored)
     problems = [f'missing: {p}' for p in sorted(files_a - files_b)]

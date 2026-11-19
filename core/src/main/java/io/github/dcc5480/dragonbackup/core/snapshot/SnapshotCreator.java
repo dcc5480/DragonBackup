@@ -11,6 +11,7 @@ import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
 import io.github.dcc5480.dragonbackup.core.util.FileAttrs;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 import io.github.dcc5480.dragonbackup.core.util.SpaceGuard;
 
@@ -638,6 +639,7 @@ public final class SnapshotCreator {
                 addRemovedChunks(regions);
             }
             Set<String> consumed = new HashSet<>(consumedMcc);
+            List<String> unreadFiles = new ArrayList<>();
             for (Path f : range != null ? Collections.<Path>emptyList() : scan.otherFiles) {
                 if (!consumed.contains(SourceScan.relative(src, f))) {  // stored with their chunks
                     files.add(f);
@@ -648,6 +650,9 @@ public final class SnapshotCreator {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
                 otherFiles.put(fr.key, Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs, fr.sample));
+                if (fr.entry instanceof Map && ((Map<?, ?>) fr.entry).get(Manifests.ERROR_KEY) != null) {
+                    unreadFiles.add(fr.key + " (" + ((Map<?, ?>) fr.entry).get(Manifests.ERROR_KEY) + ")");
+                }
                 if (!world && fr.key.endsWith("level.dat") && (fr.key.equals("level.dat") || fr.key.endsWith("/level.dat"))
                         && !prevFiles.containsKey(fr.key)) {
                     String dir = fr.key.equals("level.dat") ? "the environment folder" : fr.key.substring(0, fr.key.length() - "level.dat".length());
@@ -658,6 +663,9 @@ public final class SnapshotCreator {
                     opt.onFileProcessed.accept(fr.sourceBytes);
                 }
             });
+            if (!unreadFiles.isEmpty()) {
+                warn(unreadFiles.size() + " file(s) could not be read and are not in this backup: " + some(unreadFiles, 5));
+            }
             if (range == null) {
                 if (opt.partial) {
                     carryMissingFiles(otherFiles);
@@ -811,7 +819,7 @@ public final class SnapshotCreator {
             return new Object[]{null, null};
         }
         try {
-            Compression.Container c = Compression.decompressNbtContainer(Files.readAllBytes(levelDat));
+            Compression.Container c = Compression.decompressNbtContainer(FileOps.readAllBytes(levelDat));
             Map<String, Object> root = Nbt.parse(c.raw).value;
             Object dataObj = root.containsKey("Data") ? root.get("Data") : root;
             if (!(dataObj instanceof Map)) {
@@ -1008,7 +1016,7 @@ public final class SnapshotCreator {
                 rr.unchangedTime = t;
                 return rr;
             }
-            byte[] bytes = Files.readAllBytes(path);
+            byte[] bytes = FileOps.readAllBytes(path);
             long size = bytes.length;
             rr.sourceBytes = size;
             rr.sample = sample(bytes);
@@ -1136,7 +1144,7 @@ public final class SnapshotCreator {
             // Oversized: stored like any chunk, with the contents of its .mcc file.
             Path mcc = ChunkRestorer.externalChunkPath(regionPath, x, z);
             if (mcc != null && Files.isRegularFile(mcc)) {
-                blob = ChunkFinisher.joinExternal(blob, Files.readAllBytes(mcc));
+                blob = ChunkFinisher.joinExternal(blob, FileOps.readAllBytes(mcc));
                 rr.external.add(coord);
                 rr.consumedMcc.add(SourceScan.relative(source, mcc));
             }
@@ -1926,17 +1934,19 @@ public final class SnapshotCreator {
 
     /** As sample(byte[]), reading only the pieces (a file shorter than size has another sample). */
     static String sample(Path path, long size) throws IOException {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(4 * SAMPLE_PIECE);
-        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ)) {
-            for (long[] piece : samplePieces(size)) {
-                java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate((int) piece[1]);
-                while (buf.hasRemaining() && ch.read(buf, piece[0] + buf.position()) > 0) {
-                    // read on
+        return FileOps.readWithRetries(() -> {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(4 * SAMPLE_PIECE);
+            try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ)) {
+                for (long[] piece : samplePieces(size)) {
+                    java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate((int) piece[1]);
+                    while (buf.hasRemaining() && ch.read(buf, piece[0] + buf.position()) > 0) {
+                        // read on
+                    }
+                    out.write(buf.array(), 0, buf.position());
                 }
-                out.write(buf.array(), 0, buf.position());
             }
-        }
-        return hex(XXHash.xxh3Digest(out.toByteArray()));
+            return hex(XXHash.xxh3Digest(out.toByteArray()));
+        });
     }
 
     private static String iso(long millis) {
@@ -2039,7 +2049,7 @@ public final class SnapshotCreator {
                 fr.time = (System.nanoTime() - t0) / 1e9;
                 return fr;
             }
-            byte[] data = Files.readAllBytes(path);
+            byte[] data = FileOps.readAllBytes(path);
             fr.attrs = FileAttrs.read(path, data);
             fr.sample = data.length >= SAMPLE_MIN ? sample(data) : null;
             byte[] hash = XXHash.xxh3Digest(data);

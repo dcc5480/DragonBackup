@@ -48,7 +48,10 @@ def make_world(root: Path) -> Path:
     (world / ACCENTED).mkdir()
     (world / ACCENTED / 'été.txt').write_text('summer')
     (world / 'data' / ('long-name-' * 20 + '.txt')).write_text('long')
-    os.symlink('notes.txt', world / 'data' / 'notes-link.txt')
+    try:
+        os.symlink('notes.txt', world / 'data' / 'notes-link.txt')
+    except OSError:
+        pass  # Windows without developer mode or an administrator: no link to check
     return world
 
 
@@ -99,9 +102,9 @@ class Checks:
 def same(world: Path, out: Path, skip_links: bool = False) -> list:
     problems, _ = compare(world, out, exact=True)
     if not skip_links:
-        if not os.path.islink(out / 'data' / 'notes-link.txt'):
+        if os.path.islink(world / 'data' / 'notes-link.txt') and not os.path.islink(out / 'data' / 'notes-link.txt'):
             problems.append('data/notes-link.txt is not a link')
-        if not os.stat(out / 'data' / 'run.sh').st_mode & stat.S_IXUSR:
+        if os.name != 'nt' and not os.stat(out / 'data' / 'run.sh').st_mode & stat.S_IXUSR:
             problems.append('data/run.sh lost its executable bit')
     return problems
 
@@ -165,7 +168,10 @@ def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Check
         onto = mount / 'with-link'
         code, text = run_cli('--store', store, 'restore', '1', onto, '--keep-free', '0')
         files_ok = (onto / 'data' / 'notes.txt').exists() and (onto / ACCENTED / 'été.txt').exists()
-        if links:
+        if not os.path.islink(world / 'data' / 'notes-link.txt'):
+            ok = code == 0 and files_ok
+            note = 'no link in the world (this user cannot make links)' if ok else f'exit {code}: {text.strip()[-300:]}'
+        elif links:
             ok = code == 0 and files_ok and os.path.islink(onto / 'data' / 'notes-link.txt')
             note = '' if ok else text.strip()[-300:]
         else:

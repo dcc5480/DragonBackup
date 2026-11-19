@@ -309,11 +309,24 @@ final class TreeCopy {
                     }
                     return FileVisitResult.CONTINUE;
                 }
-                try {
-                    Files.copy(file, dest.resolve(source.relativize(file).toString()),
-                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
-                } catch (IOException e) {
-                    throw new IOException("Could not copy " + source.relativize(file) + ": " + e, e);
+                for (int attempt = 1; ; attempt++) {
+                    try {
+                        Files.copy(file, dest.resolve(source.relativize(file).toString()),
+                            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                        break;
+                    } catch (IOException e) {
+                        // A sync tool's file (OneDrive's on macOS) can time out while it
+                        // downloads or uploads, and copy whole a while later (FileOps.readWithRetries).
+                        if (attempt < 10 && e.getMessage() != null && e.getMessage().contains("timed out")) {
+                            try {
+                                Thread.sleep(1000L * attempt);
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                            }
+                            continue;
+                        }
+                        throw new IOException("Could not copy " + source.relativize(file) + ": " + e, e);
+                    }
                 }
                 return FileVisitResult.CONTINUE;
             }

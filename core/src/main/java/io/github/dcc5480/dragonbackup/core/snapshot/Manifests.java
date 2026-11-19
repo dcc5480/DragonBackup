@@ -382,7 +382,7 @@ public final class Manifests {
         if (path == null) {
             throw new IOException("Snapshot not found: version " + version);
         }
-        Map<String, Object> manifest = Json.parseObject(Files.readAllBytes(path));
+        Map<String, Object> manifest = Json.parseObject(FileOps.readAllBytes(path));
         if (manifest.get("metadata") instanceof Map) {
             PrivateData.merge(store.root, (Map<String, Object>) manifest.get("metadata"), PrivateData.read(store.root, path));
         }

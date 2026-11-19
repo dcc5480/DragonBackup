@@ -139,6 +139,23 @@ def test_a_folder_that_cannot_be_read_is_named(tmp_path):
     assert '1 path(s) could not be read and are not in this backup: data/locked' in proc.stdout + proc.stderr
 
 
+@pytest.mark.skipif(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0), reason='needs permissions that bind')
+def test_a_file_that_cannot_be_read_is_named(tmp_path):
+    """Listed, but its bytes unreadable (as an online-only file whose download fails)."""
+    world = tmp_path / 'world'
+    write_world(world, VERSION, 'a')
+    locked = world / 'data' / 'secret.dat'
+    locked.parent.mkdir(parents=True, exist_ok=True)
+    locked.write_bytes(b'1')
+    locked.chmod(0)
+    try:
+        proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment')
+    finally:
+        locked.chmod(0o644)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert '1 file(s) could not be read and are not in this backup: data/secret.dat (' in proc.stdout + proc.stderr
+
+
 def test_outside_links_are_made_again_only_when_allowed(tmp_path, linked_world):
     store = tmp_path / 'store'
     assert cli('--store', str(store), 'backup', str(linked_world), '--no-environment').returncode == 0

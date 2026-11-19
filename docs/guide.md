@@ -405,11 +405,13 @@ with `!` takes back what an earlier rule (or a default) says. A line starting wi
 backs a path up in the store's private part instead ([sharing backups](#sharing-backups)),
 and `!?` back in the store itself; a `!` rule after a `?` rule un-ignores without changing
 which part a path goes to, and a name that really starts with `?` is written `\?`. Later
-rules win. Four names are left out whatever the rules say, and no `!` rule takes them back:
+rules win. Some names are left out whatever the rules say, and no `!` rule takes them back:
 `session.lock` (the game's lock, rewritten whenever a world opens, and unreadable on Windows
-while the game runs) and `.DS_Store`, `Thumbs.db` and `desktop.ini` (folder views macOS and
-Windows keep and recreate). The rules are in plain text files, which Dragon Backup creates
-with explanations and the defaults listed:
+while the game runs), `.DS_Store`, `Thumbs.db` and `desktop.ini` (folder views macOS and
+Windows keep and recreate), and names starting with `._` (where macOS keeps a file's
+extended attributes on SMB shares and FAT or exFAT drives; backups keep none). The rules
+are in plain text files, which Dragon Backup creates with explanations and the defaults
+listed:
 
 | File | Applies to |
 |---|---|

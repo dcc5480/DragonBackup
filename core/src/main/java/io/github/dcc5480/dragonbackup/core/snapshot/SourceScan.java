@@ -28,6 +28,16 @@ public final class SourceScan {
      */
     public static final Set<String> EXCLUDED_NAMES = new HashSet<>(Arrays.asList(
             "session.lock", ".DS_Store", "Thumbs.db", "desktop.ini"));
+
+    /**
+     * EXCLUDED_NAMES, and the AppleDouble files macOS keeps a file's extended attributes in
+     * where the filesystem has no place for them (._name beside name, on SMB shares, FAT and
+     * exFAT): backups keep no extended attributes, and ._.DS_Store, whose file is left out,
+     * could not be restored.
+     */
+    public static boolean excluded(String name) {
+        return EXCLUDED_NAMES.contains(name) || name.startsWith("._");
+    }
     public static final Set<String> REGION_EXTENSIONS = new HashSet<>(Arrays.asList(".mca", ".mcr"));
 
     public final List<Path> regionFiles = new ArrayList<>();
@@ -184,7 +194,7 @@ public final class SourceScan {
                 if (compiled != null && compiled.excludes(relative(root, file))) {
                     return FileVisitResult.CONTINUE;
                 }
-                if (EXCLUDED_NAMES.contains(file.getFileName().toString())) {
+                if (excluded(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
                 }
                 if (attrs.isSymbolicLink() && follow(file)) {

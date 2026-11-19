@@ -1,37 +1,52 @@
 #!/usr/bin/env bash
-# The filesystems the Linux checks of OS-specific behavior need (docs/release-checklist.md,
-# "Linux"), made and mounted as root, for the tests to run as the user:
+# The filesystems the Linux checks of OS-specific behavior need, mounted as root for the tests to run as the user, without installing anything:
 #
-#   sudo bash tools/linux_test_mounts.sh up [USER]   # USER: who runs the tests (default: the one running sudo)
-#   sudo bash tools/linux_test_mounts.sh down        # unmounts and removes everything up made
+#   sudo bash tools/linux_test_mounts.sh up [--user USER] [--smb //HOST/SHARE [--smb-user NAME]]
+#   sudo bash tools/linux_test_mounts.sh down
 #
-# up installs the tools (Debian or Ubuntu: apt; elsewhere install the same ones first:
-# dosfstools exfatprogs btrfs-progs xfsprogs samba cifs-utils nfs-kernel-server/nfs-utils sshfs),
-# then, under /mnt/dragonbackup-test, each writable by USER:
-#   fat32 exfat btrfs xfs ext4   disk images (sparse files in /srv/dragonbackup-test) mounted
-#                                through loop devices; FAT32's is 4.4 GB, for the 4 GB file check
-#   smb                          a Samba share of /srv/dragonbackup-test/smb-share, mounted back
-#                                through 127.0.0.1 (user USER, password in .../smb-password, also
-#                                for mounting it from the other machines: //HOST/dragonbackup-test)
-#   nfs                          an NFS export of /srv/dragonbackup-test/nfs-share, mounted back
-#                                through 127.0.0.1 (exported to this machine only)
+# USER: who runs the tests (default: the one running sudo). Nothing goes into the system's
+# packages, services or /etc: tools the machine lacks (mkfs.vfat, mkfs.exfat, mkfs.btrfs,
+# mkfs.xfs, unfs3) are downloaded as .deb files (apt-get download, Debian or Ubuntu) and
+# unpacked into /srv/dragonbackup-test/tools, and run from there. What stays after down: the
+# kernel modules the mounts loaded (vfat, exfat, btrfs, xfs, cifs, nfs) until the next restart.
+#
+# up mounts, under /mnt/dragonbackup-test, each writable by USER:
+#   fat32 exfat btrfs xfs ext4   disk images (sparse files in /srv/dragonbackup-test) through
+#                                loop devices; FAT32's is 4.4 GB, for the 4 GB file check
+#   nfs                          a folder of /srv/dragonbackup-test served by unfs3 (a user-space
+#                                NFS server run from the tools folder, on ports 2050 and 2051 of
+#                                127.0.0.1 only) and mounted back through the kernel's NFS client
+#   smb                          with --smb: an SMB share that already exists (a NAS, another
+#                                computer), mounted through the kernel's SMB client: as a guest,
+#                                or with --smb-user (the password is asked); the checks write in
+#                                a folder of their own in it and remove it after
 #   world-with-mount             a world folder with /srv/dragonbackup-test/bind-source bind-mounted
 #                                inside it, as mounted/
-# Then, as USER, from the repository:
-#   python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,smb,nfs} \
+# A filesystem whose tool cannot be had is skipped, saying so. Then, as USER, from the repository:
+#   python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs,smb} \
 #       --bind /mnt/dragonbackup-test/world-with-mount
-# sshfs needs no root: mkdir -p ~/sshfs-test && sshfs localhost:/srv/dragonbackup-test/sshfs-share ~/sshfs-test
-# (ssh to localhost with a key), then --mounted ~/sshfs-test; fusermount -u ~/sshfs-test after.
+# (leave out the ones up skipped). sshfs needs no root: mkdir -p ~/sshfs-test &&
+# sshfs localhost:/srv/dragonbackup-test/sshfs-share ~/sshfs-test, then --mounted ~/sshfs-test;
+# fusermount -u ~/sshfs-test after.
 set -euo pipefail
 
 ACTION=${1:-}
-TEST_USER=${2:-${SUDO_USER:-}}
+shift || true
+TEST_USER=${SUDO_USER:-}
+SMB_SHARE=
+SMB_USER=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --user) TEST_USER=$2; shift 2 ;;
+        --smb) SMB_SHARE=$2; shift 2 ;;
+        --smb-user) SMB_USER=$2; shift 2 ;;
+        *) echo "Unknown option $1" >&2; exit 1 ;;
+    esac
+done
 BASE=/srv/dragonbackup-test
 MNT=/mnt/dragonbackup-test
-SHARE=dragonbackup-test
-SMB_BLOCK_START="# >>> dragonbackup-test"
-SMB_BLOCK_END="# <<< dragonbackup-test"
-EXPORTS=/etc/exports.d/dragonbackup-test.exports
+TOOLS=$BASE/tools
+ARCH_LIBS="$TOOLS/lib/$(uname -m)-linux-gnu:$TOOLS/usr/lib/$(uname -m)-linux-gnu"
 
 if [ "$(id -u)" != 0 ]; then
     echo "Run it with sudo." >&2
@@ -44,41 +59,94 @@ unmount_all() {
             umount "$m" || umount -l "$m"
         fi
     done
+    if [ -f "$BASE/unfs3.pid" ]; then
+        kill "$(cat "$BASE/unfs3.pid")" 2>/dev/null || true
+        rm -f "$BASE/unfs3.pid"
+    fi
+}
+
+# The path of a tool: the system's, else one unpacked from its package into $TOOLS (empty if neither).
+tool() {
+    local name=$1 package=$2
+    if command -v "$name" >/dev/null 2>&1; then
+        command -v "$name"
+        return
+    fi
+    for dir in "$TOOLS/sbin" "$TOOLS/usr/sbin" "$TOOLS/usr/bin"; do
+        if [ -x "$dir/$name" ]; then
+            echo "$dir/$name"
+            return
+        fi
+    done
+    if command -v apt-get >/dev/null 2>&1; then
+        mkdir -p "$TOOLS/debs"
+        if (cd "$TOOLS/debs" && apt-get download "$package" >/dev/null 2>&1); then
+            for deb in "$TOOLS/debs/${package}_"*.deb; do
+                dpkg -x "$deb" "$TOOLS"
+            done
+            for dir in "$TOOLS/sbin" "$TOOLS/usr/sbin" "$TOOLS/usr/bin"; do
+                if [ -x "$dir/$name" ]; then
+                    echo "$dir/$name"
+                    return
+                fi
+            done
+        fi
+    fi
+}
+
+run_tool() {
+    LD_LIBRARY_PATH="$ARCH_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$@"
 }
 
 case "$ACTION" in
 up)
     if [ -z "$TEST_USER" ] || ! id "$TEST_USER" >/dev/null 2>&1; then
-        echo "Name the user who runs the tests: sudo bash $0 up USER" >&2
+        echo "Name the user who runs the tests: sudo bash $0 up --user USER" >&2
         exit 1
     fi
     uid=$(id -u "$TEST_USER")
     gid=$(id -g "$TEST_USER")
-    if command -v apt-get >/dev/null; then
-        DEBIAN_FRONTEND=noninteractive apt-get install -y dosfstools exfatprogs btrfs-progs xfsprogs \
-            samba cifs-utils nfs-kernel-server nfs-common sshfs
-    fi
     mkdir -p "$BASE" "$MNT"
     unmount_all
+    skipped=()
 
     # Disk images: FAT32, exFAT, Btrfs, XFS and ext4.
     for fs in fat32 exfat btrfs xfs ext4; do
+        case "$fs" in
+            fat32) mkfs=$(tool mkfs.vfat dosfstools) ;;
+            exfat) mkfs=$(tool mkfs.exfat exfatprogs) ;;
+            btrfs) mkfs=$(tool mkfs.btrfs btrfs-progs) ;;
+            xfs) mkfs=$(tool mkfs.xfs xfsprogs) ;;
+            ext4) mkfs=$(tool mkfs.ext4 e2fsprogs) ;;
+        esac
+        if [ -z "$mkfs" ]; then
+            skipped+=("$fs (no mkfs tool for it, and none could be downloaded)")
+            continue
+        fi
         img="$BASE/$fs.img"
         rm -f "$img"
         if [ "$fs" = fat32 ]; then truncate -s 4400M "$img"; else truncate -s 1G "$img"; fi
+        made=1
         case "$fs" in
-            fat32) mkfs.vfat -F 32 -n DBTEST "$img" >/dev/null ;;
-            exfat) mkfs.exfat -n DBTEST "$img" >/dev/null ;;
-            btrfs) mkfs.btrfs -q -f "$img" ;;
-            xfs) mkfs.xfs -q -f "$img" ;;
-            ext4) mkfs.ext4 -q -F "$img" ;;
+            fat32) run_tool "$mkfs" -F 32 -n DBTEST "$img" >/dev/null || made=0 ;;
+            exfat) run_tool "$mkfs" -n DBTEST "$img" >/dev/null || made=0 ;;
+            btrfs) run_tool "$mkfs" -q -f "$img" || made=0 ;;
+            xfs) run_tool "$mkfs" -q -f "$img" || made=0 ;;
+            ext4) run_tool "$mkfs" -q -F "$img" || made=0 ;;
         esac
         mkdir -p "$MNT/$fs"
-        case "$fs" in
-            fat32) mount -o loop,uid="$uid",gid="$gid",umask=022 -t vfat "$img" "$MNT/$fs" ;;
-            exfat) mount -o loop,uid="$uid",gid="$gid",umask=022 -t exfat "$img" "$MNT/$fs" ;;
-            *) mount -o loop "$img" "$MNT/$fs" && chown "$uid:$gid" "$MNT/$fs" ;;
-        esac
+        if [ "$made" = 1 ]; then
+            case "$fs" in
+                fat32) mount -o loop,uid="$uid",gid="$gid",umask=022 -t vfat "$img" "$MNT/$fs" || made=0 ;;
+                exfat) mount -o loop,uid="$uid",gid="$gid",umask=022 -t exfat "$img" "$MNT/$fs" || made=0 ;;
+                *) { mount -o loop "$img" "$MNT/$fs" && chown "$uid:$gid" "$MNT/$fs"; } || made=0 ;;
+            esac
+        fi
+        if [ "$made" = 0 ]; then
+            skipped+=("$fs (making or mounting it failed: see above)")
+            rm -f "$img"
+            rmdir "$MNT/$fs" 2>/dev/null || true
+        fi
     done
 
     # A world folder with a filesystem mounted inside it.
@@ -88,31 +156,47 @@ up)
     chown -R "$uid:$gid" "$BASE/bind-source" "$MNT/world-with-mount"
     mount --bind "$BASE/bind-source" "$MNT/world-with-mount/mounted"
 
-    # SMB: a share of a folder, mounted back through 127.0.0.1.
-    mkdir -p "$BASE/smb-share" "$MNT/smb"
-    chown "$uid:$gid" "$BASE/smb-share"
-    if ! grep -qF "$SMB_BLOCK_START" /etc/samba/smb.conf; then
-        printf '\n%s\n[%s]\n   path = %s\n   valid users = %s\n   read only = no\n   force user = %s\n%s\n' \
-            "$SMB_BLOCK_START" "$SHARE" "$BASE/smb-share" "$TEST_USER" "$TEST_USER" "$SMB_BLOCK_END" >> /etc/samba/smb.conf
+    # NFS: unfs3 from the tools folder, serving one folder to this machine only.
+    unfsd=$(tool unfsd unfs3)
+    if [ -n "$unfsd" ]; then
+        mkdir -p "$BASE/nfs-share" "$MNT/nfs"
+        chown "$uid:$gid" "$BASE/nfs-share"
+        echo "$BASE/nfs-share 127.0.0.1(rw,no_root_squash)" > "$BASE/nfs-exports"
+        run_tool "$unfsd" -e "$BASE/nfs-exports" -n 2050 -m 2051 -l 127.0.0.1 -p -t -i "$BASE/unfs3.pid"
+        sleep 1
+        # The kernel's client, told the ports, so neither rpcbind nor mount.nfs is needed.
+        if ! mount -t nfs -o vers=3,proto=tcp,port=2050,mountport=2051,mountproto=tcp,nolock,addr=127.0.0.1 \
+                "127.0.0.1:$BASE/nfs-share" "$MNT/nfs"; then
+            skipped+=("nfs (mounting it failed: see above)")
+            rmdir "$MNT/nfs" 2>/dev/null || true
+        fi
+    else
+        skipped+=("nfs (unfs3 could not be downloaded)")
     fi
-    if [ ! -s "$BASE/smb-password" ]; then
-        head -c 18 /dev/urandom | base64 | tr -d '/+=' > "$BASE/smb-password"
-    fi
-    chown "$uid:$gid" "$BASE/smb-password"
-    chmod 600 "$BASE/smb-password"
-    password=$(cat "$BASE/smb-password")
-    printf '%s\n%s\n' "$password" "$password" | smbpasswd -s -a "$TEST_USER" >/dev/null
-    systemctl restart smbd 2>/dev/null || systemctl restart smb
-    mount -t cifs "//127.0.0.1/$SHARE" "$MNT/smb" \
-        -o username="$TEST_USER",password="$password",uid="$uid",gid="$gid",file_mode=0644,dir_mode=0755
 
-    # NFS: an export of a folder to this machine, mounted back through 127.0.0.1.
-    mkdir -p "$BASE/nfs-share" "$MNT/nfs" /etc/exports.d
-    chown "$uid:$gid" "$BASE/nfs-share"
-    echo "$BASE/nfs-share 127.0.0.1(rw,sync,no_subtree_check,all_squash,anonuid=$uid,anongid=$gid)" > "$EXPORTS"
-    systemctl restart nfs-kernel-server 2>/dev/null || systemctl restart nfs-server
-    exportfs -ra
-    mount -t nfs "127.0.0.1:$BASE/nfs-share" "$MNT/nfs"
+    # SMB: a share that already exists, through the kernel's client.
+    if [ -n "$SMB_SHARE" ]; then
+        mkdir -p "$MNT/smb"
+        host=${SMB_SHARE#//}
+        host=${host%%/*}
+        ip=$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')
+        if [ -n "$SMB_USER" ]; then
+            read -r -s -p "Password of $SMB_USER on $SMB_SHARE: " smb_password
+            echo
+            creds="username=$SMB_USER,password=$smb_password"
+        else
+            creds="username=guest,password="
+        fi
+        if [ -n "$ip" ] && mount -t cifs "$SMB_SHARE" "$MNT/smb" \
+                -o "ip=$ip,$creds,uid=$uid,gid=$gid,file_mode=0644,dir_mode=0755"; then
+            # The checks write in a folder of their own; filesystems.py removes what it makes there.
+            mkdir -p "$MNT/smb/dragonbackup-test"
+            echo "SMB: use --mounted $MNT/smb/dragonbackup-test (removed by down)"
+        else
+            skipped+=("smb (could not find $host or mount $SMB_SHARE)")
+            rmdir "$MNT/smb" 2>/dev/null || true
+        fi
+    fi
 
     # sshfs needs no root; its folder is ready.
     mkdir -p "$BASE/sshfs-share"
@@ -120,20 +204,20 @@ up)
 
     echo "Mounted under $MNT:"
     findmnt -rn -o TARGET,FSTYPE | grep "^$MNT" || true
+    for s in "${skipped[@]+"${skipped[@]}"}"; do
+        echo "Skipped: $s"
+    done
     ;;
 down)
-    unmount_all
-    rm -f "$EXPORTS"
-    exportfs -ra 2>/dev/null || true
-    if [ -f /etc/samba/smb.conf ] && grep -qF "$SMB_BLOCK_START" /etc/samba/smb.conf; then
-        sed -i "/^$SMB_BLOCK_START\$/,/^$SMB_BLOCK_END\$/d" /etc/samba/smb.conf
-        systemctl restart smbd 2>/dev/null || systemctl restart smb || true
+    if mountpoint -q "$MNT/smb" 2>/dev/null; then
+        rmdir "$MNT/smb/dragonbackup-test" 2>/dev/null || rm -rf "${MNT:?}/smb/dragonbackup-test"
     fi
+    unmount_all
     rm -rf "${MNT:?}" "${BASE:?}"
-    echo "Removed $MNT and $BASE (the Samba user's password stays; smbpasswd -x USER removes it)."
+    echo "Removed $MNT and $BASE."
     ;;
 *)
-    echo "Usage: sudo bash $0 up [USER] | down" >&2
+    echo "Usage: sudo bash $0 up [--user USER] [--smb //HOST/SHARE [--smb-user NAME]] | down" >&2
     exit 1
     ;;
 esac

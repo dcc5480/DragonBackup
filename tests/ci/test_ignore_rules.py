@@ -100,6 +100,20 @@ def test_a_negated_rule_overrides_a_default(tmp_path):
     assert 'backups/old.zip' in backed_up_files(store)
 
 
+def test_folder_views_and_appledouble_files_are_left_out_whatever_the_rules(tmp_path):
+    """Seen on a Mac's SMB share: ._.DS_Store beside .DS_Store, and ._level.dat holding
+    level.dat's extended attributes."""
+    root = world(tmp_path / 'world')
+    names = ['session.lock', '.DS_Store', '._.DS_Store', '._level.dat', 'data/Thumbs.db', 'data/desktop.ini',
+             'data/._notes.txt']
+    write(root, {**{n: 'x' for n in names}, 'data/notes.txt': 'notes', 'data/a._b.txt': 'kept',
+                 'dragonbackup/rules/backup.txt': ''.join(f'!{n}\n' for n in names)})
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(root), '--no-environment').returncode == 0
+    files = backed_up_files(store)
+    assert {'level.dat', 'data/notes.txt', 'data/a._b.txt'} <= files and not files & set(names), files
+
+
 def test_a_worlds_own_rules_override_the_shared_ones(tmp_path):
     root = world(tmp_path / 'world')
     write(root, {'dragonbackup/rules/backup.txt': '!maps/keep.png\n', 'maps/keep.png': 'x', 'maps/other.png': 'y'})

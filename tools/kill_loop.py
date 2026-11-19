@@ -95,7 +95,16 @@ class PowerDisk:
     def helper(self) -> int:
         import plistlib
         info = plistlib.loads(subprocess.run(['hdiutil', 'info', '-plist'], capture_output=True, check=True).stdout)
-        return next(i['hdid-pid'] for i in info['images'] if Path(i['image-path']).resolve() == self.image.resolve())
+        pids = [i['hdid-pid'] for i in info['images'] if Path(i['image-path']).resolve() == self.image.resolve()]
+
+        def alive(pid):
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+        # The image can stay listed under the helper a cut killed (macOS 14): the one running.
+        return next(pid for pid in reversed(pids) if alive(pid))
 
     def cut(self):
         """Power lost: the disk goes away mid-write; then it is attached again (as at the next boot)."""

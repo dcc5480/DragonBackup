@@ -1,5 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.io;
 
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,7 +36,7 @@ public final class RegionFile {
     private final int[] locations = new int[1024];
 
     public RegionFile(Path path) throws IOException {
-        this(path, Files.readAllBytes(path));
+        this(path, FileOps.readAllBytes(path));
     }
 
     public RegionFile(Path path, byte[] data) {

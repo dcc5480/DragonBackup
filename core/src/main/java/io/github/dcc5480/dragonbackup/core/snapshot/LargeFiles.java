@@ -61,9 +61,22 @@ public final class LargeFiles {
 
     /** Reads a file part by part (to consumer, if given) and returns the parts' keys. */
     public static byte[] read(Path file, PartConsumer consumer) throws IOException {
+        firstByte(file);
         try (InputStream in = Files.newInputStream(file)) {
             return read(in, consumer);
         }
+    }
+
+    /**
+     * Reads a file's first byte, again while that times out (FileOps.readWithRetries): an
+     * online-only file is downloaded then, before what is read from it goes anywhere.
+     */
+    private static void firstByte(Path file) throws IOException {
+        io.github.dcc5480.dragonbackup.core.util.FileOps.readWithRetries(() -> {
+            try (InputStream in = Files.newInputStream(file)) {
+                return in.read();
+            }
+        });
     }
 
     /** Reads a stream part by part (to consumer, if given) and returns the parts' keys. */
@@ -189,6 +202,7 @@ public final class LargeFiles {
         ByteArrayOutputStream appended = null;
         long holdFrom = baseSize == null ? -1 : baseSize / PART_SIZE;
         byte[] buf = new byte[PART_SIZE];
+        firstByte(file);
         try (InputStream in = Files.newInputStream(file)) {
             int n;
             long index = 0;

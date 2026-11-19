@@ -840,6 +840,9 @@ public final class BackupStore implements AutoCloseable {
                 java.nio.channels.FileLock lock;
                 try {
                     lock = wait ? ch.lock() : ch.tryLock();
+                } catch (IOException e) {
+                    ch.close();
+                    return sqliteLock(root, wait, e);
                 } catch (java.nio.channels.OverlappingFileLockException e) {
                     lock = null;  // held in this JVM (the mod's backup and an edit)
                     if (wait) {
@@ -869,6 +872,59 @@ public final class BackupStore implements AutoCloseable {
             ch.close();
             throw e;
         }
+    }
+
+    /**
+     * The write lock where the filesystem refuses Java's byte-range locks (macOS's SMB client
+     * does: "Operation not supported"): SQLite's lock on the same empty file, which uses what
+     * the filesystem has (flock on macOS's SMB). Refused too, the first error is thrown.
+     */
+    private static java.io.Closeable sqliteLock(Path root, boolean wait, IOException refused) throws IOException {
+        Connection c = null;
+        try {
+            c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve(WRITE_LOCK));
+            try (Statement st = c.createStatement()) {
+                st.execute("PRAGMA busy_timeout=0");
+                while (true) {
+                    try {
+                        st.execute("BEGIN EXCLUSIVE");
+                        break;
+                    } catch (SQLException e) {
+                        if ((e.getErrorCode() & 0xff) != 5) {  // not SQLITE_BUSY
+                            throw e;
+                        }
+                        if (!wait) {
+                            c.close();
+                            return null;
+                        }
+                        Thread.sleep(200);
+                    }
+                }
+            }
+        } catch (SQLException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            try {
+                if (c != null) {
+                    c.close();
+                }
+            } catch (SQLException ignored) {
+                // closing after a failure
+            }
+            IOException failed = new IOException("The store's folder does not support file locks (" + refused.getMessage()
+                    + "): keep the store on a local drive", refused);
+            failed.addSuppressed(e);
+            throw failed;
+        }
+        Connection held = c;
+        return () -> {
+            try {
+                held.close();  // rolls back the empty transaction, releasing the lock
+            } catch (SQLException e) {
+                throw new IOException("Cannot release the store's write lock", e);
+            }
+        };
     }
 
     /** Overwrites what is deleted from now on with zeros (SQLite secure_delete). */

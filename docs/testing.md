@@ -201,12 +201,17 @@ python3 tools/progress_check.py WORLD [--environment GAME_FOLDER]
 # macOS: the store, then the world, on case-sensitive APFS, HFS+, exFAT and FAT32 disk images
 # (--big: a file over 4 GB restored onto FAT32, which must fail by name)
 python3 tools/filesystems.py --big
-# Linux: the same checks on FAT32, exFAT, Btrfs, XFS, ext4, SMB and NFS, and a world with a
-# filesystem mounted inside it (sudo once to make and mount them; down undoes it all)
-sudo bash tools/linux_test_mounts.sh up
-python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,smb,nfs} \
-    --bind /mnt/dragonbackup-test/world-with-mount
+# Linux: the same checks on FAT32, exFAT, Btrfs, XFS, ext4, NFS and an SMB share that exists,
+# and a world with a filesystem mounted inside it (sudo once to make and mount them, installing
+# nothing: missing tools are unpacked into /srv/dragonbackup-test; down undoes it all)
+sudo bash tools/linux_test_mounts.sh up --smb //HOST/SHARE
+python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs} \
+    /mnt/dragonbackup-test/smb/dragonbackup-test --bind /mnt/dragonbackup-test/world-with-mount
 sudo bash tools/linux_test_mounts.sh down
+# macOS or Windows: folders a sync tool keeps in the cloud (iCloud Drive, OneDrive, Google
+# Drive, Dropbox): an empty folder in each; also store round trips through online-only files,
+# an online-only world, and a restore swap there
+python3 tools/cloud_folders.py FOLDER... [--world WORLD]
 ```
 
 They only read their sources and report times, sizes and exact restores. The tools never

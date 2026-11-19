@@ -371,7 +371,7 @@ public final class Validator {
         }
         boolean carried = !full && edited.isEmpty() && !createdHere(entry, snapshotVersion)
                 && !entry.containsKey(Manifests.EXTERNAL_KEY);  // .mcc files are not in the region file's hash
-        byte[] bytes = carried && notReadAgain.contains(key) ? null : Files.readAllBytes(regionPath);
+        byte[] bytes = carried && notReadAgain.contains(key) ? null : FileOps.readAllBytes(regionPath);
         Object recordedHash = entry.get(Manifests.FILE_XXH3_KEY);
         Object recordedSize = entry.get(Manifests.FILE_SIZE_KEY);
         if (carried && (bytes == null || recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
@@ -467,7 +467,7 @@ public final class Validator {
                     result.error(result.chunkErrors, key + ":" + coord + " - oversized chunk (.mcc file) in snapshot but not in source");
                     continue;
                 }
-                orig = ChunkFinisher.joinExternal(orig, Files.readAllBytes(mcc));
+                orig = ChunkFinisher.joinExternal(orig, FileOps.readAllBytes(mcc));
             }
             Map<String, Long> savedValues;
             try {
@@ -593,7 +593,7 @@ public final class Validator {
                 validateLargeFile(snapshotVersion, key, ref, orig, result);
                 return;
             }
-            origData = Files.readAllBytes(orig);
+            origData = FileOps.readAllBytes(orig);
         } catch (IOException e) {
             countFile(result, nbtExt, false, key + " - Error reading original: " + e.getMessage());
             return;

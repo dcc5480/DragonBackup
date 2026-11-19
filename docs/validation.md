@@ -24,7 +24,7 @@ The NBT is exact either way, and Minecraft reads either form. Which zlib wrote t
 
 Region files are not byte-identical as whole files: a restore writes chunks into fresh sectors, so sector layout and leftover bytes in unused sectors differ. Minecraft only reads chunks through the location table, so this has no effect on the world.
 
-Files the backup deliberately skips (`session.lock`, `.DS_Store`, `Thumbs.db` and `desktop.ini` always, and anything the ignore rules match) are not restored.
+Files the backup deliberately skips (`session.lock`, `.DS_Store`, `Thumbs.db`, `desktop.ini` and names starting with `._` always, and anything the ignore rules match) are not restored.
 
 ## How it is enforced during backup
 

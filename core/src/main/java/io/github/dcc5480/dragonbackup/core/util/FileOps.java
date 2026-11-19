@@ -334,6 +334,56 @@ public final class FileOps {
         });
     }
 
+    /** A read that may throw IOException. */
+    public interface Read<T> {
+        T run() throws IOException;
+    }
+
+    /**
+     * read, again while it times out or reads a file short: a sync tool's file (OneDrive's
+     * on macOS, seen 2026-11-19: online-only ones while they download, others while they
+     * upload) can time out, or end before its length, and read whole a while later.
+     */
+    public static <T> T readWithRetries(Read<T> read) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return read.run();
+            } catch (IOException e) {
+                boolean again = e instanceof ShortRead || (e.getMessage() != null && e.getMessage().contains("timed out"));
+                if (attempt + 1 >= ATTEMPTS || !again) {
+                    throw e;
+                }
+                // Longer than other retries: the sync tool may still be uploading the file
+                // (seen for most of a minute); up to 45 s in all.
+                try {
+                    Thread.sleep(1000L * (attempt + 1));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** A file read to its end before its length, which did not change meanwhile. */
+    public static final class ShortRead extends IOException {
+        ShortRead(Path path, long read, long size) {
+            super(path.getFileName() + ": read " + read + " of its " + size + " bytes");
+        }
+    }
+
+    /** Files.readAllBytes through readWithRetries; a file read short is read again. */
+    public static byte[] readAllBytes(Path path) throws IOException {
+        return readWithRetries(() -> {
+            long size = Files.size(path);
+            byte[] data = Files.readAllBytes(path);
+            if (data.length < size && Files.size(path) == size) {
+                throw new ShortRead(path, data.length, size);
+            }
+            return data;
+        });
+    }
+
     private static void pause(int attempt, IOException cause) throws IOException {
         try {
             Thread.sleep(100L * (attempt + 1));

@@ -69,8 +69,12 @@ public final class CutOffBackups {
                 kept = keep(store, version, head);
             } else {
                 long n = store.deleteVersionRows(version);
-                Log.info("A backup was cut off before snapshot " + version + " was written: " + n
-                        + " row(s) it wrote deleted (keepCutOffBackups keeps them as a partial snapshot)");
+                if (n > 0) {
+                    boolean privatePart = io.github.dcc5480.dragonbackup.core.store.PrivateData.isPrivateStore(store.root);
+                    Log.info("A backup was cut off before snapshot " + version + " was written: " + n + " row(s) it wrote"
+                            + (privatePart ? " in its private part" : "") + " deleted"
+                            + (privatePart ? "" : " (keepCutOffBackups keeps them as a partial snapshot)"));
+                }
             }
         }
         store.setMeta(WRITING_KEY, null);

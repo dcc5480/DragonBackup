@@ -114,7 +114,7 @@ final class SourceTimes {
         long newestFile = 0;
         for (Entry e : entries) {
             String base = e.name.substring(e.name.lastIndexOf('/') + 1);
-            if (!e.name.startsWith(prefix) || SourceScan.EXCLUDED_NAMES.contains(base)) {
+            if (!e.name.startsWith(prefix) || SourceScan.excluded(base)) {
                 continue;
             }
             newestFile = Math.max(newestFile, e.time);

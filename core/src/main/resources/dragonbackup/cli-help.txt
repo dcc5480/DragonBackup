@@ -387,10 +387,11 @@ Options:
                            restored if more; 0: none). A restore without room for the
                            snapshot and that is refused, writing nothing; one that would
                            leave less stops before it does
-  --allow-partial          Restore a partial snapshot (imported from a zip cut off before
-                           its end; list shows "Partial: cut-off zip"), which lists what
-                           the zip lost as the snapshot before had it. Refused without it,
-                           and never done in game
+  --allow-partial          Restore a partial snapshot: imported from a zip cut off before
+                           its end ("Partial: cut-off zip"), or a backup cut off before it
+                           finished, kept with --keep-cut-off ("Partial: cut-off backup").
+                           What it lacks is as the snapshot before had it. Refused without
+                           it, and never done in game
 
 Examples:
   PROG --store dragon_backups/MyWorld restore 12 restored/MyWorld
@@ -555,8 +556,9 @@ Checks and output:
                            it, what the zip holds whole is imported as a partial snapshot
                            ("Partial: cut-off zip"): what it lost is listed as in the
                            snapshot before (a region file it was cut in keeps its whole
-                           chunks), restores refuse it unless --allow-partial, and the
-                           store's log lists what the zip held
+                           chunks), restores refuse it unless --allow-partial, and
+                           private/logs/partial-snapshot-N.json in the store lists what
+                           the zip held
   --report F               Append one JSON line per snapshot to F (sizes, timings, stats)
   --temp-base DIR          Where downloads and extracted copies go (default: a folder
                            next to the store)
