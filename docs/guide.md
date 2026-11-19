@@ -562,7 +562,7 @@ Google Drive, Dropbox) or on a network drive (SMB, NFS, sshfs). A store is an SQ
 database with a journal beside it (`store.db-wal`) that must stay in step with it: sync tools
 copy the two files at different times, and SQLite's makers advise against network file
 systems, whose locking it cannot rely on. A store on a network drive does work (tested on
-SMB from macOS): there it keeps its journal the slower, older way, which needs no
+SMB from macOS and Linux): there it keeps its journal the slower, older way, which needs no
 memory shared through the disk, and a backup from two computers at once into the same store
 is still something to avoid. On Linux, an SMB share refuses the database's locks unless it
 is mounted with the `nobrl` option (the backup says so); with it the locks stay on that
