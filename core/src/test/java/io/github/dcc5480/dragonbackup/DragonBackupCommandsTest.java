@@ -132,7 +132,10 @@ class DragonBackupCommandsTest {
         assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"restore", "3"}));
         // The snapshot is still being looked up: the confirm waits for that instead of
         // finding nothing to confirm (here the world has no backups, so it then finds none).
-        assertEquals(1, DragonBackupCommands.execute(server, owner, new String[] {"restore", "confirm"}));
+        // A fast machine may have finished the lookup already (CI, 2026-11-19): 0 then, and
+        // the messages come in the same order.
+        int confirmed = DragonBackupCommands.execute(server, owner, new String[] {"restore", "confirm"});
+        assertTrue(confirmed == 1 || confirmed == 0, String.valueOf(confirmed));
         long deadline = System.currentTimeMillis() + 10000;
         while (!owner.last().contains("No pending restore") && System.currentTimeMillis() < deadline) {
             Thread.sleep(20);
