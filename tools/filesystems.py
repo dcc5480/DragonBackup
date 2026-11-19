@@ -242,6 +242,9 @@ def main():
     checks = Checks()
     if args.mounted or args.bind:
         for mount in args.mounted:
+            if not mount.is_dir():
+                checks.add(mount.name, 'mounted', False, f'{mount} is not a folder (not mounted?)', time.monotonic())
+                continue
             check_mounted(mount.name, mount.resolve(), world, base, checks, args.big)
         if args.bind:
             check_bind(args.bind.resolve(), base, checks)

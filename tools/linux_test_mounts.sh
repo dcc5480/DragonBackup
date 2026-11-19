@@ -17,7 +17,8 @@
 #                                NFS server run from the tools folder, on ports 2050 and 2051 of
 #                                127.0.0.1 only) and mounted back through the kernel's NFS client
 #   smb                          with --smb: an SMB share that already exists (a NAS, another
-#                                computer), mounted through the kernel's SMB client: as a guest,
+#                                computer; //HOST/SHARE/FOLDER mounts a folder of it), mounted
+#                                through the kernel's SMB client: as a guest,
 #                                or with --smb-user (the password is asked); the checks write in
 #                                a folder of their own in it and remove it after
 #   world-with-mount             a world folder with /srv/dragonbackup-test/bind-source bind-mounted
@@ -121,6 +122,7 @@ up)
         esac
         if [ -z "$mkfs" ]; then
             skipped+=("$fs (no mkfs tool for it, and none could be downloaded)")
+            echo "$fs: skipped (no mkfs tool, and apt-get download got none)"
             continue
         fi
         img="$BASE/$fs.img"
@@ -144,8 +146,11 @@ up)
         fi
         if [ "$made" = 0 ]; then
             skipped+=("$fs (making or mounting it failed: see above)")
+            echo "$fs: skipped (making or mounting it failed)"
             rm -f "$img"
             rmdir "$MNT/$fs" 2>/dev/null || true
+        else
+            echo "$fs: mounted ($mkfs)"
         fi
     done
 
@@ -155,6 +160,7 @@ up)
     echo "a file of the world" > "$MNT/world-with-mount/level-notes.txt"
     chown -R "$uid:$gid" "$BASE/bind-source" "$MNT/world-with-mount"
     mount --bind "$BASE/bind-source" "$MNT/world-with-mount/mounted"
+    echo "world-with-mount: mounted"
 
     # NFS: unfs3 from the tools folder, serving one folder to this machine only.
     unfsd=$(tool unfsd unfs3)
@@ -162,16 +168,25 @@ up)
         mkdir -p "$BASE/nfs-share" "$MNT/nfs"
         chown "$uid:$gid" "$BASE/nfs-share"
         echo "$BASE/nfs-share 127.0.0.1(rw,no_root_squash)" > "$BASE/nfs-exports"
-        run_tool "$unfsd" -e "$BASE/nfs-exports" -n 2050 -m 2051 -l 127.0.0.1 -p -t -i "$BASE/unfs3.pid"
-        sleep 1
-        # The kernel's client, told the ports, so neither rpcbind nor mount.nfs is needed.
-        if ! mount -t nfs -o vers=3,proto=tcp,port=2050,mountport=2051,mountproto=tcp,nolock,addr=127.0.0.1 \
-                "127.0.0.1:$BASE/nfs-share" "$MNT/nfs"; then
-            skipped+=("nfs (mounting it failed: see above)")
+        if ! run_tool "$unfsd" -e "$BASE/nfs-exports" -n 2050 -m 2051 -l 127.0.0.1 -p -t -i "$BASE/unfs3.pid"; then
+            skipped+=("nfs (unfs3 did not start: see above)")
+            echo "nfs: skipped (unfs3 did not start)"
             rmdir "$MNT/nfs" 2>/dev/null || true
+        else
+            sleep 1
+            # The kernel's client, told the ports, so neither rpcbind nor mount.nfs is needed.
+            if mount -t nfs -o vers=3,proto=tcp,port=2050,mountport=2051,mountproto=tcp,nolock,addr=127.0.0.1 \
+                    "127.0.0.1:$BASE/nfs-share" "$MNT/nfs"; then
+                echo "nfs: mounted ($unfsd)"
+            else
+                skipped+=("nfs (mounting it failed: see above)")
+                echo "nfs: skipped (mounting it failed)"
+                rmdir "$MNT/nfs" 2>/dev/null || true
+            fi
         fi
     else
         skipped+=("nfs (unfs3 could not be downloaded)")
+        echo "nfs: skipped (unfs3 could not be downloaded)"
     fi
 
     # SMB: a share that already exists, through the kernel's client.
@@ -179,7 +194,7 @@ up)
         mkdir -p "$MNT/smb"
         host=${SMB_SHARE#//}
         host=${host%%/*}
-        ip=$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')
+        ip=$( (getent ahostsv4 "$host" || true) | awk 'NR == 1 {print $1}')
         if [ -n "$SMB_USER" ]; then
             read -r -s -p "Password of $SMB_USER on $SMB_SHARE: " smb_password
             echo
@@ -191,7 +206,7 @@ up)
                 -o "ip=$ip,$creds,uid=$uid,gid=$gid,file_mode=0644,dir_mode=0755"; then
             # The checks write in a folder of their own; filesystems.py removes what it makes there.
             mkdir -p "$MNT/smb/dragonbackup-test"
-            echo "SMB: use --mounted $MNT/smb/dragonbackup-test (removed by down)"
+            echo "smb: mounted; use --mounted $MNT/smb/dragonbackup-test (removed by down)"
         else
             skipped+=("smb (could not find $host or mount $SMB_SHARE)")
             rmdir "$MNT/smb" 2>/dev/null || true
