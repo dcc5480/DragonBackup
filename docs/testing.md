@@ -201,12 +201,12 @@ python3 tools/progress_check.py WORLD [--environment GAME_FOLDER]
 # macOS: the store, then the world, on case-sensitive APFS, HFS+, exFAT and FAT32 disk images
 # (--big: a file over 4 GB restored onto FAT32, which must fail by name)
 python3 tools/filesystems.py --big
-# Linux: the same checks on FAT32, exFAT, Btrfs, XFS, ext4, NFS and an SMB share that exists,
+# Linux: the same checks on FAT32, exFAT, Btrfs, XFS, ext4, NFS, sshfs (FUSE) and an SMB share that exists,
 # and a world with a filesystem mounted inside it (sudo once to make and mount them, installing
 # nothing: missing tools are unpacked into /srv/dragonbackup-test; down undoes it all)
 sudo bash tools/linux_test_mounts.sh up --smb //HOST/SHARE   # --smb-options nobrl; --nfs-from-source
                                                               # builds unfs3 where no package has it
-python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs} \
+python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs,sshfs} \
     /mnt/dragonbackup-test/smb/dragonbackup-test --bind /mnt/dragonbackup-test/world-with-mount
 sudo bash tools/linux_test_mounts.sh down
 # macOS or Windows: folders a sync tool keeps in the cloud (iCloud Drive, OneDrive, Google
@@ -216,6 +216,12 @@ python3 tools/cloud_folders.py FOLDER... [--world WORLD]
 # The same in game (a game window opens): the game folder and its backups in each synced folder,
 # with the world local, then online-only (os.pathsep between folders)
 DRAGONBACKUP_CLIENT_TESTS=1 DRAGONBACKUP_CLOUD_FOLDERS=FOLDER:FOLDER python3 -m pytest tests/singleplayer/test_cloud_folder_singleplayer.py -s
+# Damaged and crafted copies of a small store (bytes changed or cut in store.db, manifests and
+# payloads; rows' data and numbers replaced; streams that inflate to a gigabyte; paths leading
+# out of the folder), each run through verify --deep, a restore and an edit with a 256 MB heap:
+# flags crashes other than a clean refusal, hangs, files written outside, and damage that
+# verify --deep let through to a restore (about 1 s a case with 4 workers)
+python3 tools/fuzz_store.py --cases 1500
 ```
 
 They only read their sources and report times, sizes and exact restores. The tools never

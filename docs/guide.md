@@ -562,7 +562,7 @@ Google Drive, Dropbox) or on a network drive (SMB, NFS, sshfs). A store is an SQ
 database with a journal beside it (`store.db-wal`) that must stay in step with it: sync tools
 copy the two files at different times, and SQLite's makers advise against network file
 systems, whose locking it cannot rely on. A store on a network drive does work (tested on
-SMB from macOS and Linux): there it keeps its journal the slower, older way, which needs no
+SMB from macOS and Linux, and sshfs from macOS): there it keeps its journal the slower, older way, which needs no
 memory shared through the disk, and a backup from two computers at once into the same store
 is still something to avoid. On Linux, an SMB share refuses the database's locks unless it
 is mounted with the `nobrl` option (the backup says so); with it the locks stay on that
@@ -573,6 +573,16 @@ the whole store folder while no backup or restore is running. A game folder in a
 backup's temporary copy and each restore are uploaded too, and a sync tool holding a file
 open can make a restore's folder swap wait or fail (see
 [install.md](install.md#a-restore-or-cleanup-fails-with-access-denied-or-directory-not-empty)).
+
+Names with accents or other non-ASCII letters can be written in two Unicode forms, composed
+(NFC) and decomposed (NFD), which look the same. Some sync tools and network drives change
+or mix them: Dropbox on macOS renames such files to the decomposed form seconds after they
+are written, so the next backup stores them again under the new name, and a restore on
+Linux gives them that form. sshfs on macOS through FUSE-T lists the decomposed form of
+names stored composed on the server, and then cannot open or delete them by that name: a
+backup names such files as unreadable and leaves them out, and they cannot be removed from
+that Mac. World and pack folders rarely have such names (only what players name: a
+datapack, a structure file, a world's own folder); if yours do, keep them off such drives.
 
 When `backupStore` changes, the backups move the next time a world opens: renamed on the
 same drive, or on another drive copied, checked, and the old folder kept until the second

@@ -7,9 +7,9 @@
 #
 # USER: who runs the tests (default: the one running sudo). Nothing goes into the system's
 # packages, services or /etc: tools the machine lacks (mkfs.vfat, mkfs.exfat, mkfs.btrfs,
-# mkfs.xfs, unfs3) are downloaded as .deb files (apt-get download, Debian or Ubuntu) and
+# mkfs.xfs, unfs3, sshfs) are downloaded as .deb files (apt-get download, Debian or Ubuntu) and
 # unpacked into /srv/dragonbackup-test/tools, and run from there. What stays after down: the
-# kernel modules the mounts loaded (vfat, exfat, btrfs, xfs, cifs, nfs) until the next restart.
+# kernel modules the mounts loaded (vfat, exfat, btrfs, xfs, cifs, nfs, fuse) until the next restart.
 #
 # up mounts, under /mnt/dragonbackup-test, each writable by USER:
 #   fat32 exfat btrfs xfs ext4   disk images (sparse files in /srv/dragonbackup-test) through
@@ -26,14 +26,15 @@
 #                                or with --smb-user (the password is asked); --smb-options adds mount
 #                                options (nobrl: locks kept on this machine); the checks write in
 #                                a folder of their own in it and remove it after
+#   sshfs                        a folder of /srv/dragonbackup-test through sshfs (FUSE), mounted by
+#                                root for USER (allow_other); sshfs talks to this machine's own
+#                                sftp-server run as USER (no SSH login, no keys), so files are USER's
 #   world-with-mount             a world folder with /srv/dragonbackup-test/bind-source bind-mounted
 #                                inside it, as mounted/
 # A filesystem whose tool cannot be had is skipped, saying so. Then, as USER, from the repository:
-#   python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs,smb} \
-#       --bind /mnt/dragonbackup-test/world-with-mount
-# (leave out the ones up skipped). sshfs needs no root: mkdir -p ~/sshfs-test &&
-# sshfs localhost:/srv/dragonbackup-test/sshfs-share ~/sshfs-test, then --mounted ~/sshfs-test;
-# fusermount -u ~/sshfs-test after.
+#   python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs,sshfs} \
+#       /mnt/dragonbackup-test/smb/dragonbackup-test --bind /mnt/dragonbackup-test/world-with-mount
+# (leave out the ones up skipped).
 set -euo pipefail
 
 ACTION=${1:-}
@@ -65,7 +66,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 
 unmount_all() {
-    for m in "$MNT"/world-with-mount/mounted "$MNT"/smb "$MNT"/nfs "$MNT"/fat32 "$MNT"/exfat "$MNT"/btrfs "$MNT"/xfs "$MNT"/ext4; do
+    for m in "$MNT"/world-with-mount/mounted "$MNT"/sshfs "$MNT"/smb "$MNT"/nfs "$MNT"/fat32 "$MNT"/exfat "$MNT"/btrfs "$MNT"/xfs "$MNT"/ext4; do
         if mountpoint -q "$m" 2>/dev/null; then
             umount "$m" || umount -l "$m"
         fi
@@ -103,6 +104,17 @@ tool() {
             done
         fi
     fi
+}
+
+# Unpacks a package into $TOOLS (a library a tool needs); fails if it cannot be downloaded.
+unpack() {
+    local package=$1
+    command -v apt-get >/dev/null 2>&1 || return 1
+    mkdir -p "$TOOLS/debs"
+    (cd "$TOOLS/debs" && apt-get download "$package" >"$TOOLS/apt-$package.log" 2>&1) || return 1
+    for deb in "$TOOLS/debs/${package}_"*.deb; do
+        dpkg -x "$deb" "$TOOLS"
+    done
 }
 
 run_tool() {
@@ -240,9 +252,39 @@ up)
         fi
     fi
 
-    # sshfs needs no root; its folder is ready.
-    mkdir -p "$BASE/sshfs-share"
+    # sshfs (FUSE): run by root, its "ssh" a script that starts this machine's sftp-server as
+    # USER, so it needs no SSH server, login or key, and the files are USER's.
+    mkdir -p "$BASE/sshfs-share" "$BASE/sshfs" "$MNT/sshfs"
     chown "$uid:$gid" "$BASE/sshfs-share"
+    sshfs=$(tool sshfs sshfs)
+    sftp_server=
+    for f in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/sftp-server \
+             "$TOOLS/usr/lib/openssh/sftp-server"; do
+        [ -x "$f" ] && { sftp_server=$f; break; }
+    done
+    if [ -z "$sftp_server" ] && unpack openssh-sftp-server; then
+        sftp_server=$TOOLS/usr/lib/openssh/sftp-server
+    fi
+    if [ -n "$sshfs" ] && ! run_tool "$sshfs" --version >/dev/null 2>&1; then
+        # Its FUSE library, where the system has none.
+        unpack libfuse3-4 || unpack libfuse3-3 || true
+    fi
+    [ -e /dev/fuse ] || modprobe fuse 2>/dev/null || true
+    if [ -z "$sshfs" ] || [ ! -x "$sftp_server" ]; then
+        skipped+=("sshfs (no sshfs or sftp-server, and none could be downloaded: see $TOOLS/apt-*.log)")
+        rmdir "$MNT/sshfs" 2>/dev/null || true
+    else
+        printf '#!/bin/sh\n# sshfs passes ssh arguments; this ignores them.\nexec runuser -u %s -- %s\n' \
+            "$TEST_USER" "$sftp_server" > "$BASE/sshfs/ssh-local"
+        chmod 755 "$BASE/sshfs/ssh-local"
+        if run_tool "$sshfs" -o "ssh_command=$BASE/sshfs/ssh-local,allow_other" \
+                "localhost:$BASE/sshfs-share" "$MNT/sshfs"; then
+            echo "sshfs: mounted ($sshfs, $sftp_server)"
+        else
+            skipped+=("sshfs (mounting it failed: see above)")
+            rmdir "$MNT/sshfs" 2>/dev/null || true
+        fi
+    fi
 
     echo "Mounted under $MNT:"
     findmnt -rn -o TARGET,FSTYPE | grep "^$MNT" || true
