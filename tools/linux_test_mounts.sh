@@ -81,7 +81,7 @@ tool() {
     done
     if command -v apt-get >/dev/null 2>&1; then
         mkdir -p "$TOOLS/debs"
-        if (cd "$TOOLS/debs" && apt-get download "$package" >/dev/null 2>&1); then
+        if (cd "$TOOLS/debs" && apt-get download "$package" >"$TOOLS/apt-$package.log" 2>&1); then
             for deb in "$TOOLS/debs/${package}_"*.deb; do
                 dpkg -x "$deb" "$TOOLS"
             done
@@ -115,14 +115,14 @@ up)
     for fs in fat32 exfat btrfs xfs ext4; do
         case "$fs" in
             fat32) mkfs=$(tool mkfs.vfat dosfstools) ;;
-            exfat) mkfs=$(tool mkfs.exfat exfatprogs) ;;
+            exfat) mkfs=$(tool mkfs.exfat exfatprogs); [ -n "$mkfs" ] || mkfs=$(tool mkfs.exfat exfat-utils) ;;
             btrfs) mkfs=$(tool mkfs.btrfs btrfs-progs) ;;
             xfs) mkfs=$(tool mkfs.xfs xfsprogs) ;;
             ext4) mkfs=$(tool mkfs.ext4 e2fsprogs) ;;
         esac
         if [ -z "$mkfs" ]; then
             skipped+=("$fs (no mkfs tool for it, and none could be downloaded)")
-            echo "$fs: skipped (no mkfs tool, and apt-get download got none)"
+            echo "$fs: skipped (no mkfs tool, and apt-get download got none: see $TOOLS/apt-*.log)"
             continue
         fi
         img="$BASE/$fs.img"
@@ -186,7 +186,7 @@ up)
         fi
     else
         skipped+=("nfs (unfs3 could not be downloaded)")
-        echo "nfs: skipped (unfs3 could not be downloaded)"
+        echo "nfs: skipped (unfs3 could not be downloaded: $(tail -1 "$TOOLS/apt-unfs3.log" 2>/dev/null))"
     fi
 
     # SMB: a share that already exists, through the kernel's client.

@@ -105,4 +105,15 @@ class FileOpsTest {
         }));
         assertEquals(1, calls.get());
     }
+
+    @Test
+    void networkFilesystemsAreToldByType() throws Exception {
+        for (String type : new String[]{"cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "macfuse"}) {
+            assertTrue(FileOps.isNetworkType(type), type);
+        }
+        for (String type : new String[]{"apfs", "ext4", "btrfs", "xfs", "vfat", "exfat", "NTFS", "fuse.portal", "tmpfs"}) {
+            assertFalse(FileOps.isNetworkType(type), type);
+        }
+        assertFalse(FileOps.onNetworkFilesystem(Files.createTempDirectory("local")));
+    }
 }

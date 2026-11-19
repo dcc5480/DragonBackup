@@ -125,11 +125,27 @@ public final class BackupStore implements AutoCloseable {
      * the files that rely on them are written. Flushes go through the drive's cache on macOS
      * (fullfsync: F_FULLFSYNC, which a plain fsync there is not).
      */
-    private static void durableCommits(Statement st) throws SQLException {
-        st.execute("PRAGMA synchronous=NORMAL");
+    private void durableCommits(Statement st) throws SQLException {
+        st.execute("PRAGMA synchronous=" + usualSync);
         st.execute("PRAGMA fullfsync=ON");
         st.execute("PRAGMA checkpoint_fullfsync=ON");
     }
+
+    /**
+     * The journal: SQLite's write-ahead log, or on a network filesystem (SMB, NFS, sshfs) the
+     * rollback journal, as the log needs memory shared through the disk that those cannot give
+     * (Linux's SMB client answers "database is locked"; macOS's falls back to it by itself).
+     * A rollback journal needs each commit flushed to survive a power cut (synchronous FULL).
+     */
+    private void journal(Statement st) throws SQLException {
+        boolean network = FileOps.onNetworkFilesystem(root);
+        usualSync = network ? "FULL" : "NORMAL";
+        st.execute(network ? "PRAGMA journal_mode=DELETE" : "PRAGMA journal_mode=WAL");
+        durableCommits(st);
+    }
+
+    /** synchronous between durable() calls: NORMAL, or FULL with the rollback journal (journal). */
+    private String usualSync = "NORMAL";
 
     /**
      * Everything committed so far is on the disk for good, and on macOS also every file flushed
@@ -153,7 +169,7 @@ public final class BackupStore implements AutoCloseable {
             try {
                 st.execute("PRAGMA synchronous=FULL");
                 st.execute("PRAGMA user_version=" + ((mark + 1) & Integer.MAX_VALUE));
-                st.execute("PRAGMA synchronous=NORMAL");
+                st.execute("PRAGMA synchronous=" + usualSync);
             } finally {
                 conn.setAutoCommit(false);
             }
@@ -199,8 +215,7 @@ public final class BackupStore implements AutoCloseable {
                     st.execute("PRAGMA page_size = " + (PrivateData.isPrivateStore(this.root) ? PRIVATE_PAGE_SIZE : newStorePageSize()));
                     st.execute("PRAGMA auto_vacuum = INCREMENTAL");
                 }
-                st.execute("PRAGMA journal_mode=WAL");
-                durableCommits(st);
+                journal(st);
                 st.execute("PRAGMA busy_timeout=60000");
             }
             if (!readOnly) {
@@ -1446,8 +1461,7 @@ public final class BackupStore implements AutoCloseable {
             Files.deleteIfExists(root.resolve(DB_FILENAME + "-shm"));
             conn = DriverManager.getConnection("jdbc:sqlite:" + db);
             try (Statement st = conn.createStatement()) {
-                st.execute("PRAGMA journal_mode=WAL");
-                durableCommits(st);
+                journal(st);
                 st.execute("PRAGMA busy_timeout=60000");
             }
             conn.setAutoCommit(false);

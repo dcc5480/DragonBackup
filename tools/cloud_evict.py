@@ -53,10 +53,15 @@ class Evictor:
         if not paths:
             return True
         if os.name == 'nt':
+            # Folders the Cloud Files API serves (OneDrive's) carry a cloud reparse tag
+            # (IO_REPARSE_TAG_CLOUD_*: 0x9000?01A); files and folders just written get it once
+            # the sync tool takes them, which can take minutes, so an older folder above tells.
+            cloud = any(os.stat(d, follow_symlinks=False).st_reparse_tag & 0xFFFF0FFF == 0x9000001A
+                        for d in paths[0].parents if d != d.parent)
             for p in paths:
                 subprocess.run(['attrib', '+U', '-P', str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            # FILE_ATTRIBUTE_UNPINNED sticks only on a cloud file (OneDrive's), not on others.
-            return any(os.stat(p).st_file_attributes & 0x00100000 for p in paths)
+            # Else: FILE_ATTRIBUTE_UNPINNED sticks only on the sync tool's files.
+            return cloud or any(os.stat(p).st_file_attributes & 0x00100000 for p in paths)
         proc = subprocess.run([str(self.helper), *map(str, paths)], capture_output=True, text=True)
         return 'not supported' not in proc.stdout
 
@@ -66,19 +71,12 @@ class Evictor:
         files, note)."""
         files = [p for p in files_in(folder) if p.stat().st_size > 0]
         deadline = time.monotonic() + wait
-        refused_since = None
         while True:
             left = [p for p in files if not online_only(p)]
             if not left:
                 return len(files), len(files), ''
             if not self.request(left):
-                # Files just written may not be the sync tool's yet (OneDrive on Windows): it
-                # cannot if they are still not after a minute.
-                refused_since = refused_since or time.monotonic()
-                if os.name != 'nt' or time.monotonic() - refused_since > 60:
-                    return 0, len(files), 'the sync tool cannot make files online-only'
-            else:
-                refused_since = None
+                return 0, len(files), 'the sync tool cannot make files online-only'
             # Windows dehydrates in the background; macOS refuses until uploaded.
             time.sleep(2)
             left = [p for p in files if not online_only(p)]

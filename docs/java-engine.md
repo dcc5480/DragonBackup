@@ -647,6 +647,17 @@ three hours apart: 4.6 against 4.7 s, 14.0 against 15.7, 6.5 against 7.0, 15.1 a
 15.7 (70-85% not read: a world in active play spends its time on changed chunks). Disks
 slower than this one, or Windows' scanning of each opened file, gain more.
 
+### Stores on network drives
+
+SQLite's write-ahead log keeps an index in memory shared through a file beside the database,
+which a network filesystem cannot share (Linux's SMB client answers "database is locked"
+when the store opens). A store whose folder is on SMB, NFS, sshfs or another network
+filesystem (`FileOps.onNetworkFilesystem`: the filesystem's type; on Windows a `\\server`
+path) uses the rollback journal instead (`journal_mode=DELETE`) with every commit flushed
+(`synchronous=FULL`, which that journal needs to survive a power cut). The store's write lock
+(`write.lock`) is Java's byte-range lock, or where that is refused (macOS's SMB client) SQLite's
+lock on the same file, which uses what the filesystem has.
+
 ### Files that cannot be read
 
 A file a backup cannot read is named in a warning and left out of the snapshot (a file this

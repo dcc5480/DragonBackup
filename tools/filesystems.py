@@ -19,6 +19,7 @@ Exits 1 if anything behaves otherwise. Writes only under --work and the images i
 """
 import argparse
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -204,11 +205,21 @@ def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Check
         (world / 'data' / 'new.txt').unlink(missing_ok=True)
 
 
+def is_mount(path: Path) -> bool:
+    """Whether a filesystem is mounted at path: on Linux by /proc/self/mounts, as os.path.ismount
+    misses a bind mount of a folder of the same filesystem."""
+    mounts = Path('/proc/self/mounts')
+    if mounts.exists():
+        decode = lambda s: re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), s)
+        return str(path.resolve()) in {decode(line.split()[1]) for line in mounts.read_text().splitlines()}
+    return os.path.ismount(path)
+
+
 def check_bind(world: Path, base: Path, checks: Checks):
     """A filesystem mounted inside the world (a bind mount): backed up as if its files were
     there, unlike a link, and restored as ordinary folders."""
     started = time.monotonic()
-    inside = [p for p in world.rglob('*') if p.is_dir() and os.path.ismount(p)]
+    inside = [p for p in world.rglob('*') if p.is_dir() and is_mount(p)]
     if not inside:
         checks.add('bind', 'mounted inside the world', False, f'nothing is mounted inside {world}', started)
         return

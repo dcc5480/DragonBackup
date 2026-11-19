@@ -561,8 +561,13 @@ Keep the store on a local drive, not in a cloud-synced folder (OneDrive, iCloud 
 Google Drive, Dropbox) or on a network drive (SMB, NFS, sshfs). A store is an SQLite
 database with a journal beside it (`store.db-wal`) that must stay in step with it: sync tools
 copy the two files at different times, and SQLite's makers advise against network file
-systems, whose locking it cannot rely on. For a copy elsewhere, copy the whole store folder
-while no backup or restore is running. A game folder in a synced folder works, but each
+systems, whose locking it cannot rely on. A store on a network drive does work (tested on
+SMB from macOS): there it keeps its journal the slower, older way, which needs no
+memory shared through the disk, and a backup from two computers at once into the same store
+is still something to avoid. A store in a synced folder works on one computer too, but it
+is in the cloud only once the sync tool has uploaded it: one that cannot (an account that is
+full) says so in its own notifications, not in Dragon Backup's. For a copy elsewhere, copy
+the whole store folder while no backup or restore is running. A game folder in a synced folder works, but each
 backup's temporary copy and each restore are uploaded too, and a sync tool holding a file
 open can make a restore's folder swap wait or fail (see
 [install.md](install.md#a-restore-or-cleanup-fails-with-access-denied-or-directory-not-empty)).

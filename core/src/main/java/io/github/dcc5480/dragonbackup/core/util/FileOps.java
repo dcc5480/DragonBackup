@@ -334,6 +334,39 @@ public final class FileOps {
         });
     }
 
+    /** FileStore types of filesystems reached through a network (Linux, macOS; lower case). */
+    private static final java.util.Set<String> NETWORK_TYPES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "cifs", "smb3", "smbfs", "nfs", "nfs4", "afpfs", "webdav", "davfs", "9p", "ncpfs",
+            "fuse.sshfs", "sshfs", "macfuse", "osxfuse", "fuse.rclone"));
+
+    /** Whether a filesystem type names one reached through a network. */
+    public static boolean isNetworkType(String type) {
+        return type != null && NETWORK_TYPES.contains(type.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /**
+     * Whether path (or the nearest folder of it that exists) is on a network filesystem: by
+     * its filesystem's type, or on Windows a path through a share (\\server\share; a drive
+     * letter mapped to a share is not told apart).
+     */
+    public static boolean onNetworkFilesystem(Path path) {
+        Path p = path.toAbsolutePath();
+        while (p != null && !Files.exists(p)) {
+            p = p.getParent();
+        }
+        if (p == null) {
+            return false;
+        }
+        if (WINDOWS && p.getRoot() != null && p.getRoot().toString().startsWith("\\\\")) {
+            return true;
+        }
+        try {
+            return isNetworkType(Files.getFileStore(p).type());
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /** A read that may throw IOException. */
     public interface Read<T> {
         T run() throws IOException;
