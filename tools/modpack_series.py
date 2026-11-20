@@ -53,7 +53,7 @@ GAME, MODPACKS = 432, 4471
 LOADER_TYPES = {'forge': 1, 'fabric': 4, 'neoforge': 6}
 BACKUP_DONE = r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED|Backup task failed|crashed'
 # Server pack folders that are not the pack's own (installers' output, the world, logs).
-NOT_PACK = {'libraries', 'logs', 'crash-reports', 'world', 'versions', '.fabric', 'dragon_backups', 'cache'}
+NOT_PACK = {'logs', 'crash-reports', 'world', 'versions', '.fabric', 'dragon_backups', 'cache'}
 
 
 # ------------------------------------------------------------------ CurseForge
@@ -209,9 +209,28 @@ def install_pack(content: Path, server_root: Path, ours: Path) -> int:
         count += 1
     shutil.copy2(ours, mods / ours.name)
     for folder in content.iterdir():
-        if folder.is_dir() and folder.name not in NOT_PACK and folder.name != 'mods':
+        if folder.is_dir() and folder.name == 'libraries':
+            # What core mods load (old packs ship it: their download sites are gone); the
+            # loader's own libraries, installed by the harness, are kept.
+            for f in folder.rglob('*'):
+                target = server_root / 'libraries' / f.relative_to(folder)
+                if f.is_file() and not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f, target)
+        elif folder.is_dir() and folder.name not in NOT_PACK and folder.name != 'mods':
             shutil.copytree(folder, server_root / folder.name, dirs_exist_ok=True)
     return count
+
+
+def remove(path: Path) -> None:
+    """Deletes a folder, also where a pack's zip made folders read-only."""
+    if not path.exists():
+        return
+    for root, dirs, _files in os.walk(path):
+        for d in dirs:
+            os.chmod(os.path.join(root, d), 0o755)
+    os.chmod(path, 0o755)
+    shutil.rmtree(path)
 
 
 def cli(*args):
@@ -270,16 +289,22 @@ def run_pack(pack: dict, args, out: Path) -> dict:
         for step, v in enumerate(versions):
             mods = install_pack(v['content'], server.root, ours)
             started = time.monotonic()
-            server.start(timeout=args.start_timeout)
+            try:
+                server.start(timeout=args.start_timeout)
+            except RuntimeError as e:
+                # The pack's own server does not start (a dead download site, a mod's crash): not
+                # Dragon Backup's; the server's log is kept (OUT/logs/).
+                return {**row, 'skipped': f'the server of {v["file"]} does not start: {e}'[:400]}
             start_s = round(time.monotonic() - started, 1)
             if tuple(map(int, mc.split('.')[:2])) >= (1, 14):
                 server.command('forceload add -96 -96 95 95')
             time.sleep(args.settle)
             ok, seconds, line = backup(server, args.backup_timeout)
+            backup_done = time.time()
             server.stop()
             copy = work / f'world-{step}'
             shutil.copytree(server.world, copy, symlinks=True)
-            worlds.append(copy)
+            worlds.append((copy, backup_done))
             steps.append({'version': v['file'], 'mods': mods, 'start_s': start_s, 'backup_ok': ok, 'backup_s': seconds,
                           'result': None if ok else line})
             if not ok:
@@ -293,20 +318,40 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             checks[store.relative_to(server.root / 'dragon_backups').as_posix()] = 'ok' if p.returncode == 0 else p.stdout[-300:] + p.stderr[-300:]
             row.setdefault('stats', {})[store.name] = [stats(store, i) for i in range(len(steps))]
         if world_store:
-            for i, copy in enumerate(worlds):
+            for i, (copy, done) in enumerate(worlds):
                 restored = work / f'restored-{i}'
                 p = cli('--store', world_store, 'restore', i, restored)
-                problems = compare(copy, restored, exact=True)[0] if p.returncode == 0 else [p.stderr[-300:]]
-                checks[f'world {i} restored'] = 'exact' if not problems else '; '.join(problems[:3])
-                shutil.rmtree(restored, ignore_errors=True)
+                if p.returncode:
+                    checks[f'world {i} restored'] = p.stderr[-300:]
+                    continue
+                # The world was copied after the server stopped, which saves again: what it wrote
+                # after the backup ended is not what was backed up, and is left out (named).
+                later = sorted(f.relative_to(copy).as_posix() for f in copy.rglob('*') if f.is_file() and f.stat().st_mtime > done)
+                # Saving moves the previous file to <name>_old, its time unchanged (level.dat_old).
+                later += [rel + '_old' for rel in later if (copy / (rel + '_old')).exists()]
+                for rel in later:
+                    for root in (copy, restored):
+                        (root / rel).unlink(missing_ok=True)
+                problems = compare(copy, restored, exact=True)[0]
+                checks[f'world {i} restored'] = ('exact' if not problems else '; '.join(problems[:3]))
+                if later:
+                    row.setdefault('saved_after_backup', {})[i] = later
+                remove(restored)
         row['checks'] = checks
         row['ok'] = all(s['backup_ok'] for s in steps) and all(v in ('ok', 'exact') for v in checks.values())
         return row
     except Exception as e:
         return {**row, 'error': f'{type(e).__name__}: {e}'[:500]}
     finally:
+        # The server's logs and crash reports stay (OUT/logs/<pack id>/), the rest goes unless --keep.
+        logs = out / 'logs' / str(pack['id'])
+        for name in ('harness-server.log', 'logs/latest.log', 'crash-reports'):
+            source = work / 'server' / name
+            if source.exists():
+                logs.mkdir(parents=True, exist_ok=True)
+                (shutil.copytree if source.is_dir() else shutil.copy2)(source, logs / source.name)
         if not args.keep:
-            shutil.rmtree(work, ignore_errors=True)
+            remove(work)
 
 
 def main():
@@ -327,7 +372,6 @@ def main():
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
     out = (args.out or REPO / 'tmp' / 'modpacks' / time.strftime('%Y-%m-%d-%H%M')).resolve()
-    out.mkdir(parents=True, exist_ok=True)
     packs = [api(f'/mods/{i}') for i in args.pack] or search(args.top, args.loader, args.minecraft)
     if args.sample and args.sample < len(packs):
         packs = random.Random(args.seed).sample(packs, args.sample)
@@ -337,6 +381,7 @@ def main():
             print(f'{pack["id"]}  {pack["name"][:40]:40}  ' + (why if not pair else
                   f'{minecraft_of(pair[1])}: {pair[0]["displayName"][:30]} -> {pair[1]["displayName"][:30]}'))
         return 0
+    out.mkdir(parents=True, exist_ok=True)
     rows = []
     for pack in packs:
         print(f'== {pack["name"]} ({pack["id"]})', flush=True)
