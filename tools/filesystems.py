@@ -11,6 +11,9 @@ For each filesystem:
   accents);
 - world there: the world copied onto it (what the filesystem can hold of it), backed up to a
   store on the main disk, restored onto it, validated and compared;
+- world copied as mods do: the world there copied there with the mods' commands before a
+  backup (cp -c -a on macOS, cp -a --reflink=auto on Linux, then plain cp -a), exactly and
+  with its times, and cloned where the filesystem makes clones (Btrfs, XFS, APFS);
 - links: a snapshot with a symbolic link restored onto it (FAT32 and exFAT hold no links:
   the restore must name the link and restore the rest).
 --big adds a file over 4 GB (zeros, so the store stays small) restored onto FAT32, which
@@ -80,6 +83,75 @@ def copy_world(src: Path, dest: Path):
                     pass
             elif s.is_file():
                 shutil.copy2(s, target / name)
+
+
+def mod_copy(src: Path, dest: Path) -> tuple:
+    """src's contents copied to dest with the commands the mods run before a backup on this
+    system (BackupProcess.copyTree): a clone where the filesystem makes them (cp -c on macOS,
+    cp --reflink=auto on Linux), else a plain cp -a. Returns (ok, command used, errors)."""
+    attempts = [['cp', '-c', '-a'], ['cp', '-a']] if sys.platform == 'darwin' else [['cp', '-a', '--reflink=auto'], ['cp', '-a']]
+    errors = []
+    for attempt in attempts:
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir()
+        proc = subprocess.run(attempt + [f'{src}/.', str(dest)], capture_output=True, text=True)
+        if proc.returncode == 0:
+            return True, ' '.join(attempt), errors
+        errors.append(f"{' '.join(attempt)}: {proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else proc.returncode}")
+    return False, '', errors
+
+
+def clones(folder: Path) -> bool:
+    """Whether a file copied within folder can be a clone (copy on write) there."""
+    a, b = folder / 'clone-probe', folder / 'clone-probe-copy'
+    try:
+        a.write_bytes(os.urandom(1 << 20))
+        if sys.platform == 'darwin':
+            # clonefile(2) itself: cp -c quietly copies where it cannot clone.
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            return libc.clonefile(os.fsencode(a), os.fsencode(b), 0) == 0
+        return subprocess.run(['cp', '--reflink=always', str(a), str(b)], capture_output=True).returncode == 0
+    finally:
+        a.unlink(missing_ok=True)
+        b.unlink(missing_ok=True)
+
+
+def fs_type(folder: Path) -> str:
+    """The filesystem's type (Linux: from /proc/self/mounts, the mount nearest folder), or ''."""
+    mounts = Path('/proc/self/mounts')
+    if not mounts.exists():
+        return ''
+    best, kind = '', ''
+    target = str(folder.resolve())
+    for line in mounts.read_text().splitlines():
+        parts = line.split()
+        point = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), parts[1])
+        if (target == point or target.startswith(point.rstrip('/') + '/')) and len(point) >= len(best):
+            best, kind = point, parts[2]
+    return kind
+
+
+def check_mod_copy(name: str, there: Path, mount: Path, checks: 'Checks'):
+    """The world on the filesystem copied there as the mods copy it before a backup: exact,
+    times kept, and cloned where the filesystem makes clones (Btrfs, XFS, APFS)."""
+    started = time.monotonic()
+    copy = mount / 'world-copy'
+    ok, used, errors = mod_copy(there, copy)
+    problems = list(errors) if not ok else compare(there, copy, exact=True)[0]
+    if ok:
+        for p in there.rglob('*'):
+            q = copy / p.relative_to(there)
+            if p.is_file() and not p.is_symlink() and q.exists() and int(p.stat().st_mtime) != int(q.stat().st_mtime):
+                problems.append(f'{p.relative_to(there)}: modification time not kept')
+                break
+    cloned = clones(mount)
+    kind = fs_type(mount)
+    expected = kind in ('btrfs', 'xfs') or name.startswith('apfs')
+    if expected and not cloned:
+        problems.append(f'no clones on {kind or name}, which makes them')
+    how = f"{used}, {'cloned' if cloned else 'copied (no clones here)'}" + (f'; first tried {errors[0]}' if ok and errors else '')
+    checks.add(name, 'world copied as mods do', not problems, '; '.join(problems[:3]) or how, started)
 
 
 def run_cli(*args) -> tuple:
@@ -163,6 +235,7 @@ def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Check
         if os.stat(there / 'data' / 'notes.txt').st_mode & stat.S_IXUSR:
             lost.append('every file executable there')
         checks.add(name, 'world there', not problems, '; '.join(problems[:3] + lost), started)
+        check_mod_copy(name, there, mount, checks)
 
         # A snapshot with a link restored onto it.
         started = time.monotonic()
@@ -194,7 +267,7 @@ def check_mounted(name: str, mount: Path, world: Path, base: Path, checks: Check
             checks.add(name, 'file over 4 GB', ok, text.strip().splitlines()[-1][:300] if text.strip() else f'exit {code}',
                        started)
     finally:
-        for made in ('store', 'world', 'restored', 'with-link', 'big', 'links-probe'):
+        for made in ('store', 'world', 'restored', 'with-link', 'big', 'links-probe', 'world-copy', 'clone-probe', 'clone-probe-copy'):
             target = mount / made
             if target.is_symlink() or target.is_file():
                 target.unlink()

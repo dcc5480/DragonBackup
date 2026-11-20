@@ -14,7 +14,7 @@ from java_cli import java_command, java_env
 from make_store_fixture import UUID, write_world
 from test_private_store import bytes_tree
 
-OWN_KEYS = ('mirror_of', 'mirror_state', 'mirror_syncing')
+OWN_KEYS = ('mirror_of', 'mirror_state')
 
 
 def backup(store, world, mirrors, *extra):

@@ -111,7 +111,9 @@ format 12). Worth keeping, with care:
   across snapshots by their NFC form (as restores already compare names on disks that ignore
   case) would store nothing again. Rare in worlds, whose names are ASCII but for what players
   name things (a datapack, a structure file).
-- **Ownership and access lists**, for servers restored as another user.
+- **Ownership and access lists**, for servers restored as another user. Rarely needed: a
+  restore's files belong to whoever restores, which is what a server run by that user needs,
+  and restoring others' ownership takes root (Linux, macOS) or an administrator (Windows).
 
 ## Privacy
 

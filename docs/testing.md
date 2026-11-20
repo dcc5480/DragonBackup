@@ -198,8 +198,9 @@ python3 tools/kill_loop.py server --rounds 30
 python3 tools/kill_loop.py singleplayer --rounds 12      # a game window opens
 # The mods' time-left estimate on a large first backup and its restore: within a factor of 2
 python3 tools/progress_check.py WORLD [--environment GAME_FOLDER]
-# macOS: the store, then the world, on case-sensitive APFS, HFS+, exFAT and FAT32 disk images
-# (--big: a file over 4 GB restored onto FAT32, which must fail by name)
+# macOS: the store, then the world, on case-sensitive APFS, HFS+, exFAT and FAT32 disk images,
+# and the world copied there as the mods copy it before a backup (cloned where the filesystem
+# can: APFS, Btrfs, XFS) (--big: a file over 4 GB restored onto FAT32, which must fail by name)
 python3 tools/filesystems.py --big
 # Linux: the same checks on FAT32, exFAT, Btrfs, XFS, ext4, NFS, sshfs (FUSE) and an SMB share that exists,
 # and a world with a filesystem mounted inside it (sudo once to make and mount them, installing

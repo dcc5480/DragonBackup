@@ -8,8 +8,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -40,8 +42,9 @@ import java.util.TreeMap;
  *
  * <p>Order, so that an interrupted sync leaves a mirror that restores every snapshot it lists:
  * rows copied, then new and changed snapshot files, then snapshots the store no longer has
- * removed, then rows it no longer has. {@link #SYNCING_KEY} is set meanwhile; the next sync
- * starts over (whole if the interrupted one was). The private part (private/store) is synced
+ * removed, then rows it no longer has, then {@link #STATE_KEY}; a sync cut short leaves the
+ * state of the last one that finished, so the next sync does again what it did not (whole if
+ * the interrupted one was). The private part (private/store) is synced
  * the same way as a store of its own, and private/snapshots with it; the logs stay local.
  */
 public final class MirrorSync {
@@ -51,9 +54,7 @@ public final class MirrorSync {
     public static final String OF_KEY = "mirror_of";
     /** In a mirror: {"change": ..., "format": ..., "rowids": {table: highest}} after a whole sync. */
     public static final String STATE_KEY = "mirror_state";
-    /** In a mirror: set while a sync runs (the time it started). */
-    public static final String SYNCING_KEY = "mirror_syncing";
-    private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY, SYNCING_KEY);
+    private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY);
     private static final int BATCH_ROWS = 2000;
     private static final long BATCH_BYTES = 64L << 20;
 
@@ -194,8 +195,6 @@ public final class MirrorSync {
                     return result;  // nothing to do: nothing written
                 }
                 result.whole = whole;
-                setMeta(dst, SYNCING_KEY, Instant.now().toString());
-                dst.commit();
                 copyMeta(src, dst, id);
                 Map<String, Long> highest = new LinkedHashMap<>();
                 List<Runnable> deletes = new ArrayList<>();
@@ -214,7 +213,6 @@ public final class MirrorSync {
                     d.run();
                 }
                 setMeta(dst, STATE_KEY, stateJson(store, highest));
-                setMeta(dst, SYNCING_KEY, null);
                 dst.commit();
             } catch (SQLException e) {
                 throw new IOException("Mirror " + mirror + ": " + e.getMessage(), e);
@@ -310,7 +308,6 @@ public final class MirrorSync {
     public static void release(BackupStore mirror) {
         mirror.setMeta(OF_KEY, null);
         mirror.setMeta(STATE_KEY, null);
-        mirror.setMeta(SYNCING_KEY, null);
         mirror.flush();
     }
 
@@ -672,7 +669,8 @@ public final class MirrorSync {
     /**
      * The snapshot files to copy ({from, to}: new and changed ones) and to remove (those the
      * store no longer has). A file is the same if its size and modification time (to the
-     * second) are: a copy takes its source's time.
+     * second) are: a copy takes its source's time. Each side is listed once, a file's size and
+     * time read with it (one call each: a network mirror pays for every one).
      */
     private static void planFiles(Path root, Path mirror, List<String[]> copies, List<Path> deletes) throws IOException {
         List<List<Path>> removals = new ArrayList<>();
@@ -680,17 +678,17 @@ public final class MirrorSync {
             List<Path> removed = new ArrayList<>();
             removals.add(0, removed);
             Path to = mirror.resolve(dir);
-            Map<String, Path> source = files(root.resolve(dir));
-            for (Map.Entry<String, Path> e : source.entrySet()) {
-                Path dest = to.resolve(e.getKey());
-                if (!Files.isRegularFile(dest) || Files.size(dest) != Files.size(e.getValue())
-                        || Files.getLastModifiedTime(dest).toMillis() / 1000 != Files.getLastModifiedTime(e.getValue()).toMillis() / 1000) {
-                    copies.add(new String[]{e.getValue().toString(), dest.toString()});
+            Map<String, Listed> source = files(root.resolve(dir));
+            Map<String, Listed> there = files(to);
+            for (Map.Entry<String, Listed> e : source.entrySet()) {
+                Listed have = there.get(e.getKey());
+                if (have == null || have.size != e.getValue().size || have.seconds != e.getValue().seconds) {
+                    copies.add(new String[]{e.getValue().path.toString(), to.resolve(e.getKey()).toString()});
                 }
             }
-            for (Map.Entry<String, Path> e : files(to).entrySet()) {
+            for (Map.Entry<String, Listed> e : there.entrySet()) {
                 if (!source.containsKey(e.getKey())) {
-                    removed.add(e.getValue());
+                    removed.add(e.getValue().path);
                 }
             }
         }
@@ -737,16 +735,38 @@ public final class MirrorSync {
         }
     }
 
-    private static Map<String, Path> files(Path dir) throws IOException {
-        Map<String, Path> out = new TreeMap<>();
+    /** A snapshot file as listed: its size and modification time (whole seconds). */
+    private static final class Listed {
+        final Path path;
+        final long size;
+        final long seconds;
+
+        Listed(Path path, BasicFileAttributes attrs) {
+            this.path = path;
+            this.size = attrs.size();
+            this.seconds = attrs.lastModifiedTime().toMillis() / 1000;
+        }
+    }
+
+    private static Map<String, Listed> files(Path dir) throws IOException {
+        Map<String, Listed> out = new TreeMap<>();
         if (!Files.isDirectory(dir)) {
             return out;
         }
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
             for (Path p : ds) {
                 String name = p.getFileName().toString();
-                if (Files.isRegularFile(p) && !name.equals(".DS_Store") && !name.startsWith("._")) {
-                    out.put(name, p);
+                if (name.equals(".DS_Store") || name.startsWith("._")) {
+                    continue;
+                }
+                BasicFileAttributes attrs;
+                try {
+                    attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                } catch (java.nio.file.NoSuchFileException e) {
+                    continue;  // removed since listed
+                }
+                if (attrs.isRegularFile()) {
+                    out.put(name, new Listed(p, attrs));
                 }
             }
         }

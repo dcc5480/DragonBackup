@@ -31,6 +31,7 @@
 #                                sftp-server run as USER (no SSH login, no keys), so files are USER's
 #   world-with-mount             a world folder with /srv/dragonbackup-test/bind-source bind-mounted
 #                                inside it, as mounted/
+# The world-copy check there (tools/filesystems.py) needs no more: Btrfs and XFS clone, ext4 copies.
 # A filesystem whose tool cannot be had is skipped, saying so. Then, as USER, from the repository:
 #   python3 tools/filesystems.py --big --mounted /mnt/dragonbackup-test/{fat32,exfat,btrfs,xfs,ext4,nfs,sshfs} \
 #       /mnt/dragonbackup-test/smb/dragonbackup-test --bind /mnt/dragonbackup-test/world-with-mount
@@ -155,7 +156,8 @@ up)
             fat32) run_tool "$mkfs" -F 32 -n DBTEST "$img" >/dev/null || made=0 ;;
             exfat) run_tool "$mkfs" -n DBTEST "$img" >/dev/null || made=0 ;;
             btrfs) run_tool "$mkfs" -q -f "$img" || made=0 ;;
-            xfs) run_tool "$mkfs" -q -f "$img" || made=0 ;;
+            # Clones (reflink) asked for: older mkfs.xfs leave them out; one that does not know the option makes it without.
+            xfs) run_tool "$mkfs" -q -f -m reflink=1 "$img" 2>/dev/null || run_tool "$mkfs" -q -f "$img" || made=0 ;;
             ext4) run_tool "$mkfs" -q -F "$img" || made=0 ;;
         esac
         mkdir -p "$MNT/$fs"

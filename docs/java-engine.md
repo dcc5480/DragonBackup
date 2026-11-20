@@ -1119,8 +1119,8 @@ after each backup: mod-interface.md) brings a mirror of each store up to date (`
 `DIR/_environments/<name>`, as in the backup folder, so the world manifest's link to its
 environment store (relative to the backup folder) leads to the mirrored one. A mirror is a
 store: its tables, rows and snapshot files are the store's, its `store_meta` too (the same
-`store_id`) with `mirror_of` (whose mirror it is), `mirror_state` (what the last whole sync
-reached) and, while a sync runs, `mirror_syncing`. The private part (`private/store`) is
+`store_id`) with `mirror_of` (whose mirror it is) and `mirror_state` (what the last sync to
+finish reached). The private part (`private/store`) is
 synced as a store of its own, with `private/snapshots`; the logs stay local.
 
 **What a sync copies.** A store records a new `change_mark` in `store_meta` before it first
