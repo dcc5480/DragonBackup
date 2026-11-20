@@ -239,3 +239,105 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
     assert 'compared whole' in repair['message'], repair
     assert cli('--store', str(mirrors / 'World'), 'verify', 'all', '--deep').returncode == 0
     same_store(store, mirrors / 'World')
+
+
+def test_damage_in_the_store_is_never_copied_over_a_sound_mirror(tmp_path):
+    """The store damaged and its mirror sound: a whole comparison (here forced by clearing the
+    mirror's sync state, as an edit or a failed check does) finds the chunk row changed in
+    place, checks the store's by its recorded hash, and keeps the mirror's; the sync reports
+    the store damaged, and the mirror still verifies and restores exactly."""
+    import json
+    world = tmp_path / 'World'
+    write_world(world, 0)
+    store, mirrors = tmp_path / 'backups' / 'World', tmp_path / 'mirrors'
+    backup(store, world, [])
+    notify = tmp_path / 'notify.json'
+
+    def mod_mirror():
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--notify-failure-path', str(notify))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        [m] = json.loads(notify.read_text())['mirrors']
+        assert m['ok'], m
+        return m
+
+    mod_mirror()
+    expected = restored(store, 0, tmp_path)
+    conn = sqlite3.connect(store / 'store.db')
+    try:
+        row = conn.execute('SELECT rowid, length(data) FROM chunks WHERE is_diff = 0 AND blob_hash IS NOT NULL LIMIT 1').fetchone()
+        assert row, 'no full chunk version to damage'
+        conn.execute('UPDATE chunks SET data = randomblob(?) WHERE rowid = ?', row[::-1])
+        conn.commit()
+    finally:
+        conn.close()
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode != 0
+    mirror_db = sqlite3.connect(mirrors / 'World' / 'store.db')
+    try:
+        mirror_db.execute("DELETE FROM store_meta WHERE key = 'mirror_state'")
+        mirror_db.commit()
+    finally:
+        mirror_db.close()
+    result = mod_mirror()
+    assert 'fail their recorded hash' in result.get('storeDamaged', '') and 'copied' not in result['message'], result
+    assert cli('--store', str(mirrors / 'World'), 'verify', 'all', '--deep').returncode == 0
+    assert restored(mirrors / 'World', 0, tmp_path) == expected
+
+
+def test_the_check_compares_snapshot_files_and_keeps_the_sound_copy(tmp_path):
+    """The daily check compares each snapshot file the mirror and the store both have (same
+    size and time) byte for byte: a mirror's payload that no longer reads (its gzip CRC) is
+    replaced by the store's; a store's that no longer reads is reported, and the mirror keeps
+    its own; two manifests that both read but differ are reported and left alone."""
+    import json
+    import os
+    world = tmp_path / 'World'
+    write_world(world, 0)
+    store, mirrors = tmp_path / 'backups' / 'World', tmp_path / 'mirrors'
+    backup(store, world, [])
+    notify = tmp_path / 'notify.json'
+    mirror = mirrors / 'World'
+
+    def check():
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--verify-every-hours', '24',
+                   '--notify-failure-path', str(notify))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        [m] = json.loads(notify.read_text())['mirrors']
+        conn = sqlite3.connect(mirror / 'store.db')
+        conn.execute("DELETE FROM store_meta WHERE key = 'mirror_verified'")  # due again next time
+        conn.commit()
+        conn.close()
+        return m
+
+    def damage(path, at, new=None):
+        """One byte changed (or the file rewritten as new), its size and time kept."""
+        st = path.stat()
+        data = bytearray(path.read_bytes()) if new is None else bytearray(new)
+        if new is None:
+            data[at] ^= 0xFF
+        assert len(data) == st.st_size
+        path.write_bytes(bytes(data))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    check()
+    [payload] = (store / 'snapshots' / 'payloads').glob('*.gz')
+    mirror_payload = mirror / 'snapshots' / 'payloads' / payload.name
+    good = payload.read_bytes()
+
+    damage(mirror_payload, len(good) - 6)  # in the CRC: the mirror's no longer reads
+    m = check()
+    assert 'replaced by the store' in m.get('files', ''), m
+    assert mirror_payload.read_bytes() == good
+
+    damage(payload, len(good) - 6)  # now the store's
+    m = check()
+    assert 'damaged in the store' in m.get('files', ''), m
+    assert mirror_payload.read_bytes() == good
+    damage(payload, 0, good)  # put back
+
+    [manifest] = (store / 'snapshots').glob('*.json')
+    text = manifest.read_text()
+    assert '"World"' in text
+    damage(mirror / 'snapshots' / manifest.name, 0, text.replace('"World"', '"Worle"', 1).encode())
+    m = check()
+    assert 'both read' in m.get('files', ''), m
+    assert '"Worle"' in (mirror / 'snapshots' / manifest.name).read_text() and manifest.read_text() == text

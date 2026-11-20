@@ -358,4 +358,64 @@ public final class Verifier {
             result.mismatches.add("file " + key + " v" + ref.version + ": " + (problem != null ? problem : "does not match its recorded hash"));
         }
     }
+
+    /**
+     * What is wrong with one stored chunk version, checked as verify --deep checks it (a full
+     * version's bytes against their recorded hash, a diff rebuilt from its chain against the
+     * NBT's): null if sound, or if it records no hash. region is the path its rows are under.
+     */
+    public static String chunkVersionProblem(BackupStore store, String region, int x, int z, int version) {
+        try {
+            BackupStore.Row row = store.getChunk(region, x, z, version);
+            if (row == null) {
+                return "missing";
+            }
+            if (!row.isDiff) {
+                return row.blobHash == null || Arrays.equals(XXHash.xxh3Digest(row.data), row.blobHash) ? null
+                        : "full version does not match its recorded hash";
+            }
+            if (row.contentHash == null) {
+                return null;
+            }
+            Chains.Chain chain = Chains.chunkChain(store, region, x, z, version);
+            if (chain == null) {
+                return "its diff chain is broken";
+            }
+            byte[] raw = chain.diffs.isEmpty() ? Compression.decompressChunk(chain.baseBlob)
+                    : ChunkDiffs.rebuildRaw(chain.baseBlob, chain.diffs);
+            return raw != null && Arrays.equals(XXHash.xxh3Digest(raw), row.contentHash) ? null
+                    : "rebuilt from " + chain.describe() + ", does not match its recorded hash";
+        } catch (Exception | StackOverflowError e) {
+            return Restorer.message(e);
+        }
+    }
+
+    /** As chunkVersionProblem, for one stored file version (path as stored). */
+    public static String fileVersionProblem(BackupStore store, String key, int version) {
+        try {
+            BackupStore.Row row = store.getFile(key, version);
+            if (row == null) {
+                return "missing";
+            }
+            if (row.contentHash == null) {
+                return null;
+            }
+            if (LargeFiles.isLargeVersion(store, key, version, row)) {
+                byte[] keys;
+                try (LargeFiles.VersionStream in = LargeFiles.openVersion(store, key, version, false)) {
+                    byte[] buf = new byte[1 << 16];
+                    while (in.read(buf) >= 0) {
+                        // read to the end (every part's key checked)
+                    }
+                    keys = in.keys();
+                }
+                return Arrays.equals(LargeFiles.contentHash(keys), row.contentHash) ? null
+                        : row.parts ? "its parts do not match its recorded hash" : "rebuilt, it does not match its recorded hash";
+            }
+            byte[] data = row.isDiff ? Chains.fileData(store, key, version) : row.data;
+            return data != null && Arrays.equals(XXHash.xxh3Digest(data), row.contentHash) ? null : "does not match its recorded hash";
+        } catch (Exception | StackOverflowError e) {
+            return Restorer.message(e);
+        }
+    }
 }

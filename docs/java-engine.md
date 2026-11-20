@@ -1197,9 +1197,30 @@ files; a store that is not a mirror; another store's mirror. A failed sync is a 
 `mirrors` list), never a failed backup. A backup into a mirror makes it a store of its own
 (`mirror_of` removed, with a warning), which its store's syncs then refuse.
 
-The sync trusts the store: damage in the store is copied, and damage in the mirror is
-found by `verify --deep` on it, and repaired by the next whole comparison
-(future-work.md "Mirrors": choosing by the recorded hashes). Tests: test_mirrors.py.
+**Damage on either side: the sound copy wins.** A sync only adds what the store added,
+except in a whole comparison, where a row changed in place (an edit's, or damage on either
+side) is copied over the mirror's only if the store's passes its check (`RowCheck`, given by
+the cli layer: a chunk or file version checked as `verify --deep` checks it, by the hash
+recorded when it was backed up); one that fails is reported (`storeDamaged` in the result),
+and the mirror keeps its own. Rows the store lacks are deleted from the mirror, except at the
+first sync after a `recover`, whose change mark is also its `recovered_mark`: then they are
+rows the store lost, and the mirror keeps them.
+
+**The daily check** (`mod-mirror --verify-every-hours`, `mirrorVerifyHours`) deep-verifies the
+mirror holding its lock, then compares its snapshot files with the store's
+(`MirrorSync.compareFiles`): a file both have and a sync takes as the same (size and time)
+but whose bytes differ was damaged on one side. Payloads are gzip (their CRC checked to the
+end) and top-level manifests JSON (parsed): if only the store's reads, it replaces the
+mirror's; if only the mirror's, the store's damage is reported and the mirror keeps its copy;
+if both read (a damaged note or time in a manifest, which no hash covers) or neither does,
+both are left as they are and it is reported. A mirror that fails the check has its sync
+state cleared, so the next sync compares it whole (with the row checks above), and the first
+failing snapshot is checked in the store to say whether the store's copy is sound. Nothing
+here writes the store: a store damaged where its mirror is sound is reported, and is
+restored from the mirror, or replaced by it, by hand (future-work.md "Mirrors"). Comparing
+every row of both by hash each day would read the whole store as well; the deep check already
+shows that every snapshot the mirror lists rebuilds to what was backed up. Tests:
+test_mirrors.py.
 
 ## Damaged and crafted stores
 

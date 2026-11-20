@@ -165,10 +165,12 @@ check (`mirror_verified` in the mirror's `store_meta`) is H hours old or more, a
 once (`mirrorVerifyHours`, 24 by default; 0 never): every stored chunk and file rebuilt and
 checked against its recorded hash, as `verify all --deep`, holding the mirror's write lock
 and with the one engine thread the mod gives it. The notification file then holds
-`{"status": "success", "mirrors": [{"path", "ok", "message", "verified"?, "damaged"?}, ...]}`,
-one entry per mirror; it exits 0 even if a mirror failed, and the mod shows each failed one
-in chat ("Mirror ... not updated: ...") and each damaged one ("Mirror ... is damaged: ..."),
-also when scheduled backups are quiet. A damaged mirror is reported again at its next check,
+`{"status": "success", "mirrors": [{"path", "ok", "message", "verified"?, "damaged"?,
+"files"?, "storeDamaged"?}, ...]}`, one entry per mirror (`files`: snapshot files that differed
+from the store's and what was done; `storeDamaged`: store rows a sync found failing their hash
+and did not copy); it exits 0 even if a mirror failed, and the mod shows each failed one in
+chat ("Mirror ... not updated: ..."), each damaged one ("Mirror ... is damaged: ...") and each
+of the others, also when scheduled backups are quiet. A damaged mirror is reported again at its next check,
 not at every sync.
 
 ## Restores

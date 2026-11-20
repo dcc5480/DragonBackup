@@ -63,6 +63,19 @@ public final class MirrorSync {
     private MirrorSync() {
     }
 
+    /** In a store: the change mark its last recover set (StoreRecovery), while it is the current one. */
+    public static final String RECOVERED_KEY = "recovered_mark";
+
+    /**
+     * Checks a store's row before a whole comparison copies it over a different row the
+     * mirror holds under the same key (an edit's, or damage on either side): what is wrong
+     * with it by its recorded hash, or null if it is sound or records none. row maps column
+     * names to values. (The cli layer gives the snapshot package's checks: Verifier.)
+     */
+    public interface RowCheck {
+        String problem(BackupStore store, String table, Map<String, Object> row);
+    }
+
     /** What a sync did. */
     public static final class Result {
         public long rowsCopied;
@@ -74,8 +87,14 @@ public final class MirrorSync {
         public boolean created;
         /** A new mirror's database, copied whole. */
         public long seededBytes;
+        /** Store rows that failed their check (RowCheck): the mirror kept its own, each described. */
+        public final List<String> storeDamaged = new ArrayList<>();
+        /** Rows the store no longer has kept in the mirror: the store was recovered since the last sync. */
+        public long rowsKept;
 
         void add(Result r) {
+            storeDamaged.addAll(r.storeDamaged);
+            rowsKept += r.rowsKept;
             seededBytes += r.seededBytes;
             rowsCopied += r.rowsCopied;
             rowsDeleted += r.rowsDeleted;
@@ -92,7 +111,9 @@ public final class MirrorSync {
             }
             return (made != null ? made + ", " : "") + rowsCopied + " row(s) and " + filesCopied + " file(s) copied"
                     + (rowsDeleted + filesDeleted > 0 ? ", " + rowsDeleted + " row(s) and " + filesDeleted + " file(s) removed" : "")
-                    + (whole ? " (compared whole: the store was edited)" : "");
+                    + (whole ? " (compared whole: the store was edited)" : "")
+                    + (rowsKept > 0 ? "; " + rowsKept + " row(s) the recovered store no longer has kept" : "")
+                    + (storeDamaged.isEmpty() ? "" : "; " + storeDamaged.size() + " damaged row(s) of the store not copied (the mirror keeps its own)");
         }
     }
 
@@ -104,6 +125,11 @@ public final class MirrorSync {
      * files are written, so every snapshot listed has its rows in what is read.
      */
     public static Result sync(Path storeRoot, Path mirror) throws IOException {
+        return sync(storeRoot, mirror, null);
+    }
+
+    /** As above; a whole comparison checks each store row it would copy over a different one (check, if not null). */
+    public static Result sync(Path storeRoot, Path mirror, RowCheck check) throws IOException {
         Path root = storeRoot.toAbsolutePath().normalize();
         Path target = mirror.toAbsolutePath().normalize();
         Path realRoot = root.toRealPath();
@@ -121,11 +147,11 @@ public final class MirrorSync {
         Path privateStore = PrivateData.store(root);
         if (Files.exists(privateStore.resolve(BackupStore.DB_FILENAME))) {
             try (BackupStore part = BackupStore.openReadOnly(privateStore)) {
-                result.add(syncOne(part, PrivateData.store(target)));
+                result.add(syncOne(part, PrivateData.store(target), check));
             }
         }
         try (BackupStore store = BackupStore.openReadOnly(root)) {
-            Result main = syncOne(store, target);
+            Result main = syncOne(store, target, check);
             result.add(main);
             result.created = main.created;
         }
@@ -163,7 +189,7 @@ public final class MirrorSync {
         }
     }
 
-    private static Result syncOne(BackupStore store, Path mirror) throws IOException {
+    private static Result syncOne(BackupStore store, Path mirror, RowCheck check) throws IOException {
         Result result = new Result();
         String id = store.storeId();
         refuseOther(id, mirror);
@@ -206,7 +232,9 @@ public final class MirrorSync {
                 for (Table t : tables) {
                     highest.put(t.name, maxRowid(src, t.name));
                     if (whole) {
-                        compareWhole(src, dst, t, result, deletes);
+                        // After a recover, rows the store lacks are ones it lost: the mirror keeps them.
+                        boolean keepGone = store.meta(RECOVERED_KEY) != null && store.meta(RECOVERED_KEY).equals(store.meta(CHANGE_KEY));
+                        compareWhole(src, dst, t, result, deletes, store, check, keepGone);
                     } else {
                         Object since = ((Map<?, ?>) stateRowids).get(t.name);
                         copyNewer(src, dst, t, since instanceof Number ? ((Number) since).longValue() : -1, result);
@@ -513,10 +541,11 @@ public final class MirrorSync {
      * Every row of both, in key order: what the mirror lacks or holds otherwise is copied now;
      * what the store no longer has is deleted later (deletes), after the snapshot files.
      */
-    private static void compareWhole(Connection src, Connection dst, Table t, Result result, List<Runnable> deletes)
-            throws SQLException {
+    private static void compareWhole(Connection src, Connection dst, Table t, Result result, List<Runnable> deletes,
+                                     BackupStore store, RowCheck check, boolean keepGone) throws SQLException {
         String select = "SELECT " + t.columnList() + " FROM " + quote(t.name) + " ORDER BY " + t.keyList();
         List<Object[]> copy = new ArrayList<>();
+        List<Object[]> changed = new ArrayList<>();
         List<Object[]> gone = new ArrayList<>();
         // First only compared (keys noted), then written: a table is not written while read.
         try (Statement s1 = src.createStatement(); Statement s2 = dst.createStatement();
@@ -525,10 +554,16 @@ public final class MirrorSync {
             Object[] y = b.next() ? row(b, t.columns.size(), 0) : null;
             while (x != null || y != null) {
                 int c = x == null ? 1 : y == null ? -1 : compareKeys(t, x, y);
-                if (c < 0 || (c == 0 && !sameRow(x, y))) {
+                if (c < 0) {
                     copy.add(keyOf(t, x));
+                } else if (c == 0 && !sameRow(x, y)) {
+                    changed.add(x);
                 } else if (c > 0) {
-                    gone.add(keyOf(t, y));
+                    if (keepGone) {
+                        result.rowsKept++;
+                    } else {
+                        gone.add(keyOf(t, y));
+                    }
                 }
                 if (c <= 0) {
                     x = a.next() ? row(a, t.columns.size(), 0) : null;
@@ -536,6 +571,32 @@ public final class MirrorSync {
                 if (c >= 0) {
                     y = b.next() ? row(b, t.columns.size(), 0) : null;
                 }
+            }
+        }
+        // A row changed in place: an edit's, or damage in the store or in the mirror. Copied
+        // unless the store's fails its check, so damage in the store never replaces a sound copy.
+        for (Object[] x : changed) {
+            String problem = null;
+            if (check != null) {
+                Map<String, Object> named = new LinkedHashMap<>();
+                for (int i = 0; i < t.columns.size(); i++) {
+                    String c = t.columns.get(i);  // quoted for SQL
+                    named.put(c.length() > 1 && c.startsWith("\"") && c.endsWith("\"") ? c.substring(1, c.length() - 1).replace("\"\"", "\"") : c, x[i]);
+                }
+                if (named.containsKey("region_id")) {  // and the path its rows are stored under
+                    try (PreparedStatement ps = src.prepareStatement("SELECT path FROM regions WHERE region_id = ?")) {
+                        ps.setObject(1, named.get("region_id"));
+                        try (ResultSet rs = ps.executeQuery()) {
+                            named.put("region_path", rs.next() ? rs.getString(1) : null);
+                        }
+                    }
+                }
+                problem = check.problem(store, t.name, named);
+            }
+            if (problem == null) {
+                copy.add(keyOf(t, x));
+            } else {
+                result.storeDamaged.add(problem);
             }
         }
         String where = where(t);
@@ -700,6 +761,111 @@ public final class MirrorSync {
         }
         for (List<Path> removed : removals) {
             deletes.addAll(removed);
+        }
+    }
+
+    /**
+     * The mirror's snapshot files (its private part's too) compared byte for byte with the
+     * store's, each one both have and a sync takes as the same (size and time): those differ
+     * only by damage on one side. Whichever side still reads cleanly wins: a mirror's file
+     * that does not is replaced by the store's that does; a store's that does not is
+     * reported, and the mirror keeps its own (a sync never writes the store); both readable
+     * yet different, or both unreadable, are reported and left alone. Returns what it found,
+     * one line each; call it holding the mirror's write lock.
+     */
+    public static List<String> compareFiles(Path storeRoot, Path mirror) throws IOException {
+        List<String> out = new ArrayList<>();
+        compareFilesOf(storeRoot, mirror, out);
+        Path privateStore = PrivateData.store(storeRoot);
+        if (Files.isDirectory(privateStore)) {
+            compareFilesOf(privateStore, PrivateData.store(mirror), out);
+        }
+        return out;
+    }
+
+    private static void compareFilesOf(Path root, Path mirror, List<String> out) throws IOException {
+        for (String dir : FILE_DIRS) {
+            Map<String, Listed> theirs = files(root.resolve(dir));
+            for (Map.Entry<String, Listed> e : files(mirror.resolve(dir)).entrySet()) {
+                Listed have = e.getValue();
+                Listed source = theirs.get(e.getKey());
+                if (source == null || source.size != have.size || source.seconds != have.seconds || sameBytes(source.path, have.path)) {
+                    continue;  // only in one, or changed since the last sync (the next copies it), or the same
+                }
+                String name = dir + "/" + e.getKey();
+                boolean storeReads = readsCleanly(source.path);
+                boolean mirrorReads = readsCleanly(have.path);
+                if (storeReads && !mirrorReads) {
+                    Path tmp = have.path.resolveSibling(".mirror-" + e.getKey() + ".tmp");
+                    Files.copy(source.path, tmp, StandardCopyOption.REPLACE_EXISTING);
+                    Files.setLastModifiedTime(tmp, Files.getLastModifiedTime(source.path));
+                    move(tmp, have.path);
+                    out.add(name + ": damaged in the mirror, replaced by the store's");
+                } else if (!storeReads && mirrorReads) {
+                    out.add(name + ": damaged in the store (the mirror keeps its sound copy)");
+                } else {
+                    out.add(name + ": differs from the store's, and " + (storeReads ? "both read" : "neither reads")
+                            + " cleanly: left as it is on both sides");
+                }
+            }
+        }
+    }
+
+    private static boolean sameBytes(Path a, Path b) throws IOException {
+        try (java.io.InputStream x = new java.io.BufferedInputStream(Files.newInputStream(a), 1 << 16);
+             java.io.InputStream y = new java.io.BufferedInputStream(Files.newInputStream(b), 1 << 16)) {
+            byte[] bx = new byte[1 << 16];
+            byte[] by = new byte[1 << 16];
+            while (true) {
+                int nx = fill(x, bx);
+                int ny = fill(y, by);
+                if (nx != ny) {
+                    return false;
+                }
+                for (int i = 0; i < nx; i++) {
+                    if (bx[i] != by[i]) {
+                        return false;
+                    }
+                }
+                if (nx < bx.length) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    /** Reads into buf until it is full or the stream ends; returns how many bytes. */
+    private static int fill(java.io.InputStream in, byte[] buf) throws IOException {
+        int n = 0;
+        while (n < buf.length) {
+            int r = in.read(buf, n, buf.length - n);
+            if (r < 0) {
+                break;
+            }
+            n += r;
+        }
+        return n;
+    }
+
+    /** Whether a snapshot file reads: a .gz one to its end (its CRC checked), a .json one parsed. */
+    static boolean readsCleanly(Path file) {
+        String name = file.getFileName().toString();
+        try {
+            if (name.endsWith(".gz")) {
+                try (java.io.InputStream in = new java.util.zip.GZIPInputStream(Files.newInputStream(file), 1 << 16)) {
+                    byte[] buf = new byte[1 << 16];
+                    while (in.read(buf) >= 0) {
+                        // to the end: the trailer's CRC and length are checked there
+                    }
+                }
+                return true;
+            }
+            if (name.endsWith(".json")) {
+                Json.parseObject(Files.readAllBytes(file));
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 

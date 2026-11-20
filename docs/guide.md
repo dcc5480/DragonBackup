@@ -662,10 +662,13 @@ compares the whole mirror with the store, so it reads the mirror once. Once a da
 mirror whole, as `verify all --deep` does: every chunk and file rebuilt and checked against
 the hash recorded when it was backed up, so damage that creeps into the mirror (a failing
 drive) is found while the store is still there to repair it from. A damaged mirror is a
-warning in chat; if the store's own copy of that snapshot is sound, the next sync copies the
-store's data over the damage (the next check says whether that was all), and if the store is
-damaged there too, the warning says so. To start a mirror afresh, move its folder aside: the
-next backup makes a new one. On the command line,
+warning in chat; the next sync copies the store's data over the damage, but only what passes
+the store's own check, so damage in the store never replaces a sound copy in the mirror. The
+check also compares the mirror's snapshot files with the store's and keeps whichever copy
+still reads. Damage found in the store is a warning too (the mirror keeps its sound copy):
+restore from the mirror (`--store <folder>/<world>`), or move the damaged store aside and copy
+the mirror in its place. To start a mirror afresh, move its folder aside: the next backup
+makes a new one. On the command line,
 check a mirror with `verify all --deep --store <folder>/<world>`. A mirror is
 secondary to the backup: one that cannot be brought up to date (a drive not connected, a
 share that is down) is a warning in chat, the backup itself succeeds, and the next backup

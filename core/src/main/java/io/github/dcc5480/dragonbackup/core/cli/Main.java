@@ -590,6 +590,9 @@ public final class Main {
                 } else {
                     err.println("Warning: mirror " + m.get("path") + " not updated: " + m.get("message"));
                 }
+                if (m.containsKey("storeDamaged")) {
+                    err.println("Warning: mirror " + m.get("path") + ": " + m.get("storeDamaged"));
+                }
             }
             Log.commandEnd("backup", true, Collections.singletonMap("version", version));
             return 0;
@@ -642,10 +645,17 @@ public final class Main {
         m.put("path", mirror.toString());
         try {
             long started = System.nanoTime();
-            MirrorSync.Result r = MirrorSync.sync(store, mirror);
+            MirrorSync.Result r = MirrorSync.sync(store, mirror, Main::storeRowProblem);
             m.put("ok", true);
             m.put("message", r + String.format(Locale.ROOT, " (%.1f s)", (System.nanoTime() - started) / 1e9));
             Log.info("Mirror " + mirror + ": " + m.get("message"));
+            if (!r.storeDamaged.isEmpty()) {
+                m.put("storeDamaged", "the store " + store + " is damaged: " + r.storeDamaged.size() + " stored version"
+                        + (r.storeDamaged.size() == 1 ? "" : "s") + " fail their recorded hash (" + r.storeDamaged.get(0)
+                        + (r.storeDamaged.size() > 1 ? "; and more" : "") + "); the mirror keeps its sound copies (see verify all --deep on"
+                        + " the store; restore from the mirror, or use the mirror in its place)");
+                Log.warning("Mirror " + mirror + ": " + m.get("storeDamaged"));
+            }
         } catch (IOException | RuntimeException e) {
             m.put("ok", false);
             m.put("message", e.getMessage() + " (the backup itself is done; the next backup brings the mirror up to date)");
@@ -654,7 +664,13 @@ public final class Main {
         }
         if (verifyEveryHours > 0) {
             try {
-                List<String> problems = verifyMirrorIfDue(store, mirror, verifyEveryHours, threads);
+                List<String> fileNotes = new ArrayList<>();
+                List<String> problems = verifyMirrorIfDue(store, mirror, verifyEveryHours, threads, fileNotes);
+                if (!fileNotes.isEmpty()) {
+                    m.put("files", fileNotes.size() + " snapshot file" + (fileNotes.size() == 1 ? "" : "s") + " differed from the store's: "
+                            + String.join("; ", fileNotes.subList(0, Math.min(3, fileNotes.size()))) + (fileNotes.size() > 3 ? "; and more" : ""));
+                    Log.warning("Mirror " + mirror + ": " + m.get("files"));
+                }
                 if (problems != null) {
                     m.put("verified", problems.isEmpty());
                     if (!problems.isEmpty()) {
@@ -677,13 +693,15 @@ public final class Main {
      * The mirror deep-verified if its last check is verifyEveryHours old or more (a new mirror
      * is checked at its first sync after it is made): one line per snapshot that fails, then
      * what was done about it, empty if all pass; null if not due, or another sync or check
-     * holds the mirror. The first snapshot that fails is checked in the store too: if the
-     * store's copy is undamaged, the mirror's sync state is cleared, so the next sync compares
-     * it whole and copies the store's rows over what differs. The check's time and outcome go
+     * holds the mirror. The mirror's sync state is then cleared, so the next sync compares it
+     * whole and copies over what differs each store row that passes its check (RowCheck);
+     * the first snapshot that fails is checked in the store too, to say whether the store's
+     * copy is sound. The check's time and outcome go
      * into the mirror's store_meta, so a damaged mirror is reported again at the next check,
      * not at every sync.
      */
-    private static List<String> verifyMirrorIfDue(Path store, Path mirror, double verifyEveryHours, int threads) throws IOException {
+    private static List<String> verifyMirrorIfDue(Path store, Path mirror, double verifyEveryHours, int threads,
+                                                  List<String> fileNotes) throws IOException {
         try (java.io.Closeable lock = BackupStore.writeLock(mirror, false)) {
             if (lock == null) {
                 return null;
@@ -718,6 +736,15 @@ public final class Main {
             } catch (IOException | RuntimeException e) {
                 problems.add(e.getMessage() == null ? e.toString() : e.getMessage());
             }
+            // Its snapshot files against the store's (the rows are checked by their hashes above).
+            List<String> files;
+            try {
+                files = MirrorSync.compareFiles(store, mirror);
+            } catch (IOException | RuntimeException e) {
+                files = new ArrayList<>();
+                files.add("its snapshot files could not be compared with the store's: " + e.getMessage());
+            }
+            fileNotes.addAll(files);
             Boolean storeSound = null;
             if (firstBad >= 0) {
                 try (BackupStore s = BackupStore.openReadOnly(store)) {
@@ -737,19 +764,49 @@ public final class Main {
             state.put("problems", problems.size());
             try (BackupStore m = BackupStore.open(mirror)) {
                 m.setMeta(MirrorSync.VERIFIED_KEY, Json.write(state, false));
-                if (Boolean.TRUE.equals(storeSound)) {
-                    m.setMeta(MirrorSync.STATE_KEY, null);  // the next sync compares it whole
+                if (!problems.isEmpty()) {
+                    // The next sync compares it whole: what the store holds soundly (each row it
+                    // would copy over the mirror's checked first) is copied over the damage.
+                    m.setMeta(MirrorSync.STATE_KEY, null);
                 }
                 m.flush();
             }
             if (!problems.isEmpty()) {
                 problems.add(Boolean.TRUE.equals(storeSound)
                         ? "the store's copy is undamaged, and the next sync copies it over what differs (the next check says if that was all)"
-                        : storeSound == null ? "see verify all --deep on the mirror"
-                        : "the store itself is damaged there too: see verify all --deep on the store");
+                        : storeSound == null ? "see verify all --deep on the mirror; the next sync compares it whole with the store"
+                        : "the store is damaged there too (see verify all --deep on the store); the next sync copies over the mirror's"
+                        + " damage only what the store holds soundly");
             }
             return problems;
         }
+    }
+
+    /**
+     * MirrorSync.RowCheck: a chunk or file version the store changed in place, checked as
+     * verify --deep checks it, before a sync copies it over the mirror's (other tables record
+     * no hash: null).
+     */
+    private static String storeRowProblem(BackupStore store, String table, Map<String, Object> row) {
+        try {
+            if (table.equals("chunks")) {
+                String region = (String) row.get("region_path");
+                if (region == null) {
+                    return null;  // a region the comparison copies too
+                }
+                String problem = Verifier.chunkVersionProblem(store, region, ((Number) row.get("cx")).intValue(),
+                        ((Number) row.get("cz")).intValue(), ((Number) row.get("version")).intValue());
+                return problem == null ? null : "chunk " + region + ":" + row.get("cx") + "," + row.get("cz") + " v" + row.get("version") + ": " + problem;
+            }
+            if (table.equals("files")) {
+                String path = String.valueOf(row.get("path"));
+                String problem = Verifier.fileVersionProblem(store, path, ((Number) row.get("version")).intValue());
+                return problem == null ? null : "file " + path + " v" + row.get("version") + ": " + problem;
+            }
+        } catch (RuntimeException e) {
+            return null;  // not checkable: copied, as before
+        }
+        return null;
     }
 
     private static List<Object> pathStrings(List<Path> paths) {

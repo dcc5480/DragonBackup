@@ -1379,7 +1379,16 @@ public class BackupProcess {
                 String path = m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?";
                 String why = m.has("message") && !m.get("message").isJsonNull() ? m.get("message").getAsString() : "unknown";
                 out.add("Mirror " + ChatPaths.show(path) + " not updated: " + ChatPaths.redact(why));
-            } else if (m.has("damaged") && m.get("damaged").isJsonPrimitive()) {
+            }
+            if (ok && m.has("storeDamaged") && m.get("storeDamaged").isJsonPrimitive()) {
+                out.add("Mirror " + ChatPaths.show(m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?")
+                    + ": " + ChatPaths.redact(m.get("storeDamaged").getAsString()));
+            }
+            if (ok && m.has("files") && m.get("files").isJsonPrimitive()) {
+                out.add("Mirror " + ChatPaths.show(m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?")
+                    + ": " + ChatPaths.redact(m.get("files").getAsString()));
+            }
+            if (ok && m.has("damaged") && m.get("damaged").isJsonPrimitive()) {
                 String path = m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?";
                 out.add("Mirror " + ChatPaths.show(path) + " is damaged: " + ChatPaths.redact(m.get("damaged").getAsString()));
             }

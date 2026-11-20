@@ -915,7 +915,8 @@ final class ModCommands {
         writeNotification(notifyPath, n);
         for (Map<String, Object> m : mirrors) {
             verbose(!quiet, "[mod-mirror] " + m.get("path") + ": " + (Boolean.TRUE.equals(m.get("ok")) ? "" : "not updated: ") + m.get("message")
-                    + (m.containsKey("damaged") ? "; damaged: " + m.get("damaged") : m.containsKey("verified") ? "; verified" : ""));
+                    + (m.containsKey("damaged") ? "; damaged: " + m.get("damaged") : m.containsKey("verified") ? "; verified" : "")
+                    + (m.containsKey("storeDamaged") ? "; " + m.get("storeDamaged") : ""));
         }
         return 0;
     }
