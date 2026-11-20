@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Modpacks updated in a store's life: popular CurseForge packs, each run as a server with the
+mod at an older version, backed up, moved to a newer version of the pack (mods added, removed
+and updated, configs rewritten; Forge 1.7.10-1.12 remaps block and item ids, which rewrites
+chunks), and backed up again. Both stores (world and game folder) are deep-verified and each
+world snapshot restored and compared exactly with the world as it was.
+
+    python3 tools/modpack_series.py --top 10                     # the 10 most popular packs
+    python3 tools/modpack_series.py --top 50 --sample 5 --seed 1 # 5 of the top 50, at random
+    python3 tools/modpack_series.py --top 20 --loader neoforge --minecraft 1.21.1
+    python3 tools/modpack_series.py --pack 123456                # a pack by its CurseForge id
+    python3 tools/modpack_series.py --top 20 --list              # which packs and versions, no download
+
+Packs come from CurseForge's API (the key: CURSEFORGE_API_KEY, or CURSEFORGE_ORGANIZATION_KEY in
+tmp/.env), only those whose versions have a server pack (the files the pack's authors made
+for servers); the loader version comes from the pack's manifest, the server is installed by
+the test harness, and the mod built for that loader and Minecraft version is added. Nothing
+from a pack is run but its mods and their configs, in the server the harness starts. A pack
+whose two versions differ in Minecraft version, or for which no mod jar exists, is skipped,
+saying why.
+
+Downloads, servers and stores go under OUT (default tmp/modpacks/<time>), removed after each
+pack unless --keep; results in OUT/report.json and OUT/report.txt (they name the packs). Large packs take 5 to 30 minutes each and 1 to 4 GB while they run.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'tools'))
+from compare_worlds import compare  # noqa: E402
+from harness import fetch  # noqa: E402
+from harness.server import (TestServer, built_fabric_mod_jar, built_forge_1102_mod_jar, built_forge_1122_mod_jar,  # noqa: E402
+                            built_forge_1710_mod_jar, built_forge_legacy_mod_jar, built_forge_modern_mod_jar,
+                            built_neoforge_mod_jar)
+from java_cli import java_command, java_env  # noqa: E402
+from storeinfo import manifest  # noqa: E402
+
+API = 'https://api.curseforge.com/v1'
+GAME, MODPACKS = 432, 4471
+LOADER_TYPES = {'forge': 1, 'fabric': 4, 'neoforge': 6}
+BACKUP_DONE = r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED|Backup task failed|crashed'
+# Server pack folders that are not the pack's own (installers' output, the world, logs).
+NOT_PACK = {'libraries', 'logs', 'crash-reports', 'world', 'versions', '.fabric', 'dragon_backups', 'cache'}
+
+
+# ------------------------------------------------------------------ CurseForge
+
+def api_key() -> str:
+    key = os.environ.get('CURSEFORGE_API_KEY')
+    env = REPO / 'tmp' / '.env'
+    if not key and env.exists():
+        for line in env.read_text().splitlines():
+            if line.startswith('CURSEFORGE_ORGANIZATION_KEY='):
+                key = line.split('=', 1)[1].strip().strip('"\'')
+    if not key:
+        raise SystemExit('Set CURSEFORGE_API_KEY (or CURSEFORGE_ORGANIZATION_KEY in tmp/.env)')
+    return key
+
+
+def api(path: str, **params):
+    url = f'{API}{path}' + (f'?{urllib.parse.urlencode(params)}' if params else '')
+    request = urllib.request.Request(url, headers={'x-api-key': api_key(), 'Accept': 'application/json',
+                                                   'User-Agent': 'dragonbackup-tests'})
+    with urllib.request.urlopen(request, timeout=60) as r:
+        return json.load(r)['data']
+
+
+def search(top: int, loader: str | None, minecraft: str | None) -> list:
+    packs, index = [], 0
+    while len(packs) < top and index < 10000:
+        params = dict(gameId=GAME, classId=MODPACKS, sortField=2, sortOrder='desc', pageSize=50, index=index)
+        if loader:
+            params['modLoaderType'] = LOADER_TYPES[loader]
+        if minecraft:
+            params['gameVersion'] = minecraft
+        page = api('/mods/search', **params)
+        if not page:
+            break
+        packs += page
+        index += len(page)
+    return packs[:top]
+
+
+def files_of(pack_id: int) -> list:
+    out, index = [], 0
+    while index < 1000:
+        page = api(f'/mods/{pack_id}/files', pageSize=50, index=index)
+        if not page:
+            break
+        out += page
+        index += len(page)
+    return out
+
+
+def minecraft_of(f: dict) -> str | None:
+    versions = [v for v in f.get('gameVersions', []) if re.fullmatch(r'\d+\.\d+(\.\d+)?', v)]
+    return max(versions, key=lambda v: tuple(map(int, v.split('.')))) if versions else None
+
+
+def pick_pair(files: list, gap: int):
+    """An older and the newest version of a pack with server packs, of one Minecraft version."""
+    usable = [f for f in files if f.get('serverPackFileId') and f.get('releaseType') in (1, 2) and minecraft_of(f)]
+    usable.sort(key=lambda f: f['fileDate'])
+    if len(usable) < 2:
+        return None, 'fewer than two versions with a server pack'
+    new = usable[-1]
+    same = [f for f in usable[:-1] if minecraft_of(f) == minecraft_of(new)]
+    if not same:
+        return None, 'no earlier version with a server pack for the same Minecraft version'
+    return (same[-min(gap, len(same))], new), None
+
+
+def download(pack_id: int, f: dict, folder: Path) -> Path:
+    url = f.get('downloadUrl') or api(f'/mods/{pack_id}/files/{f["id"]}/download-url')
+    if not url:
+        raise RuntimeError(f'{f.get("fileName")} cannot be downloaded through the API')
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / Path(urllib.parse.unquote(urllib.parse.urlparse(url).path)).name
+    request = urllib.request.Request(url, headers={'User-Agent': 'dragonbackup-tests'})
+    with urllib.request.urlopen(request, timeout=600) as r, open(dest, 'wb') as out:
+        shutil.copyfileobj(r, out, 1 << 20)
+    if f.get('fileLength') and dest.stat().st_size != f['fileLength']:
+        raise RuntimeError(f'{dest.name}: {dest.stat().st_size} bytes, the API says {f["fileLength"]}')
+    return dest
+
+
+def extract(archive: Path, dest: Path) -> Path:
+    """Extracts a zip (refusing names that lead out of dest) and returns the folder holding its content."""
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            name = info.filename.replace('\\', '/')
+            target = (dest / name).resolve()
+            if name.startswith('/') or '..' in name.split('/') or not str(target).startswith(str(dest.resolve())):
+                raise RuntimeError(f'{archive.name}: {info.filename} leads out of the folder')
+        z.extractall(dest)
+    entries = [p for p in dest.iterdir() if p.name not in ('__MACOSX',)]
+    return entries[0] if len(entries) == 1 and entries[0].is_dir() and not (dest / 'mods').exists() else dest
+
+
+def pack_manifest(client_zip: Path) -> dict:
+    with zipfile.ZipFile(client_zip) as z:
+        return json.loads(z.read('manifest.json'))
+
+
+# ------------------------------------------------------------------ the server
+
+def loader_of(manifest_json: dict):
+    """(loader, version as the harness takes it, Minecraft version) from a pack's manifest."""
+    mc = manifest_json['minecraft']['version']
+    ids = [l['id'] for l in manifest_json['minecraft'].get('modLoaders', []) if l.get('primary', True)]
+    loader_id = ids[0] if ids else ''
+    kind, _, version = loader_id.partition('-')
+    if kind == 'forge':
+        candidates = [f'{mc}-{version}', f'{mc}-{version}-{mc}']
+        for candidate in candidates:
+            url = f'{fetch.FORGE_MAVEN}/{candidate}/forge-{candidate}-installer.jar'
+            try:
+                urllib.request.urlopen(urllib.request.Request(url, method='HEAD'), timeout=30)
+                return 'forge', candidate, mc
+            except Exception:
+                continue
+        return 'forge', candidates[0], mc
+    if kind == 'neoforge':
+        return 'neoforge', version, mc
+    if kind == 'fabric':
+        return 'fabric', version, mc
+    raise RuntimeError(f'loader {loader_id!r} is not one the harness runs')
+
+
+def mod_jar(loader: str, mc: str) -> Path:
+    if loader == 'fabric':
+        return built_fabric_mod_jar(mc)
+    if loader == 'neoforge':
+        return built_neoforge_mod_jar(mc)
+    if mc == '1.7.10':
+        return built_forge_1710_mod_jar()
+    if mc in ('1.8.9', '1.10.2'):
+        return built_forge_1102_mod_jar(mc)
+    if mc == '1.12.2':
+        return built_forge_1122_mod_jar()
+    if mc in ('1.5.2', '1.6.4'):
+        return built_forge_legacy_mod_jar(mc)
+    return built_forge_modern_mod_jar(mc)
+
+
+def install_pack(content: Path, server_root: Path, ours: Path) -> int:
+    """The pack's mods and folders (configs, scripts) into the server, replacing the previous
+    version's mods; returns how many mod jars it has."""
+    mods = server_root / 'mods'
+    if mods.exists():
+        shutil.rmtree(mods)
+    mods.mkdir()
+    count = 0
+    for jar in (content / 'mods').glob('*.jar') if (content / 'mods').is_dir() else []:
+        shutil.copy2(jar, mods / jar.name)
+        count += 1
+    shutil.copy2(ours, mods / ours.name)
+    for folder in content.iterdir():
+        if folder.is_dir() and folder.name not in NOT_PACK and folder.name != 'mods':
+            shutil.copytree(folder, server_root / folder.name, dirs_exist_ok=True)
+    return count
+
+
+def cli(*args):
+    return subprocess.run(java_command() + [str(a) for a in args], env=java_env(), capture_output=True, text=True)
+
+
+def backup(server: TestServer, timeout: float) -> tuple:
+    mark = server.line_count()
+    started = time.monotonic()
+    server.command('dragonbackup start')
+    line = server.wait_for_log(BACKUP_DONE, timeout=timeout, start=mark)
+    return 'complete' in line, round(time.monotonic() - started, 1), line[-300:]
+
+
+def stats(store: Path, version: int) -> dict:
+    s = manifest(store, version).get('stats', {})
+    keys = ('added_chunks', 'updated_chunks', 'diff_chunks', 'unchanged_chunks', 'added_chunks_size', 'updated_chunks_size',
+            'diff_chunks_size', 'added_files', 'updated_files', 'diff_files', 'added_files_size', 'updated_files_size',
+            'diff_files_size')
+    return {k: s.get(k) for k in keys}
+
+
+def run_pack(pack: dict, args, out: Path) -> dict:
+    row = {'id': pack['id'], 'name': pack['name'], 'downloads': pack.get('downloadCount')}
+    pair, why = pick_pair(files_of(pack['id']), args.gap)
+    if not pair:
+        return {**row, 'skipped': why}
+    work = out / f'pack-{pack["id"]}'
+    try:
+        versions = []
+        for step, f in enumerate(pair):
+            client_zip = download(pack['id'], f, work / 'downloads' / f'client-{step}')
+            server_file = api(f'/mods/{pack["id"]}/files/{f["serverPackFileId"]}')
+            server_zip = download(pack['id'], server_file, work / 'downloads' / f'server-{step}')
+            content = extract(server_zip, work / 'downloads' / f'server-{step}' / 'content')
+            versions.append({'file': f['displayName'], 'date': f['fileDate'], 'manifest': pack_manifest(client_zip),
+                             'content': content})
+        loader, loader_version, mc = loader_of(versions[0]['manifest'])
+        new_loader = loader_of(versions[1]['manifest'])
+        if new_loader[0] != loader or new_loader[2] != mc:
+            return {**row, 'skipped': f'the update changes the loader or Minecraft version ({loader} {mc} -> {new_loader[0]} {new_loader[2]})'}
+        row.update(loader=loader, minecraft=mc, versions=[v['file'] for v in versions])
+        try:
+            ours = mod_jar(loader, mc)
+        except Exception as e:
+            return {**row, 'skipped': f'no Dragon Backup jar for {loader} {mc}: {e}'}
+        kwargs = {'forge_version' if loader == 'forge' else 'neoforge_version' if loader == 'neoforge' else 'fabric_loader_version':
+                  loader_version}
+        legacy_forge = loader == 'forge' and tuple(map(int, mc.split('.')[:2])) <= (1, 12)
+        server = TestServer(work / 'server', mc, loader=loader, mods=[], memory=args.memory,
+                            dragonbackup_config=TestServer.engine_config(),
+                            # A pack update that removes blocks or items asks on the console before the world opens.
+                            jvm_args=['-Dfml.queryResult=confirm'] if legacy_forge else [], **kwargs)
+        server.prepare()
+        steps, worlds = [], []
+        for step, v in enumerate(versions):
+            mods = install_pack(v['content'], server.root, ours)
+            started = time.monotonic()
+            server.start(timeout=args.start_timeout)
+            start_s = round(time.monotonic() - started, 1)
+            if tuple(map(int, mc.split('.')[:2])) >= (1, 14):
+                server.command('forceload add -96 -96 95 95')
+            time.sleep(args.settle)
+            ok, seconds, line = backup(server, args.backup_timeout)
+            server.stop()
+            copy = work / f'world-{step}'
+            shutil.copytree(server.world, copy, symlinks=True)
+            worlds.append(copy)
+            steps.append({'version': v['file'], 'mods': mods, 'start_s': start_s, 'backup_ok': ok, 'backup_s': seconds,
+                          'result': None if ok else line})
+            if not ok:
+                break
+        row['steps'] = steps
+        stores = sorted(p.parent for p in (server.root / 'dragon_backups').rglob('store.db') if 'private' not in p.relative_to(server.root).parts)
+        world_store = next((s for s in stores if '_environments' not in s.parts), None)
+        checks = {}
+        for store in stores:
+            p = cli('--store', store, 'verify', 'all', '--deep')
+            checks[store.relative_to(server.root / 'dragon_backups').as_posix()] = 'ok' if p.returncode == 0 else p.stdout[-300:] + p.stderr[-300:]
+            row.setdefault('stats', {})[store.name] = [stats(store, i) for i in range(len(steps))]
+        if world_store:
+            for i, copy in enumerate(worlds):
+                restored = work / f'restored-{i}'
+                p = cli('--store', world_store, 'restore', i, restored)
+                problems = compare(copy, restored, exact=True)[0] if p.returncode == 0 else [p.stderr[-300:]]
+                checks[f'world {i} restored'] = 'exact' if not problems else '; '.join(problems[:3])
+                shutil.rmtree(restored, ignore_errors=True)
+        row['checks'] = checks
+        row['ok'] = all(s['backup_ok'] for s in steps) and all(v in ('ok', 'exact') for v in checks.values())
+        return row
+    except Exception as e:
+        return {**row, 'error': f'{type(e).__name__}: {e}'[:500]}
+    finally:
+        if not args.keep:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--top', type=int, default=10, help='the most popular packs to consider')
+    parser.add_argument('--sample', type=int, help='run this many of them, at random')
+    parser.add_argument('--seed', type=int, default=int(time.time()))
+    parser.add_argument('--pack', type=int, action='append', default=[], help='a pack by its CurseForge id (repeatable)')
+    parser.add_argument('--loader', choices=sorted(LOADER_TYPES))
+    parser.add_argument('--minecraft', help='only packs for this Minecraft version')
+    parser.add_argument('--gap', type=int, default=3, help='how many versions back the older one is (default 3)')
+    parser.add_argument('--memory', default='6G')
+    parser.add_argument('--settle', type=int, default=30, help='seconds the server runs before each backup')
+    parser.add_argument('--start-timeout', type=int, default=1800)
+    parser.add_argument('--backup-timeout', type=int, default=3600)
+    parser.add_argument('--list', action='store_true', help='only list the packs and the versions each would run')
+    parser.add_argument('--keep', action='store_true', help='keep each pack\'s downloads, server and stores')
+    parser.add_argument('--out', type=Path)
+    args = parser.parse_args()
+    out = (args.out or REPO / 'tmp' / 'modpacks' / time.strftime('%Y-%m-%d-%H%M')).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    packs = [api(f'/mods/{i}') for i in args.pack] or search(args.top, args.loader, args.minecraft)
+    if args.sample and args.sample < len(packs):
+        packs = random.Random(args.seed).sample(packs, args.sample)
+    if args.list:
+        for pack in packs:
+            pair, why = pick_pair(files_of(pack['id']), args.gap)
+            print(f'{pack["id"]}  {pack["name"][:40]:40}  ' + (why if not pair else
+                  f'{minecraft_of(pair[1])}: {pair[0]["displayName"][:30]} -> {pair[1]["displayName"][:30]}'))
+        return 0
+    rows = []
+    for pack in packs:
+        print(f'== {pack["name"]} ({pack["id"]})', flush=True)
+        row = run_pack(pack, args, out)
+        rows.append(row)
+        print('   ' + json.dumps({k: v for k, v in row.items() if k not in ('stats',)})[:600], flush=True)
+        (out / 'report.json').write_text(json.dumps(rows, indent=1))
+    lines = []
+    for r in rows:
+        status = 'skipped: ' + r['skipped'] if 'skipped' in r else 'error: ' + r['error'] if 'error' in r else 'ok' if r.get('ok') else 'FAILED'
+        lines.append(f'{r["name"]} ({r["id"]}): {status}')
+        for s in r.get('steps', []):
+            lines.append(f'    {s["version"]}: {s["mods"]} mods, started in {s["start_s"]} s, backup {"ok" if s["backup_ok"] else "FAILED"} in {s["backup_s"]} s')
+        for k, v in r.get('checks', {}).items():
+            lines.append(f'    {k}: {v}')
+    (out / 'report.txt').write_text('\n'.join(lines) + '\n')
+    print('\n'.join(lines))
+    ran = [r for r in rows if 'steps' in r]
+    print(f'{len(ran)} packs ran, {sum(1 for r in ran if r.get("ok"))} ok; {out / "report.txt"}')
+    return 0 if all(r.get('ok') for r in ran) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

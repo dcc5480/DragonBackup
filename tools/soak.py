@@ -8,7 +8,8 @@ backups the world is edited (as tools/harness/generate_series.py does: boxes of 
 chests, mobs, new areas loaded); the mod validates each backup against its copy of the
 world. Every --extreme-every-th round makes large
 changes instead: big /fill and /clone boxes, /place structure, a field of TNT, a burst of
-random ticks. With --players N, N fake players (Carpet's /player, downloaded from Modrinth)
+random ticks; each time at the spawn, at a new place up to --roam blocks away (loaded for
+the round, generated if new) or at one used before, as changes spread over a world in play. With --players N, N fake players (Carpet's /player, downloaded from Modrinth)
 play meanwhile, also while backups run: each round each one travels to a new place (up to
 --roam blocks from spawn, so chunks load and generate as around a real player) or back to
 an earlier one, then walks, mines and builds there; their player files, statistics and
@@ -48,18 +49,66 @@ def cli(*args) -> subprocess.CompletedProcess:
     return subprocess.run(java_command() + [str(a) for a in args], env=java_env(), capture_output=True, text=True)
 
 
-def extreme(server: TestServer, rng: random.Random, center: tuple, y: int, profile: Profile) -> None:
-    """Large changes in one go (1.19+ commands; older versions get the fills only)."""
+class Sites:
+    """Where the large changes go: the spawn, a new place up to roam blocks away, or one used before."""
+
+    def __init__(self, rng: random.Random, spawn: tuple, roam: int, profile: Profile):
+        self.rng, self.spawn, self.roam, self.profile = rng, spawn, roam, profile
+        self.used = []
+
+    def pick(self) -> tuple:
+        r = self.rng.random()
+        if r < 0.3 or self.profile.minor < 14:  # forceload (to load a far place) is 1.14.4+
+            return self.spawn
+        if r < 0.5 and self.used:
+            return self.rng.choice(self.used)
+        sx, sz = self.spawn
+        # On a chunk corner, so that the 256 blocks around it force-loaded are 16 x 16 chunks, /forceload's limit.
+        site = ((sx + self.rng.randint(-self.roam, self.roam)) // 16 * 16, (sz + self.rng.randint(-self.roam, self.roam)) // 16 * 16)
+        self.used.append(site)
+        return site
+
+
+def extreme_at(server: TestServer, rng: random.Random, site: tuple, spawn: tuple, y: int, profile: Profile) -> None:
+    """extreme at site, which is loaded (and generated) for it unless it is the spawn's area."""
+    far = site != spawn
+    sx, sz = site
+    if far:
+        reply = server.command(f'forceload add {sx - 128} {sz - 128} {sx + 127} {sz + 127}')
+        if reply and 'marked' not in str(reply).lower() and 'force' not in str(reply).lower():
+            print(f'  forceload: {reply}', flush=True)
+    try:
+        extreme(server, rng, site, y, profile, wait_loaded=120 if far else 0)
+    finally:
+        if far:
+            server.command(f'forceload remove {sx - 128} {sz - 128} {sx + 127} {sz + 127}')
+
+
+def extreme(server: TestServer, rng: random.Random, center: tuple, y: int, profile: Profile, wait_loaded: float = 0) -> None:
+    """Large changes in one go (1.19+ commands; older versions get the fills only). With
+    wait_loaded, each command is tried again while its area is still loading (a place just
+    force-loaded generates for a while)."""
+    deadline = time.monotonic() + wait_loaded
+
+    def command(cmd):
+        while True:
+            reply = server.command(cmd)
+            if 'not loaded' not in str(reply) or time.monotonic() > deadline:
+                if 'not loaded' in str(reply):
+                    print(f'  not loaded in time: {cmd}', flush=True)
+                return reply
+            time.sleep(2)
+
     cx, cz = center
     for _ in range(4):   # boxes of up to 31^3 blocks (a fill allows 32768)
         x, z = cx + rng.randint(-100, 70), cz + rng.randint(-100, 70)
         block = rng.choice(['stone', 'air', 'glass', 'oak_planks', 'water', 'sand'])
-        server.command(f'fill {x} {y - 10} {z} {x + 30} {y + 20} {z + 30} minecraft:{block}')
+        command(f'fill {x} {y - 10} {z} {x + 30} {y + 20} {z + 30} minecraft:{block}')
     x, z = cx + rng.randint(-80, 50), cz + rng.randint(-80, 50)
-    server.command(f'clone {x} {y - 10} {z} {x + 30} {y + 20} {z + 30} {x + 40} {y - 10} {z + 40}')
+    command(f'clone {x} {y - 10} {z} {x + 30} {y + 20} {z + 30} {x + 40} {y - 10} {z + 40}')
     if profile.minor >= 19:
         x, z = cx + rng.randint(-100, 100), cz + rng.randint(-100, 100)
-        server.command(f'place structure minecraft:{rng.choice(STRUCTURES)} {x} {y} {z}')
+        command(f'place structure minecraft:{rng.choice(STRUCTURES)} {x} {y} {z}')
     x, z = cx + rng.randint(-60, 60), cz + rng.randint(-60, 60)
     for i in range(24):  # a field of TNT, fused to go off together
         server.command(f'summon minecraft:tnt {x + (i % 6) * 3} {y + 1} {z + (i // 6) * 3} {{fuse:40}}')
@@ -115,7 +164,8 @@ def main():
     parser.add_argument('--restores', type=int, default=5, help='snapshots restored at the end besides the newest')
     parser.add_argument('--seed', type=int, default=20261026)
     parser.add_argument('--players', type=int, default=0, help='fake players (Carpet) roaming and building')
-    parser.add_argument('--roam', type=int, default=1500, help='how far from spawn the players travel (blocks)')
+    parser.add_argument('--roam', type=int, default=1500,
+                        help='how far from spawn the players travel, and large changes go (blocks)')
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
     out = (args.out or REPO / 'tmp' / 'soak' / time.strftime('%Y-%m-%d-%H%M')).resolve()
@@ -140,6 +190,7 @@ def main():
         cx, cz = center
         server.command(f'forceload add {cx - 112} {cz - 112} {cx + 111} {cz + 111}')
         players = Players(server, rng, args.players, center, surface_y, args.roam) if args.players else None
+        sites = Sites(rng, center, args.roam, profile)
         if not args.manual:
             mark = server.line_count()
             server.command(f'dragonbackup schedule 0 {args.interval}')
@@ -147,8 +198,10 @@ def main():
         while time.monotonic() < deadline:
             round_start = time.monotonic()
             big = args.extreme_every > 0 and step % args.extreme_every == args.extreme_every - 1
+            site = None
             if big:
-                extreme(server, rng, center, surface_y, profile)
+                site = sites.pick()
+                extreme_at(server, rng, site, center, surface_y, profile)
             else:
                 edit_world(server, profile, rng, step, surface_y, center)
             if players:
@@ -163,7 +216,7 @@ def main():
             with server._lock:
                 mark = server.lines.index(line, mark) + 1
             result = line
-            row = {'round': step, 'extreme': big, 'ok': 'succeeded' in result, 'waited_s': round(time.monotonic() - started, 1),
+            row = {'round': step, 'extreme': big, 'site': site, 'ok': 'succeeded' in result, 'waited_s': round(time.monotonic() - started, 1),
                    'store_bytes': sum(p.stat().st_size for p in sensitive.files(server.root / 'dragon_backups')),
                    'region_files': sum(1 for _ in server.world.rglob('*.mca'))}
             if not row['ok']:

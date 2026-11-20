@@ -216,6 +216,13 @@ python3 tools/cloud_folders.py FOLDER... [--world WORLD]
 # The same in game (a game window opens): the game folder and its backups in each synced folder,
 # with the world local, then online-only (os.pathsep between folders)
 DRAGONBACKUP_CLIENT_TESTS=1 DRAGONBACKUP_CLOUD_FOLDERS=FOLDER:FOLDER python3 -m pytest tests/singleplayer/test_cloud_folder_singleplayer.py -s
+# Modpacks updated in a store's life: popular CurseForge packs (their server packs) run with
+# the mod at an older version, backed up, moved to the newest version of the pack, backed up
+# again; stores deep-verified, each world snapshot restored exactly. Needs a CurseForge API key
+# (CURSEFORGE_API_KEY, or CURSEFORGE_ORGANIZATION_KEY in tmp/.env); 5-30 minutes and 1-4 GB a
+# pack; the report names the packs (tmp/modpacks/)
+python3 tools/modpack_series.py --top 20 --list                 # the packs and versions, no download
+python3 tools/modpack_series.py --top 50 --sample 10 --seed 1     # an overnight run
 # Damaged and crafted copies of a small store (bytes changed or cut in store.db, manifests and
 # payloads; rows' data and numbers replaced; streams that inflate to a gigabyte; paths leading
 # out of the folder), each run through verify --deep, a restore and an edit with a 256 MB heap:
