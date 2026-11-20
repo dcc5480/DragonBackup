@@ -48,6 +48,38 @@ final class TreeCopy {
         }
     }
 
+    /**
+     * Gives each file of copy whose modification time (to the second) is not its original's in
+     * source that time again, once the first sample files compared show one that differs (a
+     * filesystem that changes them does so to all; elsewhere this reads sample files' times
+     * only); returns how many were set. For copies on filesystems that set a file's time
+     * after cp did (sshfs: the data still being written when cp sets it).
+     */
+    static int keepTimes(final Path source, final Path copy, final int sample) throws IOException {
+        final int[] counts = {0, 0};  // compared, set
+        final boolean[] fixing = {false};
+        Files.walkFileTree(copy, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (!attrs.isRegularFile()) {
+                    return FileVisitResult.CONTINUE;
+                }
+                try {
+                    java.nio.file.attribute.FileTime original = Files.getLastModifiedTime(source.resolve(copy.relativize(file).toString()));
+                    if (original.toMillis() / 1000 != attrs.lastModifiedTime().toMillis() / 1000) {
+                        fixing[0] = true;
+                        Files.setLastModifiedTime(file, original);
+                        counts[1]++;
+                    }
+                } catch (java.nio.file.NoSuchFileException e) {
+                    // gone from the world since: the copy keeps its time
+                }
+                return ++counts[0] >= sample && !fixing[0] ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
+            }
+        });
+        return counts[1];
+    }
+
     /** Whether a copy leaves this file out: the lock file a running game holds. */
     static boolean skipped(Path file) {
         return file.getFileName() != null

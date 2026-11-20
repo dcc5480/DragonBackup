@@ -1,5 +1,6 @@
-"""The built-in diff dictionaries and layouts: every new diff is in the compact layout of
-store format 4 compressed with dictionary 2, the shipped dictionaries never change, format 3
+"""The built-in diff dictionaries and layouts: every new chunk diff is in the compact layout of
+store format 4 compressed with dictionary 2, tagged 0x03 with its block palette form (store
+format 12), the shipped dictionaries never change, format 3
 and format 2 diffs stay readable, and damaged diffs are reported with the chunk and versions
 involved. (Encoding and decoding diffs is tested in DiffCodecTest.java.)
 
@@ -35,15 +36,15 @@ def dictionary(dict_id):
 
 
 def unpack_compact(data):
-    """The msgpack layout of a stored compact diff: tag 2, dictionary id, raw deflate."""
+    """The msgpack layout of a stored compact diff: tag 2 (or 3), dictionary id, raw deflate."""
     d = zlib.decompressobj(-15, zdict=dictionary(data[1]))
     return msgpack.unpackb(d.decompress(data[2:]) + d.flush(), raw=False, strict_map_key=False,
                            ext_hook=msgpack.ExtType)
 
 
-def pack_compact(layout, dict_id=CURRENT_COMPACT_DICTIONARY):
+def pack_compact(layout, dict_id=CURRENT_COMPACT_DICTIONARY, tag=2):
     c = zlib.compressobj(6, zlib.DEFLATED, -15, zdict=dictionary(dict_id))
-    return bytes([2, dict_id]) + c.compress(msgpack.packb(layout, use_bin_type=True)) + c.flush()
+    return bytes([tag, dict_id]) + c.compress(msgpack.packb(layout, use_bin_type=True)) + c.flush()
 
 
 def write_pairs_world(root, side):
@@ -100,9 +101,11 @@ def test_new_diffs_use_the_compact_layout_and_dictionary_2(tmp_path):
     assert rows
     for _, version, data in rows:
         data = bytes(data)
-        assert data[:2] == bytes([2, CURRENT_COMPACT_DICTIONARY])
+        # 0x03: made with block palettes in one form; the version's form (0 as written, 1 26.1's) last.
+        assert data[:2] == bytes([3, CURRENT_COMPACT_DICTIONARY])
         layout = unpack_compact(data)
         assert isinstance(layout[0], int) and layout[0] < version, 'the base is the version number'
+        assert len(layout) == 3 and layout[2] in (0, 1), layout[2:]
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     _restores_exactly(cli, store, tmp_path, 'compact')
 
@@ -155,7 +158,7 @@ def test_restore_rejects_a_diff_that_no_longer_matches_its_hash(tmp_path):
     layout = unpack_compact(bytes(data))
     assert layout[1], 'the diff has operations'
     layout[1] = []
-    conn.execute('UPDATE chunks SET data = ? WHERE rowid = ?', (pack_compact(layout), rowid))
+    conn.execute('UPDATE chunks SET data = ? WHERE rowid = ?', (pack_compact(layout, tag=bytes(data)[0]), rowid))
     conn.commit()
     conn.close()
     proc = cli('--store', str(store), 'restore', '3', str(tmp_path / 'restored'))

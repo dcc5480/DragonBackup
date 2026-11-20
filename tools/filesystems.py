@@ -139,6 +139,17 @@ def check_mod_copy(name: str, there: Path, mount: Path, checks: 'Checks'):
     copy = mount / 'world-copy'
     ok, used, errors = mod_copy(there, copy)
     problems = list(errors) if not ok else compare(there, copy, exact=True)[0]
+    kind = fs_type(mount)
+    reset = 0
+    if ok:
+        # As the mods do after every world copy (TreeCopy.keepTimes): sshfs sets a file's time
+        # again after cp set it; the times are set once more where they differ.
+        for p in there.rglob('*'):
+            q = copy / p.relative_to(there)
+            if p.is_file() and not p.is_symlink() and q.exists() and int(p.stat().st_mtime) != int(q.stat().st_mtime):
+                os.utime(q, ns=(q.stat().st_atime_ns, p.stat().st_mtime_ns))
+                reset += 1
+        time.sleep(1)  # a late write would change them again
     if ok:
         for p in there.rglob('*'):
             q = copy / p.relative_to(there)
@@ -146,11 +157,11 @@ def check_mod_copy(name: str, there: Path, mount: Path, checks: 'Checks'):
                 problems.append(f'{p.relative_to(there)}: modification time not kept')
                 break
     cloned = clones(mount)
-    kind = fs_type(mount)
     expected = kind in ('btrfs', 'xfs') or name.startswith('apfs')
     if expected and not cloned:
         problems.append(f'no clones on {kind or name}, which makes them')
-    how = f"{used}, {'cloned' if cloned else 'copied (no clones here)'}" + (f'; first tried {errors[0]}' if ok and errors else '')
+    how = (f"{used}, {'cloned' if cloned else 'copied (no clones here)'}" + (f'; first tried {errors[0]}' if ok and errors else '')
+           + (f'; {reset} file times set again after cp, as mods do' if reset else ''))
     checks.add(name, 'world copied as mods do', not problems, '; '.join(problems[:3]) or how, started)
 
 

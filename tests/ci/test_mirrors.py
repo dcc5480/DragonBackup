@@ -14,7 +14,7 @@ from java_cli import java_command, java_env
 from make_store_fixture import UUID, write_world
 from test_private_store import bytes_tree
 
-OWN_KEYS = ('mirror_of', 'mirror_state')
+OWN_KEYS = ('mirror_of', 'mirror_state', 'mirror_verified')
 
 
 def backup(store, world, mirrors, *extra):
@@ -185,3 +185,57 @@ def test_mod_mirror_syncs_the_stores_a_mod_names(tmp_path):
     assert [m['ok'] for m in result['mirrors']] == [True, True, False, False], result
     same_store(store, tmp_path / 'mirrors' / 'World')
     same_store(env, tmp_path / 'mirrors' / '_environments' / 'pack')
+
+
+def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
+    """mod-mirror --verify-every-hours: a new mirror is deep-verified at its first sync, a
+    mirror checked recently is not checked again, and a damaged one (a stored chunk's bytes
+    changed in the mirror alone) is reported as damaged at its next check, with the store's
+    copy found sound; the next sync then compares it whole and copies the store's rows over
+    the damage, and the check after passes. The store is not touched."""
+    import json
+    world = tmp_path / 'World'
+    write_world(world, 0)
+    store, mirrors = tmp_path / 'backups' / 'World', tmp_path / 'mirrors'
+    backup(store, world, [])
+    notify = tmp_path / 'notify.json'
+
+    def mod_mirror():
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--verify-every-hours', '24',
+                   '--notify-failure-path', str(notify))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        [m] = json.loads(notify.read_text())['mirrors']
+        assert m['ok'], m
+        return m
+
+    first = mod_mirror()
+    assert first.get('verified') is True and 'damaged' not in first, first
+    again = mod_mirror()
+    assert 'verified' not in again, again  # checked less than 24 hours ago
+    mirror_db = mirrors / 'World' / 'store.db'
+    conn = sqlite3.connect(mirror_db)
+    try:
+        damaged = None
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"):
+            columns = [r[1] for r in conn.execute(f'PRAGMA table_info("{name}")')]
+            if 'data' in columns:
+                row = conn.execute(f'SELECT rowid, length(data) FROM "{name}" WHERE length(data) > 64 LIMIT 1').fetchone()
+                if row:
+                    conn.execute(f'UPDATE "{name}" SET data = randomblob(?) WHERE rowid = ?', (row[1], row[0]))
+                    damaged = name
+                    break
+        assert damaged, 'no stored data to damage'
+        state = json.loads(conn.execute("SELECT value FROM store_meta WHERE key = 'mirror_verified'").fetchone()[0])
+        state['at'] = '2020-01-01T00:00:00Z'
+        conn.execute("UPDATE store_meta SET value = ? WHERE key = 'mirror_verified'", (json.dumps(state),))
+        conn.commit()
+    finally:
+        conn.close()
+    third = mod_mirror()
+    assert third.get('verified') is False and "the store's copy is undamaged" in third.get('damaged', ''), third
+    assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+    repair = mod_mirror()
+    assert 'verified' not in repair, repair  # reported at the next check, not at every sync
+    assert 'compared whole' in repair['message'], repair
+    assert cli('--store', str(mirrors / 'World'), 'verify', 'all', '--deep').returncode == 0
+    same_store(store, mirrors / 'World')

@@ -657,7 +657,16 @@ In game, a mirror is brought up to date in the background after each backup, at 
 priority, so backups and restores never wait for a slow drive or share (`backup --mirror` on
 the command line waits for it). The first sync copies the whole store; after that each one
 copies only what the backups since added. After an edit (`remove`, `rewrite`, `delete` and the like), the next backup
-compares the whole mirror with the store, so it reads the mirror once. A mirror is
+compares the whole mirror with the store, so it reads the mirror once. Once a day
+(`mirrorVerifyHours`), and right after a mirror is made, the background sync also checks the
+mirror whole, as `verify all --deep` does: every chunk and file rebuilt and checked against
+the hash recorded when it was backed up, so damage that creeps into the mirror (a failing
+drive) is found while the store is still there to repair it from. A damaged mirror is a
+warning in chat; if the store's own copy of that snapshot is sound, the next sync copies the
+store's data over the damage (the next check says whether that was all), and if the store is
+damaged there too, the warning says so. To start a mirror afresh, move its folder aside: the
+next backup makes a new one. On the command line,
+check a mirror with `verify all --deep --store <folder>/<world>`. A mirror is
 secondary to the backup: one that cannot be brought up to date (a drive not connected, a
 share that is down) is a warning in chat, the backup itself succeeds, and the next backup
 catches the mirror up. A sync cut short (the game closed, a pulled drive) is caught up by

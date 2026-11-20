@@ -32,6 +32,11 @@ public final class DiffDictionaries {
     public static final int CURRENT = 1;
     /** First byte of a diff in the compact layout (store format 4). */
     public static final int COMPACT_TAG = 0x02;
+    /**
+     * First byte of a compact diff made with block palettes in one form (store format 12,
+     * Diff.namedPalettes): an engine before it cannot read it, rather than replay it wrong.
+     */
+    public static final int NAMED_TAG = 0x03;
     /** The dictionary new (compact) diffs are compressed with. */
     public static final int CURRENT_COMPACT = 2;
     private static final int LEVEL = 6;
@@ -79,6 +84,11 @@ public final class DiffDictionaries {
 
     /** Compresses compact diff msgpack for storage with the current compact dictionary. */
     public static byte[] encodeCompact(byte[] msgpack) {
+        return encodeCompact(msgpack, COMPACT_TAG);
+    }
+
+    /** As above, with the given first byte (COMPACT_TAG or NAMED_TAG). */
+    public static byte[] encodeCompact(byte[] msgpack, int tag) {
         byte[] body;
         try {
             body = Compression.deflate(msgpack, LEVEL, true, dictionary(CURRENT_COMPACT));
@@ -86,15 +96,20 @@ public final class DiffDictionaries {
             throw new IllegalStateException("The built-in diff dictionary is missing from the engine", e);
         }
         byte[] out = new byte[2 + body.length];
-        out[0] = (byte) COMPACT_TAG;
+        out[0] = (byte) tag;
         out[1] = (byte) CURRENT_COMPACT;  // ids below 128 take one byte
         System.arraycopy(body, 0, out, 2, body.length);
         return out;
     }
 
-    /** Whether a stored diff is in the compact layout (store format 4). */
+    /** Whether a stored diff is in the compact layout (store format 4; 12's 0x03 too). */
     public static boolean isCompact(byte[] stored) {
-        return stored.length > 0 && (stored[0] & 0xFF) == COMPACT_TAG;
+        return stored.length > 0 && ((stored[0] & 0xFF) == COMPACT_TAG || (stored[0] & 0xFF) == NAMED_TAG);
+    }
+
+    /** Whether a stored diff was made with block palettes in one form (Diff.namedPalettes). */
+    public static boolean isNamed(byte[] stored) {
+        return stored.length > 0 && (stored[0] & 0xFF) == NAMED_TAG;
     }
 
     /** The msgpack of a stored diff in any format (the compact layout for 0x02 diffs). */
@@ -127,6 +142,6 @@ public final class DiffDictionaries {
 
     /** Whether a stored diff uses a dictionary. */
     public static boolean usesDictionary(byte[] stored) {
-        return stored.length > 0 && ((stored[0] & 0xFF) == TAG || (stored[0] & 0xFF) == COMPACT_TAG);
+        return stored.length > 0 && ((stored[0] & 0xFF) == TAG || isCompact(stored));
     }
 }

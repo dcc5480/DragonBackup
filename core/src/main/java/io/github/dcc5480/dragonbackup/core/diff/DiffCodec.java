@@ -25,6 +25,10 @@ import java.util.Map;
  * array_patch value becomes {@code [type code, gaps, values]} (values as bytes for
  * ByteArray).
  *
+ * <p>Store format 12 chunk diffs made with block palettes in one form (tag 0x03,
+ * Diff.namedPalettes): the same layout, {@code [base, ops, form]} with form the integer
+ * Level2.FORM_* of the version the diff makes.
+ *
  * <p>Store format 3 (tag 0x01) and 2 (zlib): msgpack of
  * {@code {"base": ..., "ops": [{"p": path, "o": op, "v": value}, ...], "file": {...}}}.
  *
@@ -74,7 +78,7 @@ public final class DiffCodec {
 
     /** A diff as stored: the compact layout, compressed with the current dictionary. */
     public static byte[] serialize(Diff diff) {
-        return DiffDictionaries.encodeCompact(packCompact(diff));
+        return DiffDictionaries.encodeCompact(packCompact(diff), diff.namedPalettes ? DiffDictionaries.NAMED_TAG : DiffDictionaries.COMPACT_TAG);
     }
 
     static final int EXT_PATH_PIECE = 10;
@@ -130,7 +134,10 @@ public final class DiffCodec {
     /** The compact (store format 4) msgpack of a diff, before compression. */
     public static byte[] packCompact(Diff diff) {
         MsgPack.Writer w = new MsgPack.Writer();
-        w.arrayHeader(diff.hasFileMeta ? 3 : 2);
+        if (diff.namedPalettes && diff.hasFileMeta) {
+            throw new IllegalArgumentException("Only chunk diffs have block palette forms");
+        }
+        w.arrayHeader(diff.hasFileMeta || diff.namedPalettes ? 3 : 2);
         String base = diff.base;
         if (base != null && canonicalVersionRef(base)) {
             w.integer(Long.parseLong(base.substring(1)));
@@ -169,6 +176,8 @@ public final class DiffCodec {
             writeNbtString(w, diff.fileRoot);
             w.string("container");
             w.string(diff.fileContainer);
+        } else if (diff.namedPalettes) {
+            w.integer(diff.paletteForm);  // [base, ops, form]
         }
         return w.toByteArray();
     }
@@ -403,6 +412,10 @@ public final class DiffCodec {
         Diff diff = DiffDictionaries.isCompact(stored) ? unpackCompact(msg) : unpackMsg(msg);
         diff.serialized = stored;
         diff.compact = DiffDictionaries.isCompact(stored);
+        diff.namedPalettes = DiffDictionaries.isNamed(stored);
+        if (diff.namedPalettes && diff.hasFileMeta) {
+            throw new IOException("A diff with block palette forms names a file");
+        }
         return diff;
     }
 
@@ -459,7 +472,14 @@ public final class DiffCodec {
             Map<Object, Object> f = (Map<Object, Object>) obj.get(2);
             return new Diff(base, ops, true, f.get("root"), (String) f.get("container"));
         }
-        return new Diff(base, ops);
+        Diff diff = new Diff(base, ops);
+        if (obj.size() == 3) {
+            if (!(obj.get(2) instanceof Long) || (Long) obj.get(2) < 0 || (Long) obj.get(2) > 255) {
+                throw new IOException("Compact diff's third part is neither a file nor a block palette form");
+            }
+            diff.paletteForm = (int) (long) (Long) obj.get(2);
+        }
+        return diff;
     }
 
     private static String decodePiece(Object token, int position) throws IOException {

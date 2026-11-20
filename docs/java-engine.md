@@ -712,6 +712,42 @@ old path's region with a moved file, and `find` lists the snapshots a version is
 either path. Other data 26.1 moved (players' files, `data/`) is stored again
 ([future work](future-work.md)).
 
+### Block palettes 26.1 rewrote
+
+Minecraft 26.1 writes each section's block palette (`block_states.palette`) in a new form: a
+block state without properties as its name, a string (a list holding only those is a list
+of strings; in a list that also holds compounds, each is wrapped as `{"": name}`), and one
+with properties as `{id, properties}`. 1.13-1.21 wrote `{Name}` and `{Properties, Name}`
+(in that order; the properties in the same order in both). Level2 already hashed both forms
+alike, so cells diffed as unchanged, but the palette lists themselves differed entry by
+entry, and a chunk crossing into 26.x was mostly stored whole.
+
+Diffs now hold such palettes in the earlier form (`Level2.paletteForm`, `toNamed`,
+`fromNamed`): a chunk whose block palettes are all exactly in 26.1's form (`FORM_26`) has
+them put as `{Name}` and `{Properties, Name}` on both sides of a diff, and the diff records
+which form its new version is written in; a restore puts its palettes back in that form
+before packing the cells (`Level2.reencode(state, form)`). Nothing else in the chunk is
+touched: no other `Name` or `id`, and biome palettes, which are names in every version,
+stay as they are. A chunk with any palette not exactly in either form (a mod's, or a list
+that 26.1 would not write, such as `{id}` alone) keeps its palettes as written
+(`FORM_AS_IS`), as every chunk before 26.1 does, since the earlier form needs no change.
+Which form to write back comes from the diff, not from the chunk's `DataVersion`, and every
+diff is checked when it is made by rebuilding its version byte for byte, as before.
+
+Such diffs start with `0x03` instead of `0x02` (`DiffDictionaries.NAMED_TAG`, same
+dictionary and layout) and are `[base, ops, form]` (`Diff.namedPalettes`, `paletteForm`);
+an engine before them fails on the first byte instead of replaying them as plain diffs. A
+chain replays its diffs as they were made (`ChunkDiffs.applyAll`): `0x02` diffs on palettes
+as written; at the first `0x03` diff the state's palettes are put in the earlier form if
+the version before it is in 26.1's (`ChainState.namedState` does the same when a diff is
+made), and every diff after it must be `0x03` too. So the chains of a store written before
+this (still format 12) go on with `0x03` diffs, and their older diffs replay unchanged; a
+store written by this engine is not readable by format 12 engines before it, which fail on
+those diffs (and a restore checks every file's hash in any case). Measured on the 1.14.1
+world above, upgraded with `--forceUpgrade`: the step from 1.21.11 to 26.3 stored 6.1 MB instead of 18.1 MB, every
+chunk a diff (7,079 of 15,555 were stored whole before), every restore exact; the diffs
+average about 350 bytes, the other changes 26.x makes to every chunk.
+
 Format 11 stores need no change; a format 11
 engine refuses a format 12 store, which it would restore without its times.
 

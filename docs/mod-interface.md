@@ -157,13 +157,19 @@ operators after the backup.
 After a backup succeeds, a mod with `mirrorFolders` set starts the engine again, in the
 background and at low priority (`nice -n 10` where there is one), to bring the mirrors up to
 date (java-engine.md "Mirrors"): `mod-mirror --store-path STORE [--environment-store-path
-STORE] --mirror DIR [--mirror DIR ...] --notify-failure-path FILE` (an environment backup
-alone: `--environment-store-path` only). It reads the stores without their write lock, so the
-next backup does not wait for it; the mod runs one per store at a time, and once more if a
-backup ended meanwhile. The notification file then holds `{"status": "success", "mirrors":
-[{"path", "ok", "message"}, ...]}`, one entry per mirror; it exits 0 even if a mirror failed,
-and the mod shows each failed one in chat ("Mirror ... not updated: ..."), also when
-scheduled backups are quiet.
+STORE] --mirror DIR [--mirror DIR ...] --verify-every-hours H --notify-failure-path FILE` (an
+environment backup alone: `--environment-store-path` only). It reads the stores without their
+write lock, so the next backup does not wait for it; the mod runs one per store at a time, and
+once more if a backup ended meanwhile. After syncing, it deep-verifies each mirror whose last
+check (`mirror_verified` in the mirror's `store_meta`) is H hours old or more, a new one at
+once (`mirrorVerifyHours`, 24 by default; 0 never): every stored chunk and file rebuilt and
+checked against its recorded hash, as `verify all --deep`, holding the mirror's write lock
+and with the one engine thread the mod gives it. The notification file then holds
+`{"status": "success", "mirrors": [{"path", "ok", "message", "verified"?, "damaged"?}, ...]}`,
+one entry per mirror; it exits 0 even if a mirror failed, and the mod shows each failed one
+in chat ("Mirror ... not updated: ...") and each damaged one ("Mirror ... is damaged: ..."),
+also when scheduled backups are quiet. A damaged mirror is reported again at its next check,
+not at every sync.
 
 ## Restores
 

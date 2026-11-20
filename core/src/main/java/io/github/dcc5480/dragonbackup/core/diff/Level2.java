@@ -519,6 +519,181 @@ public final class Level2 {
         throw new IllegalStateException("Expected a list");
     }
 
+    // ------------------------------------------------------------------------------
+    // Block palette forms (Minecraft 26.1 renamed them)
+    // ------------------------------------------------------------------------------
+
+    /** A chunk's block palettes kept as they are (any version but 26.1's form, or a mix). */
+    public static final int FORM_AS_IS = 0;
+    /**
+     * Every block palette of the chunk in 26.1's form, held as the form before it while
+     * diffing: a state without properties written as its name (a string; {"": name} in a list
+     * that also holds compounds), one with properties as {id, properties}, held as {Name} and
+     * {Properties, Name} (1.13-1.21's form, in their order). So a chunk crossing into 26.x
+     * diffs as what changed in it, not as every palette entry rewritten.
+     */
+    public static final int FORM_26 = 1;
+
+    /** The block palettes of a 1.18+ chunk (sections[].block_states.palette), in order. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> paletteHolders(Map<String, Object> nbt) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (nbt.containsKey("Level") || !(nbt.get("sections") instanceof List)) {
+            return out;
+        }
+        for (Object s : (List<Object>) nbt.get("sections")) {
+            if (s instanceof Map && ((Map<String, Object>) s).get("block_states") instanceof Map) {
+                Map<String, Object> bs = (Map<String, Object>) ((Map<String, Object>) s).get("block_states");
+                if (bs.containsKey("palette")) {
+                    out.add(bs);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean isText(Object v) {
+        return v instanceof String || v instanceof RawString;
+    }
+
+    private static boolean keysAre(Map<?, ?> m, String... keys) {
+        if (m.size() != keys.length) {
+            return false;
+        }
+        int i = 0;
+        for (Object k : m.keySet()) {
+            if (!keys[i++].equals(k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * FORM_26 if the chunk has block palettes and each is exactly in 26.1's form (every entry
+     * a name; or compounds, each {"": name} or {id, properties} with properties not empty, at
+     * least one of them the latter), so that {@link #toNamed} and {@link #fromNamed} give it
+     * back byte for byte; else FORM_AS_IS. Only block palettes: biome palettes are names in
+     * every version.
+     */
+    public static int paletteForm(Map<String, Object> nbt) {
+        List<Map<String, Object>> holders = paletteHolders(nbt);
+        if (holders.isEmpty()) {
+            return FORM_AS_IS;
+        }
+        for (Map<String, Object> bs : holders) {
+            Object palette = bs.get("palette");
+            if (!(palette instanceof List) || ((List<?>) palette).isEmpty()) {
+                return FORM_AS_IS;
+            }
+            List<?> entries = (List<?>) palette;
+            if (isText(entries.get(0))) {
+                for (Object e : entries) {
+                    if (!isText(e)) {
+                        return FORM_AS_IS;
+                    }
+                }
+                continue;
+            }
+            boolean withProperties = false;
+            for (Object e : entries) {
+                if (!(e instanceof Map)) {
+                    return FORM_AS_IS;
+                }
+                Map<?, ?> m = (Map<?, ?>) e;
+                if (keysAre(m, "") && isText(m.get(""))) {
+                    continue;
+                }
+                if (keysAre(m, "id", "properties") && isText(m.get("id")) && m.get("properties") instanceof Map
+                        && !((Map<?, ?>) m.get("properties")).isEmpty()) {
+                    withProperties = true;
+                    continue;
+                }
+                return FORM_AS_IS;
+            }
+            if (!withProperties) {
+                return FORM_AS_IS;  // 26.1 writes names alone as a list of strings
+            }
+        }
+        return FORM_26;
+    }
+
+    /** A chunk in FORM_26: its block palettes put in the form before (see FORM_26), in place. */
+    public static void toNamed(Map<String, Object> nbt) {
+        for (Map<String, Object> bs : paletteHolders(nbt)) {
+            List<?> entries = (List<?>) bs.get("palette");
+            NbtList named = new NbtList(entries.size());
+            for (Object e : entries) {
+                Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                if (isText(e)) {
+                    entry.put("Name", e);
+                } else if (((Map<?, ?>) e).containsKey("")) {
+                    entry.put("Name", ((Map<?, ?>) e).get(""));
+                } else {
+                    entry.put("Properties", ((Map<?, ?>) e).get("properties"));
+                    entry.put("Name", ((Map<?, ?>) e).get("id"));
+                }
+                named.add(entry);
+            }
+            bs.put("palette", named);
+        }
+    }
+
+    /**
+     * The inverse of {@link #toNamed}, in place: each block palette back in 26.1's form.
+     * Throws if one is not as toNamed leaves palettes (a diff's check then fails, and the
+     * chunk is stored whole).
+     */
+    public static void fromNamed(Map<String, Object> nbt) {
+        for (Map<String, Object> bs : paletteHolders(nbt)) {
+            Object palette = bs.get("palette");
+            if (!(palette instanceof List) || ((List<?>) palette).isEmpty()) {
+                throw new IllegalStateException("A block palette is not in the form diffs hold");
+            }
+            List<?> entries = (List<?>) palette;
+            boolean withProperties = false;
+            for (Object e : entries) {
+                if (!(e instanceof Map)) {
+                    throw new IllegalStateException("A block palette entry is not a compound");
+                }
+                Map<?, ?> m = (Map<?, ?>) e;
+                if (keysAre(m, "Properties", "Name") && isText(m.get("Name")) && m.get("Properties") instanceof Map
+                        && !((Map<?, ?>) m.get("Properties")).isEmpty()) {
+                    withProperties = true;
+                } else if (!(keysAre(m, "Name") && isText(m.get("Name")))) {
+                    throw new IllegalStateException("A block palette entry is not in the form diffs hold");
+                }
+            }
+            NbtList out = new NbtList(entries.size());
+            for (Object e : entries) {
+                Map<?, ?> m = (Map<?, ?>) e;
+                if (!withProperties) {
+                    out.add(m.get("Name"));
+                } else if (m.size() == 1) {
+                    Map<String, Object> wrapped = new java.util.LinkedHashMap<>();
+                    wrapped.put("", m.get("Name"));
+                    out.add(wrapped);
+                } else {
+                    Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                    entry.put("id", m.get("Name"));
+                    entry.put("properties", m.get("Properties"));
+                    out.add(entry);
+                }
+            }
+            bs.put("palette", out);
+        }
+    }
+
+    /** {@link #reencode}, the block palettes first put back in form (FORM_26: {@link #fromNamed}). */
+    public static Map<String, Object> reencode(Map<String, Object> nbt, int form) {
+        if (form == FORM_26) {
+            fromNamed(nbt);
+        } else if (form != FORM_AS_IS) {
+            throw new IllegalStateException("Unknown block palette form " + form + " (a newer version of Dragon Backup wrote it)");
+        }
+        return reencode(nbt);
+    }
+
     /** Packs block_hashes/biome_hashes back into palette indices (_reencode_blocks). */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> reencode(Map<String, Object> nbt) {

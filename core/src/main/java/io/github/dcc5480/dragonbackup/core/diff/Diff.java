@@ -22,6 +22,14 @@ public final class Diff {
     public byte[] serialized;
     /** In the compact layout of store format 4 (new diffs are); see ChunkDiffs.exactPalettes. */
     public boolean compact = true;
+    /**
+     * A chunk diff made with block palettes in one form (tag 0x03, store format 12): its
+     * chain's state has them so (Level2.toNamed) from this diff on, and {@link #paletteForm}
+     * says which form the version it makes is written in. See ChunkDiffs.replay.
+     */
+    public boolean namedPalettes;
+    /** With namedPalettes: Level2.FORM_AS_IS or FORM_26, the form of the version it makes. */
+    public int paletteForm;
 
     public Diff(String base, List<Op> ops) {
         this(base, ops, false, null, null);

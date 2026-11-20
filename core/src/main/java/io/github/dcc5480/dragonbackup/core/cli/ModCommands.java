@@ -889,11 +889,13 @@ final class ModCommands {
     // ------------------------------------------------------------------------------
 
     /**
-     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--notify-failure-path FILE]:
-     * brings the mirrors of a world's stores (or an environment store's alone, without
-     * --store-path) up to date, after a backup and apart from it (the mods run it in the
-     * background, at low priority). Writes {"status": "success", "mirrors": [{path, ok,
-     * message}]} to the notification file; exits 0 even if a mirror fails (each says why).
+     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--verify-every-hours H]
+     * [--notify-failure-path FILE]: brings the mirrors of a world's stores (or an environment
+     * store's alone, without --store-path) up to date, after a backup and apart from it (the
+     * mods run it in the background, at low priority), and deep-verifies each one last checked
+     * H hours ago or more. Writes {"status": "success", "mirrors": [{path, ok, message,
+     * verified?, damaged?}]} to the notification file; exits 0 even if a mirror fails (each
+     * says why).
      */
     int modMirror(Main.ArgsView a) throws IOException {
         Path store = path(a.one("--store-path"));
@@ -904,14 +906,16 @@ final class ModCommands {
             throw new Main.UsageException("mod-mirror needs --store-path or --environment-store-path");
         }
         Log.setup(logStore, "mod-mirror");
-        List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore);
+        double verifyEveryHours = a.one("--verify-every-hours") != null ? Double.parseDouble(a.one("--verify-every-hours")) : 0;
+        List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore, verifyEveryHours, threads);
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("status", "success");
         n.put("timestamp", Orphans.now());
         n.put("mirrors", new ArrayList<Object>(mirrors));
         writeNotification(notifyPath, n);
         for (Map<String, Object> m : mirrors) {
-            verbose(!quiet, "[mod-mirror] " + m.get("path") + ": " + (Boolean.TRUE.equals(m.get("ok")) ? "" : "not updated: ") + m.get("message"));
+            verbose(!quiet, "[mod-mirror] " + m.get("path") + ": " + (Boolean.TRUE.equals(m.get("ok")) ? "" : "not updated: ") + m.get("message")
+                    + (m.containsKey("damaged") ? "; damaged: " + m.get("damaged") : m.containsKey("verified") ? "; verified" : ""));
         }
         return 0;
     }

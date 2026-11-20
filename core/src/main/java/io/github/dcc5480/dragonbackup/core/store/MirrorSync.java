@@ -54,7 +54,9 @@ public final class MirrorSync {
     public static final String OF_KEY = "mirror_of";
     /** In a mirror: {"change": ..., "format": ..., "rowids": {table: highest}} after a whole sync. */
     public static final String STATE_KEY = "mirror_state";
-    private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY);
+    /** In a mirror: {"at": ..., "ok": ..., "problems": n} after its last check (mod-mirror --verify-every-hours). */
+    public static final String VERIFIED_KEY = "mirror_verified";
+    private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY, VERIFIED_KEY);
     private static final int BATCH_ROWS = 2000;
     private static final long BATCH_BYTES = 64L << 20;
 
@@ -169,6 +171,9 @@ public final class MirrorSync {
         Files.createDirectories(mirror);
         Connection src = store.connection();
         try (Closeable lock = BackupStore.writeLock(mirror, false)) {
+            if (lock == null) {
+                throw new IOException("Another sync or check is using the mirror " + mirror + " (the next sync brings it up to date)");
+            }
             // The snapshot files first: every one listed now has its rows in what is read after.
             List<String[]> fileCopies = new ArrayList<>();
             List<Path> fileDeletes = new ArrayList<>();
@@ -308,6 +313,7 @@ public final class MirrorSync {
     public static void release(BackupStore mirror) {
         mirror.setMeta(OF_KEY, null);
         mirror.setMeta(STATE_KEY, null);
+        mirror.setMeta(VERIFIED_KEY, null);
         mirror.flush();
     }
 

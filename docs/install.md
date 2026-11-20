@@ -74,6 +74,7 @@ singleplayer the game folder.
 | `readAllFiles` | `false` | Read (and validate) every file at every backup. By default, a file whose size and modification time are as the last backup found them is not read again by the backup or its validation, except once a day, when it was modified shortly before that backup, or after a validation found a difference (see [the engine notes](java-engine.md#files-not-read-again)). |
 | `keepCutOffBackups` | `false` | A backup cut off before it finished (the server or computer stopped mid-backup): `false` deletes what it wrote, at the next backup; `true` keeps it as a partial snapshot, "Partial: cut-off backup": the backup before it with what it had written, which is not restored in game, only from the command line (`restore --allow-partial`). |
 | `mirrorFolders` | `[]` | Folders that each keep a mirror of every store: a second, complete copy, on another drive, a network share or in a synced folder, brought up to date after each backup, in the background (the backup does not wait for it), which restores as the store does (`--store <folder>/<world>`). Laid out as `backupStore` (`<folder>/<world>`, `<folder>/_environments/<name>`); a relative folder is in the game folder, any other gets a folder per game, as `backupStore` does. A mirror that cannot be updated (a drive not connected) is a warning in chat, and the next backup catches up. Example: `["/Volumes/Backup Drive/dragon_backups"]`. |
+| `mirrorVerifyHours` | `24` | How often, in hours, each mirror is also checked whole after its background sync (as `verify all --deep`: every chunk and file rebuilt and checked against its recorded hash; a new mirror at once). It reads the whole mirror, at low priority; a damaged mirror is a warning in chat. `0`: never. |
 | `validate` | `true` | Check each backup against the world before it counts as done (see [validation](validation.md)). |
 | `backupThreads` | `0` | Threads the backup engine uses during backups. `0`: 2 (1 on a computer with fewer than 4 cores), so the game keeps up; more make a backup only a little faster (much of its time is reading the disk) and the game slower while it runs. `1` puts the least load on the machine. |
 | `restoreThreads` | `0` | Threads the backup engine uses during restores. `0`: half the CPU cores, at most 8. Nobody plays during a restore, and a world with many changes since its first backup restores much faster with more (one test: 136 s with 1 thread, 70 s with 2, 22 s with 8). |
@@ -138,9 +139,10 @@ chunk with its stored version, so it takes longer than usual: up to several time
 as a first backup of the world when every chunk was rewritten. Most updates still store
 only small changes. A few change chunks too much for that (1.13 renamed every block, 1.18
 made worlds taller): the chunks they rewrite are stored whole, as much space as a first
-backup when they are all of them. From 26.1 the region files sit in a new folder
-(`dimensions/minecraft/overworld/region/`), and the first backup after that stores the
-whole world again. Later backups are small and quick again.
+backup when they are all of them. 26.1 moved the region files to a new folder
+(`dimensions/minecraft/overworld/region/`) and wrote block palettes in a new form; backups
+follow both, so a world crossing into 26.x stores what changed in its chunks (about a sixth
+of a first backup when every chunk was rewritten). Later backups are small and quick again.
 
 ### Validation failed
 

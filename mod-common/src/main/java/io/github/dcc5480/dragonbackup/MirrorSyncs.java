@@ -23,7 +23,9 @@ import java.util.function.Consumer;
  * store at a time: a backup that ends while its store's mirrors are still syncing asks for one
  * more sync after. The engine reads the store without its write lock (MirrorSync), so the
  * next backup goes on meanwhile. A mirror that cannot be updated is reported (problems); one
- * cut short (the game closed) is caught up by the next sync.
+ * cut short (the game closed) is caught up by the next sync. Once a day (mirrorVerifyHours)
+ * the same process then checks each mirror whole (mod-mirror --verify-every-hours), and a
+ * damaged one is reported too.
  */
 final class MirrorSyncs {
     /** Store pair -> whether another sync was asked for while one runs. */
@@ -88,6 +90,8 @@ final class MirrorSyncs {
                 command.add(environmentStore.toString());
             }
             command.addAll(mirrors);
+            command.add("--verify-every-hours");
+            command.add(String.valueOf(Math.max(0, cfg.mirrorVerifyHours)));
             result = Files.createTempFile("dragonbackup-mirror", ".json");
             command.add("--notify-failure-path");
             command.add(result.toString());

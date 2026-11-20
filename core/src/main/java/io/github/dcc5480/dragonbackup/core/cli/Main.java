@@ -10,6 +10,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.util.Json;
 import io.github.dcc5480.dragonbackup.core.store.MirrorSync;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.StoreRecovery;
@@ -137,7 +138,7 @@ public final class Main {
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
             "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at",
-            "--mirror");
+            "--mirror", "--verify-every-hours");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
             "--environment-exclude", "--environment-include", "--environment-private");
@@ -611,20 +612,32 @@ public final class Main {
      * Returns one {path, ok, message} per mirror, each also logged.
      */
     static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore) {
+        return syncMirrors(dirs, store, environmentStore, 0, 1);
+    }
+
+    /**
+     * As above; then each mirror synced whose last check (MirrorSync.VERIFIED_KEY) is
+     * verifyEveryHours old or more (0: never) is deep-verified (verify all --deep: every
+     * stored chunk and file rebuilt and checked against its recorded hash), with threads.
+     * A damaged mirror adds "damaged" (what was found) to its result.
+     */
+    static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore,
+                                                 double verifyEveryHours, int threads) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (String dir : dirs) {
             Path mirrors = Paths.get(dir).toAbsolutePath().normalize();
             if (store != null) {
-                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString())));
+                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString()), verifyEveryHours, threads));
             }
             if (environmentStore != null) {
-                out.add(syncMirror(environmentStore, mirrors.resolve("_environments").resolve(environmentStore.getFileName().toString())));
+                out.add(syncMirror(environmentStore, mirrors.resolve("_environments").resolve(environmentStore.getFileName().toString()),
+                        verifyEveryHours, threads));
             }
         }
         return out;
     }
 
-    private static Map<String, Object> syncMirror(Path store, Path mirror) {
+    private static Map<String, Object> syncMirror(Path store, Path mirror, double verifyEveryHours, int threads) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("path", mirror.toString());
         try {
@@ -637,8 +650,106 @@ public final class Main {
             m.put("ok", false);
             m.put("message", e.getMessage() + " (the backup itself is done; the next backup brings the mirror up to date)");
             Log.warning("Mirror " + mirror + " not updated: " + m.get("message"));
+            return m;
+        }
+        if (verifyEveryHours > 0) {
+            try {
+                List<String> problems = verifyMirrorIfDue(store, mirror, verifyEveryHours, threads);
+                if (problems != null) {
+                    m.put("verified", problems.isEmpty());
+                    if (!problems.isEmpty()) {
+                        String verdict = problems.remove(problems.size() - 1);
+                        m.put("damaged", problems.size() + " snapshot" + (problems.size() == 1 ? "" : "s") + " damaged or incomplete ("
+                                + problems.get(0) + (problems.size() > 1 ? "; and more" : "") + "): " + verdict);
+                        Log.warning("Mirror " + mirror + " is damaged: " + m.get("damaged"));
+                    } else {
+                        Log.info("Mirror " + mirror + " verified: every snapshot complete and undamaged");
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.warning("Mirror " + mirror + " could not be checked: " + e.getMessage());  // checked again next time
+            }
         }
         return m;
+    }
+
+    /**
+     * The mirror deep-verified if its last check is verifyEveryHours old or more (a new mirror
+     * is checked at its first sync after it is made): one line per snapshot that fails, then
+     * what was done about it, empty if all pass; null if not due, or another sync or check
+     * holds the mirror. The first snapshot that fails is checked in the store too: if the
+     * store's copy is undamaged, the mirror's sync state is cleared, so the next sync compares
+     * it whole and copies the store's rows over what differs. The check's time and outcome go
+     * into the mirror's store_meta, so a damaged mirror is reported again at the next check,
+     * not at every sync.
+     */
+    private static List<String> verifyMirrorIfDue(Path store, Path mirror, double verifyEveryHours, int threads) throws IOException {
+        try (java.io.Closeable lock = BackupStore.writeLock(mirror, false)) {
+            if (lock == null) {
+                return null;
+            }
+            List<String> problems = new ArrayList<>();
+            int firstBad = -1;
+            try (BackupStore m = BackupStore.openReadOnly(mirror)) {
+                String last = m.meta(MirrorSync.VERIFIED_KEY);
+                if (last != null) {
+                    Object at = Json.parseObject(last).get("at");
+                    if (at instanceof String && java.time.Duration.between(java.time.Instant.parse((String) at), java.time.Instant.now())
+                            .toMillis() < verifyEveryHours * 3_600_000) {
+                        return null;
+                    }
+                }
+                Verifier verifier = new Verifier(m, threads);
+                try {
+                    for (int v : m.snapshotVersions()) {
+                        Verifier.Result r = verifier.verify(v, true);
+                        if (!r.valid()) {
+                            String first = !r.mismatches.isEmpty() ? "damaged: " + r.mismatches.get(0)
+                                    : !r.missing.isEmpty() ? "missing: " + r.missing.get(0) : "incomplete";
+                            problems.add("snapshot " + v + " " + first);
+                            if (firstBad < 0) {
+                                firstBad = v;
+                            }
+                        }
+                    }
+                } finally {
+                    verifier.close();
+                }
+            } catch (IOException | RuntimeException e) {
+                problems.add(e.getMessage() == null ? e.toString() : e.getMessage());
+            }
+            Boolean storeSound = null;
+            if (firstBad >= 0) {
+                try (BackupStore s = BackupStore.openReadOnly(store)) {
+                    Verifier verifier = new Verifier(s, threads);
+                    try {
+                        storeSound = s.snapshotVersions().contains(firstBad) && verifier.verify(firstBad, true).valid();
+                    } finally {
+                        verifier.close();
+                    }
+                } catch (IOException | RuntimeException e) {
+                    storeSound = false;
+                }
+            }
+            Map<String, Object> state = new LinkedHashMap<>();
+            state.put("at", java.time.Instant.now().toString());
+            state.put("ok", problems.isEmpty());
+            state.put("problems", problems.size());
+            try (BackupStore m = BackupStore.open(mirror)) {
+                m.setMeta(MirrorSync.VERIFIED_KEY, Json.write(state, false));
+                if (Boolean.TRUE.equals(storeSound)) {
+                    m.setMeta(MirrorSync.STATE_KEY, null);  // the next sync compares it whole
+                }
+                m.flush();
+            }
+            if (!problems.isEmpty()) {
+                problems.add(Boolean.TRUE.equals(storeSound)
+                        ? "the store's copy is undamaged, and the next sync copies it over what differs (the next check says if that was all)"
+                        : storeSound == null ? "see verify all --deep on the mirror"
+                        : "the store itself is damaged there too: see verify all --deep on the store");
+            }
+            return problems;
+        }
     }
 
     private static List<Object> pathStrings(List<Path> paths) {

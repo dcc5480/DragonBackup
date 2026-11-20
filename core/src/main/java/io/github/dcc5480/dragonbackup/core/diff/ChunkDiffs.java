@@ -62,14 +62,29 @@ public final class ChunkDiffs {
         public final int compressionType;
         /** The palettes mode the chain replays with (see {@link #exactPalettes}). */
         final boolean exactPalettes;
+        /** Whether state's block palettes are in one form (a Diff.namedPalettes diff was replayed). */
+        final boolean named;
+        /** With named: the form the version this chain ends at is written in (Level2.FORM_*). */
+        final int form;
 
         ChainState(Object rootName, Map<String, Object> state, byte[] baseRawIfNoDiffs, int compressionType,
-                   boolean exactPalettes) {
+                   boolean exactPalettes, boolean named, int form) {
             this.rootName = rootName;
             this.state = state;
             this.baseRawIfNoDiffs = baseRawIfNoDiffs;
             this.compressionType = compressionType;
             this.exactPalettes = exactPalettes;
+            this.named = named;
+            this.form = form;
+        }
+
+        /** A copy of state with its block palettes in one form, as a namedPalettes diff applies to. */
+        Map<String, Object> namedState() {
+            Map<String, Object> copy = NbtCopy.deepCopyMap(state);
+            if (!named && Level2.paletteForm(copy) == Level2.FORM_26) {
+                Level2.toNamed(copy);
+            }
+            return copy;
         }
 
         /** Uncompressed NBT of the version this chain ends at. */
@@ -78,8 +93,36 @@ public final class ChunkDiffs {
                 return baseRawIfNoDiffs;
             }
             Map<String, Object> copy = NbtCopy.deepCopyMap(state);
-            return Nbt.write(rootName, Level2.reencode(copy));
+            return Nbt.write(rootName, Level2.reencode(copy, named ? form : Level2.FORM_AS_IS));
         }
+    }
+
+    /**
+     * Applies diffs (oldest first) to a canonical state, in place. Diffs made before store
+     * format 12's block palette forms apply to palettes as written; at the first
+     * Diff.namedPalettes diff the state's palettes are put in one form (Level2.toNamed, if the
+     * version before it is in 26.1's form), and every diff after must be one too (a chain
+     * written by an older engine, then extended by a newer one). Returns {named, form}: form
+     * the one the last such diff gives its version.
+     */
+    static int[] applyAll(Map<String, Object> state, List<Diff> diffs) throws IOException {
+        boolean named = false;
+        int form = Level2.FORM_AS_IS;
+        for (Diff diff : diffs) {
+            if (diff.namedPalettes && !named) {
+                if (Level2.paletteForm(state) == Level2.FORM_26) {
+                    Level2.toNamed(state);
+                }
+                named = true;
+            } else if (!diff.namedPalettes && named) {
+                throw new IOException("A chunk diff without block palette forms follows one with them");
+            }
+            DiffApply.apply(state, diff.ops);
+            if (named) {
+                form = diff.paletteForm;
+            }
+        }
+        return new int[]{named ? 1 : 0, form};
     }
 
     /**
@@ -108,10 +151,8 @@ public final class ChunkDiffs {
         }
         boolean exact = exactPalettes(diffs);
         Map<String, Object> state = Level2.canonicalize(root.value, exact);
-        for (Diff diff : diffs) {
-            DiffApply.apply(state, diff.ops);
-        }
-        return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF, exact);
+        int[] mode = applyAll(state, diffs);
+        return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF, exact, mode[0] == 1, mode[1]);
     }
 
     /** Uncompressed NBT rebuilt from a base blob and diffs (rebuild_chunk_raw). */
@@ -122,10 +163,8 @@ public final class ChunkDiffs {
         }
         Nbt.Root root = Nbt.parse(baseRaw);
         Map<String, Object> state = Level2.canonicalize(root.value, exactPalettes(diffs));
-        for (Diff diff : diffs) {
-            DiffApply.apply(state, diff.ops);
-        }
-        return Nbt.write(root.name, Level2.reencode(state));
+        int[] mode = applyAll(state, diffs);
+        return Nbt.write(root.name, Level2.reencode(state, mode[0] == 1 ? mode[1] : Level2.FORM_AS_IS));
     }
 
     /** A chunk blob rebuilt from a base blob and diffs, recompressed as Minecraft does. */
@@ -200,10 +239,21 @@ public final class ChunkDiffs {
                 stats.unsupported++;
                 return null;
             }
+            // Block palettes in one form on both sides (Level2.FORM_26), so a chunk crossing
+            // into 26.x diffs as what changed in it; the new version's form goes with the diff.
             Map<String, Object> oldC = Level2.canonicalize(oldRoot.value, chain.exactPalettes);
+            if (Level2.paletteForm(oldC) == Level2.FORM_26) {
+                Level2.toNamed(oldC);
+            }
             Map<String, Object> newC = Level2.canonicalize(newRoot.value, chain.exactPalettes);
+            int form = Level2.paletteForm(newC);
+            if (form == Level2.FORM_26) {
+                Level2.toNamed(newC);
+            }
             List<Op> ops = DiffEngine.diff(oldC, newC);
             Diff diff = new Diff(baseRef, ops);
+            diff.namedPalettes = true;
+            diff.paletteForm = form;
             byte[] serialized = DiffCodec.serialize(diff);
             diff.serialized = serialized;
             if (serialized.length >= maxSize) {
@@ -211,9 +261,9 @@ public final class ChunkDiffs {
             }
 
             Diff replayed = DiffCodec.deserialize(serialized);
-            Map<String, Object> state = NbtCopy.deepCopyMap(chain.state);
+            Map<String, Object> state = chain.namedState();  // as replay puts it before this diff
             DiffApply.apply(state, replayed.ops);
-            byte[] rebuilt = Nbt.write(chain.rootName, Level2.reencode(state));
+            byte[] rebuilt = Nbt.write(chain.rootName, Level2.reencode(state, replayed.paletteForm));
             if (!Arrays.equals(rebuilt, newRaw)) {
                 stats.mismatch++;
                 return null;
@@ -232,11 +282,16 @@ public final class ChunkDiffs {
      */
     public static Diff emptyChunkDiff(ChainState chain, byte[] newRaw, String baseRef, VerifyStats stats) {
         try {
-            if (!Arrays.equals(Nbt.write(chain.rootName, Level2.reencode(NbtCopy.deepCopyMap(chain.state))), newRaw)) {
+            // Re-encoded as a restore replays it (not the base's bytes when there are no diffs).
+            byte[] replayed = Nbt.write(chain.rootName, Level2.reencode(NbtCopy.deepCopyMap(chain.state),
+                    chain.named ? chain.form : Level2.FORM_AS_IS));
+            if (!Arrays.equals(replayed, newRaw)) {
                 stats.mismatch++;
                 return null;
             }
             Diff diff = new Diff(baseRef, new ArrayList<>());
+            diff.namedPalettes = chain.named;  // what the chain holds: no change of state
+            diff.paletteForm = chain.form;
             diff.serialized = DiffCodec.serialize(diff);
             stats.verified++;
             return diff;

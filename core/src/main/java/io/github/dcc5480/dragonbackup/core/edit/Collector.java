@@ -828,8 +828,14 @@ public final class Collector {
             stats.chainTooLong++;
             return null;
         }
-        store.putChunk(region, x, z, d, DiffCodec.serialize(new Diff(":" + keep, new ArrayList<>())), true, null, null,
-                keepChain.compression);
+        Diff placeholder = new Diff(":" + keep, new ArrayList<>());
+        if (!keepChain.diffs.isEmpty() && keepChain.diffs.get(keepChain.diffs.size() - 1).namedPalettes) {
+            // In its chain's palette mode, keeping keep's form (ChunkDiffs.applyAll).
+            Diff last = keepChain.diffs.get(keepChain.diffs.size() - 1);
+            placeholder.namedPalettes = true;
+            placeholder.paletteForm = last.paletteForm;
+        }
+        store.putChunk(region, x, z, d, DiffCodec.serialize(placeholder), true, null, null, keepChain.compression);
         return Chains.chunkChain(store, region, x, z, d);
     }
 

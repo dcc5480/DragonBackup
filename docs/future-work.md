@@ -273,10 +273,12 @@ names what does not. Beyond that:
 brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyond that:
 
 - **Repair from the other copy.** A row that fails its recorded hash in one copy, and
-  matches it in the other, copied back; today a sync trusts the store, and a whole
-  comparison (after an edit) makes the mirror as the store is, damage included. A
-  `verify --mirror` comparing both, and choosing by the recorded hashes, would catch bit
-  rot on either side.
+  matches it in the other, copied back. Today a sync trusts the store, and the daily check
+  (`mirrorVerifyHours`) repairs only the mirror: damage found there, with the store's copy of
+  that snapshot sound, makes the next sync compare it whole and copy the store's rows over
+  it. A damaged store is reported, not repaired from its mirror; and a snapshot file damaged
+  without changing its size or time is not copied again. A `verify --mirror` comparing both,
+  choosing by the recorded hashes, would set right either side.
 - **Mirrors on their own schedule**: synced less often than backups (daily to a slow
   share), or only when the drive is connected, not at every backup.
 - **The private part left out** of a mirror in a synced folder, so player data and logs

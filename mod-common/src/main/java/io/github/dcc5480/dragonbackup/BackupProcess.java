@@ -1379,6 +1379,9 @@ public class BackupProcess {
                 String path = m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?";
                 String why = m.has("message") && !m.get("message").isJsonNull() ? m.get("message").getAsString() : "unknown";
                 out.add("Mirror " + ChatPaths.show(path) + " not updated: " + ChatPaths.redact(why));
+            } else if (m.has("damaged") && m.get("damaged").isJsonPrimitive()) {
+                String path = m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?";
+                out.add("Mirror " + ChatPaths.show(path) + " is damaged: " + ChatPaths.redact(m.get("damaged").getAsString()));
             }
         }
         return out;
@@ -4859,7 +4862,16 @@ public class BackupProcess {
                 sourceDir, DragonBackupConfig.getWorldPolicyFile(), store);
             java.util.function.Predicate<String> follows = EmbeddedEngine.worldCopyFollows(DragonBackupConfig.getModDirectory(),
                 sourceDir, DragonBackupConfig.getWorldPolicyFile(), store);
-            return copyTree(sourceDir, dest, leaveOut, follows, TreeCopy.seenFrom(sourceDir));
+            boolean copied = copyTree(sourceDir, dest, leaveOut, follows, TreeCopy.seenFrom(sourceDir));
+            if (copied) {
+                // sshfs (Linux, and FUSE-T's on macOS with cp -c): cp sets a file's time, then the
+                // data still being written sets it again; the backup would record the copy's time.
+                int reset = TreeCopy.keepTimes(sourceDir, dest, 32);
+                if (reset > 0) {
+                    Log.info("Set {} file times again after the world copy (the folder's filesystem changed them)", reset);
+                }
+            }
+            return copied;
         }
 
         private boolean copyTree(Path sourceDir, Path dest, java.util.function.Predicate<String> leaveOut,
