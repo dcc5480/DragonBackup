@@ -260,6 +260,12 @@ public class DragonBackupConfig {
     // deletes what it wrote; true keeps it as a partial snapshot ("Partial: cut-off backup"),
     // the backup before it with what it wrote, which only the command line restores.
     public boolean keepCutOffBackups = false;
+    // Folders that each hold a mirror of every store: a second, complete copy (another drive,
+    // a network share, a synced folder), brought up to date after each backup and restorable
+    // as the store is. Laid out as backupStore (<folder>/<world>, <folder>/_environments/<name>);
+    // relative to the game folder, or elsewhere in a folder per game as backupStore is. A mirror
+    // that cannot be updated (a drive not connected) is a warning; the next backup catches up.
+    public java.util.List<String> mirrorFolders = new java.util.ArrayList<String>();
     public float diffThreshold = 0.5f;
     public boolean verbose = true;
     // Notifications in chat only for players with Dragon Backup permission level 0 (false: everyone).
@@ -623,6 +629,20 @@ public class DragonBackupConfig {
     }
 
     /** restoreOutsideLinks as the engine takes it: off, ignore or on (true and false as on and off; anything else, off). */
+    /** --mirror FOLDER for each mirrorFolders entry, resolved (StoreLocation.mirror). */
+    public java.util.List<String> mirrorArguments() {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        if (mirrorFolders != null) {
+            for (String folder : mirrorFolders) {
+                if (folder != null && !folder.trim().isEmpty()) {
+                    out.add("--mirror");
+                    out.add(StoreLocation.mirror(folder.trim()).toAbsolutePath().toString());
+                }
+            }
+        }
+        return out;
+    }
+
     public String outsideLinksMode() {
         String mode = restoreOutsideLinks == null ? "off" : restoreOutsideLinks.trim().toLowerCase(java.util.Locale.ROOT);
         if (mode.equals("true")) {

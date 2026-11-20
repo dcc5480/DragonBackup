@@ -10,6 +10,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.MirrorSync;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.StoreRecovery;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
@@ -26,6 +27,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -134,7 +136,8 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at");
+            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at",
+            "--mirror");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
             "--environment-exclude", "--environment-include", "--environment-private");
@@ -259,6 +262,8 @@ public final class Main {
                 return mod.modBackup(a);
             case "mod-backup-environment":
                 return mod.modBackupEnvironment(a);
+            case "mod-mirror":
+                return mod.modMirror(a);
             case "snapshot-counts":
                 return mod.snapshotCounts(a, storePath);
             case "restore-files":
@@ -576,6 +581,15 @@ public final class Main {
             if (!quiet) {
                 out.println("Snapshot version: " + version);
             }
+            for (Map<String, Object> m : syncMirrors(a.all("--mirror"), store.root, environmentStore == null ? null : environmentStore.root)) {
+                if (Boolean.TRUE.equals(m.get("ok"))) {
+                    if (!quiet) {
+                        out.println("Mirror " + m.get("path") + ": " + m.get("message"));
+                    }
+                } else {
+                    err.println("Warning: mirror " + m.get("path") + " not updated: " + m.get("message"));
+                }
+            }
             Log.commandEnd("backup", true, Collections.singletonMap("version", version));
             return 0;
         } finally {
@@ -586,6 +600,45 @@ public final class Main {
                 environmentStore.close();
             }
         }
+    }
+
+    /**
+     * Brings the mirrors of a backup's stores up to date (MirrorSync): in each folder of dirs,
+     * the world store's at DIR/<its folder name> and the environment store's (if any) at
+     * DIR/_environments/<its folder name>, as in the backup folder (store null: an environment
+     * backup alone). Secondary to the backup: a
+     * mirror that cannot be synced is reported, not thrown, and the next backup syncs it again.
+     * Returns one {path, ok, message} per mirror, each also logged.
+     */
+    static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String dir : dirs) {
+            Path mirrors = Paths.get(dir).toAbsolutePath().normalize();
+            if (store != null) {
+                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString())));
+            }
+            if (environmentStore != null) {
+                out.add(syncMirror(environmentStore, mirrors.resolve("_environments").resolve(environmentStore.getFileName().toString())));
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, Object> syncMirror(Path store, Path mirror) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("path", mirror.toString());
+        try {
+            long started = System.nanoTime();
+            MirrorSync.Result r = MirrorSync.sync(store, mirror);
+            m.put("ok", true);
+            m.put("message", r + String.format(Locale.ROOT, " (%.1f s)", (System.nanoTime() - started) / 1e9));
+            Log.info("Mirror " + mirror + ": " + m.get("message"));
+        } catch (IOException | RuntimeException e) {
+            m.put("ok", false);
+            m.put("message", e.getMessage() + " (the backup itself is done; the next backup brings the mirror up to date)");
+            Log.warning("Mirror " + mirror + " not updated: " + m.get("message"));
+        }
+        return m;
     }
 
     private static List<Object> pathStrings(List<Path> paths) {

@@ -68,6 +68,17 @@ final class StoreLocation {
         return resolved;
     }
 
+    /**
+     * Where a mirrorFolders entry keeps this game's mirrors: as backupStore is placed, in the
+     * game folder if relative, elsewhere in a folder per game (packFolder).
+     */
+    static Path mirror(String folder) {
+        Path game = gameDirectory();
+        Path p = Paths.get(folder);
+        Path resolved = (p.isAbsolute() ? p : game.resolve(p)).normalize();
+        return resolved.startsWith(game) ? resolved : packFolder(resolved, game);
+    }
+
     /** The folder for this game folder in a shared backupStore. */
     static Path packFolder(Path shared, Path game) {
         String base = packName(game);

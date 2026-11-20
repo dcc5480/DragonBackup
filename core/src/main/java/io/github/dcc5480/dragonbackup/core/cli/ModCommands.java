@@ -888,6 +888,34 @@ final class ModCommands {
     // mod-backup-environment
     // ------------------------------------------------------------------------------
 
+    /**
+     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--notify-failure-path FILE]:
+     * brings the mirrors of a world's stores (or an environment store's alone, without
+     * --store-path) up to date, after a backup and apart from it (the mods run it in the
+     * background, at low priority). Writes {"status": "success", "mirrors": [{path, ok,
+     * message}]} to the notification file; exits 0 even if a mirror fails (each says why).
+     */
+    int modMirror(Main.ArgsView a) throws IOException {
+        Path store = path(a.one("--store-path"));
+        Path environmentStore = path(a.one("--environment-store-path"));
+        Path notifyPath = path(a.one("--notify-failure-path"));
+        Path logStore = store != null ? store : environmentStore;
+        if (logStore == null) {
+            throw new Main.UsageException("mod-mirror needs --store-path or --environment-store-path");
+        }
+        Log.setup(logStore, "mod-mirror");
+        List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore);
+        Map<String, Object> n = new LinkedHashMap<>();
+        n.put("status", "success");
+        n.put("timestamp", Orphans.now());
+        n.put("mirrors", new ArrayList<Object>(mirrors));
+        writeNotification(notifyPath, n);
+        for (Map<String, Object> m : mirrors) {
+            verbose(!quiet, "[mod-mirror] " + m.get("path") + ": " + (Boolean.TRUE.equals(m.get("ok")) ? "" : "not updated: ") + m.get("message"));
+        }
+        return 0;
+    }
+
     int modBackupEnvironment(Main.ArgsView a) throws IOException {
         boolean verbose = a.flag("-v") || a.flag("--verbose");
         boolean validate = !a.flag("--no-validate");

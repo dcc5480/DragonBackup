@@ -535,6 +535,51 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** A copy of the whole database at target (VACUUM INTO), for MirrorSync: nothing may be uncommitted. */
+    void vacuumInto(Path target) throws SQLException {
+        flush();
+        forgetStatements();  // VACUUM refuses to run while a prepared statement is active
+        boolean auto = conn.getAutoCommit();
+        if (!auto) {
+            conn.commit();
+            conn.setAutoCommit(true);
+        }
+        try (Statement st = conn.createStatement()) {
+            st.execute("VACUUM INTO '" + target.toString().replace("'", "''") + "'");
+        } finally {
+            if (!auto) {
+                conn.setAutoCommit(false);
+            }
+        }
+    }
+
+    /** Package-private: the store's connection, for MirrorSync. */
+    Connection connection() {
+        return conn;
+    }
+
+    private boolean changeMarked;
+
+    /**
+     * Records a new MirrorSync.CHANGE_KEY before the first row this store object deletes or
+     * changes in place, in the same transaction: a mirror then compares every row at its next
+     * sync instead of copying only the rows added since.
+     */
+    private void markChanged() {
+        if (changeMarked || readOnly) {
+            return;
+        }
+        try (PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)")) {
+            ps.setString(1, MirrorSync.CHANGE_KEY);
+            ps.setString(2, java.util.UUID.randomUUID().toString());
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Could not record a change", e);
+        }
+        changeMarked = true;
+    }
+
     private void afterWrite() throws SQLException {
         if (spaceGuard != null) {
             spaceGuard.check();
@@ -966,6 +1011,7 @@ public final class BackupStore implements AutoCloseable {
             if (id < 0) {
                 return;
             }
+            markChanged();
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM chunks WHERE region_id = ? AND cx = ? AND cz = ? AND version = ?")) {
                 ps.setInt(1, id);
                 ps.setInt(2, cx);
@@ -1025,6 +1071,7 @@ public final class BackupStore implements AutoCloseable {
 
     /** Replaces a stored row's data as it is (a SAME_AS reference or a diff naming a renamed file). */
     public void setRawFileData(String storedKey, int version, byte[] data) {
+        markChanged();
         try (PreparedStatement ps = conn.prepareStatement("UPDATE files SET data = ? WHERE path = ? AND version = ?")) {
             ps.setBytes(1, data);
             ps.setString(2, storedKey);
@@ -1038,6 +1085,7 @@ public final class BackupStore implements AutoCloseable {
 
     /** Renames every stored version of a file (key exactly as stored). */
     public void renameFile(String storedKey, String newKey) {
+        markChanged();
         try (PreparedStatement ps = conn.prepareStatement("UPDATE files SET path = ? WHERE path = ?")) {
             ps.setString(1, newKey);
             ps.setString(2, storedKey);
@@ -1050,6 +1098,7 @@ public final class BackupStore implements AutoCloseable {
 
     /** Deletes a file version under its key exactly as stored (see storedFileKey). */
     public void deleteFile(String storedKey, int version) {
+        markChanged();
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM files WHERE path = ? AND version = ?")) {
             ps.setString(1, storedKey);
             ps.setInt(2, version);
@@ -1088,6 +1137,7 @@ public final class BackupStore implements AutoCloseable {
             if (id < 0) {
                 return;
             }
+            markChanged();
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + regionTable(table) + " WHERE region_id = ? AND version = ?")) {
                 ps.setInt(1, id);
                 ps.setInt(2, version);
@@ -1261,6 +1311,7 @@ public final class BackupStore implements AutoCloseable {
         long n = 0;
         try {
             for (String table : new String[]{"chunks", "files", "region_timestamps", "chunk_volatile"}) {
+                markChanged();
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + table + " WHERE version = ?")) {
                     ps.setInt(1, version);
                     n += ps.executeUpdate();
@@ -1281,6 +1332,7 @@ public final class BackupStore implements AutoCloseable {
                 return false;
             }
             int deleted;
+            markChanged();
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM regions WHERE region_id = ?1 "
                     + "AND NOT EXISTS (SELECT 1 FROM chunks WHERE region_id = ?1) "
                     + "AND NOT EXISTS (SELECT 1 FROM region_timestamps WHERE region_id = ?1) "
@@ -1364,6 +1416,7 @@ public final class BackupStore implements AutoCloseable {
     }
 
     public void deletePart(byte[] key) {
+        markChanged();
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM file_parts WHERE key = ?")) {
             ps.setBytes(1, key);
             ps.executeUpdate();
@@ -1433,6 +1486,8 @@ public final class BackupStore implements AutoCloseable {
         Path tmp = root.resolve(DB_FILENAME + ".compacting");
         try {
             Files.deleteIfExists(tmp);
+            markChanged();  // VACUUM may number the rows anew: a mirror compares them all next time
+            flush();
             forgetStatements();  // VACUUM refuses to run while a prepared statement is active
             conn.setAutoCommit(true);
             Thread watcher = written == null ? null : new Thread(() -> {

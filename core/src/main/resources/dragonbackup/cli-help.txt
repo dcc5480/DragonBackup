@@ -508,6 +508,13 @@ Options:
                            (default auto: 1 GB, or a tenth of what is backed up if more;
                            0: none). A backup with less free is refused, and one that
                            would leave less stops before it does, making no snapshot
+  --mirror DIR             After the backup, bring a mirror of the store up to date in
+                           DIR (DIR/<store folder name>; the environment store's in
+                           DIR/_environments/<name>), making it if missing: a second,
+                           complete store, restorable as the store is. Only what the
+                           backup added is copied, unless the store was edited since.
+                           A mirror that fails is a warning; the backup still succeeds.
+                           Repeatable
 
 Rule order: when several rules match a path, the last one decides. In order: the defaults,
 --policy-file, the world's own rules, then every --exclude, every --include and every
@@ -517,6 +524,7 @@ options over the files). A leading "?" or ">" is refused in these options.
 Examples:
   PROG --store backups/survival backup /srv/survival/world --environment /srv/survival
   PROG --store backups/MyWorld backup saves/MyWorld --no-environment -n "before the update"
+  PROG --store backups/MyWorld backup saves/MyWorld --no-environment --mirror /mnt/nas/backups
 
 @@ import
 Usage: PROG --store STORE import SOURCE... [options]
@@ -589,8 +597,8 @@ Example:
 @@ mod-commands
 Usage: PROG COMMAND [ARGUMENTS]
 
-mod-backup, mod-backup-environment, snapshot-counts, restore-preserve-ignored,
-complete-restore-swap, prune, advance-tempcopy-queue and estimate-size are run by the
-mods and the plugin, which pass their arguments and read their output and progress
-files. They are described in docs/mod-interface.md. Use the commands listed by
+mod-backup, mod-backup-environment, mod-mirror, snapshot-counts,
+restore-preserve-ignored, complete-restore-swap, prune, advance-tempcopy-queue and
+estimate-size are run by the mods and the plugin, which pass their arguments and read
+their output and progress files. They are described in docs/mod-interface.md. Use the commands listed by
 "PROG help" instead.

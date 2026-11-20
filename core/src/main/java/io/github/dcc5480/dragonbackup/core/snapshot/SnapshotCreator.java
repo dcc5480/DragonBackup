@@ -211,6 +211,12 @@ public final class SnapshotCreator {
     /** Takes a snapshot of source (waiting while the store is being edited); returns its version. */
     public int create(Path source) throws IOException {
         try (java.io.Closeable lock = store.writeLock(true)) {
+            if (store.meta(io.github.dcc5480.dragonbackup.core.store.MirrorSync.OF_KEY) != null) {
+                // Backed up into, a mirror becomes a store of its own: its store's syncs refuse it from now on.
+                io.github.dcc5480.dragonbackup.core.store.MirrorSync.release(store);
+                warnings.add("This store was a mirror; backed up into, it is now a store of its own, and the store it"
+                        + " mirrored no longer syncs into it");
+            }
             if (opt.keepFree != null) {
                 long keep = opt.keepFree;
                 if (keep == AUTO_KEEP_FREE) {

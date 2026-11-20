@@ -152,6 +152,19 @@ Lines starting with `Warning: environment: ` (for example a world found in the g
 folder, or paths the ignore rules left out) are collected by the mod and sent to
 operators after the backup.
 
+### `mod-mirror`
+
+After a backup succeeds, a mod with `mirrorFolders` set starts the engine again, in the
+background and at low priority (`nice -n 10` where there is one), to bring the mirrors up to
+date (java-engine.md "Mirrors"): `mod-mirror --store-path STORE [--environment-store-path
+STORE] --mirror DIR [--mirror DIR ...] --notify-failure-path FILE` (an environment backup
+alone: `--environment-store-path` only). It reads the stores without their write lock, so the
+next backup does not wait for it; the mod runs one per store at a time, and once more if a
+backup ended meanwhile. The notification file then holds `{"status": "success", "mirrors":
+[{"path", "ok", "message"}, ...]}`, one entry per mirror; it exits 0 even if a mirror failed,
+and the mod shows each failed one in chat ("Mirror ... not updated: ..."), also when
+scheduled backups are quiet.
+
 ## Restores
 
 A restore never replaces files the running game has open:

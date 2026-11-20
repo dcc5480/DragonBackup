@@ -1112,6 +1112,59 @@ that is absolute, names a drive or has a `..` part: a store copied from someone 
 not write outside the restore's target. `restore-chunks` checks its region folder the same
 way.
 
+## Mirrors
+
+`backup --mirror DIR` (the mods' `mirrorFolders`, through `mod-mirror` in the background
+after each backup: mod-interface.md) brings a mirror of each store up to date (`MirrorSync`): `DIR/<store folder name>`, and the environment store's at
+`DIR/_environments/<name>`, as in the backup folder, so the world manifest's link to its
+environment store (relative to the backup folder) leads to the mirrored one. A mirror is a
+store: its tables, rows and snapshot files are the store's, its `store_meta` too (the same
+`store_id`) with `mirror_of` (whose mirror it is), `mirror_state` (what the last whole sync
+reached) and, while a sync runs, `mirror_syncing`. The private part (`private/store`) is
+synced as a store of its own, with `private/snapshots`; the logs stay local.
+
+**What a sync copies.** A store records a new `change_mark` in `store_meta` before it first
+deletes or changes a row in place, or compacts (`VACUUM INTO` may number rows anew), in the
+same transaction (`BackupStore.markChanged`; `recover` sets one too). A backup only adds
+rows, and SQLite numbers each new row, and each row written again by `INSERT OR REPLACE`,
+after the highest: while the store's mark is the one the mirror last synced at (and its
+format the same), the rows numbered above the highest then are all that is new, and only
+those are read and copied. Otherwise (after an edit, a compaction, a cut-off backup's rows
+deleted, or a sync cut short before it recorded its state) every table is compared row by
+row in key order, data included, in both: what the mirror lacks or holds otherwise is copied,
+what the store no longer has deleted. That reads the whole mirror, once after each edit.
+
+**Without the store's write lock.** The store is opened read-only: its snapshot files are
+listed first, then its rows read in one read transaction (SQLite's snapshot; a new mirror is
+the store copied whole by `VACUUM INTO`, which reads one too). A snapshot's rows are
+committed before its files are written, so every snapshot listed has its rows in what is
+read; a backup or edit meanwhile is seen by the next sync (an edit's change mark makes it
+whole). A store on a network drive, which keeps the rollback journal, cannot commit while
+a sync reads it: there a backup waits for a running sync.
+
+**Order.** A folder that is not this store's mirror is refused before anything is
+written. The private part first (a main snapshot names its private one), then the store:
+rows copied (committed in batches), then new and changed snapshot files, payloads and
+private values before the manifests that list the snapshots (each written beside its place
+and moved into it; a file is the same if its size and modification time are, as a copy
+takes its source's), then snapshot files the store no longer has removed (manifests first),
+then rows it no longer has: cut short anywhere (a process killed), the
+mirror still restores every snapshot it lists. Nothing is forced onto the disk (no fsync
+beyond SQLite's own commits): after a power cut the newest copies may be lost, and the next
+sync, which compares files by size and time and copies rows from what the last finished
+sync recorded, puts them back. A new mirror's database is written beside its place, records
+`mirror_of` and its state, and only then takes its place.
+
+**Refused.** A mirror inside the store or the store inside it; a folder that holds other
+files; a store that is not a mirror; another store's mirror. A failed sync is a warning
+(the mods: a chat line, also when scheduled backups are quiet; the notification's
+`mirrors` list), never a failed backup. A backup into a mirror makes it a store of its own
+(`mirror_of` removed, with a warning), which its store's syncs then refuse.
+
+The sync trusts the store: damage in the store is copied, and damage in the mirror is
+found by `verify --deep` on it, and repaired by the next whole comparison
+(future-work.md "Mirrors": choosing by the recorded hashes). Tests: test_mirrors.py.
+
 ## Damaged and crafted stores
 
 A few MB of deflate can inflate to many GB, so every stream the engine inflates has a bound,

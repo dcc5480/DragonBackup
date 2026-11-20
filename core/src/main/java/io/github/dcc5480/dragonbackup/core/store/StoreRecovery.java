@@ -172,6 +172,14 @@ public final class StoreRecovery {
                     to.commit();
                 }
                 copySequences(from, to, tables);
+                // Rows are numbered anew: a mirror compares them all at its next sync.
+                if (report.tables.containsKey("store_meta")) {
+                    try (java.sql.PreparedStatement ps = to.prepareStatement("INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)")) {
+                        ps.setString(1, MirrorSync.CHANGE_KEY);
+                        ps.setString(2, java.util.UUID.randomUUID().toString());
+                        ps.executeUpdate();
+                    }
+                }
                 to.commit();
                 to.setAutoCommit(true);
                 try (Statement st = to.createStatement()) {

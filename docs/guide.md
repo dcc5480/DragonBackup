@@ -568,8 +568,10 @@ is still something to avoid. On Linux, an SMB share refuses the database's locks
 is mounted with the `nobrl` option (the backup says so); with it the locks stay on that
 computer, so only that computer may use the store. A store in a synced folder works on one computer too, but it
 is in the cloud only once the sync tool has uploaded it: one that cannot (an account that is
-full) says so in its own notifications, not in Dragon Backup's. For a copy elsewhere, copy
-the whole store folder while no backup or restore is running. A game folder in a synced folder works, but each
+full) says so in its own notifications, not in Dragon Backup's. For a copy elsewhere, set
+`mirrorFolders` (or `backup --mirror DIR` from the command line): each backup then brings a
+mirror there up to date, a complete store of its own (see below), or copy the whole store
+folder while no backup or restore is running. A game folder in a synced folder works, but each
 backup's temporary copy and each restore are uploaded too, and a sync tool holding a file
 open can make a restore's folder swap wait or fail (see
 [install.md](install.md#a-restore-or-cleanup-fails-with-access-denied-or-directory-not-empty)).
@@ -638,6 +640,35 @@ took 5%.
 To keep a second copy of your backups, copy the whole `dragon_backups` folder (while no
 backup is running), for example to an external drive or with a sync tool. A store copied
 between Windows, macOS and Linux keeps working.
+
+### Mirrors
+
+A store is one folder on one drive: a failing drive, a folder deleted by mistake or damage
+that creeps in takes every backup in it. A mirror is a second, complete copy of each store
+in another place (another drive, a network share, a synced folder), brought up to date
+after each backup. List the folders in `mirrorFolders` in the config (or give
+`backup --mirror DIR` on the command line); each holds the mirrors laid out as the backup
+folder does, `<folder>/<world>` and `<folder>/_environments/<name>`. A mirror is a store
+like any other: `verify`, `list` and `restore` read it as they read the store (`--store
+<folder>/<world>`), so if the store is lost, restore from the mirror, or copy the mirror
+back as the store.
+
+In game, a mirror is brought up to date in the background after each backup, at low
+priority, so backups and restores never wait for a slow drive or share (`backup --mirror` on
+the command line waits for it). The first sync copies the whole store; after that each one
+copies only what the backups since added. After an edit (`remove`, `rewrite`, `delete` and the like), the next backup
+compares the whole mirror with the store, so it reads the mirror once. A mirror is
+secondary to the backup: one that cannot be brought up to date (a drive not connected, a
+share that is down) is a warning in chat, the backup itself succeeds, and the next backup
+catches the mirror up. A sync cut short (the game closed, a pulled drive) is caught up by
+the next one: a mirror is written without forcing each step onto the disk, so after a crash
+or power cut its newest snapshot may need that next sync before it restores. A folder that holds
+other files, another store, or another store's mirror is refused, so nothing there is
+overwritten. The mirror copies the store as it is: damage in the store is copied too, so
+`verify --deep` the store now and then. Damage in the mirror itself is found by `verify
+--deep` on the mirror; after an edit the next backup's full comparison repairs it, and a
+mirror deleted is made anew by the next backup. On a network share or in a
+synced folder, the notes on such places above apply to the mirror as to a store.
 
 ### When the disk is nearly full
 

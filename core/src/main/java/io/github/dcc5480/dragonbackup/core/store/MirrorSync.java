@@ -1,0 +1,755 @@
+package io.github.dcc5480.dragonbackup.core.store;
+
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
+import io.github.dcc5480.dragonbackup.core.util.Json;
+
+import java.io.Closeable;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * A mirror: a second, complete copy of a store in another folder (another drive, a network
+ * share, a synced folder), brought up to date after each backup, which restores as the store
+ * itself does. Only the sync writes it. Its store_meta is the store's (same identity), with
+ * {@link #OF_KEY} naming the store it mirrors (a sync refuses a folder that mirrors another,
+ * holds another store, or holds other files) and {@link #STATE_KEY} what the last whole sync
+ * reached.
+ *
+ * <p>A store records a new {@link #CHANGE_KEY} (BackupStore.markChanged) before it first deletes
+ * or changes a row in place, or compacts (which may renumber rows), in the same transaction.
+ * While it is the one the mirror last synced at, the store has only gained rows since, each
+ * with a rowid above the highest then (SQLite numbers new rows, and rows written again with
+ * INSERT OR REPLACE, after the highest): those are copied, and nothing else is read. Otherwise
+ * every table is compared row by row in key order, data included, and the mirror made the same.
+ *
+ * <p>Order, so that an interrupted sync leaves a mirror that restores every snapshot it lists:
+ * rows copied, then new and changed snapshot files, then snapshots the store no longer has
+ * removed, then rows it no longer has. {@link #SYNCING_KEY} is set meanwhile; the next sync
+ * starts over (whole if the interrupted one was). The private part (private/store) is synced
+ * the same way as a store of its own, and private/snapshots with it; the logs stay local.
+ */
+public final class MirrorSync {
+    /** In a store: set anew before rows are deleted or changed in place. */
+    public static final String CHANGE_KEY = "change_mark";
+    /** In a mirror: the identity (store_id) of the store it mirrors. */
+    public static final String OF_KEY = "mirror_of";
+    /** In a mirror: {"change": ..., "format": ..., "rowids": {table: highest}} after a whole sync. */
+    public static final String STATE_KEY = "mirror_state";
+    /** In a mirror: set while a sync runs (the time it started). */
+    public static final String SYNCING_KEY = "mirror_syncing";
+    private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY, SYNCING_KEY);
+    private static final int BATCH_ROWS = 2000;
+    private static final long BATCH_BYTES = 64L << 20;
+
+    private MirrorSync() {
+    }
+
+    /** What a sync did. */
+    public static final class Result {
+        public long rowsCopied;
+        public long rowsDeleted;
+        public int filesCopied;
+        public int filesDeleted;
+        /** Whether every row was compared (the store changed in place since the last sync). */
+        public boolean whole;
+        public boolean created;
+        /** A new mirror's database, copied whole. */
+        public long seededBytes;
+
+        void add(Result r) {
+            seededBytes += r.seededBytes;
+            rowsCopied += r.rowsCopied;
+            rowsDeleted += r.rowsDeleted;
+            filesCopied += r.filesCopied;
+            filesDeleted += r.filesDeleted;
+            whole |= r.whole;
+        }
+
+        @Override
+        public String toString() {
+            String made = created ? "made (" + FileOps.formatBytes(seededBytes) + " of database copied whole)" : null;
+            if (rowsCopied == 0 && rowsDeleted == 0 && filesCopied == 0 && filesDeleted == 0) {
+                return made != null ? made : "already up to date";
+            }
+            return (made != null ? made + ", " : "") + rowsCopied + " row(s) and " + filesCopied + " file(s) copied"
+                    + (rowsDeleted + filesDeleted > 0 ? ", " + rowsDeleted + " row(s) and " + filesDeleted + " file(s) removed" : "")
+                    + (whole ? " (compared whole: the store was edited)" : "");
+        }
+    }
+
+    /**
+     * Brings the mirror at mirror up to date with the store at storeRoot, making it if the
+     * folder is missing or empty. The store is only read, without its write lock, so backups
+     * and edits go on meanwhile: its snapshot files are listed first, then its rows read in
+     * one read transaction (SQLite's snapshot), and a snapshot's rows are committed before its
+     * files are written, so every snapshot listed has its rows in what is read.
+     */
+    public static Result sync(Path storeRoot, Path mirror) throws IOException {
+        Path root = storeRoot.toAbsolutePath().normalize();
+        Path target = mirror.toAbsolutePath().normalize();
+        Path realRoot = root.toRealPath();
+        Path realTarget = Files.exists(target) ? target.toRealPath() : target;
+        if (realTarget.startsWith(realRoot) || realRoot.startsWith(realTarget)) {
+            throw new IOException("A mirror must be outside the store, and the store outside it: " + target);
+        }
+        // Refused folders are refused before anything is written there.
+        try (BackupStore store = BackupStore.openReadOnly(root)) {
+            refuseOther(store.storeId(), target);
+        }
+        // The private part first: a snapshot the main part's manifest lists names its private
+        // snapshot, which must be in the mirror by then.
+        Result result = new Result();
+        Path privateStore = PrivateData.store(root);
+        if (Files.exists(privateStore.resolve(BackupStore.DB_FILENAME))) {
+            try (BackupStore part = BackupStore.openReadOnly(privateStore)) {
+                result.add(syncOne(part, PrivateData.store(target)));
+            }
+        }
+        try (BackupStore store = BackupStore.openReadOnly(root)) {
+            Result main = syncOne(store, target);
+            result.add(main);
+            result.created = main.created;
+        }
+        return result;
+    }
+
+    /**
+     * Refuses a folder that is not this store's mirror and not missing or empty: another
+     * store, another store's mirror, or other files.
+     */
+    private static void refuseOther(String id, Path mirror) throws IOException {
+        if (id == null) {
+            throw new IOException("The store has no identity yet (back it up once with this version first)");
+        }
+        Path db = mirror.resolve(BackupStore.DB_FILENAME);
+        if (Files.exists(db)) {
+            String of;
+            try (BackupStore m = BackupStore.openReadOnly(mirror)) {
+                of = m.meta(OF_KEY);
+            }
+            if (!id.equals(of)) {
+                throw new IOException(of == null ? mirror + " holds a store that is not a mirror: not syncing into it"
+                        : mirror + " mirrors another store (" + of + "), not this one (" + id + ")");
+            }
+        } else if (Files.isDirectory(mirror) && !PrivateData.isPrivateStore(mirror)) {
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(mirror)) {
+                for (Path p : ds) {
+                    String name = p.getFileName().toString();
+                    if (!name.equals(".DS_Store") && !name.equals("write.lock") && !name.equals("snapshots")
+                            && !name.equals(PrivateData.DIR) && !name.startsWith(BackupStore.DB_FILENAME + ".mirroring")) {
+                        throw new IOException(mirror + " holds other files (" + name + "): a mirror is made only in a missing or empty folder");
+                    }
+                }
+            }
+        }
+    }
+
+    private static Result syncOne(BackupStore store, Path mirror) throws IOException {
+        Result result = new Result();
+        String id = store.storeId();
+        refuseOther(id, mirror);
+        boolean exists = Files.exists(mirror.resolve(BackupStore.DB_FILENAME));
+        Files.createDirectories(mirror);
+        Connection src = store.connection();
+        try (Closeable lock = BackupStore.writeLock(mirror, false)) {
+            // The snapshot files first: every one listed now has its rows in what is read after.
+            List<String[]> fileCopies = new ArrayList<>();
+            List<Path> fileDeletes = new ArrayList<>();
+            planFiles(store.root, mirror, fileCopies, fileDeletes);
+            if (!exists) {
+                result.seededBytes = seed(store, mirror, id);
+                result.created = true;
+            }
+            src.setAutoCommit(false);  // one read transaction from here: the store as it is now
+            try (BackupStore m = BackupStore.open(mirror)) {
+                String of = m.meta(OF_KEY);
+                if (!id.equals(of)) {
+                    throw new IOException(of == null ? mirror + " holds a store that is not a mirror: not syncing into it"
+                            : mirror + " mirrors another store (" + of + "), not this one (" + id + ")");
+                }
+                Connection dst = m.connection();
+                Map<String, Object> state = state(m.meta(STATE_KEY));
+                Object stateRowids = state.get("rowids");
+                boolean whole = stateRowids == null || !String.valueOf(store.meta(CHANGE_KEY)).equals(String.valueOf(state.get("change")))
+                        || !String.valueOf(store.meta("format_version")).equals(String.valueOf(state.get("format")));
+                List<Table> tables = tables(src, dst);
+                if (!whole && fileCopies.isEmpty() && fileDeletes.isEmpty() && meta(src, false).equals(meta(dst, false))
+                        && !newerRows(src, tables, (Map<?, ?>) stateRowids)) {
+                    return result;  // nothing to do: nothing written
+                }
+                result.whole = whole;
+                setMeta(dst, SYNCING_KEY, Instant.now().toString());
+                dst.commit();
+                copyMeta(src, dst, id);
+                Map<String, Long> highest = new LinkedHashMap<>();
+                List<Runnable> deletes = new ArrayList<>();
+                for (Table t : tables) {
+                    highest.put(t.name, maxRowid(src, t.name));
+                    if (whole) {
+                        compareWhole(src, dst, t, result, deletes);
+                    } else {
+                        Object since = ((Map<?, ?>) stateRowids).get(t.name);
+                        copyNewer(src, dst, t, since instanceof Number ? ((Number) since).longValue() : -1, result);
+                    }
+                }
+                dst.commit();
+                applyFiles(fileCopies, fileDeletes, result);
+                for (Runnable d : deletes) {
+                    d.run();
+                }
+                setMeta(dst, STATE_KEY, stateJson(store, highest));
+                setMeta(dst, SYNCING_KEY, null);
+                dst.commit();
+            } catch (SQLException e) {
+                throw new IOException("Mirror " + mirror + ": " + e.getMessage(), e);
+            } catch (Sql e) {
+                throw new IOException("Mirror " + mirror + ": " + e.getCause().getMessage(), e.getCause());
+            }
+        } catch (SQLException e) {
+            throw new IOException("Mirror " + mirror + ": " + e.getMessage(), e);
+        } finally {
+            try {
+                if (!src.getAutoCommit()) {
+                    src.commit();  // ends the read
+                    src.setAutoCommit(true);
+                }
+            } catch (SQLException ignored) {
+                // nothing was open
+            }
+        }
+        return result;
+    }
+
+    private static String stateJson(BackupStore store, Map<String, Long> highest) {
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("change", store.meta(CHANGE_KEY));
+        state.put("format", store.meta("format_version"));
+        state.put("rowids", highest);
+        state.put("synced_at", Instant.now().toString());
+        return Json.write(state, false);
+    }
+
+    /**
+     * A new mirror's database: the store's copied whole by SQLite (VACUUM INTO, one pass
+     * written in order, beside its place), whose mirror it is recorded in it, then moved into
+     * its place. Returns its size.
+     */
+    private static long seed(BackupStore store, Path mirror, String id) throws IOException {
+        Path db = mirror.resolve(BackupStore.DB_FILENAME);
+        Path tmp = mirror.resolve(BackupStore.DB_FILENAME + ".mirroring");
+        Files.deleteIfExists(tmp);
+        try {
+            Map<String, Long> highest = new LinkedHashMap<>();
+            for (Table t : tables(store.connection(), null)) {
+                highest.put(t.name, maxRowid(store.connection(), t.name));
+            }
+            String state = stateJson(store, highest);
+            store.vacuumInto(tmp);
+            try (Connection c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + tmp)) {
+                setMeta(c, OF_KEY, id);
+                setMeta(c, STATE_KEY, state);
+            }
+            long size = Files.size(tmp);
+            move(tmp, db);
+            return size;
+        } catch (SQLException e) {
+            Files.deleteIfExists(tmp);
+            throw new IOException("Mirror " + mirror + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** store_meta (with a mirror's own keys, or without). */
+    private static Map<String, String> meta(Connection c, boolean own) throws SQLException {
+        Map<String, String> meta = new TreeMap<>();
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT key, value FROM store_meta")) {
+            while (rs.next()) {
+                if (own || !OWN_KEYS.contains(rs.getString(1))) {
+                    meta.put(rs.getString(1), rs.getString(2));
+                }
+            }
+        }
+        return meta;
+    }
+
+    /** Whether any table has rows numbered above what the last sync reached. */
+    private static boolean newerRows(Connection src, List<Table> tables, Map<?, ?> since) throws SQLException {
+        for (Table t : tables) {
+            Object n = since.get(t.name);
+            try (PreparedStatement ps = src.prepareStatement("SELECT 1 FROM " + quote(t.name) + " WHERE rowid > ? LIMIT 1")) {
+                ps.setLong(1, n instanceof Number ? ((Number) n).longValue() : -1);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Makes a mirror a store of its own (a backup into it): it no longer names the store it
+     * mirrored, whose syncs then refuse it as a store that is not a mirror.
+     */
+    public static void release(BackupStore mirror) {
+        mirror.setMeta(OF_KEY, null);
+        mirror.setMeta(STATE_KEY, null);
+        mirror.setMeta(SYNCING_KEY, null);
+        mirror.flush();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> state(String json) {
+        if (json == null) {
+            return new LinkedHashMap<>();
+        }
+        try {
+            Object v = Json.parse(json);
+            return v instanceof Map ? (Map<String, Object>) v : new LinkedHashMap<>();
+        } catch (IOException | RuntimeException e) {
+            return new LinkedHashMap<>();
+        }
+    }
+
+    private static void setMeta(Connection c, String key, String value) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(value == null ? "DELETE FROM store_meta WHERE key = ?"
+                : "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)")) {
+            ps.setString(1, key);
+            if (value != null) {
+                ps.setString(2, value);
+            }
+            ps.executeUpdate();
+        }
+    }
+
+    /** The store's store_meta, as the mirror's (its own keys kept), and whose mirror it is. */
+    private static void copyMeta(Connection src, Connection dst, String id) throws SQLException {
+        Map<String, String> meta = meta(src, true);
+        List<String> stale = new ArrayList<>();
+        try (Statement st = dst.createStatement(); ResultSet rs = st.executeQuery("SELECT key FROM store_meta")) {
+            while (rs.next()) {
+                if (!meta.containsKey(rs.getString(1)) && !OWN_KEYS.contains(rs.getString(1))) {
+                    stale.add(rs.getString(1));
+                }
+            }
+        }
+        for (String k : stale) {
+            setMeta(dst, k, null);
+        }
+        for (Map.Entry<String, String> e : meta.entrySet()) {
+            if (!OWN_KEYS.contains(e.getKey())) {
+                setMeta(dst, e.getKey(), e.getValue());
+            }
+        }
+        setMeta(dst, OF_KEY, id);
+    }
+
+    private static final class Table {
+        final String name;
+        final List<String> columns = new ArrayList<>();
+        /** Indexes into columns of the primary key's columns, in key order. */
+        final List<Integer> key = new ArrayList<>();
+
+        Table(String name) {
+            this.name = name;
+        }
+
+        String columnList() {
+            return String.join(", ", columns);
+        }
+
+        String keyList() {
+            List<String> k = new ArrayList<>();
+            for (int i : key) {
+                k.add(columns.get(i));
+            }
+            return k.isEmpty() ? "rowid" : String.join(", ", k);
+        }
+    }
+
+    /** The store's tables but store_meta (made in the mirror if missing, as in the store). */
+    private static List<Table> tables(Connection src, Connection dst) throws SQLException {
+        List<Table> out = new ArrayList<>();
+        Map<String, String> sql = new LinkedHashMap<>();
+        try (Statement st = src.createStatement();
+             ResultSet rs = st.executeQuery("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                     + "AND name != 'store_meta' ORDER BY name")) {
+            while (rs.next()) {
+                sql.put(rs.getString(1), rs.getString(2));
+            }
+        }
+        for (Map.Entry<String, String> e : sql.entrySet()) {
+            if (dst == null) {
+                out.add(new Table(e.getKey()));
+                continue;
+            }
+            boolean missing;
+            try (PreparedStatement ps = dst.prepareStatement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")) {
+                ps.setString(1, e.getKey());
+                try (ResultSet rs = ps.executeQuery()) {
+                    missing = !rs.next();
+                }
+            }
+            if (missing) {
+                try (Statement st = dst.createStatement()) {
+                    st.execute(e.getValue());
+                }
+            }
+            Table t = new Table(e.getKey());
+            TreeMap<Integer, Integer> keyOrder = new TreeMap<>();
+            try (Statement st = src.createStatement(); ResultSet rs = st.executeQuery("PRAGMA table_info(" + quote(t.name) + ")")) {
+                while (rs.next()) {
+                    t.columns.add(quote(rs.getString("name")));
+                    int pk = rs.getInt("pk");
+                    if (pk > 0) {
+                        keyOrder.put(pk, t.columns.size() - 1);
+                    }
+                }
+            }
+            t.key.addAll(keyOrder.values());
+            out.add(t);
+        }
+        return out;
+    }
+
+    private static String quote(String name) {
+        return "\"" + name.replace("\"", "\"\"") + "\"";
+    }
+
+    private static long maxRowid(Connection c, String table) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT max(rowid) FROM " + quote(table))) {
+            return rs.next() ? rs.getLong(1) : 0;
+        }
+    }
+
+    /** A batch of writes to the mirror, committed every so many rows or bytes. */
+    private static final class Writer {
+        final Connection dst;
+        int rows;
+        long bytes;
+
+        Writer(Connection dst) {
+            this.dst = dst;
+        }
+
+        void wrote(Object[] row) throws SQLException {
+            rows++;
+            for (Object v : row) {
+                if (v instanceof byte[]) {
+                    bytes += ((byte[]) v).length;
+                }
+            }
+            if (rows >= BATCH_ROWS || bytes >= BATCH_BYTES) {
+                dst.commit();
+                rows = 0;
+                bytes = 0;
+            }
+        }
+    }
+
+    private static Object[] row(ResultSet rs, int columns, int offset) throws SQLException {
+        Object[] row = new Object[columns];
+        for (int i = 0; i < columns; i++) {
+            Object v = rs.getObject(i + 1 + offset);
+            row[i] = v instanceof Integer ? Long.valueOf((Integer) v) : v;
+        }
+        return row;
+    }
+
+    private static void put(PreparedStatement insert, Object[] row) throws SQLException {
+        for (int i = 0; i < row.length; i++) {
+            if (row[i] instanceof byte[]) {
+                insert.setBytes(i + 1, (byte[]) row[i]);
+            } else {
+                insert.setObject(i + 1, row[i]);
+            }
+        }
+        insert.executeUpdate();
+    }
+
+    private static PreparedStatement insertStatement(Connection dst, Table t) throws SQLException {
+        String marks = String.join(", ", java.util.Collections.nCopies(t.columns.size(), "?"));
+        return dst.prepareStatement("INSERT OR REPLACE INTO " + quote(t.name) + " (" + t.columnList() + ") VALUES (" + marks + ")");
+    }
+
+    /** Rows the store wrote since the last sync: those numbered above the highest it had then. */
+    private static void copyNewer(Connection src, Connection dst, Table t, long since, Result result) throws SQLException {
+        Writer w = new Writer(dst);
+        try (PreparedStatement select = src.prepareStatement("SELECT " + t.columnList() + " FROM " + quote(t.name)
+                + " WHERE rowid > ? ORDER BY rowid");
+             PreparedStatement insert = insertStatement(dst, t)) {
+            select.setLong(1, since);
+            try (ResultSet rs = select.executeQuery()) {
+                while (rs.next()) {
+                    Object[] row = row(rs, t.columns.size(), 0);
+                    put(insert, row);
+                    result.rowsCopied++;
+                    w.wrote(row);
+                }
+            }
+        }
+    }
+
+    /**
+     * Every row of both, in key order: what the mirror lacks or holds otherwise is copied now;
+     * what the store no longer has is deleted later (deletes), after the snapshot files.
+     */
+    private static void compareWhole(Connection src, Connection dst, Table t, Result result, List<Runnable> deletes)
+            throws SQLException {
+        String select = "SELECT " + t.columnList() + " FROM " + quote(t.name) + " ORDER BY " + t.keyList();
+        List<Object[]> copy = new ArrayList<>();
+        List<Object[]> gone = new ArrayList<>();
+        // First only compared (keys noted), then written: a table is not written while read.
+        try (Statement s1 = src.createStatement(); Statement s2 = dst.createStatement();
+             ResultSet a = s1.executeQuery(select); ResultSet b = s2.executeQuery(select)) {
+            Object[] x = a.next() ? row(a, t.columns.size(), 0) : null;
+            Object[] y = b.next() ? row(b, t.columns.size(), 0) : null;
+            while (x != null || y != null) {
+                int c = x == null ? 1 : y == null ? -1 : compareKeys(t, x, y);
+                if (c < 0 || (c == 0 && !sameRow(x, y))) {
+                    copy.add(keyOf(t, x));
+                } else if (c > 0) {
+                    gone.add(keyOf(t, y));
+                }
+                if (c <= 0) {
+                    x = a.next() ? row(a, t.columns.size(), 0) : null;
+                }
+                if (c >= 0) {
+                    y = b.next() ? row(b, t.columns.size(), 0) : null;
+                }
+            }
+        }
+        String where = where(t);
+        if (!copy.isEmpty()) {
+            Writer w = new Writer(dst);
+            try (PreparedStatement one = src.prepareStatement("SELECT " + t.columnList() + " FROM " + quote(t.name) + " WHERE " + where);
+                 PreparedStatement insert = insertStatement(dst, t)) {
+                for (Object[] k : copy) {
+                    for (int i = 0; i < k.length; i++) {
+                        one.setObject(i + 1, k[i]);
+                    }
+                    try (ResultSet rs = one.executeQuery()) {
+                        if (rs.next()) {
+                            Object[] x = row(rs, t.columns.size(), 0);
+                            put(insert, x);
+                            result.rowsCopied++;
+                            w.wrote(x);
+                        }
+                    }
+                }
+            }
+        }
+        if (!gone.isEmpty()) {
+            String sql = "DELETE FROM " + quote(t.name) + " WHERE " + where;
+            deletes.add(() -> {
+                try (PreparedStatement del = dst.prepareStatement(sql)) {
+                    Writer dw = new Writer(dst);
+                    for (Object[] k : gone) {
+                        put(del, k);
+                        result.rowsDeleted++;
+                        dw.wrote(k);
+                    }
+                    dst.commit();
+                } catch (SQLException e) {
+                    throw new Sql(e);
+                }
+            });
+        }
+    }
+
+    /** An SQLException from a delete run after the files (Runnable). */
+    private static final class Sql extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Sql(SQLException e) {
+            super(e);
+        }
+    }
+
+    /** The primary key's columns, each "= ?" (rowid for a table without one). */
+    private static String where(Table t) {
+        if (t.key.isEmpty()) {
+            return "rowid = ?";
+        }
+        List<String> where = new ArrayList<>();
+        for (int i : t.key) {
+            where.add(t.columns.get(i) + " = ?");
+        }
+        return String.join(" AND ", where);
+    }
+
+    private static Object[] keyOf(Table t, Object[] row) {
+        Object[] k = new Object[t.key.size()];
+        for (int i = 0; i < k.length; i++) {
+            k[i] = row[t.key.get(i)];
+        }
+        return k;
+    }
+
+    private static int compareKeys(Table t, Object[] x, Object[] y) {
+        for (int i : t.key) {
+            int c = compareValues(x[i], y[i]);
+            if (c != 0) {
+                return c;
+            }
+        }
+        return 0;
+    }
+
+    /** SQLite's order: NULL, numbers, text (BINARY: UTF-8 bytes), blobs. */
+    static int compareValues(Object a, Object b) {
+        int ra = rank(a);
+        int rb = rank(b);
+        if (ra != rb) {
+            return Integer.compare(ra, rb);
+        }
+        switch (ra) {
+            case 0:
+                return 0;
+            case 1:
+                return a instanceof Long && b instanceof Long ? Long.compare((Long) a, (Long) b)
+                        : Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue());
+            case 2:
+                return compareBytes(((String) a).getBytes(StandardCharsets.UTF_8), ((String) b).getBytes(StandardCharsets.UTF_8));
+            default:
+                return compareBytes((byte[]) a, (byte[]) b);
+        }
+    }
+
+    private static int rank(Object v) {
+        return v == null ? 0 : v instanceof Number ? 1 : v instanceof String ? 2 : 3;
+    }
+
+    private static int compareBytes(byte[] a, byte[] b) {
+        int n = Math.min(a.length, b.length);
+        for (int i = 0; i < n; i++) {
+            int c = Integer.compare(a[i] & 0xFF, b[i] & 0xFF);
+            if (c != 0) {
+                return c;
+            }
+        }
+        return Integer.compare(a.length, b.length);
+    }
+
+    private static boolean sameRow(Object[] x, Object[] y) {
+        for (int i = 0; i < x.length; i++) {
+            if (x[i] instanceof byte[] && y[i] instanceof byte[]) {
+                if (!Arrays.equals((byte[]) x[i], (byte[]) y[i])) {
+                    return false;
+                }
+            } else if (compareValues(x[i], y[i]) != 0 || rank(x[i]) != rank(y[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ snapshot files
+
+    /**
+     * The folders of snapshot files a sync copies (relative to the store), in the order they
+     * are copied: what a manifest needs (its payload, its private values) before the manifest,
+     * whose arrival lists the snapshot. Removed in the opposite order.
+     */
+    private static final String[] FILE_DIRS = {"snapshots/payloads", PrivateData.DIR + "/snapshots", "snapshots"};
+
+    /**
+     * The snapshot files to copy ({from, to}: new and changed ones) and to remove (those the
+     * store no longer has). A file is the same if its size and modification time (to the
+     * second) are: a copy takes its source's time.
+     */
+    private static void planFiles(Path root, Path mirror, List<String[]> copies, List<Path> deletes) throws IOException {
+        List<List<Path>> removals = new ArrayList<>();
+        for (String dir : FILE_DIRS) {
+            List<Path> removed = new ArrayList<>();
+            removals.add(0, removed);
+            Path to = mirror.resolve(dir);
+            Map<String, Path> source = files(root.resolve(dir));
+            for (Map.Entry<String, Path> e : source.entrySet()) {
+                Path dest = to.resolve(e.getKey());
+                if (!Files.isRegularFile(dest) || Files.size(dest) != Files.size(e.getValue())
+                        || Files.getLastModifiedTime(dest).toMillis() / 1000 != Files.getLastModifiedTime(e.getValue()).toMillis() / 1000) {
+                    copies.add(new String[]{e.getValue().toString(), dest.toString()});
+                }
+            }
+            for (Map.Entry<String, Path> e : files(to).entrySet()) {
+                if (!source.containsKey(e.getKey())) {
+                    removed.add(e.getValue());
+                }
+            }
+        }
+        for (List<Path> removed : removals) {
+            deletes.addAll(removed);
+        }
+    }
+
+    /** Copies (each written beside its place, then moved into it), then removals. */
+    private static void applyFiles(List<String[]> copies, List<Path> deletes, Result result) throws IOException {
+        for (String[] c : copies) {
+            Path from = java.nio.file.Paths.get(c[0]);
+            Path dest = java.nio.file.Paths.get(c[1]);
+            Files.createDirectories(dest.getParent());
+            Path tmp = dest.resolveSibling(".mirror-" + dest.getFileName() + ".tmp");
+            try {
+                Files.copy(from, tmp, StandardCopyOption.REPLACE_EXISTING);
+                Files.setLastModifiedTime(tmp, Files.getLastModifiedTime(from));
+            } catch (java.nio.file.NoSuchFileException e) {
+                Files.deleteIfExists(tmp);  // deleted from the store since it was listed: the next sync removes it here
+                continue;
+            }
+            move(tmp, dest);
+            result.filesCopied++;
+        }
+        for (Path d : deletes) {
+            Files.deleteIfExists(d);
+            if (!d.getFileName().toString().startsWith(".mirror-")) {
+                result.filesDeleted++;
+            }
+        }
+    }
+
+    /**
+     * Into its place, not flushed (a mirror is secondary: one cut short by a crash is set
+     * right by the next sync, which compares files by size and time, and rows by what the
+     * last whole sync recorded).
+     */
+    private static void move(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static Map<String, Path> files(Path dir) throws IOException {
+        Map<String, Path> out = new TreeMap<>();
+        if (!Files.isDirectory(dir)) {
+            return out;
+        }
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            for (Path p : ds) {
+                String name = p.getFileName().toString();
+                if (Files.isRegularFile(p) && !name.equals(".DS_Store") && !name.startsWith("._")) {
+                    out.put(name, p);
+                }
+            }
+        }
+        return out;
+    }
+}

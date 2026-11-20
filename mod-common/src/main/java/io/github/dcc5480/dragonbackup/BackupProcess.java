@@ -1351,6 +1351,39 @@ public class BackupProcess {
         return null;
     }
 
+    /** A path the engine's notification names, or null. */
+    static Path notifyPath(JsonObject notify, String key) {
+        if (notify == null || !notify.has(key) || notify.get(key).isJsonNull()) {
+            return null;
+        }
+        try {
+            return java.nio.file.Paths.get(notify.get(key).getAsString());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** "Mirror ... not updated: why" for each mirror the engine could not sync (mod-mirror's notification "mirrors"). */
+    static List<String> mirrorProblems(JsonObject notify) {
+        List<String> out = new ArrayList<String>();
+        if (notify == null || !notify.has("mirrors") || !notify.get("mirrors").isJsonArray()) {
+            return out;
+        }
+        for (JsonElement e : notify.getAsJsonArray("mirrors")) {
+            if (!e.isJsonObject()) {
+                continue;
+            }
+            JsonObject m = e.getAsJsonObject();
+            boolean ok = m.has("ok") && m.get("ok").isJsonPrimitive() && m.get("ok").getAsBoolean();
+            if (!ok) {
+                String path = m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?";
+                String why = m.has("message") && !m.get("message").isJsonNull() ? m.get("message").getAsString() : "unknown";
+                out.add("Mirror " + ChatPaths.show(path) + " not updated: " + ChatPaths.redact(why));
+            }
+        }
+        return out;
+    }
+
     private static String buildEnvironmentBackupSuccessMessage(JsonObject notify, long durationSeconds) {
         if (notify == null) {
             return String.format("Environment backup successful (%d seconds)", durationSeconds);
@@ -4293,6 +4326,8 @@ public class BackupProcess {
                     succeeded = true;
                     JsonObject notify = helper.readNotificationFile();
                     helper.notifyOps("§a" + buildEnvironmentBackupSuccessMessage(notify, (System.currentTimeMillis() - startTimeMillis) / 1000L));
+                    MirrorSyncs.start(null, notifyPath(notify, "environment_store_path"),
+                        problem -> helper.notifyOps("§e[DragonBackup] " + problem));
                     return;
                 }
 
@@ -5532,6 +5567,10 @@ public class BackupProcess {
             }
 
             Log.info("Backup succeeded in {} seconds: {}", durationSeconds, message.replace('\n', ' '));
+            // Mirrors (mirrorFolders), in the background: one that cannot be updated is a problem, shown even when quiet.
+            MirrorSyncs.start(notifyPath(notify, "store_path"), notifyPath(notify, "environment_store_path"),
+                problem -> runServerTaskSafely(() -> broadcastMessage("§e[DragonBackup] " + problem,
+                    DragonBackupWorldSettings.shouldNotifyOpsOnly(server)), "broadcast mirror problem"));
         }
 
         /**

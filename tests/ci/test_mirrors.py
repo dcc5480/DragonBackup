@@ -1,0 +1,187 @@
+"""Mirrors (backup --mirror DIR): a second, complete copy of each store in DIR (laid out as the
+backup folder: DIR/<store>, DIR/_environments/<name>), brought up to date after each backup,
+which restores as the store does. After plain backups a sync copies only the rows added;
+after an edit it compares every row. A folder that is not this store's mirror is refused,
+and a sync that fails is a warning: the backup itself succeeds."""
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+
+from conftest import cli
+from java_cli import java_command, java_env
+
+from make_store_fixture import UUID, write_world
+from test_private_store import bytes_tree
+
+OWN_KEYS = ('mirror_of', 'mirror_state', 'mirror_syncing')
+
+
+def backup(store, world, mirrors, *extra):
+    args = ['--store', str(store), 'backup', str(world)]
+    args += list(extra) if extra else ['--no-environment']
+    for m in mirrors:
+        args += ['--mirror', str(m)]
+    # Not quiet: the mirror's line is printed only then.
+    proc = subprocess.run([*java_command(), *args], capture_output=True, text=True, env=java_env())
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc
+
+
+def tables(db):
+    """Every row of every table (store_meta but a mirror's own keys), in key order."""
+    conn = sqlite3.connect(db)
+    try:
+        out = {}
+        names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        for name in names:
+            rows = conn.execute(f'SELECT * FROM "{name}"').fetchall()
+            if name == 'store_meta':
+                rows = [r for r in rows if r[0] not in OWN_KEYS]
+            out[name] = sorted(rows, key=repr)
+        return out
+    finally:
+        conn.close()
+
+
+def files(store):
+    return {p.relative_to(store).as_posix(): p.read_bytes() for p in sorted(store.rglob('*'))
+            if p.is_file() and p.parts[len(store.parts)] in ('snapshots', 'private')
+            and 'logs' not in p.relative_to(store).parts and not p.name.startswith('store.db') and p.name != 'write.lock'}
+
+
+def same_store(store, mirror):
+    assert tables(mirror / 'store.db') == tables(store / 'store.db')
+    assert files(mirror) == files(store)
+    if (store / 'private' / 'store' / 'store.db').exists():
+        assert tables(mirror / 'private' / 'store' / 'store.db') == tables(store / 'private' / 'store' / 'store.db')
+
+
+def restored(store, index, tmp_path):
+    target = Path(tempfile.mkdtemp(dir=tmp_path)) / 'world'
+    proc = cli('--store', str(store), 'restore', str(index), str(target))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return bytes_tree(target)
+
+
+def test_a_mirror_is_a_whole_store_kept_up_to_date(tmp_path):
+    world, store, mirrors = tmp_path / 'world', tmp_path / 'backups' / 'MyWorld', tmp_path / 'mirrors'
+    world.mkdir()
+    write_world(world, 0)
+    proc = backup(store, world, [mirrors])
+    mirror = mirrors / 'MyWorld'
+    assert f'Mirror {mirror}: made' in proc.stdout
+    same_store(store, mirror)
+    for step in (1, 2):
+        write_world(world, step)
+        proc = backup(store, world, [mirrors])
+        assert 'copied' in proc.stdout and 'compared whole' not in proc.stdout, proc.stdout
+        same_store(store, mirror)
+    # The private part (the player file, the log) is mirrored too, and restores from the mirror.
+    assert (mirror / 'private' / 'store' / 'store.db').exists()
+    for i in range(3):
+        assert restored(mirror, i, tmp_path) == restored(store, i, tmp_path)
+    assert f'playerdata/{UUID}.dat' in restored(mirror, 2, tmp_path)
+    proc = cli('--store', str(mirror), 'verify', 'all', '--deep')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    # Edits change and delete rows: the next sync compares every row and makes the mirror the same.
+    for args in (['remove', '--path', 'logs/'], ['delete', '1'], ['rewrite', 'line', 'LINE']):
+        proc = cli('--store', str(store), *args)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    write_world(world, 3)
+    proc = backup(store, world, [mirrors])
+    assert 'compared whole' in proc.stdout, proc.stdout
+    same_store(store, mirror)
+    for i in (0, 2, 3):
+        assert restored(mirror, i, tmp_path) == restored(store, i, tmp_path)
+    # Nothing new: nothing copied.
+    proc = backup(store, world, [mirrors])
+    same_store(store, mirror)
+
+
+def test_the_environment_store_is_mirrored_beside_the_world_store(tmp_path):
+    world, game = tmp_path / 'game' / 'saves' / 'World', tmp_path / 'game'
+    world.mkdir(parents=True)
+    write_world(world, 0)
+    (game / 'config').mkdir()
+    (game / 'config' / 'a.toml').write_text('a = 1\n')
+    store, mirrors = tmp_path / 'backups' / 'World', tmp_path / 'mirrors'
+    backup(store, world, [mirrors], '--environment', str(game), '--environment-name', 'pack')
+    same_store(store, mirrors / 'World')
+    same_store(tmp_path / 'backups' / '_environments' / 'pack', mirrors / '_environments' / 'pack')
+
+
+def test_a_folder_that_is_not_this_stores_mirror_is_refused(tmp_path):
+    world = tmp_path / 'world'
+    world.mkdir()
+    write_world(world, 0)
+    taken = tmp_path / 'taken'
+    (taken / 'MyWorld').mkdir(parents=True)
+    (taken / 'MyWorld' / 'notes.txt').write_text('mine')
+    proc = backup(tmp_path / 'a' / 'MyWorld', world, [taken])
+    assert 'Warning: mirror' in proc.stderr and 'holds other files' in proc.stderr
+    assert sorted(p.name for p in (taken / 'MyWorld').iterdir()) == ['notes.txt']
+    # A mirror of another store (same name) is not synced into.
+    backup(tmp_path / 'b' / 'MyWorld', world, [tmp_path / 'm'])
+    proc = backup(tmp_path / 'a' / 'MyWorld', world, [tmp_path / 'm'])
+    assert 'mirrors another store' in proc.stderr, proc.stderr
+    # Nor a store itself.
+    proc = backup(tmp_path / 'c' / 'MyWorld', world, [tmp_path / 'a'])
+    assert 'not a mirror' in proc.stderr, proc.stderr
+
+
+def test_a_damaged_or_cut_short_mirror_is_made_whole_again(tmp_path):
+    world, store, mirrors = tmp_path / 'world', tmp_path / 'backups' / 'MyWorld', tmp_path / 'mirrors'
+    world.mkdir()
+    for step in range(2):
+        write_world(world, step)
+        backup(store, world, [mirrors])
+    mirror = mirrors / 'MyWorld'
+    conn = sqlite3.connect(mirror / 'store.db')
+    conn.execute('DELETE FROM chunks WHERE rowid IN (SELECT rowid FROM chunks LIMIT 3)')
+    conn.execute("UPDATE files SET data = x'00' WHERE rowid = (SELECT min(rowid) FROM files)")
+    conn.execute("DELETE FROM store_meta WHERE key = 'mirror_state'")  # as a sync cut short leaves it
+    conn.commit()
+    conn.close()
+    (mirror / 'snapshots').joinpath('stray.json').write_text('{}')
+    proc = backup(store, world, [mirrors])
+    same_store(store, mirror)
+    assert not (mirror / 'snapshots' / 'stray.json').exists()
+
+
+def test_a_mirror_backed_up_into_becomes_a_store_of_its_own(tmp_path):
+    world, store, mirrors = tmp_path / 'world', tmp_path / 'backups' / 'MyWorld', tmp_path / 'mirrors'
+    world.mkdir()
+    write_world(world, 0)
+    backup(store, world, [mirrors])
+    mirror = mirrors / 'MyWorld'
+    write_world(world, 1)
+    proc = backup(mirror, world, [])
+    assert 'now a store of its own' in proc.stderr, proc.stderr
+    proc = backup(store, world, [mirrors])
+    assert 'not a mirror' in proc.stderr, proc.stderr
+    assert restored(mirror, 1, tmp_path) == restored(store, 1, tmp_path)
+
+
+def test_mod_mirror_syncs_the_stores_a_mod_names(tmp_path):
+    """The mods' background sync (mod-mirror): the world and environment stores' mirrors, each
+    reported in the notification, a failed one too, with exit 0."""
+    import json
+    world, game = tmp_path / 'game' / 'saves' / 'World', tmp_path / 'game'
+    world.mkdir(parents=True)
+    write_world(world, 0)
+    (game / 'config').mkdir()
+    (game / 'config' / 'a.toml').write_text('a = 1\n')
+    store, env = tmp_path / 'backups' / 'World', tmp_path / 'backups' / '_environments' / 'pack'
+    backup(store, world, [], '--environment', str(game), '--environment-name', 'pack')
+    blocked = tmp_path / 'file'
+    blocked.write_text('not a folder')
+    notify = tmp_path / 'notify.json'
+    proc = cli('mod-mirror', '--store-path', str(store), '--environment-store-path', str(env),
+               '--mirror', str(tmp_path / 'mirrors'), '--mirror', str(blocked / 'm'), '--notify-failure-path', str(notify))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads(notify.read_text())
+    assert [m['ok'] for m in result['mirrors']] == [True, True, False, False], result
+    same_store(store, tmp_path / 'mirrors' / 'World')
+    same_store(env, tmp_path / 'mirrors' / '_environments' / 'pack')
