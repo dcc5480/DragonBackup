@@ -363,6 +363,9 @@ class TestServer:
         self.root = Path(root)
         self.server_args = list(server_args)  # after nogui, e.g. --forceUpgrade
         self.jvm_args = list(jvm_args)  # before the jar or argument file, e.g. -Dfml.queryResult=confirm
+        # A log line that means the server will not get where a wait is waiting (a crash a JVM
+        # that does not exit follows): the wait fails at once. None: off.
+        self.fail_pattern: Optional[str] = None
         self.mc_version = mc_version
         self.loader = loader
         self.mods = [Path(m) for m in mods]
@@ -534,6 +537,7 @@ class TestServer:
     def wait_for_log(self, pattern: str, timeout: float = 600, start: int = 0) -> str:
         """Wait for a log line matching pattern at or after line index `start`."""
         regex = re.compile(pattern)
+        failed = re.compile(self.fail_pattern) if self.fail_pattern else None
         deadline = time.monotonic() + timeout
         index = start
         while time.monotonic() < deadline:
@@ -543,6 +547,8 @@ class TestServer:
                 index += 1
                 if regex.search(line):
                     return line
+                if failed and failed.search(line):
+                    raise RuntimeError(f'{line.strip()[:200]}; see {self.root / "harness-server.log"}')
             if self.process is not None and self.process.poll() is not None:
                 raise RuntimeError(f'Server exited while waiting for {pattern!r}; see {self.root / "harness-server.log"}')
             time.sleep(0.25)

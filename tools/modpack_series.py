@@ -223,14 +223,24 @@ def install_pack(content: Path, server_root: Path, ours: Path) -> int:
 
 
 def remove(path: Path) -> None:
-    """Deletes a folder, also where a pack's zip made folders read-only."""
-    if not path.exists():
-        return
-    for root, dirs, _files in os.walk(path):
-        for d in dirs:
-            os.chmod(os.path.join(root, d), 0o755)
-    os.chmod(path, 0o755)
-    shutil.rmtree(path)
+    """Deletes a folder, also where a pack's zip made folders read-only. A Finder window on it
+    (which writes .DS_Store files back) or a process still writing can leave entries: it tries a
+    few times, then leaves what is left and says so, and the run goes on."""
+    for attempt in range(5):
+        if not path.exists():
+            return
+        try:
+            for root, dirs, _files in os.walk(path):
+                for d in dirs:
+                    os.chmod(os.path.join(root, d), 0o755)
+            os.chmod(path, 0o755)
+        except OSError:
+            pass
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return
+        time.sleep(2)
+    print(f'   could not delete all of {path}; left for later', flush=True)
 
 
 def cli(*args):
@@ -259,6 +269,7 @@ def run_pack(pack: dict, args, out: Path) -> dict:
     if not pair:
         return {**row, 'skipped': why}
     work = out / f'pack-{pack["id"]}'
+    server = None
     try:
         versions = []
         for step, f in enumerate(pair):
@@ -283,7 +294,12 @@ def run_pack(pack: dict, args, out: Path) -> dict:
         server = TestServer(work / 'server', mc, loader=loader, mods=[], memory=args.memory,
                             dragonbackup_config=TestServer.engine_config(),
                             # A pack update that removes blocks or items asks on the console before the world opens.
-                            jvm_args=['-Dfml.queryResult=confirm'] if legacy_forge else [], **kwargs)
+                            # Headless: a mod's window (a download prompt) cannot wait on someone
+                            # to click it; the mod goes on without one or the server fails to start.
+                            jvm_args=['-Djava.awt.headless=true', '-Dfile.encoding=UTF-8'] + (['-Dfml.queryResult=confirm'] if legacy_forge else []),
+                            **kwargs)
+        # A mod's crash at startup can leave the JVM running: the start fails at once, not after --start-timeout.
+        server.fail_pattern = r'This crash report has been saved to|Encountered an unexpected exception'
         server.prepare()
         steps, worlds = [], []
         for step, v in enumerate(versions):
@@ -291,7 +307,7 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             started = time.monotonic()
             try:
                 server.start(timeout=args.start_timeout)
-            except RuntimeError as e:
+            except (RuntimeError, TimeoutError) as e:
                 # The pack's own server does not start (a dead download site, a mod's crash): not
                 # Dragon Backup's; the server's log is kept (OUT/logs/).
                 return {**row, 'skipped': f'the server of {v["file"]} does not start: {e}'[:400]}
@@ -343,13 +359,23 @@ def run_pack(pack: dict, args, out: Path) -> dict:
     except Exception as e:
         return {**row, 'error': f'{type(e).__name__}: {e}'[:500]}
     finally:
+        # A server that did not start, or a step that failed, may still run: stopped (killed if it
+        # does not stop) before its folder goes.
+        if server is not None:
+            try:
+                server.stop(timeout=120)
+            except Exception as e:
+                print(f'   could not stop the server: {e}', flush=True)
         # The server's logs and crash reports stay (OUT/logs/<pack id>/), the rest goes unless --keep.
         logs = out / 'logs' / str(pack['id'])
         for name in ('harness-server.log', 'logs/latest.log', 'crash-reports'):
             source = work / 'server' / name
-            if source.exists():
-                logs.mkdir(parents=True, exist_ok=True)
-                (shutil.copytree if source.is_dir() else shutil.copy2)(source, logs / source.name)
+            try:
+                if source.exists():
+                    logs.mkdir(parents=True, exist_ok=True)
+                    (shutil.copytree if source.is_dir() else shutil.copy2)(source, logs / source.name, **({'dirs_exist_ok': True} if source.is_dir() else {}))
+            except OSError as e:
+                print(f'   could not keep {name}: {e}', flush=True)
         if not args.keep:
             remove(work)
 
