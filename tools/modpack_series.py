@@ -3,7 +3,8 @@
 mod at an older version, backed up, moved to a newer version of the pack (mods added, removed
 and updated, configs rewritten; Forge 1.7.10-1.12 remaps block and item ids, which rewrites
 chunks), and backed up again. Both stores (world and game folder) are deep-verified and each
-world snapshot restored and compared exactly with the world as it was.
+world snapshot restored and compared exactly with the temp copy that backup read (cloned as
+the mod finishes it, saving still paused or just resumed: the frozen world a plain copy would be).
 
     python3 tools/modpack_series.py --top 10                     # the 10 most popular packs
     python3 tools/modpack_series.py --top 50 --sample 5 --seed 1 # 5 of the top 50, at random
@@ -25,6 +26,7 @@ pack unless --keep; results in OUT/report.json and OUT/report.txt (they name the
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import random
@@ -33,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -51,6 +54,8 @@ from storeinfo import manifest  # noqa: E402
 API = 'https://api.curseforge.com/v1'
 GAME, MODPACKS = 432, 4471
 LOADER_TYPES = {'forge': 1, 'fabric': 4, 'neoforge': 6}
+TEMP_COPY = r'Preparing temp world copy from .* to (.+?)\s*$'
+SAVING_RESUMED = r'World saving resumed'
 BACKUP_DONE = r'Backup #\d+ complete|Backup complete \(|Backup failed|Validation FAILED|Backup task failed|crashed'
 # Server pack folders that are not the pack's own (installers' output, the world, logs).
 NOT_PACK = {'logs', 'crash-reports', 'world', 'versions', '.fabric', 'dragon_backups', 'cache'}
@@ -129,12 +134,22 @@ def download(pack_id: int, f: dict, folder: Path) -> Path:
         raise RuntimeError(f'{f.get("fileName")} cannot be downloaded through the API')
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / Path(urllib.parse.unquote(urllib.parse.urlparse(url).path)).name
+    if f.get('fileLength') and dest.exists() and dest.stat().st_size == f['fileLength']:
+        return dest  # a rerun with --keep and the same --out
     request = urllib.request.Request(url, headers={'User-Agent': 'dragonbackup-tests'})
-    with urllib.request.urlopen(request, timeout=600) as r, open(dest, 'wb') as out:
-        shutil.copyfileobj(r, out, 1 << 20)
-    if f.get('fileLength') and dest.stat().st_size != f['fileLength']:
-        raise RuntimeError(f'{dest.name}: {dest.stat().st_size} bytes, the API says {f["fileLength"]}')
-    return dest
+    for attempt in range(3):  # large packs: a stalled connection is common, a refused one (HTTP 403) final
+        try:
+            with urllib.request.urlopen(request, timeout=600) as r, open(dest, 'wb') as out:
+                shutil.copyfileobj(r, out, 1 << 20)
+            if f.get('fileLength') and dest.stat().st_size != f['fileLength']:
+                raise ConnectionError(f'{dest.name}: {dest.stat().st_size} bytes, the API says {f["fileLength"]}')
+            return dest
+        except urllib.error.HTTPError:
+            raise
+        except (OSError, http.client.HTTPException):
+            if attempt == 2:
+                raise
+            time.sleep(10)
 
 
 def extract(archive: Path, dest: Path) -> Path:
@@ -146,7 +161,7 @@ def extract(archive: Path, dest: Path) -> Path:
             if name.startswith('/') or '..' in name.split('/') or not str(target).startswith(str(dest.resolve())):
                 raise RuntimeError(f'{archive.name}: {info.filename} leads out of the folder')
         z.extractall(dest)
-    entries = [p for p in dest.iterdir() if p.name not in ('__MACOSX',)]
+    entries = [p for p in dest.iterdir() if p.name not in ('__MACOSX', '.DS_Store')]  # Finder writes these
     return entries[0] if len(entries) == 1 and entries[0].is_dir() and not (dest / 'mods').exists() else dest
 
 
@@ -247,12 +262,23 @@ def cli(*args):
     return subprocess.run(java_command() + [str(a) for a in args], env=java_env(), capture_output=True, text=True)
 
 
-def backup(server: TestServer, timeout: float) -> tuple:
+def clone_tree(source: Path, dest: Path) -> bool:
+    """A copy of a folder, cloned where the filesystem can (instant), times kept."""
+    flags = ['-c', '-pPR'] if sys.platform == 'darwin' else ['-a', '--reflink=auto']
+    return subprocess.run(['cp', *flags, str(source), str(dest)], capture_output=True).returncode == 0
+
+
+def backup(server: TestServer, timeout: float, frozen: Path) -> tuple:
+    """Runs a backup; keeps the mod's temp copy at frozen, taken once the mod has finished it and
+    before the engine, which only reads it, deletes it. The last value is None if it could not."""
     mark = server.line_count()
     started = time.monotonic()
     server.command('dragonbackup start')
+    server.wait_for_log(f'{SAVING_RESUMED}|{BACKUP_DONE}', timeout=timeout, start=mark)
+    named = server.lines_since(mark, TEMP_COPY)
+    kept = bool(named) and clone_tree(Path(re.search(TEMP_COPY, named[-1]).group(1)), frozen)
     line = server.wait_for_log(BACKUP_DONE, timeout=timeout, start=mark)
-    return 'complete' in line, round(time.monotonic() - started, 1), line[-300:]
+    return 'complete' in line, round(time.monotonic() - started, 1), line[-300:], frozen if kept else None
 
 
 def stats(store: Path, version: int) -> dict:
@@ -304,6 +330,8 @@ def run_pack(pack: dict, args, out: Path) -> dict:
         steps, worlds = [], []
         for step, v in enumerate(versions):
             mods = install_pack(v['content'], server.root, ours)
+            if not mods:  # a pack whose server downloads its mods when run: nothing of the pack would be tested
+                return {**row, 'skipped': f'the server pack of {v["file"]} holds no mod jars'}
             started = time.monotonic()
             try:
                 server.start(timeout=args.start_timeout)
@@ -315,12 +343,9 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             if tuple(map(int, mc.split('.')[:2])) >= (1, 14):
                 server.command('forceload add -96 -96 95 95')
             time.sleep(args.settle)
-            ok, seconds, line = backup(server, args.backup_timeout)
-            backup_done = time.time()
+            ok, seconds, line, frozen = backup(server, args.backup_timeout, work / f'world-{step}')
             server.stop()
-            copy = work / f'world-{step}'
-            shutil.copytree(server.world, copy, symlinks=True)
-            worlds.append((copy, backup_done))
+            worlds.append(frozen)
             steps.append({'version': v['file'], 'mods': mods, 'start_s': start_s, 'backup_ok': ok, 'backup_s': seconds,
                           'result': None if ok else line})
             if not ok:
@@ -334,24 +359,17 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             checks[store.relative_to(server.root / 'dragon_backups').as_posix()] = 'ok' if p.returncode == 0 else p.stdout[-300:] + p.stderr[-300:]
             row.setdefault('stats', {})[store.name] = [stats(store, i) for i in range(len(steps))]
         if world_store:
-            for i, (copy, done) in enumerate(worlds):
+            for i, frozen in enumerate(worlds):
+                if frozen is None:
+                    checks[f'world {i} restored'] = 'the temp copy could not be kept to compare with'
+                    continue
                 restored = work / f'restored-{i}'
                 p = cli('--store', world_store, 'restore', i, restored)
                 if p.returncode:
                     checks[f'world {i} restored'] = p.stderr[-300:]
                     continue
-                # The world was copied after the server stopped, which saves again: what it wrote
-                # after the backup ended is not what was backed up, and is left out (named).
-                later = sorted(f.relative_to(copy).as_posix() for f in copy.rglob('*') if f.is_file() and f.stat().st_mtime > done)
-                # Saving moves the previous file to <name>_old, its time unchanged (level.dat_old).
-                later += [rel + '_old' for rel in later if (copy / (rel + '_old')).exists()]
-                for rel in later:
-                    for root in (copy, restored):
-                        (root / rel).unlink(missing_ok=True)
-                problems = compare(copy, restored, exact=True)[0]
+                problems = compare(frozen, restored, exact=True)[0]
                 checks[f'world {i} restored'] = ('exact' if not problems else '; '.join(problems[:3]))
-                if later:
-                    row.setdefault('saved_after_backup', {})[i] = later
                 remove(restored)
         row['checks'] = checks
         row['ok'] = all(s['backup_ok'] for s in steps) and all(v in ('ok', 'exact') for v in checks.values())
