@@ -215,6 +215,16 @@ restores need the merge.
   world snapshot 6 s and validation 3 s, with 93% of chunks and 99% of game files
   unchanged. So it might save a third of a background backup and shorten the pause.
 
+- **Files written during the world copy**: the game's own saves are paused and flushed
+  before the copy, but a mod that writes on its own thread is not, and nothing detects a
+  file that changed while it was copied. Comparing each file's size and time with its
+  copy afterwards, and copying again any that changed, would catch that without admin
+  rights (it cannot make related files, such as a database and its `-wal`, match each
+  other; only a filesystem snapshot can). Not added: 10 backups of a modded server
+  generating chunks, its copies on another volume so that none could clone, showed no
+  file written during a copy and no damaged chunk. Those copies took at most 1.4 s, so
+  this is worth measuring again on a multi-GB world, where a copy takes minutes.
+
 - **Chunks whose stored version is unrelated**: when Minecraft upgrades a world across a
   format change, or a region is regenerated, every changed chunk is still diffed against
   its previous version, and nearly all of those diffs are larger than the threshold and
