@@ -22,6 +22,13 @@ saying why.
 
 Downloads, servers and stores go under OUT (default tmp/modpacks/<time>), removed after each
 pack unless --keep; results in OUT/report.json and OUT/report.txt (they name the packs). Large packs take 5 to 30 minutes each and 1 to 4 GB while they run.
+
+A pack's mods are other people's code. On macOS each server runs in a sandbox (--no-sandbox: not):
+no outgoing connections but to localhost, nothing written outside its pack's folder and the
+temporary folder, nothing read from other users' or home folders or other volumes. The game's
+own ports listen on localhost only, but the sandbox cannot stop a mod from listening on the local
+network. Elsewhere it is not sandboxed, so run packs you do not trust in a VM. Servers never get
+the CurseForge key in their environment.
 """
 from __future__ import annotations
 
@@ -34,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -281,6 +289,22 @@ def backup(server: TestServer, timeout: float, frozen: Path) -> tuple:
     return 'complete' in line, round(time.monotonic() - started, 1), line[-300:], frozen if kept else None
 
 
+def sandbox_profile(work: Path, java: Path) -> str:
+    """The macOS sandbox a pack's server runs in. Passed on the command line, not kept in a file:
+    the server can write to its folder, and a file there could widen the sandbox of its next start."""
+    path = lambda p: json.dumps(str(Path(p).resolve()))
+    readable = ' '.join(f'(subpath {path(p)})' for p in (work, fetch.CACHE, Path(java).resolve().parents[1]))
+    return f"""(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))
+(deny file-read-data (subpath "/Users") (subpath "/Volumes"))
+(allow file-read-data {readable})
+(deny file-write*)
+(allow file-write* (subpath {path(work)}) (subpath {path(tempfile.gettempdir())}) (literal "/dev/null") (literal "/dev/dtracehelper"))
+"""
+
+
 def stats(store: Path, version: int) -> dict:
     s = manifest(store, version).get('stats', {})
     keys = ('added_chunks', 'updated_chunks', 'diff_chunks', 'unchanged_chunks', 'added_chunks_size', 'updated_chunks_size',
@@ -317,16 +341,21 @@ def run_pack(pack: dict, args, out: Path) -> dict:
         kwargs = {'forge_version' if loader == 'forge' else 'neoforge_version' if loader == 'neoforge' else 'fabric_loader_version':
                   loader_version}
         legacy_forge = loader == 'forge' and tuple(map(int, mc.split('.')[:2])) <= (1, 12)
-        server = TestServer(work / 'server', mc, loader=loader, mods=[], memory=args.memory,
+        server = TestServer(work / 'server', mc, loader=loader, mods=[], memory=args.memory, properties={'server-ip': '127.0.0.1'},
                             dragonbackup_config=TestServer.engine_config(),
                             # A pack update that removes blocks or items asks on the console before the world opens.
                             # Headless: a mod's window (a download prompt) cannot wait on someone
                             # to click it; the mod goes on without one or the server fails to start.
-                            jvm_args=['-Djava.awt.headless=true', '-Dfile.encoding=UTF-8'] + (['-Dfml.queryResult=confirm'] if legacy_forge else []),
+                            jvm_args=['-Djava.awt.headless=true', '-Dfile.encoding=UTF-8'] + (['-Dfml.queryResult=confirm'] if legacy_forge else [])
+                            # The sandbox's localhost rule matches IPv4 sockets, not Java's default dual-stack ones.
+                            + (['-Djava.net.preferIPv4Stack=true'] if args.sandbox else []),
                             **kwargs)
         # A mod's crash at startup can leave the JVM running: the start fails at once, not after --start-timeout.
         server.fail_pattern = r'This crash report has been saved to|Encountered an unexpected exception'
         server.prepare()
+        server.launch_env = {k: v for k, v in os.environ.items() if not k.startswith('CURSEFORGE')}
+        if args.sandbox:
+            server.launch_prefix = ['sandbox-exec', '-p', sandbox_profile(work, server.java())]
         steps, worlds = [], []
         for step, v in enumerate(versions):
             mods = install_pack(v['content'], server.root, ours)
@@ -414,7 +443,9 @@ def main():
     parser.add_argument('--list', action='store_true', help='only list the packs and the versions each would run')
     parser.add_argument('--keep', action='store_true', help='keep each pack\'s downloads, server and stores')
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--no-sandbox', dest='sandbox', action='store_false', help='macOS: run servers outside the sandbox')
     args = parser.parse_args()
+    args.sandbox = args.sandbox and sys.platform == 'darwin'
     out = (args.out or REPO / 'tmp' / 'modpacks' / time.strftime('%Y-%m-%d-%H%M')).resolve()
     packs = [api(f'/mods/{i}') for i in args.pack] or search(args.top, args.loader, args.minecraft)
     if args.sample and args.sample < len(packs):

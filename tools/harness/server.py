@@ -366,6 +366,9 @@ class TestServer:
         # A log line that means the server will not get where a wait is waiting (a crash a JVM
         # that does not exit follows): the wait fails at once. None: off.
         self.fail_pattern: Optional[str] = None
+        # What the server runs inside (a sandbox command) and its environment; empty, None: as this process.
+        self.launch_prefix: List[str] = []
+        self.launch_env: Optional[Dict[str, str]] = None
         self.mc_version = mc_version
         self.loader = loader
         self.mods = [Path(m) for m in mods]
@@ -469,7 +472,7 @@ class TestServer:
             cmd = [*jvm, *extra, '-jar', jar, 'nogui', *self.server_args]
         log = open(self.root / 'harness-server.log', 'w', encoding='utf-8', errors='replace')
         mark = self.line_count()  # a restart's lines follow the earlier run's, which say the same
-        self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.PIPE,
+        self.process = subprocess.Popen([*self.launch_prefix, *cmd], cwd=self.root, env=self.launch_env, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                                         start_new_session=True)
         _live_servers.add(self.process)
