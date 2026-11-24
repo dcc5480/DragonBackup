@@ -696,9 +696,10 @@ backup checked, when it stored the entry, that its form writes those compressed 
 last update that took 3.6 s, against 8.7 s rebuilding the jars. If anything differs, the jar is
 rebuilt and compared. `validate --full-validate` and `verify --deep` always rebuild.
 
-On modpack servers with 400 or more jars, sandboxed, where a backup also copies the world and game
-folder and validates, the first backup took about 110 s (about 25 s before this format) and an
-update 30 to 50 s (about 20 to 30 s). The first backup is paid once.
+On the servers of four modpacks (about 330 to 470 jars), where a backup also copies the world and
+game folder and validates, the first backup took 45 to 106 s (10 to 31 s before this format)
+and an update 23 to 41 s (about 20 to 30 s before). The first backup's cost is paid once, in the
+background, and level 6 would take a third off its compression.
 
 ### Memory
 
