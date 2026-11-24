@@ -11,6 +11,10 @@ Planned or considered, not yet done.
 - **Minecraft versions without a jar yet**: Forge 1.9.4, 1.11.2 and 1.13-1.14.3, and
   NeoForge 1.20.2 (ModDevGradle cannot set up NeoForge 20.2); see
   [version coverage](versions.md).
+- **A smaller mod jar.** SQLite's native libraries are 7.1 of the CLI's 8.1 MB (13
+  platforms, about 0.55 MB each), and every mod jar carries them. Dropping rare platforms
+  (FreeBSD, Linux arm and armv7, Windows x86, maybe musl) or offering per-platform jars
+  would about halve it; no maintained pure-Java SQLite fits (MIT, Java 8).
 
 ## Backup size
 

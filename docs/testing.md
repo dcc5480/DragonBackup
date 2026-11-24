@@ -221,9 +221,12 @@ DRAGONBACKUP_CLIENT_TESTS=1 DRAGONBACKUP_CLOUD_FOLDERS=FOLDER:FOLDER python3 -m 
 # the mod at an older version, backed up, moved to the newest version of the pack, backed up
 # again; stores deep-verified, each world snapshot restored exactly. Needs a CurseForge API key
 # (CURSEFORGE_API_KEY, or CURSEFORGE_ORGANIZATION_KEY in tmp/.env); 5-30 minutes and 1-4 GB a
-# pack; the report names the packs (tmp/modpacks/)
+# pack; the report names the packs (tmp/modpacks/). The packs' mods
+# run in a sandbox on macOS only; elsewhere --unsandboxed is required (a machine or VM with
+# nothing else on it). long_run.py's step modpack-series (10 of the top 100) runs only when named
 python3 tools/modpack_series.py --top 20 --list                 # the packs and versions, no download
-python3 tools/modpack_series.py --top 50 --sample 10 --seed 1     # an overnight run
+python3 tools/modpack_series.py --top 50 --sample 10 --seed 1     # an overnight run (macOS)
+python3 tools/modpack_series.py --top 50 --sample 10 --unsandboxed # the same on Linux or Windows
 # Mod jars of a pack's eight releases through the engine only (no mod runs, so on any OS):
 # each backed up into one store, the store deep-verified, every release restored exactly.
 # Same key; about 10 GB of downloads (deleted as it goes) and 15 minutes

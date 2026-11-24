@@ -27,8 +27,8 @@ A pack's mods are other people's code. On macOS each server runs in a sandbox (-
 no outgoing connections but to localhost, nothing written outside its pack's folder and the
 temporary folder, nothing read from other users' or home folders or other volumes. The game's
 own ports listen on localhost only, but the sandbox cannot stop a mod from listening on the local
-network. Elsewhere it is not sandboxed, so run packs you do not trust in a VM. Servers never get
-the CurseForge key in their environment.
+network. Elsewhere it is not sandboxed, so it runs only with --unsandboxed, and packs you do not
+trust belong in a VM. Servers never get the CurseForge key in their environment.
 """
 from __future__ import annotations
 
@@ -444,8 +444,13 @@ def main():
     parser.add_argument('--keep', action='store_true', help='keep each pack\'s downloads, server and stores')
     parser.add_argument('--out', type=Path)
     parser.add_argument('--no-sandbox', dest='sandbox', action='store_false', help='macOS: run servers outside the sandbox')
+    parser.add_argument('--unsandboxed', action='store_true',
+                        help="agree to run the packs' mods without a sandbox (always needed but on macOS, or with --no-sandbox)")
     args = parser.parse_args()
     args.sandbox = args.sandbox and sys.platform == 'darwin'
+    if not args.sandbox and not args.unsandboxed and not args.list:
+        parser.error("the packs' servers would run their mods (other people's code) without a sandbox here: "
+                     'pass --unsandboxed to agree, ideally on a machine or VM with nothing else on it')
     out = (args.out or REPO / 'tmp' / 'modpacks' / time.strftime('%Y-%m-%d-%H%M')).resolve()
     packs = [api(f'/mods/{i}') for i in args.pack] or search(args.top, args.loader, args.minecraft)
     if args.sample and args.sample < len(packs):
