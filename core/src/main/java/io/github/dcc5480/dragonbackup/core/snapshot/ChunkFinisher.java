@@ -87,6 +87,8 @@ public final class ChunkFinisher {
             int type = blob[4] & 0x7F;
             if (type == Compression.LZ4 && Compression.lz4Compressor(raw, blob) == Compression.LZ4_NATIVE) {
                 type = Compression.LZ4_NATIVE;  // written by lz4-java's native library: so is the patched chunk
+            } else if (type == 2 && Compression.usesPortedDeflate() && Arrays.equals(Compression.compressChunk(raw, Compression.ZLIB_JVM), blob)) {
+                type = Compression.ZLIB_JVM;  // written by this JVM's zlib, which is not standard: so is the patched chunk
             }
             byte[] rebuilt = Compression.compressChunk(VolatileFields.patch(raw, located, values), type);
             if (rebuilt == null) {

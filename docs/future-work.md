@@ -259,11 +259,12 @@ restores need the merge.
   chunks stored whole byte for byte, but a chunk rebuilt from a diff is compressed again,
   matching its old bytes only if the restoring zlib behaves like the one that wrote it.
   The engine keeps Java's zlib where it writes standard zlib's bytes and otherwise uses its
-  own port (`ExactDeflate`, about 18% slower). Options: always the port for chunks (same
-  bytes everywhere, slower restores), or record which zlib wrote a world. Also: when the
-  port is in use (a zlib-ng JVM) but does not reproduce a world's chunks either, because
-  that JVM's game wrote them, Java's zlib would, and faster; the backup's sample check
-  could notice and the restore use it.
+  own port (`ExactDeflate`, about 18% slower). Where the port does not reproduce chunks but
+  the JVM's own zlib does (its game wrote them), diffs record that and restores use the
+  JVM's zlib. Left: a world restored on another machine than the one whose zlib wrote it
+  (zlib-ng there, standard zlib here, or the reverse), or written by a third library,
+  gets equally valid but other bytes. Options: always the port for chunks (same bytes
+  everywhere, slower restores), or record which zlib wrote a world.
 
 ## Memory
 

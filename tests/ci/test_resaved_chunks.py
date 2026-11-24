@@ -7,6 +7,7 @@ import sqlite3
 import struct
 import zlib
 
+import pytest
 from conftest import CORPUS, cli, manifest, payload
 
 from compare_worlds import compare
@@ -238,3 +239,50 @@ def test_a_chunk_saved_with_another_compression_is_diffed(tmp_path):
         assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'
         blob, = RegionFile(out / MODERN).get_chunk_raw(0, 0)[:1]
         assert blob[4] == series[index][0][4], index
+
+
+OTHER_ZLIB = ['-Ddragonbackup.zlib=other']
+
+
+def other_jvm_zlib(raw):
+    """Zlib as the JVM -Ddragonbackup.zlib=other stands in for writes it (one whose zlib is not
+    standard, as with zlib-ng): its Deflater with the filtered strategy."""
+    c = zlib.compressobj(6, zlib.DEFLATED, 15, 8, zlib.Z_FILTERED)
+    data = c.compress(raw) + c.flush()
+    return struct.pack('>I', len(data) + 1) + b'\x02' + data
+
+
+@pytest.mark.skipif('ng' in zlib.ZLIB_RUNTIME_VERSION.lower(), reason="this Python's zlib is zlib-ng, unlike Java's")
+def test_chunks_a_jvm_with_other_zlib_wrote_restore_exactly_on_it(tmp_path):
+    """Where Java's zlib is not standard the engine compresses with its port, which does not
+    reproduce chunks that JVM's game wrote; diffs of them record that the JVM's zlib does,
+    restores use it, and nothing warns. Re-saved chunks are patched with it too."""
+    a, b = _pair()
+    old = _old_chunk()
+    b_other = resave(b, compression=other_jvm_zlib)
+    assert b_other != resave(b, compression=2), 'the stand-in zlib writes other bytes than standard zlib'
+    series = [(resave(a, compression=other_jvm_zlib), old), (b_other, old), (resave(b, 100, compression=other_jvm_zlib), old)]
+    store = tmp_path / 'store'
+    worlds = []
+    for index, (modern, old_blob) in enumerate(series):
+        world = tmp_path / f'world-{index}'
+        _write(world, modern, old_blob)
+        worlds.append(world)
+        proc = cli('--store', str(store), 'backup', str(world), '--no-environment', jvm_args=OTHER_ZLIB)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    stats = manifest(store, 1)['stats']
+    assert stats['diff_chunks'] == 1 and 'compressed_differently' not in stats['diff_verify'], stats
+    assert manifest(store, 2)['stats'].get('resaved_chunks') == 1, manifest(store, 2)['stats']
+    conn = sqlite3.connect(store / 'store.db')
+    codes = [c for c, in conn.execute('SELECT c.compression FROM chunks c JOIN regions r ON r.region_id = c.region_id '
+                                      'WHERE r.path = ? AND c.is_diff = 1', (MODERN,))]
+    conn.close()
+    assert codes == [0x202], codes
+    log = ''.join(f.read_text() for f in (store / 'private' / 'logs').glob('*.log'))
+    assert 'compressed differently' not in log
+    for index, world in enumerate(worlds):
+        out = tmp_path / f'restored-{index}'
+        proc = cli('--store', str(store), 'restore', str(index), str(out), jvm_args=OTHER_ZLIB)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        problems, summary = compare(world, out, exact=True)
+        assert not problems, f'snapshot {index}: {summary}: {problems[:3]}'

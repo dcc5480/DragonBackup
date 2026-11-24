@@ -18,8 +18,9 @@ import java.util.zip.Inflater;
  * in the Python engine: {@code gzip:<os>}, {@code gziph:<header hex>}, {@code gzip},
  * {@code zlib} or {@code raw}.
  *
- * <p>A chunk's compression code (what a restore compresses it with) is its type, or
- * {@link #LZ4_NATIVE} for LZ4 as lz4-java's native library writes it.
+ * <p>A chunk's compression code (what a restore compresses it with) is its type,
+ * {@link #LZ4_NATIVE} for LZ4 as lz4-java's native library writes it, or {@link #ZLIB_JVM}
+ * for zlib as this JVM's Deflater writes it where that is not standard zlib.
  */
 public final class Compression {
     private Compression() {
@@ -28,6 +29,13 @@ public final class Compression {
     public static final int LZ4 = 4;
     /** LZ4 as lz4-java's native library compresses it (type byte 4). */
     public static final int LZ4_NATIVE = 0x104;
+    /**
+     * Zlib as the restoring JVM's own Deflater writes it (type byte 2), not standard zlib's
+     * bytes: for chunks the engine's port does not reproduce but this JVM's zlib does, as
+     * on a JVM with zlib-ng whose game wrote them. Where the JVM's zlib is standard the two
+     * are the same.
+     */
+    public static final int ZLIB_JVM = 0x202;
 
     // ------------------------------------------------------------------------------
     // zlib / deflate
@@ -77,6 +85,9 @@ public final class Compression {
         int i = level * 2 + (nowrap ? 1 : 0);
         if (cache[i] == null) {
             cache[i] = new Deflater(level, nowrap);
+            if (Standard.TEST_OTHER_ZLIB) {
+                cache[i].setStrategy(Deflater.FILTERED);
+            }
         } else {
             cache[i].reset();
         }
@@ -119,7 +130,13 @@ public final class Compression {
 
     /** Whether this JVM's Deflater writes standard zlib's bytes (asked once, when first needed). */
     private static final class Standard {
-        static final boolean JVM = !"port".equals(System.getProperty("dragonbackup.zlib")) && ExactDeflate.jvmIsStandard();
+        /**
+         * Tests: dragonbackup.zlib=other stands in for a JVM whose zlib writes other bytes
+         * (its Deflater uses another strategy); =port uses the port where Java's zlib is standard.
+         */
+        static final boolean TEST_OTHER_ZLIB = "other".equals(System.getProperty("dragonbackup.zlib"));
+        static final boolean JVM = !TEST_OTHER_ZLIB && !"port".equals(System.getProperty("dragonbackup.zlib"))
+                && ExactDeflate.jvmIsStandard();
     }
 
     /**
@@ -396,6 +413,20 @@ public final class Compression {
     }
 
     /**
+     * The compression code that rebuilds a zlib chunk blob (type 2) exactly: 2 (standard zlib,
+     * which the port writes where Java's zlib is not standard), {@link #ZLIB_JVM} (this JVM's
+     * zlib, tried only where it is not standard; first if jvmFirst), or -1 for neither.
+     */
+    public static int zlibCompressor(byte[] raw, byte[] blob, boolean jvmFirst) {
+        if (Standard.JVM) {
+            return Arrays.equals(compressChunk(raw, 2), blob) ? 2 : -1;
+        }
+        int first = jvmFirst ? ZLIB_JVM : 2;
+        int second = jvmFirst ? 2 : ZLIB_JVM;
+        return Arrays.equals(compressChunk(raw, first), blob) ? first : Arrays.equals(compressChunk(raw, second), blob) ? second : -1;
+    }
+
+    /**
      * Which of lz4-java's compressors wrote an LZ4 chunk blob: LZ4 (its Java one, as servers
      * use), LZ4_NATIVE (its native library, as a client may load), or -1 for neither.
      */
@@ -428,6 +459,9 @@ public final class Compression {
             case LZ4_NATIVE:
                 body = Lz4Block.compress(raw, true);
                 break;
+            case ZLIB_JVM:
+                body = zlibCompress(raw, 6);
+                break;
             default:
                 return null;
         }
@@ -437,7 +471,7 @@ public final class Compression {
         out[1] = (byte) (length >>> 16);
         out[2] = (byte) (length >>> 8);
         out[3] = (byte) length;
-        out[4] = (byte) type;  // LZ4_NATIVE's low byte is 4
+        out[4] = (byte) type;  // LZ4_NATIVE's low byte is 4, ZLIB_JVM's 2
         System.arraycopy(body, 0, out, 5, body.length);
         return out;
     }

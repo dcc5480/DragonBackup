@@ -174,6 +174,8 @@ public final class SnapshotCreator {
     /** Changed chunks so far, and whether one did not compress again to its own bytes (see checkCompression). */
     private final java.util.concurrent.atomic.AtomicLong changedChunks = new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean compressedDifferently;
+    /** Whether a changed zlib chunk was reproduced by this JVM's zlib and not the port (see checkCompression). */
+    private volatile boolean jvmZlibWrote;
     static final int REBUILD_CHECK_FIRST = 64;
     static final int REBUILD_CHECK_EVERY = 64;
 
@@ -1330,7 +1332,9 @@ public final class SnapshotCreator {
      * <p>An LZ4 chunk is checked every time (LZ4 compresses quickly): lz4-java writes it with
      * its Java compressor on a server and maybe its native library on a client, and the one
      * that reproduces it is the compression code returned, which its diff records. Otherwise
-     * the code is the chunk's type.
+     * the code is the chunk's type, or for zlib {@link Compression#ZLIB_JVM} once a check found
+     * that this JVM's zlib reproduces chunks the port (used where that zlib is not standard)
+     * does not: a game on a JVM with zlib-ng wrote them, and restores use that zlib again.
      */
     private int checkCompression(RegionResult rr, byte[] raw, byte[] blob) {
         int type = blob[4] & 0x7F;
@@ -1346,8 +1350,22 @@ public final class SnapshotCreator {
             return type;
         }
         long n = changedChunks.getAndIncrement();
+        boolean jvm = type == 2 && jvmZlibWrote;
         if (compressedDifferently || (n >= REBUILD_CHECK_FIRST && n % REBUILD_CHECK_EVERY != 0)) {
-            return type;
+            return jvm ? Compression.ZLIB_JVM : type;
+        }
+        if (type == 2) {
+            int compressor = Compression.zlibCompressor(raw, blob, jvm);
+            if (compressor == Compression.ZLIB_JVM) {
+                jvmZlibWrote = true;
+                return compressor;
+            }
+            if (compressor == type) {
+                return type;
+            }
+            compressedDifferently = true;
+            rr.verify.compressedDifferently++;
+            return jvm ? Compression.ZLIB_JVM : type;
         }
         if (!Compression.reproducesChunk(raw, blob)) {
             compressedDifferently = true;
