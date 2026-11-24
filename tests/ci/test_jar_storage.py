@@ -1,5 +1,6 @@
 """Jars stored by entries (store format 13): each entry once, new versions as diffs, and every
 jar restored byte for byte, whatever kind of zip it is."""
+import contextlib
 import hashlib
 import io
 import random
@@ -88,8 +89,14 @@ def check_all(tmp_path, store, expected: list, label='r', versions=None):
         assert hashes(out) == want, f'snapshot {i} restored differently'
 
 
-def db(store) -> sqlite3.Connection:
-    return sqlite3.connect(f'file:{Path(store) / "store.db"}?mode=ro', uri=True)
+@contextlib.contextmanager
+def db(store):
+    """The store read-only, closed after (Windows will not replace a file still open)."""
+    c = sqlite3.connect(f'file:{Path(store) / "store.db"}?mode=ro', uri=True)
+    try:
+        yield c
+    finally:
+        c.close()
 
 
 def held_bytes(store) -> bytes:
