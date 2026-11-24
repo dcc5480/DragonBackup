@@ -4,6 +4,7 @@ import io.github.dcc5480.dragonbackup.core.diff.ChunkDiffs;
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.hash.XXHash;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -306,7 +307,7 @@ public final class Verifier {
         BackupStore reader = reader();
         BackupStore.Row row;
         try {
-            row = reader.getFile(key, ref.version);
+            row = reader.getFileInfo(key, ref.version);
         } catch (BackupStore.StoreException e) {
             result.filesFound.incrementAndGet();
             result.mismatches.add("file " + key + " v" + ref.version + ": " + Restorer.message(e));
@@ -345,17 +346,21 @@ public final class Verifier {
             }
             return;
         }
-        byte[] data;
-        String problem = null;
-        try {
-            data = ref.isDiff ? Chains.fileData(reader, key, ref.version) : row.data;
+        try (JarGroups.Hold hold = JarGroups.hold(reader, key, ref.version)) {
+            byte[] data;
+            if (ref.isDiff) {
+                data = Chains.fileData(reader, key, ref.version);
+            } else {
+                BackupStore.Row whole = reader.getFile(key, ref.version);
+                data = whole == null ? null : whole.data;
+            }
+            result.hashChecked.incrementAndGet();
+            if (data == null || !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
+                result.mismatches.add("file " + key + " v" + ref.version + ": does not match its recorded hash");
+            }
         } catch (Exception | StackOverflowError e) {
-            data = null;
-            problem = Restorer.message(e);
-        }
-        result.hashChecked.incrementAndGet();
-        if (data == null || !Arrays.equals(XXHash.xxh3Digest(data), row.contentHash)) {
-            result.mismatches.add("file " + key + " v" + ref.version + ": " + (problem != null ? problem : "does not match its recorded hash"));
+            result.hashChecked.incrementAndGet();
+            result.mismatches.add("file " + key + " v" + ref.version + ": " + Restorer.message(e));
         }
     }
 
@@ -392,7 +397,7 @@ public final class Verifier {
 
     /** As chunkVersionProblem, for one stored file version (path as stored). */
     public static String fileVersionProblem(BackupStore store, String key, int version) {
-        try {
+        try (JarGroups.Hold hold = JarGroups.hold(store, key, version)) {
             BackupStore.Row row = store.getFile(key, version);
             if (row == null) {
                 return "missing";

@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -62,6 +63,15 @@ def make_world(root: Path, index: int) -> None:
     write_world(root, index)
     (root / 'notes.txt').write_text('hello world\n' * 200 * (index + 1))  # grows: an append diff
     (root / 'copy.txt').write_text('hello world\n' * 400)  # the same as notes.txt v1: stored once
+    # A jar stored by entries: a class the same in every version, one that changes, in a file renamed each time.
+    (root / 'mods').mkdir(exist_ok=True)
+    for old_jar in (root / 'mods').glob('*.jar'):
+        old_jar.unlink()
+    with zipfile.ZipFile(root / 'mods' / f'example-{index}.jar', 'w', zipfile.ZIP_DEFLATED) as z:
+        for name, text in (('com/example/Same.class', 'public static final ' * 300), ('com/example/Edited.class', 'getBlockState ' * 400 + str(index))):
+            info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, text)
 
 
 def tree_hashes(root: Path) -> dict:
@@ -149,6 +159,7 @@ ROW_TABLES = {  # table: (blob column, key columns, number columns)
     'chunks': ('data', ('region_id', 'cx', 'cz', 'version'), ('version', 'is_diff', 'compression', 'cx', 'cz')),
     'files': ('data', ('path', 'version'), ('version', 'is_diff', 'encoding', 'size', 'parts')),
     'file_parts': ('data', ('key',), ('encoding',)),
+    'jar_groups': ('data', ('id',), ('id', 'hash')),
     'region_timestamps': ('data', ('region_id', 'version'), ('version',)),
     'chunk_volatile': ('data', ('region_id', 'version'), ('version',)),
 }
@@ -163,6 +174,8 @@ def mutate_row(db: Path, rng) -> str:
             return 'no rows'
         table = rng.choice(tables)
         blob, keys, numbers = ROW_TABLES[table]
+        if table == 'jar_groups':
+            blob = rng.choice(['data', 'meta'])
         rowid = rng.choice([r[0] for r in con.execute(f'SELECT rowid FROM {table}')])
         row = con.execute(f'SELECT {", ".join(keys)}, {blob} FROM {table} WHERE rowid = ?', (rowid,)).fetchone()
         where = ', '.join(f'{k}={v!r}' if not isinstance(v, bytes) else f'{k}={v.hex()[:16]}' for k, v in zip(keys, row))

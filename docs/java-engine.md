@@ -597,6 +597,149 @@ refer to it (by its content hash, which the same index answers) and either keepi
 moving its data to one of them. That is a few index lookups per deleted version, not a scan
 of the store.
 
+## Store format 13: jars by entries
+
+A game folder's size is mostly mod jars, and a modpack update changes a few files in most of
+them, under new file names. Up to format 12 a changed jar was stored whole. In a large public
+modpack followed over eight consecutive releases (about 450 jars), that took 3,660 MB; stored
+by entries it takes 1,136 MB, and the seven updates add 165 MB instead of 2,386 MB. In the jars
+that changed and had an older version, 95.5% of the entries and 89.8% of the compressed bytes
+were the same as in that version.
+
+| Stored as | First release | 7 updates | Total |
+|---|---|---|---|
+| Whole jars (format 12) | 1,274 MB | 2,386 MB | 3,660 MB |
+| Each entry once, compressed as in the jar | 1,114 MB | 290 MB | 1,403 MB |
+| + Deflate 9 in 4 MiB groups | 970 MB | 273 MB | 1,242 MB |
+| + diffs against the older version (the engine, with headers as entries) | 971 MB | 165 MB | 1,136 MB |
+
+### How a jar is stored
+
+Files whose name ends in `.jar` and that read as a zip (`JarLayout`) have a row in `files`
+with `encoding` 3 and a **recipe** as its data, and their entries in the table **`jar_groups`**
+(`JarGroups`), the only table this format adds. Nothing else about the row changes: its
+`content_hash` and `size` are the file's, so unchanged jars are found as before, and every
+reader gets the file's bytes from `BackupStore.getFile` (a jar of 64 MiB or more through
+`LargeFiles.openVersion`, one entry at a time).
+
+- **The recipe** lists, for each entry in file order, how many bytes of the skeleton come
+  before it, which central directory record it is, and where it is stored (group and index),
+  then where the skeleton is stored.
+- **The skeleton** is everything in the jar that is not an entry's bytes, as it was: local
+  headers, the central directory, comments, a prefix before the zip, trailing bytes, signing
+  blocks, and any entry not understood (encrypted, another method, overlapping another). So
+  whatever a zip holds, the rebuilt file is the same bytes. A file that cannot be read as a
+  zip, or uses zip64, is stored as any other file. The skeleton is itself stored as an entry,
+  in groups of skeletons, so a new version keeps only a diff of its headers (17 MB less on
+  the eight releases than a skeleton in each recipe).
+- **An entry** is stored once, under the XXH3-64 of its bytes in the jar with their CRC and
+  length, whichever jars or versions hold it. It is decompressed unless no level of standard
+  zlib writes its bytes again, and then kept compressed as it is (`FORM_VERBATIM`).
+- **A group** holds about 4 MiB of entries, in the order they were read, as one raw deflate
+  stream (level 9), with a separate compressed list of its entries (`meta`), so a backup can
+  learn what is stored without reading the data. A row records a hash of both columns.
+
+### Diffs
+
+A changed entry is diffed against the same path in the **older version of its jar**. File
+names change with versions, so jars are paired by the paths they hold: the previous
+snapshot's jar sharing at least half of the smaller jar's paths (leaving out `META-INF` and
+`package-info`). On the four packs measured this paired as well as reading each mod's ID
+(244.0 MB against 246.1 MB for the changed jars; file names alone: 366.0 MB, nothing saved),
+needs no metadata in any loader's format, and the two agreed on all 336 jars both could pair.
+
+`ByteDiff` is a separate diff from the NBT diffs chunks use, which only understand NBT. It
+records runs of new bytes and copies from the older version (matches of at least 16 bytes,
+found through a hash of every 8 bytes), is checked by rebuilding before it is kept, and is kept
+if at most 90% of the entry's size; the group then compresses it. Diffs take the **jump chains**
+chunks and NBT files use (`Chains.jumpBase`): diff number n is based on number n - lowbit(n),
+so a restore applies at most log2(n) diffs. Each entry records its place in its chain and its
+base. Over the seven updates, sequential diffs took 171.9 MB and jump diffs 173.5 MB (0.9%
+more), with a longest chain of 3 instead of 7. Files in an already compressed format (PNG,
+Ogg and so on) are not diffed, as of about 26,000 diffs only 46 were images; nested jars are.
+
+### Exact rebuilds
+
+A restored jar must be the same bytes on any machine, but Java's `Deflater` writes what the
+zlib it was built with writes. So jars are recompressed by **`ExactDeflate`**, a pure-Java
+deflate from JZlib, with the block-truncation heuristic zlib compiles out removed (JZlib
+kept it, and differed from zlib on larger inputs). It adds about 28 KiB. On 3,318 jars
+(3.8 million entries, 8 GB compressed) from eight versions of four packs:
+
+| Deflate | Entries rebuilt exactly | Bytes |
+|---|---|---|
+| Java's zlib (Java 8, 17, 21 with their own; 26 with the system's) | 98.28% | 97.69% |
+| JZlib as published | 97.94% | 87.95% (69.5% of entries of 32 KiB to 1 MiB) |
+| `ExactDeflate` | 98.28% | 97.69% |
+
+Its output was the same as Java's zlib on all 1,667,653 entries of 935 distinct jars and 273
+chunks, at levels 1, 6 and 9. It takes about 1.18 times as long. A backup rebuilds each new
+entry with it, stopping at the first byte that differs, and keeps the original bytes of any
+entry none of the nine levels writes. Every rebuilt jar is checked against its recorded hash.
+
+Chunks and NBT files recompressed by a restore keep Java's zlib, for speed, unless a check at
+first use shows it does not write standard zlib's bytes (zlib-ng), when they use this port too
+(`Compression.usesPortedDeflate`).
+
+### Reads and time
+
+A jar unchanged in size and time is not read; one that changed is read once. Its entries are
+hashed from those bytes, and **only entries not stored yet are decompressed**, checked and
+diffed, so an update's work follows what changed rather than the size of its jars. On the
+eight releases, on two threads: the first backup 52 s, each update 4 to 8 s. A restore took 13
+to 17 s with a 1 GB heap and 21 to 26 s with 512 MB. Diffing took 1.5% of the CPU time of the updates.
+
+### Memory
+
+Everything is bounded, within the engine's default 1 GB heap (`engineMemoryMB`), and the
+eight releases also ran in 512 MB: a group being filled and at most threads + 1 being
+compressed (4 MiB each, more only for a single larger entry); one jar of 8 MiB or more in
+memory at a time, read and handled by the writer thread; no jar over a third of the heap, or 512 MiB, is
+split (it is stored in parts as any large file); diffs only of entries up to 16 MiB. Reading,
+recently used groups are shared by all threads in at most an eighth of the heap (64 MiB), and
+rebuilt jars of 1 MiB or more take a share of a third of the heap, one builder per 256 MB, so
+threads wait for each other rather than run out of memory.
+
+### Editing and upgrades
+
+Deleting or rewriting versions removes groups no jar needs any more, and in a group some of
+whose entries are still needed, overwrites the others' bytes with zeros (the rest keep their
+place), so what was deleted does not stay in the store. A jar moved to the other part is
+stored whole there. A backup writes a jar's row only after its groups, so one cut off leaves no
+row naming a group that is not there; groups it did write are used by the next backup.
+
+Format 12 stores are upgraded in place: rows already stored stay as they are and readable, so
+the first change to each jar afterwards stores its entries whole (no diff against a jar stored
+before format 13), and later changes share them. Engines before format 13 refuse the store.
+
+### What was measured to choose this
+
+On one large pack's two versions (1,584 MB as whole jars), total with headers:
+
+| Compression, 16 MiB groups | Stored | Compress CPU | Decompress CPU | In the jar |
+|---|---|---|---|---|
+| Deflate 9 | 908 MB | 55 s | 2.0 s | nothing |
+| zstd 9 | 842 MB | 24 s | 1.0 s | 6.2 MB, native |
+| zstd 19 | 812 MB | 540 s | 1.4 s | 6.2 MB, native |
+| xz 6 | 798 MB | 529 s | 32 s | 164 KiB |
+
+Deflate keeps the mod's jar as it is and runs in Java on every platform, and most of what an
+update adds is removed before compression. Other choices, each on the same data:
+
+- **Group size:** Deflate looks back 32 KiB, so on the seven updates groups of 256 KiB, 1 MiB,
+  4 MiB and 32 MiB took 437.8, 436.9, 436.6 and 436.6 MB. 4 MiB keeps single-file reads small.
+- **Order in a group:** as read (each jar's entries together) took 1,126.5 MB, sorted by file
+  type and name across jars 1,143.1 MB, and a group per file type 1,124.9 MB, not worth having.
+- **Level:** Deflate 6 took 0.26% more (1,127.8 MB) and a third less compression CPU (39 s
+  against 59 s).
+- **Preset dictionaries:** with zstd 9, one trained on the pack itself saved 2.3% at 64 KiB
+  groups, 0.5% at 1 MiB and nothing from 16 MiB. Most of what is compressed is images and
+  sound (504 of 652 MB), which no dictionary helps. None is used, and a shipped one could not be
+  trained on mods' files anyway (see [Diff dictionary](#diff-dictionary)).
+- **Entries with the same content but other compression:** 0.2 MB of 2,518 MB, so entries
+  are identified by their compressed bytes alone.
+- **Leaving images uncompressed in groups:** 14% larger (1,283.7 MB), so they are deflated too.
+
 ## Store format 12: modification times and attributes
 
 A file's entry records its modification time in milliseconds (`{"ref": ..., "mtime":

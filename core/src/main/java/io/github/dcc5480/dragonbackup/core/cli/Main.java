@@ -10,6 +10,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.SourceScan;
 import io.github.dcc5480.dragonbackup.core.snapshot.Validator;
 import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 import io.github.dcc5480.dragonbackup.core.util.Json;
 import io.github.dcc5480.dragonbackup.core.store.MirrorSync;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
@@ -802,6 +803,10 @@ public final class Main {
                 String path = String.valueOf(row.get("path"));
                 String problem = Verifier.fileVersionProblem(store, path, ((Number) row.get("version")).intValue());
                 return problem == null ? null : "file " + path + " v" + row.get("version") + ": " + problem;
+            }
+            if (table.equals("jar_groups")) {
+                return JarGroups.rowHash((byte[]) row.get("meta"), (byte[]) row.get("data")) == ((Number) row.get("hash")).longValue() ? null
+                        : "jar group " + row.get("id") + ": does not match its recorded hash";
             }
         } catch (RuntimeException e) {
             return null;  // not checkable: copied, as before

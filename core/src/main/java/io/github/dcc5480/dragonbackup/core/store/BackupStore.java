@@ -60,9 +60,10 @@ public final class BackupStore implements AutoCloseable {
      * names by "private_snapshot"; 11 symbolic links are kept as links, in a snapshot's
      * private data ("symlinks", see Manifests.SYMLINKS_KEY), not followed; 12 files and region
      * files keep their modification times, and files the attributes FileAttrs allows
-     * (Manifests.MTIME_KEY, REGION_MTIME_KEY, ATTRS_KEY).
+     * (Manifests.MTIME_KEY, REGION_MTIME_KEY, ATTRS_KEY); 13 jars are stored by entries: a
+     * recipe in files (FileEncoding.JAR, JarLayout), each entry once in jar_groups (JarGroups).
      */
-    public static final int STORE_FORMAT_VERSION = 12;
+    public static final int STORE_FORMAT_VERSION = 13;
     private static final int COMMIT_BATCH = 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -313,6 +314,8 @@ public final class BackupStore implements AutoCloseable {
             ensureColumn(st, "files", "encoding", "INTEGER NOT NULL DEFAULT 0");
             ensureColumn(st, "files", "size", "INTEGER");
             ensureColumn(st, "file_parts", "encoding", "INTEGER NOT NULL DEFAULT 0");
+            // meta and hash first: reading them does not page through the data.
+            st.execute("CREATE TABLE IF NOT EXISTS jar_groups (id INTEGER PRIMARY KEY, meta BLOB NOT NULL, hash INTEGER NOT NULL, data BLOB NOT NULL)");
             st.execute("CREATE INDEX IF NOT EXISTS files_by_content ON files (content_hash) "
                     + "WHERE is_diff = 0 AND parts = 0 AND encoding < 2 AND size >= " + FileEncoding.MIN_DEDUP_SIZE);
             st.execute("CREATE TABLE IF NOT EXISTS region_timestamps (region_id INTEGER NOT NULL, version INTEGER NOT NULL, "
@@ -384,6 +387,7 @@ public final class BackupStore implements AutoCloseable {
             {"files", "path TEXT", null, "version INTEGER", null, "is_diff INTEGER", "0", "data BLOB", null, "content_hash BLOB", "NULL",
                 "parts INTEGER", "0", "encoding INTEGER", "0", "size INTEGER", "NULL"},
             {"file_parts", "key BLOB", null, "data BLOB", null, "encoding INTEGER", "0"},
+            {"jar_groups", "id INTEGER", null, "meta BLOB", null, "hash INTEGER", null, "data BLOB", null},
             {"region_timestamps", "region_id INTEGER", null, "version INTEGER", null, "data BLOB", null},
             {"chunk_volatile", "region_id INTEGER", null, "version INTEGER", null, "data BLOB", null},
             {"store_meta", "key TEXT", null, "value TEXT", null},
@@ -637,6 +641,8 @@ public final class BackupStore implements AutoCloseable {
         public final boolean parts;
         /** A chunk diff's compression type (see putChunk), or null. */
         public Integer compression;
+        /** A large jar stored by entries: parts is set, and data is its recipe, not parts' keys. */
+        public boolean jar;
 
         Row(byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash) {
             this(data, isDiff, contentHash, blobHash, false);
@@ -1236,7 +1242,9 @@ public final class BackupStore implements AutoCloseable {
                     try (ResultSet here = existing.executeQuery()) {
                         if (here.next()) {
                             // A part is named by its raw bytes' hash: the same, however each store keeps it.
-                            if (!table.equals("file_parts") && !Arrays.equals(here.getBytes(1), rs.getBytes("data"))) {
+                            // A jar's row is stored whole where it was moved (PartMover).
+                            if (!table.equals("file_parts") && !(table.equals("files") && rs.getInt("encoding") == FileEncoding.JAR)
+                                    && !Arrays.equals(here.getBytes(1), rs.getBytes("data"))) {
                                 throw new IOException(table + " row of " + from + " (" + rs.getObject(dataColumns.length + 1)
                                         + ") is already here with other data");
                             }
@@ -1648,6 +1656,14 @@ public final class BackupStore implements AutoCloseable {
                 if (encoding == FileEncoding.DEFLATE) {
                     // No longer than the file was (its recorded size), so a damaged or crafted row fails at once.
                     data = FileEncoding.inflate(data, 0, size >= 0 && size < Compression.MAX_INFLATED ? (int) size : Compression.MAX_INFLATED);
+                } else if (encoding == FileEncoding.JAR) {
+                    if (size >= PART_THRESHOLD) {
+                        // A large file's: read as a stream (LargeFiles.openVersion), data its recipe.
+                        Row row = new Row(data, false, hash, null, true);
+                        row.jar = true;
+                        return row;
+                    }
+                    data = jarReader().rebuild(data, size, hash);
                 }
                 return new Row(data, isDiff, hash, null, parts);
             }
@@ -1656,6 +1672,191 @@ public final class BackupStore implements AutoCloseable {
             throw new StoreException("Cannot read file " + path, e);
         } catch (IOException e) {
             throw new StoreException("Cannot read file " + path + " v" + version + " (damaged): " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * A stored file version without its bytes (Row.data is null): for what only needs to know
+     * it is there, its kind and its hash, as rebuilding a jar to find that out would be slow.
+     */
+    public Row getFileInfo(String path, int version) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT is_diff, content_hash, parts FROM files WHERE path = ? AND version = ?")) {
+            for (String variant : keyVariants(path)) {
+                ps.setString(1, variant);
+                ps.setInt(2, version);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return new Row(null, rs.getInt(1) != 0, rs.getBytes(2), null, rs.getInt(3) != 0);
+                    }
+                }
+            }
+            return null;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + path, e);
+        }
+    }
+
+    // ------------------------------------------------------------------------------
+    // Jars stored by entries (JarGroups)
+    // ------------------------------------------------------------------------------
+
+    private JarGroups.Reader jarReader;
+    private PreparedStatement selectJarGroup;
+    private PreparedStatement selectJarGroupMeta;
+    private PreparedStatement selectJarGroupHash;
+    private PreparedStatement insertJarGroup;
+
+    /** This connection's reader of jar entries. */
+    public JarGroups.Reader jarReader() {
+        if (jarReader == null) {
+            jarReader = new JarGroups.Reader(this);
+        }
+        return jarReader;
+    }
+
+    public boolean hasJarGroups() {
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT 1 FROM jar_groups LIMIT 1")) {
+            return rs.next();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the store's jar groups", e);
+        }
+    }
+
+    /** The next unused group number (never one a group deleted since had, while the highest stays). */
+    public int nextJarGroup() {
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(id), 0) + 1 FROM jar_groups")) {
+            rs.next();
+            return rs.getInt(1);
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the store's jar groups", e);
+        }
+    }
+
+    public List<Integer> jarGroupIds() {
+        List<Integer> out = new ArrayList<>();
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT id FROM jar_groups ORDER BY id")) {
+            while (rs.next()) {
+                out.add(rs.getInt(1));
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the store's jar groups", e);
+        }
+    }
+
+    /** A group's list of entries, read without its data. */
+    public JarGroups.Meta jarGroupMeta(int id) throws IOException {
+        JarGroups.GroupRow row = jarGroupRow(id, false);
+        if (row == null) {
+            throw new IOException("A jar group (" + id + ") is missing from the store");
+        }
+        return JarGroups.Meta.decode(row.meta);
+    }
+
+    /** A row of jar_groups, its data only if asked for; null if there is none. */
+    JarGroups.GroupRow jarGroupRow(int id, boolean withData) {
+        try {
+            PreparedStatement ps;
+            if (withData) {
+                if (selectJarGroup == null) {
+                    selectJarGroup = conn.prepareStatement("SELECT meta, hash, data FROM jar_groups WHERE id = ?");
+                }
+                ps = selectJarGroup;
+            } else {
+                if (selectJarGroupMeta == null) {
+                    selectJarGroupMeta = conn.prepareStatement("SELECT meta, hash FROM jar_groups WHERE id = ?");
+                }
+                ps = selectJarGroupMeta;
+            }
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? new JarGroups.GroupRow(rs.getBytes(1), withData ? rs.getBytes(3) : null, rs.getLong(2)) : null;
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read a jar group", e);
+        }
+    }
+
+    /** A group's recorded hash, or null if there is no such group. */
+    Long jarGroupHash(int id) {
+        try {
+            if (selectJarGroupHash == null) {
+                selectJarGroupHash = conn.prepareStatement("SELECT hash FROM jar_groups WHERE id = ?");
+            }
+            selectJarGroupHash.setInt(1, id);
+            try (ResultSet rs = selectJarGroupHash.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read a jar group", e);
+        }
+    }
+
+    /** Stores a new group. */
+    public void putJarGroup(int id, byte[] meta, byte[] data) {
+        try {
+            if (insertJarGroup == null) {
+                insertJarGroup = conn.prepareStatement("INSERT OR REPLACE INTO jar_groups (id, meta, hash, data) VALUES (?, ?, ?, ?)");
+            }
+            insertJarGroup.setInt(1, id);
+            insertJarGroup.setBytes(2, meta);
+            insertJarGroup.setLong(3, JarGroups.rowHash(meta, data));
+            insertJarGroup.setBytes(4, data);
+            insertJarGroup.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot store a jar group", e);
+        }
+    }
+
+    /** Replaces a group in place (entries erased): a mirror then compares the rows. */
+    void replaceJarGroup(int id, byte[] meta, byte[] data) {
+        markChanged();
+        putJarGroup(id, meta, data);
+    }
+
+    void deleteJarGroup(int id) {
+        markChanged();
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM jar_groups WHERE id = ?")) {
+            ps.setInt(1, id);
+            ps.executeUpdate();
+            afterWrite();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot delete a jar group", e);
+        }
+    }
+
+    /** The length of a jar version rebuilt whole in memory; 0 for anything else (a large jar is streamed). */
+    long jarRebuildSize(String path, int version) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT size FROM files WHERE path = ? AND version = ? AND encoding = "
+                + FileEncoding.JAR)) {
+            for (String variant : keyVariants(path)) {
+                ps.setString(1, variant);
+                ps.setInt(2, version);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        long size = rs.getLong(1);
+                        return size >= PART_THRESHOLD ? 0 : size;
+                    }
+                }
+            }
+            return 0;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read file " + path, e);
+        }
+    }
+
+    /** Every stored jar's recipe. */
+    List<byte[]> jarRecipes() {
+        List<byte[]> out = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT data FROM files WHERE encoding = " + FileEncoding.JAR)) {
+            while (rs.next()) {
+                out.add(rs.getBytes(1));
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored jars", e);
         }
     }
 
@@ -1773,6 +1974,8 @@ public final class BackupStore implements AutoCloseable {
             throw new StoreException("Cannot store a file part", e);
         }
     }
+
+    private static final long PART_THRESHOLD = io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles.THRESHOLD;
 
     /** A large file's part's length (the last one's at most): LargeFiles.PART_SIZE. */
     private static final int PART_SIZE = io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles.PART_SIZE;

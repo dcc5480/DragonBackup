@@ -18,6 +18,16 @@ See [size-ideas.md](size-ideas.md): lossless improvements (files other than chun
 by content, compressed, and as appended bytes) and opt-in lossy ones (dropping light data,
 dropping rarely visited chunks).
 
+**Jars inside jars.** Store format 13 stores a jar's entries once and diffs new versions
+(java-engine.md, "Store format 13"), but a jar nested in a mod's jar (`META-INF/jarjar`) is one
+entry to it: the libraries in it are diffed as whole files, not shared with the same library
+elsewhere. Splitting them the same way should save more on packs that bundle many; not
+measured yet.
+
+**Jars stored before format 13.** They stay whole, and a jar's first new version after the
+upgrade shares nothing with them. Splitting them when a store is upgraded would save that
+once, at the cost of reading every stored jar.
+
 **Merging diff chains after a move between the parts.** A backup diffs a chunk or file
 only against earlier versions in the same part, so a path whose history went back and
 forth between the store itself and its private part (its rules changed) starts a new chain,

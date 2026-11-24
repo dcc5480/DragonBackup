@@ -10,6 +10,7 @@ import io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
+import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -227,6 +228,12 @@ public final class Collector {
                     store.deletePart(key.array());
                     stats.partsDeleted++;
                 }
+            }
+            try {
+                JarGroups.collect(store);
+            } catch (IOException e) {
+                // A damaged jar: its entries stay, and nothing else depends on them going.
+                io.github.dcc5480.dragonbackup.core.util.Log.warning("Jar entries no longer needed were left in the store: " + e.getMessage());
             }
             for (String region : regions) {
                 store.deleteRegionIfUnused(region);
@@ -597,6 +604,9 @@ public final class Collector {
     }
 
     private String[] fileDiffBase(String path, int version) throws IOException {
+        if (!Boolean.TRUE.equals(store.isFileDiff(path, version))) {
+            return null;
+        }
         BackupStore.Row row = store.getFile(path, version);
         if (row == null || !row.isDiff) {
             return null;

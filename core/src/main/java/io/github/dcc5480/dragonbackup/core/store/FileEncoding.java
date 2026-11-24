@@ -15,6 +15,7 @@ import java.util.Arrays;
  * an already compressed format ({@link #alreadyCompressed}) when that keeps at most 90% of
  * its size; {@link #SAME_AS}, the same content as another stored full version of 4 KiB or
  * more: LEB128 version, then that version's UTF-8 path (never itself a SAME_AS one).
+ * {@link #JAR}, a jar's recipe, its entries being stored once each in jar_groups.
  * files.size is the file's length (rows written from format 8 on).
  *
  * <p>A file that only grew since its previous version (a log) is stored as a diff of
@@ -29,6 +30,8 @@ public final class FileEncoding {
     public static final int RAW = 0;
     public static final int DEFLATE = 1;
     public static final int SAME_AS = 2;
+    /** A jar stored by entries (format 13): data is its recipe (JarLayout), its entries in jar_groups (JarGroups). */
+    public static final int JAR = 3;
     public static final int APPEND_TAG = 0x03;
     public static final int APPEND_OTHER_TAG = 0x04;
     public static final int MIN_OTHER_APPEND_SIZE = 1 << 20;

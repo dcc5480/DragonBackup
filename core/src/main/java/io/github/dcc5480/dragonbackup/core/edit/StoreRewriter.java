@@ -265,6 +265,13 @@ public final class StoreRewriter {
                 store.deletePart(part.array());
             }
         }
+        if (!changedFiles.isEmpty()) {
+            try {
+                io.github.dcc5480.dragonbackup.core.store.JarGroups.collect(store);  // a replaced jar's entries go
+            } catch (IOException e) {
+                io.github.dcc5480.dragonbackup.core.util.Log.warning("Jar entries no longer needed were left in the store: " + e.getMessage());
+            }
+        }
         store.flush();
         result.storedWhole = storedWhole;
 
@@ -583,6 +590,9 @@ public final class StoreRewriter {
 
     /** {base path, base version} of a file diff (as stored), or null. */
     private String[] fileDiffBase(String path, int version) throws IOException {
+        if (!Boolean.TRUE.equals(store.isFileDiff(path, version))) {
+            return null;
+        }
         BackupStore.Row row = store.getFile(path, version);
         if (row == null || !row.isDiff) {
             return null;

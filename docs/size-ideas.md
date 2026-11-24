@@ -6,6 +6,11 @@ default) and need restore verification that ignores exactly what was dropped.
 
 ## Lossless
 
+### Done in store format 13
+
+Mod jars stored by entries: each entry once, new versions as diffs, in deflated groups, rebuilt
+byte for byte: see "Store format 13" in [java-engine.md](java-engine.md).
+
 ### Done in store format 5
 
 Chunks saved again with only `LastUpdate`/`InhabitedTime` changed, and oversized chunks

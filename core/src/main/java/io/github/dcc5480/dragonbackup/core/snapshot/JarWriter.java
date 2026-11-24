@@ -1,0 +1,654 @@
+package io.github.dcc5480.dragonbackup.core.snapshot;
+
+import io.github.dcc5480.dragonbackup.core.hash.XXHash;
+import io.github.dcc5480.dragonbackup.core.io.Compression;
+import io.github.dcc5480.dragonbackup.core.io.zlib.ExactDeflate;
+import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.ByteDiff;
+import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
+import io.github.dcc5480.dragonbackup.core.store.JarGroups;
+import io.github.dcc5480.dragonbackup.core.store.JarLayout;
+
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+/**
+ * Stores a backup's changed jars by entries (store format 13; java-engine.md, "Jars"). The
+ * backup's workers call {@link #prepare}: an entry whose compressed bytes are stored already
+ * is only hashed, never decompressed; a new one is decompressed, checked to rebuild exactly
+ * and diffed against the same path in the older version of the jar. The writer thread calls
+ * {@link #add} in file order and {@link #finish} at the end, when the groups are written and
+ * only then the jars' rows, so a backup cut off leaves no row naming a group not written.
+ */
+final class JarWriter {
+    /** Jars this large are handled by the writer, one at a time, for the memory they take. */
+    static final int PARALLEL_LIMIT = 8 << 20;
+    /** A larger jar is stored in parts, as any large file: it has to fit in memory to be split. */
+    static final long MAX_JAR = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 3);
+    /** An entry larger than this uncompressed keeps its compressed bytes. */
+    private static final int MAX_CONTENT = 32 << 20;
+    /** Older versions are paired when they share this much of the smaller jar's paths. */
+    private static final double MIN_OVERLAP = 0.5;
+    /** A diff is kept if at most this fraction of the entry. */
+    private static final double DIFF_RATIO = 0.9;
+    private static final int[] LEVELS = {6, 9, 1, 2, 3, 4, 5, 7, 8};
+
+    private final BackupStore store;
+    private final boolean diffs;
+    private final Map<String, Object> prevFiles;
+    private volatile EntryIndex stored;
+    private volatile Older older;
+
+    // The writer thread's.
+    private EntryIndex added;
+    private int nextGroup;
+    private OpenGroup open;
+    private OpenGroup openSkeletons;
+    private final ExecutorService compressor;
+    private final int maxPending;
+    private final Deque<Future<Object[]>> pending = new ArrayDeque<>();
+    private final List<Object[]> rows = new ArrayList<>();
+    private long newBytes;
+    private long newAddedBytes;
+    private long groupBytes;
+
+    JarWriter(BackupStore store, boolean diffs, Map<String, Object> prevFiles, int threads) {
+        this.store = store;
+        this.diffs = diffs;
+        this.prevFiles = prevFiles;
+        int n = Math.max(1, threads);
+        this.compressor = Executors.newFixedThreadPool(n, r -> {
+            Thread t = new Thread(r, "DragonBackup-JarGroups");
+            t.setDaemon(true);
+            return t;
+        });
+        this.maxPending = n + 1;
+    }
+
+    // ------------------------------------------------------------------------------
+    // Finding what is stored (hash, then CRC and length)
+    // ------------------------------------------------------------------------------
+
+    /** Entries by hash, open addressing, in flat arrays. */
+    private static final class EntryIndex {
+        private long[] hashes;
+        private int[] checks;
+        private long[] refs;  // ref + 1; 0: free
+        private int size;
+
+        EntryIndex(int expected) {
+            int capacity = Integer.highestOneBit(Math.max(16, expected * 3 / 2)) << 1;
+            hashes = new long[capacity];
+            checks = new int[capacity];
+            refs = new long[capacity];
+        }
+
+        private static int slot(long hash, int mask) {
+            return (int) (hash ^ hash >>> 32) * 0x9E3779B1 >>> 7 & mask;
+        }
+
+        long find(long hash, int check) {
+            int mask = refs.length - 1;
+            for (int i = slot(hash, mask); refs[i] != 0; i = i + 1 & mask) {
+                if (hashes[i] == hash && checks[i] == check) {
+                    return refs[i] - 1;
+                }
+            }
+            return -1;
+        }
+
+        void put(long hash, int check, long ref) {
+            if ((size + 1) * 4L > refs.length * 3L) {
+                long[] h = hashes;
+                int[] c = checks;
+                long[] r = refs;
+                hashes = new long[r.length * 2];
+                checks = new int[r.length * 2];
+                refs = new long[r.length * 2];
+                size = 0;
+                for (int i = 0; i < r.length; i++) {
+                    if (r[i] != 0) {
+                        put(h[i], c[i], r[i] - 1);
+                    }
+                }
+            }
+            int mask = refs.length - 1;
+            int i = slot(hash, mask);
+            while (refs[i] != 0) {
+                if (hashes[i] == hash && checks[i] == check) {
+                    return;
+                }
+                i = i + 1 & mask;
+            }
+            hashes[i] = hash;
+            checks[i] = check;
+            refs[i] = ref + 1;
+            size++;
+        }
+    }
+
+    private EntryIndex storedIndex(BackupStore reader) throws IOException {
+        EntryIndex index = stored;
+        if (index == null) {
+            synchronized (this) {
+                index = stored;
+                if (index == null) {
+                    index = new EntryIndex(1 << 12);
+                    for (int group : reader.jarGroupIds()) {
+                        JarGroups.Meta m = reader.jarGroupMeta(group);
+                        for (int i = 0; i < m.count; i++) {
+                            if (m.form(i) != JarGroups.FORM_ERASED) {
+                                index.put(m.hash[i], m.check[i], JarGroups.ref(group, i));
+                            }
+                        }
+                    }
+                    stored = index;
+                }
+            }
+        }
+        return index;
+    }
+
+    // ------------------------------------------------------------------------------
+    // Older versions of a jar: the previous snapshot's, paired by the paths they hold
+    // ------------------------------------------------------------------------------
+
+    /** The previous snapshot's jars: for each, its entries' name hashes (sorted) and refs. */
+    private static final class Older {
+        final List<long[]> names = new ArrayList<>();
+        final List<long[]> refs = new ArrayList<>();
+        final List<Long> skeletons = new ArrayList<>();
+        final int[] identifying;
+        private final Map<Long, Integer> byName = new HashMap<>();
+
+        Older(BackupStore reader, Map<String, Object> prevFiles) {
+            List<Integer> counts = new ArrayList<>();
+            for (Map.Entry<String, Object> e : prevFiles.entrySet()) {
+                if (!JarLayout.isJarName(e.getKey())) {
+                    continue;
+                }
+                Manifests.Ref ref = Manifests.parseFileRef(e.getValue());
+                if (ref == null || ref.version == null || ref.removed || ref.isDiff) {
+                    continue;
+                }
+                try {
+                    Object[] row = reader.rawFileRow(reader.storedFileKey(e.getKey(), ref.version), ref.version);
+                    if (row == null || (Integer) row[1] != FileEncoding.JAR) {
+                        continue;
+                    }
+                    Long size = reader.getFileSize(e.getKey(), ref.version);
+                    JarLayout.Recipe r = JarLayout.readRecipe((byte[]) row[0]);
+                    Object[] named = size == null ? null : JarLayout.names(r, reader.jarReader().content(r.skeleton), size);
+                    if (named == null) {
+                        continue;
+                    }
+                    long[] hashes = (long[]) named[0];
+                    boolean[] says = (boolean[]) named[1];
+                    Integer[] order = new Integer[hashes.length];
+                    for (int i = 0; i < order.length; i++) {
+                        order[i] = i;
+                    }
+                    Arrays.sort(order, (a, b) -> Long.compare(hashes[a], hashes[b]));
+                    long[] sorted = new long[hashes.length];
+                    long[] refs = new long[hashes.length];
+                    int count = 0;
+                    int jar = names.size();
+                    for (int i = 0; i < order.length; i++) {
+                        sorted[i] = hashes[order[i]];
+                        refs[i] = r.refs[order[i]];
+                        if (says[order[i]]) {
+                            count++;
+                            byName.putIfAbsent(sorted[i], jar);
+                        }
+                    }
+                    names.add(sorted);
+                    this.refs.add(refs);
+                    skeletons.add(r.skeleton);
+                    counts.add(count);
+                } catch (IOException | RuntimeException ex) {
+                    // A jar that cannot be read is no base: the new one is stored without a diff.
+                }
+            }
+            identifying = new int[counts.size()];
+            for (int i = 0; i < identifying.length; i++) {
+                identifying[i] = counts.get(i);
+            }
+        }
+
+        /** The jar sharing most of the smaller one's paths, or -1. */
+        int pair(JarLayout jar) {
+            Map<Integer, Integer> votes = new HashMap<>();
+            int own = 0;
+            for (int i = 0; i < jar.count; i++) {
+                if (jar.identifying[i]) {
+                    own++;
+                    Integer other = byName.get(jar.nameHash[i]);
+                    if (other != null) {
+                        votes.merge(other, 1, Integer::sum);
+                    }
+                }
+            }
+            int best = -1;
+            double score = 0;
+            for (Map.Entry<Integer, Integer> v : votes.entrySet()) {
+                double s = (double) v.getValue() / Math.max(1, Math.min(own, identifying[v.getKey()]));
+                if (s > score || s == score && v.getKey() < best) {
+                    score = s;
+                    best = v.getKey();
+                }
+            }
+            return score >= MIN_OVERLAP ? best : -1;
+        }
+
+        long refOf(int jar, long nameHash) {
+            int at = Arrays.binarySearch(names.get(jar), nameHash);
+            return at < 0 ? -1 : refs.get(jar)[at];
+        }
+    }
+
+    private Older older(BackupStore reader) {
+        Older o = older;
+        if (o == null) {
+            synchronized (this) {
+                o = older;
+                if (o == null) {
+                    o = new Older(reader, prevFiles);
+                    older = o;
+                }
+            }
+        }
+        return o;
+    }
+
+    // ------------------------------------------------------------------------------
+    // Workers
+    // ------------------------------------------------------------------------------
+
+    /** An entry not stored yet. */
+    private static final class NewEntry {
+        long hash;
+        int check;
+        int form;
+        int contentSize;
+        byte[] held;
+        long base = -1;
+        int step;
+        /** A jar's skeleton: kept in groups of skeletons, read together when jars are paired. */
+        boolean skeleton;
+    }
+
+    /** A jar ready for {@link #add}. */
+    static final class Prepared {
+        final byte[] jar;
+        final JarLayout layout;
+        final long[] refs;
+        final NewEntry[] fresh;
+        /** Where the skeleton is stored, or (skeletonRef -1) what is to be. */
+        long skeletonRef = -1;
+        NewEntry skeleton;
+
+        Prepared(byte[] jar, JarLayout layout) {
+            this.jar = jar;
+            this.layout = layout;
+            this.refs = new long[layout.count];
+            this.fresh = new NewEntry[layout.count];
+        }
+    }
+
+    /** data's entries, or null if it is to be stored as a plain file. */
+    Prepared prepare(byte[] data, BackupStore reader) throws IOException {
+        JarLayout layout = JarLayout.parse(data);
+        if (layout == null) {
+            return null;
+        }
+        EntryIndex index = storedIndex(reader);
+        Older pairs = diffs ? older(reader) : null;
+        int oldJar = pairs == null ? -1 : pairs.pair(layout);
+        Prepared p = new Prepared(data, layout);
+        int[] level = {LEVELS[0]};
+        for (int i = 0; i < layout.count; i++) {
+            long hash = XXHash.xxh3(data, layout.offset[i], layout.length[i]);
+            int check = JarGroups.check(layout.crc[i], layout.length[i]);
+            long ref = index.find(hash, check);
+            if (ref >= 0) {
+                p.refs[i] = ref;
+            } else {
+                p.fresh[i] = fresh(data, layout, i, hash, check, level, pairs, oldJar, reader);
+            }
+        }
+        byte[] skeleton = layout.skeleton(data);
+        long hash = XXHash.xxh3(skeleton);
+        int check = JarGroups.check(0, skeleton.length);
+        p.skeletonRef = index.find(hash, check);
+        if (p.skeletonRef < 0) {
+            p.skeleton = skeletonEntry(skeleton, hash, check, pairs, oldJar, reader);
+        }
+        return p;
+    }
+
+    /** A jar's skeleton as a new entry: a diff of the older version's, which mostly has the same headers. */
+    private NewEntry skeletonEntry(byte[] skeleton, long hash, int check, Older pairs, int oldJar, BackupStore reader) throws IOException {
+        NewEntry e = new NewEntry();
+        e.hash = hash;
+        e.check = check;
+        e.form = JarGroups.FORM_STORED;
+        e.contentSize = skeleton.length;
+        e.held = skeleton;
+        e.skeleton = true;
+        if (oldJar >= 0) {
+            diff(e, skeleton, pairs.skeletons.get(oldJar), reader);
+        }
+        return e;
+    }
+
+    /** A new entry: its form, and what the group is to hold for it. */
+    private NewEntry fresh(byte[] data, JarLayout layout, int i, long hash, int check, int[] level, Older pairs, int oldJar,
+                           BackupStore reader) throws IOException {
+        int off = layout.offset[i];
+        int len = layout.length[i];
+        NewEntry e = new NewEntry();
+        e.hash = hash;
+        e.check = check;
+        byte[] content = null;
+        if (layout.method[i] == 0) {
+            content = Arrays.copyOfRange(data, off, off + len);
+            e.form = JarGroups.FORM_STORED;
+        } else if (layout.rawSize[i] <= MAX_CONTENT) {
+            content = inflated(data, off, len, layout.rawSize[i]);
+            int found = content == null ? -1 : findLevel(content, data, off, len, level[0]);
+            if (found > 0) {
+                e.form = found;
+                level[0] = found;
+            } else {
+                content = null;
+            }
+        }
+        if (content == null) {
+            e.form = JarGroups.FORM_VERBATIM;
+            e.held = Arrays.copyOfRange(data, off, off + len);
+            e.contentSize = len;
+        } else {
+            e.contentSize = content.length;
+            e.held = content;
+            if (oldJar >= 0 && worthDiffing(content)) {
+                diff(e, content, pairs.refOf(oldJar, layout.nameHash[i]), reader);
+            }
+        }
+        return e;
+    }
+
+    /**
+     * The writer thread's way for a large jar: each new entry goes on to its group at once,
+     * so only one is in memory beside the jar. Null if it is to be stored as a plain file.
+     */
+    byte[] addDirect(byte[] data, boolean newFile) throws IOException {
+        JarLayout layout = JarLayout.parse(data);
+        if (layout == null) {
+            return null;
+        }
+        EntryIndex index = storedIndex(store);
+        Older pairs = diffs ? older(store) : null;
+        int oldJar = pairs == null ? -1 : pairs.pair(layout);
+        startSession();
+        long[] refs = new long[layout.count];
+        int[] level = {LEVELS[0]};
+        for (int i = 0; i < layout.count; i++) {
+            long hash = XXHash.xxh3(data, layout.offset[i], layout.length[i]);
+            int check = JarGroups.check(layout.crc[i], layout.length[i]);
+            long ref = index.find(hash, check);
+            if (ref < 0) {
+                ref = added.find(hash, check);
+            }
+            if (ref < 0) {
+                ref = store(fresh(data, layout, i, hash, check, level, pairs, oldJar, store), newFile);
+            }
+            refs[i] = ref;
+        }
+        byte[] skeleton = layout.skeleton(data);
+        long hash = XXHash.xxh3(skeleton);
+        int check = JarGroups.check(0, skeleton.length);
+        long skeletonRef = index.find(hash, check);
+        if (skeletonRef < 0) {
+            skeletonRef = added.find(hash, check);
+        }
+        if (skeletonRef < 0) {
+            skeletonRef = store(skeletonEntry(skeleton, hash, check, pairs, oldJar, store), newFile);
+        }
+        return layout.recipe(refs, skeletonRef);
+    }
+
+    private void startSession() {
+        if (added == null) {
+            added = new EntryIndex(1 << 12);
+            nextGroup = store.nextJarGroup();
+        }
+    }
+
+    private long store(NewEntry e, boolean newFile) throws IOException {
+        int size = e.held.length;
+        long ref = append(e);
+        added.put(e.hash, e.check, ref);
+        newBytes += size;
+        if (newFile) {
+            newAddedBytes += size;
+        }
+        return ref;
+    }
+
+    private static byte[] inflated(byte[] data, int off, int len, int size) {
+        try {
+            byte[] raw = Compression.inflateRaw(data, off, len, null, size);
+            return raw.length == size ? raw : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** The level whose output is these bytes (the jar's last level first), or -1. */
+    private static int findLevel(byte[] content, byte[] data, int off, int len, int first) {
+        if (ExactDeflate.matches(content, data, off, len, first)) {
+            return first;
+        }
+        for (int level : LEVELS) {
+            if (level != first && ExactDeflate.matches(content, data, off, len, level)) {
+                return level;
+            }
+        }
+        return -1;
+    }
+
+    /** Images and sound hardly ever diff, nested jars do. */
+    private static boolean worthDiffing(byte[] content) {
+        return content.length <= ByteDiff.MAX_INPUT
+                && (!FileEncoding.alreadyCompressed(content) || content.length >= 2 && content[0] == 'P' && content[1] == 'K');
+    }
+
+    /**
+     * Makes e a diff of the older version at ref, if that is smaller: of the version a jump
+     * chain gives (diff number n is based on number n - lowbit(n), as chunks and NBT files
+     * are), so a restore applies at most log2(n) diffs.
+     */
+    private void diff(NewEntry e, byte[] content, long ref, BackupStore reader) throws IOException {
+        if (ref < 0) {
+            return;
+        }
+        JarGroups.Reader groups = reader.jarReader();
+        JarGroups.Meta m = groups.meta(JarGroups.group(ref));
+        int index = JarGroups.index(ref);
+        if (index >= m.count || m.form(index) == JarGroups.FORM_VERBATIM || m.form(index) == JarGroups.FORM_ERASED) {
+            return;
+        }
+        int n = m.step[index] + 1;
+        if (n > JarGroups.MAX_STEP) {
+            return;  // the chain goes on from a whole version
+        }
+        int parentStep = n - (n & -n);
+        long base = ref;
+        while (m.step[index] > parentStep) {
+            long next = m.base[index];
+            if (next == 0) {
+                return;
+            }
+            base = next - 1;
+            m = groups.meta(JarGroups.group(base));
+            index = JarGroups.index(base);
+            if (index >= m.count) {
+                return;
+            }
+        }
+        if (m.contentSize[index] > ByteDiff.MAX_INPUT) {
+            return;
+        }
+        byte[] old = groups.content(base);
+        byte[] d = ByteDiff.encode(old, content);
+        if (d == null || d.length > content.length * DIFF_RATIO) {
+            return;
+        }
+        if (!Arrays.equals(ByteDiff.apply(old, d, content.length), content)) {
+            return;  // never stored: the entry is kept whole
+        }
+        e.held = d;
+        e.base = base;
+        e.step = n;
+    }
+
+    // ------------------------------------------------------------------------------
+    // The writer thread
+    // ------------------------------------------------------------------------------
+
+    private static final class OpenGroup {
+        final int id;
+        final List<NewEntry> entries = new ArrayList<>();
+        long size;
+
+        OpenGroup(int id) {
+            this.id = id;
+        }
+    }
+
+    /** The jar's recipe, its new entries being on their way to the store. */
+    byte[] add(Prepared p, boolean newFile) throws IOException {
+        startSession();
+        for (int i = 0; i < p.layout.count; i++) {
+            NewEntry e = p.fresh[i];
+            if (e == null) {
+                continue;
+            }
+            long ref = added.find(e.hash, e.check);
+            if (ref < 0) {
+                ref = store(e, newFile);
+            }
+            p.refs[i] = ref;
+            p.fresh[i] = null;
+        }
+        if (p.skeleton != null) {
+            p.skeletonRef = added.find(p.skeleton.hash, p.skeleton.check);
+            if (p.skeletonRef < 0) {
+                p.skeletonRef = store(p.skeleton, newFile);
+            }
+            p.skeleton = null;
+        }
+        return p.layout.recipe(p.refs, p.skeletonRef);
+    }
+
+    private long append(NewEntry e) throws IOException {
+        OpenGroup g = e.skeleton ? openSkeletons : open;
+        if (g != null && (g.size + e.held.length > JarGroups.GROUP_SIZE || g.entries.size() >= JarGroups.MAX_ENTRIES)) {
+            seal(g);
+            g = null;
+        }
+        if (g == null) {
+            g = new OpenGroup(nextGroup++);
+            if (e.skeleton) {
+                openSkeletons = g;
+            } else {
+                open = g;
+            }
+        }
+        g.entries.add(e);
+        g.size += e.held.length;
+        return JarGroups.ref(g.id, g.entries.size() - 1);
+    }
+
+    private void seal(OpenGroup g) throws IOException {
+        if (g == null) {
+            return;
+        }
+        if (g == open) {
+            open = null;
+        } else {
+            openSkeletons = null;
+        }
+        while (pending.size() >= maxPending) {
+            writeOldest();
+        }
+        pending.add(compressor.submit(() -> {
+            JarGroups.Meta m = new JarGroups.Meta(g.entries.size());
+            byte[] held = new byte[(int) g.size];
+            int at = 0;
+            for (int i = 0; i < m.count; i++) {
+                NewEntry e = g.entries.get(i);
+                m.form[i] = (byte) e.form;
+                m.contentSize[i] = e.contentSize;
+                m.heldSize[i] = e.held.length;
+                m.hash[i] = e.hash;
+                m.check[i] = e.check;
+                m.base[i] = e.base + 1;
+                m.step[i] = e.step;
+                System.arraycopy(e.held, 0, held, at, e.held.length);
+                at += e.held.length;
+                e.held = null;
+            }
+            return new Object[]{g.id, m.encode(), Compression.deflate(held, 9, true)};
+        }));
+    }
+
+    private void writeOldest() throws IOException {
+        try {
+            Object[] done = pending.poll().get();
+            byte[] meta = (byte[]) done[1];
+            byte[] data = (byte[]) done[2];
+            store.putJarGroup((Integer) done[0], meta, data);
+            groupBytes += meta.length + data.length;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Backup interrupted", e);
+        } catch (ExecutionException e) {
+            throw new IOException("Cannot compress a jar group: " + e.getCause(), e.getCause());
+        }
+    }
+
+    /** Records a jar's row, written by finish once every group it names is stored. */
+    void row(String key, int version, byte[] recipe, byte[] hash, long size) {
+        rows.add(new Object[]{key, version, recipe, hash, size});
+    }
+
+    /** Writes what is left of the groups, then the jars' rows. {group bytes, those of files new here}. */
+    long[] finish() throws IOException {
+        seal(open);
+        seal(openSkeletons);
+        while (!pending.isEmpty()) {
+            writeOldest();
+        }
+        for (Object[] r : rows) {
+            store.putFile((String) r[0], (Integer) r[1], (byte[]) r[2], false, (byte[]) r[3], false, FileEncoding.JAR, (Long) r[4]);
+        }
+        rows.clear();
+        long ofNew = newBytes == 0 ? 0 : (long) ((double) groupBytes * newAddedBytes / newBytes);
+        return new long[]{groupBytes, ofNew};
+    }
+
+    void close() {
+        compressor.shutdownNow();
+    }
+}

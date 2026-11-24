@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.edit;
 
 import io.github.dcc5480.dragonbackup.core.snapshot.Chains;
+import io.github.dcc5480.dragonbackup.core.snapshot.LargeFiles;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.ScanPolicy;
 import io.github.dcc5480.dragonbackup.core.snapshot.SnapshotCreator;
@@ -438,6 +439,27 @@ public final class PartMover {
             }
             byte[] data = (byte[]) raw[0];
             String other = null;
+            if ((int) raw[1] == FileEncoding.JAR) {
+                // Its entries are in the other part's groups: stored whole where it is now.
+                if (LargeFiles.isLargeVersion(source, key, version, source.getFile(key, version))) {
+                    LargeFiles.PartWriter parts = new LargeFiles.PartWriter(target);
+                    byte[] keys;
+                    try (java.io.InputStream in = LargeFiles.openVersion(source, key, version, true)) {
+                        keys = LargeFiles.read(in, parts);
+                    }
+                    target.putFile(key, version, keys, false, LargeFiles.contentHash(keys), true, FileEncoding.RAW, parts.size);
+                    stored++;
+                    continue;
+                }
+                byte[] content = fullData(source, key, version);
+                if (content == null) {
+                    throw new IOException(key + " v" + version + " cannot be read where it is: nothing was taken out of where it was");
+                }
+                FileEncoding.Encoded encoded = FileEncoding.encodeFull(content);
+                target.putFile(key, version, encoded.data, false, source.getFileHash(key, version), false, encoded.encoding, (long) content.length);
+                stored++;
+                continue;
+            }
             if ((int) raw[1] == FileEncoding.SAME_AS) {
                 other = FileEncoding.decodeSameAs(data).path;
             } else if ((boolean) raw[2] && FileEncoding.isAppend(data)) {

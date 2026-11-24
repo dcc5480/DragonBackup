@@ -9,6 +9,7 @@ import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
+import io.github.dcc5480.dragonbackup.core.store.JarLayout;
 import io.github.dcc5480.dragonbackup.core.util.ChunkMap;
 import io.github.dcc5480.dragonbackup.core.util.FileAttrs;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
@@ -168,6 +169,8 @@ public final class SnapshotCreator {
 
     private final List<BackupStore> readers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<BackupStore> reader = new ThreadLocal<>();
+    /** Stores this backup's changed jars by entries; null for a private part or a chunk range. */
+    private JarWriter jars;
     /** Changed chunks so far, and whether one did not compress again to its own bytes (see checkCompression). */
     private final java.util.concurrent.atomic.AtomicLong changedChunks = new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean compressedDifferently;
@@ -652,6 +655,7 @@ public final class SnapshotCreator {
                 }
             }
             files.sort(SourceScan::compareParts);
+            jars = opt.privatePart || range != null ? null : new JarWriter(store, opt.enableDiffs, prevFiles, opt.threads);
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
@@ -669,6 +673,14 @@ public final class SnapshotCreator {
                     opt.onFileProcessed.accept(fr.sourceBytes);
                 }
             });
+            if (jars != null) {
+                // The groups, then the rows naming them. Their compressed size counts as the jars'.
+                long[] written = jars.finish();
+                stats.addedFilesSize += written[1];
+                stats.binAddedSize += written[1];
+                stats.updatedFilesSize += written[0] - written[1];
+                stats.binUpdatedSize += written[0] - written[1];
+            }
             if (!unreadFiles.isEmpty()) {
                 warn(unreadFiles.size() + " file(s) could not be read and are not in this backup: " + some(unreadFiles, 5));
             }
@@ -680,6 +692,9 @@ public final class SnapshotCreator {
             }
         } finally {
             pool.shutdownNow();
+            if (jars != null) {
+                jars.close();
+            }
             synchronized (readers) {
                 for (BackupStore r : readers) {
                     try {
@@ -1774,6 +1789,12 @@ public final class SnapshotCreator {
         String sample;
         /** The file's bytes, while the writer may still find a stored version with the same content. */
         byte[] raw;
+        /** A jar stored by entries, prepared; or its bytes, if it is for the writer to prepare (a large one). */
+        JarWriter.Prepared jar;
+        byte[] jarBytes;
+        /** A large jar for the writer to read and split (its bytes are read once, there), and where it is. */
+        Path largeJar;
+        Path largeJarPath;
         String result = "";
         boolean nbt;
         long storedSize;
@@ -1784,10 +1805,38 @@ public final class SnapshotCreator {
     }
 
     private void writeFile(FileResult fr) {
-        if (fr.large != null || fr.data != null) {
+        if (fr.largeJar != null) {
+            readLargeJar(fr);
+        }
+        byte[] recipe = null;
+        if (fr.jarBytes != null) {
+            recipe = addJarDirectly(fr.jarBytes, "added".equals(fr.result));
+            if (recipe == null && fr.largeJarPath != null) {
+                fr.large = fr.largeJarPath;  // not split: stored in parts
+            } else if (recipe == null) {
+                FileEncoding.Encoded encoded = FileEncoding.encodeFull(fr.jarBytes);
+                fr.data = encoded.data;
+                fr.encoding = encoded.encoding;
+                fr.storedSize = encoded.data.length;
+                fr.raw = fr.jarBytes;
+            }
+            fr.jarBytes = null;
+        }
+        if (fr.large != null || fr.data != null || fr.jar != null || recipe != null) {
             markWriting();
         }
-        if (fr.large != null) {
+        if (fr.jar != null || recipe != null) {
+            try {
+                if (recipe == null) {
+                    recipe = jars.add(fr.jar, "added".equals(fr.result));
+                }
+                jars.row(fr.key, version, recipe, fr.hash, fr.size);
+                fr.storedSize = recipe.length;
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            fr.jar = null;
+        } else if (fr.large != null) {
             try {
                 LargeFiles.PartWriter parts = new LargeFiles.PartWriter(store);
                 byte[] keys = LargeFiles.read(fr.large, parts);
@@ -2064,6 +2113,13 @@ public final class SnapshotCreator {
                     return fr;
                 }
             }
+            if (jars != null && JarLayout.isJarName(fr.key) && size >= JarWriter.PARALLEL_LIMIT && size <= JarWriter.MAX_JAR) {
+                // Read once, by the writer: only one jar this large is in memory at a time.
+                fr.largeJar = path;
+                fr.mode = mode;
+                fr.time = (System.nanoTime() - t0) / 1e9;
+                return fr;
+            }
             if (LargeFiles.isLarge(size)) {
                 processLargeFile(fr, path, size, mode);
                 fr.sample = sample(path, size);
@@ -2138,7 +2194,14 @@ public final class SnapshotCreator {
                     && data.length >= FileEncoding.MIN_OTHER_APPEND_SIZE && !FileEncoding.alreadyCompressed(data)) {
                 otherPathAppend(reader, fr, data, mode);
             }
-            if (!identical && fr.data == null) {
+            if (!identical && fr.data == null && jars != null && JarLayout.isJarName(fr.key)) {
+                fr.jar = prepareJar(data, reader);
+            }
+            boolean byEntries = fr.jar != null;
+            if (!identical && byEntries) {
+                fr.entry = Manifests.fileEntry((long) version, mode);
+                fr.result = prev != null ? "updated" : "added";
+            } else if (!identical && fr.data == null) {
                 FileEncoding.Encoded encoded = FileEncoding.encodeFull(data);
                 fr.data = encoded.data;
                 fr.encoding = encoded.encoding;
@@ -2149,7 +2212,7 @@ public final class SnapshotCreator {
             if (!identical) {
                 fr.size = (long) data.length;
                 fr.mode = mode;
-                fr.raw = data.length >= FileEncoding.MIN_DEDUP_SIZE ? data : null;
+                fr.raw = !byEntries && data.length >= FileEncoding.MIN_DEDUP_SIZE ? data : null;
                 if (fr.isDiff) {
                     fr.wholeSize = FileEncoding.encodeFull(data).data.length;
                 }
@@ -2165,6 +2228,68 @@ public final class SnapshotCreator {
         }
         fr.time = (System.nanoTime() - t0) / 1e9;
         return fr;
+    }
+
+    /** As prepareJar, for the writer thread: a large jar's recipe, or null to store it as a plain file. */
+    private byte[] addJarDirectly(byte[] data, boolean newFile) {
+        try {
+            return jars.addDirect(data, newFile);
+        } catch (IOException | RuntimeException e) {
+            Log.warning("A jar is stored whole: " + e);
+            return null;
+        }
+    }
+
+    /**
+     * A jar of JarWriter.PARALLEL_LIMIT bytes or more, read once here, in the writer, where only
+     * one is in memory at a time: unchanged if its hash is the previous version's, else split
+     * (writeFile), or stored as any other file if it cannot be.
+     */
+    private void readLargeJar(FileResult fr) {
+        Path path = fr.largeJar;
+        fr.largeJar = null;
+        Object prevInfo = prevFiles.get(fr.key);
+        Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
+        if (prev != null && prev.version == null) {
+            prev = null;
+        }
+        try {
+            byte[] data = FileOps.readAllBytes(path);
+            boolean large = LargeFiles.isLarge(data.length);
+            fr.hash = large ? LargeFiles.contentHash(LargeFiles.read(new java.io.ByteArrayInputStream(data), null)) : XXHash.xxh3Digest(data);
+            fr.sample = sample(data);
+            if (!large) {
+                fr.attrs = FileAttrs.read(path, data);
+            }
+            if (prev != null && Arrays.equals(store.getFileHash(fr.key, prev.version), fr.hash)) {
+                fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), fr.mode);
+                fr.result = "unchanged";
+                return;
+            }
+            fr.entry = Manifests.fileEntry((long) version, fr.mode);
+            fr.result = prev != null ? "updated" : "added";
+            fr.size = (long) data.length;
+            fr.storedSize = data.length;
+            fr.jarBytes = data;
+            fr.largeJarPath = large ? path : null;
+        } catch (FileOps.Unavailable e) {
+            throw new java.io.UncheckedIOException(unavailable(fr.key, e));
+        } catch (IOException | RuntimeException e) {
+            Map<String, Object> err = new LinkedHashMap<>();
+            err.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
+            fr.entry = err;
+            fr.result = "";
+        }
+    }
+
+    /** A jar's entries, or null to store it as a plain file (it cannot be read as a zip, or an older version cannot be read). */
+    private JarWriter.Prepared prepareJar(byte[] data, BackupStore from) {
+        try {
+            return jars.prepare(data, from);
+        } catch (IOException | RuntimeException e) {
+            Log.warning("A jar is stored whole: " + e);
+            return null;
+        }
     }
 
     /**

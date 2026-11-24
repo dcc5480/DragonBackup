@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.snapshot;
 
 import io.github.dcc5480.dragonbackup.core.io.RegionWriter;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 import io.github.dcc5480.dragonbackup.core.store.PortableNames;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.util.FileAttrs;
@@ -773,7 +774,7 @@ public final class Restorer {
             }
             return false;
         }
-        try {
+        try (JarGroups.Hold hold = JarGroups.hold(reader, key, ref.version)) {
             BackupStore.Row row = ref.isDiff ? null : reader.getFile(key, ref.version);
             if (row != null && row.parts || ref.isDiff && LargeFiles.isLargeVersion(reader, key, ref.version, null)) {
                 // Written as it is rebuilt; a mismatch with the recorded hash throws at the end.

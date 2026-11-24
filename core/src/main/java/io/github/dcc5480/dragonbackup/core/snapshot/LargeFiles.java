@@ -310,8 +310,8 @@ public final class LargeFiles {
         if (!row.parts) {
             throw new IOException(key + " v" + version + ": its diff chain is broken");
         }
-        return new VersionStream(open(reader, key, row.data), diffs, check ? reader.getFileHash(key, version) : null,
-                key + " v" + version);
+        InputStream first = row.jar ? reader.jarReader().open(row.data, reader.getFileSize(key, current)) : open(reader, key, row.data);
+        return new VersionStream(first, diffs, check ? reader.getFileHash(key, version) : null, key + " v" + version);
     }
 
     /** See {@link #openVersion}. */

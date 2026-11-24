@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.hash.XXHash;
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
 import java.io.IOException;
@@ -600,7 +601,7 @@ public final class Validator {
         }
         boolean isNbt = nbtExt && ChunkDiffs.isNbtData(origData);
         BackupStore reader = reader();
-        BackupStore.Row row = reader.getFile(key, ref.version);
+        BackupStore.Row row = reader.getFileInfo(key, ref.version);
         if (row == null) {
             countFile(result, nbtExt, false, key + " - Not found in store");
             return;
@@ -610,20 +611,29 @@ public final class Validator {
             countFile(result, isNbt, ok, key + " - content differs from snapshot");
             return;
         }
-        byte[] stored;
-        try {
-            stored = ref.isDiff ? Chains.fileData(reader, key, ref.version) : row.data;
-        } catch (Exception | StackOverflowError e) {
+        try (JarGroups.Hold hold = JarGroups.hold(reader, key, ref.version)) {
+            byte[] stored;
+            try {
+                if (ref.isDiff) {
+                    stored = Chains.fileData(reader, key, ref.version);
+                } else {
+                    BackupStore.Row whole = reader.getFile(key, ref.version);
+                    stored = whole == null ? null : whole.data;
+                }
+            } catch (Exception | StackOverflowError e) {
+                countFile(result, nbtExt, false, key + " - Error loading from store: " + e);
+                return;
+            }
+            if (stored == null) {
+                countFile(result, nbtExt, false, key + " - Not found in store");
+                return;
+            }
+            boolean ok = Arrays.equals(origData, stored);
+            countFile(result, isNbt, ok, key + " - " + (ok ? "" : (origData.length != stored.length
+                    ? "Size mismatch: " + origData.length + " vs " + stored.length : "content differs")));
+        } catch (IOException e) {
             countFile(result, nbtExt, false, key + " - Error loading from store: " + e);
-            return;
         }
-        if (stored == null) {
-            countFile(result, nbtExt, false, key + " - Not found in store");
-            return;
-        }
-        boolean ok = Arrays.equals(origData, stored);
-        countFile(result, isNbt, ok, key + " - " + (ok ? "" : (origData.length != stored.length
-                ? "Size mismatch: " + origData.length + " vs " + stored.length : "content differs")));
     }
 
     /** A large file (see LargeFiles), compared part by part, never read whole. */

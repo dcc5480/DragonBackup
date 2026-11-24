@@ -1,0 +1,417 @@
+"""Jars stored by entries (store format 13): each entry once, new versions as diffs, and every
+jar restored byte for byte, whatever kind of zip it is."""
+import hashlib
+import io
+import random
+import sqlite3
+import struct
+import subprocess
+import zipfile
+import zlib
+from pathlib import Path
+
+import pytest
+from conftest import cli
+from java_cli import java_command, java_env
+from make_store_fixture import write_world
+
+
+def noise(seed: int, size: int) -> bytes:
+    return random.Random(seed).randbytes(size)
+
+
+def text(seed: int, size: int) -> bytes:
+    r = random.Random(seed)
+    words = [b'minecraft:stone', b'public static final', b'java/lang/Object', b'ResourceLocation', b'getBlockState', b'{"parent":']
+    out = bytearray()
+    while len(out) < size:
+        out += r.choice(words) + b' ' + str(r.randrange(1000)).encode() + b'\n'
+    return bytes(out[:size])
+
+
+def jar(entries: dict, method=zipfile.ZIP_DEFLATED, level=6, comment=b'') -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as z:
+        z.comment = comment
+        for name, data in entries.items():
+            info = zipfile.ZipInfo(name, (2026, 1, 2, 3, 4, 6))
+            info.compress_type = method
+            z.writestr(info, data, compresslevel=level)
+    return out.getvalue()
+
+
+def mod(version: int) -> dict:
+    """A mod's jar contents: most classes the same from version to version, one edited, one new."""
+    entries = {'META-INF/MANIFEST.MF': b'Manifest-Version: 1.0\nImplementation-Version: %d\n' % version}
+    for i in range(40):
+        entries[f'com/example/mod/Class{i}.class'] = text(i, 3000)
+    edited = bytearray(text(100, 40000))
+    edited[20000:20010] = b'version%03d' % version
+    entries['com/example/mod/Edited.class'] = bytes(edited)
+    entries[f'com/example/mod/New{version}.class'] = text(1000 + version, 2000)
+    return entries
+
+
+def backup(store, world):
+    p = cli('--store', store, 'backup', world, '--no-environment')
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
+def hashes(root: Path) -> dict:
+    return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.rglob('*')) if p.is_file()}
+
+
+def check_all(tmp_path, store, expected: list, label='r', versions=None):
+    p = cli('--store', store, 'verify', 'all', '--deep')
+    assert p.returncode == 0, p.stdout + p.stderr
+    for i, want in enumerate(expected):
+        if want is None:
+            continue
+        out = tmp_path / f'{label}{i}'
+        p = cli('--store', store, 'restore', i if versions is None else versions[i], out)
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert hashes(out) == want, f'snapshot {i} restored differently'
+
+
+def db(store) -> sqlite3.Connection:
+    return sqlite3.connect(f'file:{Path(store) / "store.db"}?mode=ro', uri=True)
+
+
+def held_bytes(store) -> bytes:
+    """Everything the store's jar groups hold, inflated."""
+    with db(store) as c:
+        return b''.join(zlib.decompress(d, -15) for (d,) in c.execute('SELECT data FROM jar_groups'))
+
+
+def test_versions_of_a_renamed_jar_share_entries_and_restore_exactly(tmp_path):
+    world = tmp_path / 'world'
+    (world / 'mods').mkdir(parents=True)
+    (world / 'level.dat').write_bytes(b'a world')
+    store = tmp_path / 'store'
+    expected = []
+    for version in range(4):
+        for old in (world / 'mods').glob('*'):
+            old.unlink()
+        (world / 'mods' / f'example-1.{version}.jar').write_bytes(jar(mod(version)))
+        backup(store, world)
+        expected.append(hashes(world))
+    with db(store) as c:
+        assert c.execute('SELECT value FROM store_meta WHERE key = "format_version"').fetchone()[0] == '13'
+        assert c.execute('SELECT count(*) FROM files WHERE encoding = 3').fetchone()[0] == 4
+        assert c.execute('SELECT count(*) FROM files WHERE path LIKE "%.jar" AND encoding != 3').fetchone()[0] == 0
+        stored = c.execute('SELECT sum(length(meta)) + sum(length(data)) FROM jar_groups').fetchone()[0]
+        recipes = c.execute('SELECT sum(length(data)) FROM files WHERE encoding = 3').fetchone()[0]
+    one = len(jar(mod(0)))
+    assert stored + recipes < one * 1.35, 'later versions should cost a small part of a whole jar'
+    # The edited class, 40 KB, was diffed: the groups hold it whole once.
+    held = held_bytes(store)
+    assert held.count(text(100, 40000)[:15000]) == 1
+    check_all(tmp_path, store, expected)
+
+
+@pytest.mark.parametrize('level', [1, 6, 9])
+def test_any_deflate_level_rebuilds_exactly(tmp_path, level):
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'a.jar').write_bytes(jar({f'f{i}': text(i, 70000) for i in range(3)}, level=level))
+    store = tmp_path / 'store'
+    backup(store, world)
+    held = held_bytes(store)
+    assert text(1, 70000) in held, 'the entry is held decompressed'
+    check_all(tmp_path, store, [hashes(world)])
+
+
+def zlib_ng_like(entries: dict) -> bytes:
+    """A zip whose deflate streams standard zlib at no level writes (another memLevel)."""
+    out = io.BytesIO()
+    offsets = []
+    for name, data in entries.items():
+        c = zlib.compressobj(6, zlib.DEFLATED, -15, 9)
+        body = c.compress(data) + c.flush()
+        n = name.encode()
+        offsets.append((n, out.tell(), zlib.crc32(data), len(body), len(data)))
+        out.write(struct.pack('<IHHHHHIIIHH', 0x04034b50, 20, 0, 8, 0, 0, zlib.crc32(data), len(body), len(data), len(n), 0) + n + body)
+    start = out.tell()
+    for n, off, crc, cs, us in offsets:
+        out.write(struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, 20, 20, 0, 8, 0, 0, crc, cs, us, len(n), 0, 0, 0, 0, 0, off) + n)
+    size = out.tell() - start
+    out.write(struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(offsets), len(offsets), size, start, 0))
+    return out.getvalue()
+
+
+def with_data_descriptors() -> bytes:
+    class Unseekable(io.RawIOBase):
+        def __init__(self):
+            self.data = bytearray()
+
+        def writable(self):
+            return True
+
+        def write(self, b):
+            self.data += bytes(b)
+            return len(b)
+    target = Unseekable()
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('a.class', text(1, 5000))
+        z.writestr('b.class', text(2, 5000))
+    return bytes(target.data)
+
+
+def overlapping() -> bytes:
+    """Two central directory records naming the same bytes."""
+    data = bytearray(jar({'a.txt': text(5, 2000)}))
+    end = data.rfind(b'PK\x05\x06')
+    cd = struct.unpack('<I', data[end + 16:end + 20])[0]
+    record = bytes(data[cd:end])
+    copy = record.replace(b'a.txt', b'b.txt')
+    tail = bytearray(data[end:])
+    tail[8:10] = struct.pack('<H', 2)
+    tail[10:12] = struct.pack('<H', 2)
+    tail[12:16] = struct.pack('<I', len(record) * 2)
+    return bytes(data[:end]) + copy + bytes(tail)
+
+
+def encrypted_flag() -> bytes:
+    data = bytearray(jar({'a.txt': text(6, 1000)}))
+    data[6] |= 1
+    cd = data.rfind(b'PK\x01\x02')
+    data[cd + 8] |= 1
+    return bytes(data)
+
+
+def zip64() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        with z.open('big.txt', 'w', force_zip64=True) as f:
+            f.write(text(7, 5000))
+    # A zip64 end record, as very large or many-entry jars have.
+    data = out.getvalue()
+    end = data.rfind(b'PK\x05\x06')
+    z64 = struct.pack('<IQHHIIQQQQ', 0x06064b50, 44, 45, 45, 0, 0, 1, 1, end - data.rfind(b'PK\x01\x02'), data.rfind(b'PK\x01\x02'))
+    locator = struct.pack('<IIQI', 0x07064b50, 0, end, 1)
+    return data[:end] + z64 + locator + data[end:]
+
+
+ODD_JARS = {
+    'stored': lambda: jar({'a.png': noise(1, 9000), 'b.txt': text(2, 9000)}, method=zipfile.ZIP_STORED),
+    'mixed levels': lambda: jar({'a': text(3, 9000)}, level=1)[:0] + jar({'a': text(3, 9000), 'b': text(4, 80000)}, level=9),
+    'comment': lambda: jar({'a': text(5, 3000)}, comment=b'a jar comment'),
+    'prefix before the zip': lambda: b'#!/bin/sh\nexec java -jar "$0"\n' + jar({'a': text(6, 3000)}),
+    'another deflate': lambda: zlib_ng_like({'a.class': text(7, 90000), 'b.class': text(8, 1000)}),
+    'data descriptors': with_data_descriptors,
+    'overlapping entries': overlapping,
+    'encrypted flag': encrypted_flag,
+    'zip64': zip64,
+    'empty entries': lambda: jar({'empty': b'', 'folder/': b'', 'a': text(9, 100)}),
+    'duplicate names': lambda: _duplicates(),
+    'not a zip': lambda: b'PK\x03\x04 not really a zip' * 100,
+    'cut off': lambda: jar({'a': text(10, 9000)})[:5000],
+    'empty file': lambda: b'',
+    'trailing bytes': lambda: jar({'a': text(11, 3000)}) + b'trailing',
+}
+
+
+def _duplicates() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            z.writestr('same.txt', text(12, 2000))
+            z.writestr('same.txt', text(13, 2000))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize('kind', sorted(ODD_JARS))
+def test_odd_jars_restore_byte_for_byte(tmp_path, kind):
+    world = tmp_path / 'world'
+    world.mkdir()
+    data = ODD_JARS[kind]()
+    (world / 'odd.jar').write_bytes(data)
+    (world / 'plain.txt').write_bytes(b'x')
+    store = tmp_path / 'store'
+    backup(store, world)
+    first = hashes(world)
+    (world / 'odd.jar').write_bytes(data + b'' if kind in ('not a zip', 'empty file', 'cut off') else data)
+    (world / 'plain.txt').write_bytes(b'y')
+    backup(store, world)
+    check_all(tmp_path, store, [first, hashes(world)])
+
+
+def test_a_jar_over_the_large_file_size_is_split_and_restored(tmp_path):
+    world = tmp_path / 'world'
+    world.mkdir()
+    entries = {f'assets/f{i}.bin': noise(i, 1 << 20) for i in range(70)}
+    entries['code.class'] = text(1, 50000)
+    big = jar(entries, method=zipfile.ZIP_STORED)
+    assert len(big) > 64 << 20
+    (world / 'big.jar').write_bytes(big)
+    store = tmp_path / 'store'
+    backup(store, world)
+    first = hashes(world)
+    entries['code.class'] = text(2, 50000)
+    (world / 'big.jar').write_bytes(jar(entries, method=zipfile.ZIP_STORED))
+    backup(store, world)
+    with db(store) as c:
+        assert [r[0] for r in c.execute('SELECT encoding FROM files WHERE path = "big.jar" ORDER BY version')] == [3, 3]
+        assert c.execute('SELECT count(*) FROM file_parts').fetchone()[0] == 0
+        stored = c.execute('SELECT sum(length(data)) FROM jar_groups').fetchone()[0]
+    assert stored < len(big) * 1.05, 'the second version shares the first one\'s entries'
+    check_all(tmp_path, store, [first, hashes(world)])
+
+
+def test_deleted_jars_leave_nothing_behind(tmp_path):
+    world = tmp_path / 'world'
+    world.mkdir()
+    secret = b'THE-DELETED-ENTRY-' + text(50, 5000)
+    keep = text(51, 5000)
+    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'secret.class': secret}))
+    store = tmp_path / 'store'
+    backup(store, world)
+    assert b'THE-DELETED-ENTRY-' in held_bytes(store)
+    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'other.class': text(52, 800)}))
+    backup(store, world)
+    last = hashes(world)
+    p = cli('--store', store, 'delete', '0')
+    assert p.returncode == 0, p.stdout + p.stderr
+    held = held_bytes(store)
+    assert b'THE-DELETED-ENTRY-' not in held, 'a deleted entry\'s bytes stay nowhere'
+    assert keep in held
+    p = cli('--store', store, 'verify', 'all', '--deep')
+    assert p.returncode == 0, p.stdout + p.stderr
+    out = tmp_path / 'after'
+    assert cli('--store', store, 'restore', '1', out).returncode == 0
+    assert hashes(out) == last
+    # A backup after the delete goes on from what is left.
+    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'third.class': text(53, 900)}))
+    backup(store, world)
+    out = tmp_path / 'third'
+    assert cli('--store', store, 'restore', '2', out).returncode == 0
+    assert hashes(out) == hashes(world)
+
+
+def test_removing_every_jar_removes_its_groups(tmp_path):
+    world = tmp_path / 'world'
+    (world / 'mods').mkdir(parents=True)
+    (world / 'level.dat').write_bytes(b'a world')
+    (world / 'mods' / 'a.jar').write_bytes(jar({'a.class': text(1, 9000)}))
+    store = tmp_path / 'store'
+    backup(store, world)
+    p = cli('--store', store, 'remove', '--path', 'mods/')
+    assert p.returncode == 0, p.stdout + p.stderr
+    with db(store) as c:
+        assert c.execute('SELECT count(*) FROM jar_groups').fetchone()[0] == 0
+
+
+def test_a_diff_base_stays_while_a_later_version_needs_it(tmp_path):
+    world = tmp_path / 'world'
+    world.mkdir()
+    store = tmp_path / 'store'
+    expected = []
+    for version in range(6):
+        (world / 'm.jar').write_bytes(jar(mod(version)))
+        backup(store, world)
+        expected.append(hashes(world))
+    assert cli('--store', store, 'delete', '1,2,4').returncode == 0
+    p = cli('--store', store, 'verify', 'all', '--deep')
+    assert p.returncode == 0, p.stdout + p.stderr
+    for shown, kept in enumerate((0, 3, 5)):
+        out = tmp_path / f'k{kept}'
+        p = cli('--store', store, 'restore', kept, out)
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert hashes(out) == expected[kept], f'snapshot {kept}'
+
+
+def test_damage_in_a_group_is_reported_not_restored(tmp_path):
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'a.jar').write_bytes(jar({'a.class': text(1, 30000)}))
+    store = tmp_path / 'store'
+    backup(store, world)
+    with sqlite3.connect(store / 'store.db') as c:
+        g, data = c.execute('SELECT id, data FROM jar_groups').fetchone()
+        broken = bytearray(data)
+        broken[len(broken) // 2] ^= 0x55
+        c.execute('UPDATE jar_groups SET data = ? WHERE id = ?', (bytes(broken), g))
+    assert cli('--store', store, 'verify', 'all', '--deep').returncode != 0
+    out = tmp_path / 'r'
+    assert cli('--store', store, 'restore', '0', out).returncode != 0
+    assert not (out / 'a.jar').exists() or hashes(out).get('a.jar') != hashes(world)['a.jar']
+
+
+def test_jars_move_between_the_store_and_its_private_part(tmp_path):
+    world = tmp_path / 'world'
+    (world / 'mods').mkdir(parents=True)
+    (world / 'level.dat').write_bytes(b'a world')
+    (world / 'mods' / 'a.jar').write_bytes(jar({'a.class': text(1, 9000), 'b.class': text(2, 9000)}))
+    (world / 'mods' / 'b.jar').write_bytes(jar({'a.class': text(1, 9000), 'c.class': text(3, 9000)}))
+    store = tmp_path / 'store'
+    backup(store, world)
+    want = hashes(world)
+    p = cli('--store', store, 'move-private', '--path', 'mods/a.jar')
+    assert p.returncode == 0, p.stdout + p.stderr
+    p = cli('--store', store, 'verify', 'all', '--deep')
+    assert p.returncode == 0, p.stdout + p.stderr
+    out = tmp_path / 'r1'
+    assert cli('--store', store, 'restore', '0', out).returncode == 0
+    assert hashes(out) == want
+    p = cli('--store', store, 'move-main', '--path', 'mods/a.jar')
+    assert p.returncode == 0, p.stdout + p.stderr
+    out = tmp_path / 'r2'
+    assert cli('--store', store, 'restore', '0', out).returncode == 0
+    assert hashes(out) == want
+
+
+def test_a_mirror_holds_the_jar_groups_and_can_restore(tmp_path):
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'a.jar').write_bytes(jar(mod(0)))
+    store = tmp_path / 'store'
+    mirror = tmp_path / 'mirror'
+    p = cli('--store', store, 'backup', world, '--no-environment', '--mirror', mirror)
+    assert p.returncode == 0, p.stdout + p.stderr
+    (world / 'a.jar').write_bytes(jar(mod(1)))
+    p = cli('--store', store, 'backup', world, '--no-environment', '--mirror', mirror)
+    assert p.returncode == 0, p.stdout + p.stderr
+    p = cli('--store', mirror / 'store', 'verify', 'all', '--deep')
+    assert p.returncode == 0, p.stdout + p.stderr
+    out = tmp_path / 'r'
+    assert cli('--store', mirror / 'store', 'restore', '1', out).returncode == 0
+    assert hashes(out) == hashes(world)
+
+
+def test_an_older_store_goes_on_with_its_jars_as_they_are(tmp_path):
+    """Rows of format 12 stay readable; new versions go by entries."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'a.jar').write_bytes(jar(mod(0)))
+    store = tmp_path / 'store'
+    backup(store, world)
+    first = hashes(world)
+    # The first version as format 12 stored it: whole, deflated or not.
+    data = (world / 'a.jar').read_bytes()
+    with sqlite3.connect(store / 'store.db') as c:
+        c.execute('UPDATE files SET data = ?, encoding = 0 WHERE path = "a.jar"', (data,))
+        c.execute('DELETE FROM jar_groups')
+        c.execute('UPDATE store_meta SET value = "12" WHERE key = "format_version"')
+    (world / 'a.jar').write_bytes(jar(mod(1)))
+    backup(store, world)
+    with db(store) as c:
+        assert [r[0] for r in c.execute('SELECT encoding FROM files WHERE path = "a.jar" ORDER BY version')] == [0, 3]
+    check_all(tmp_path, store, [first, hashes(world)])
+
+
+def test_chunks_restore_the_same_with_the_engines_own_deflate(tmp_path):
+    """The fallback for a Java whose zlib writes other bytes: restored chunks are the same."""
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    for index in range(3):
+        write_world(world, index)
+        backup(store, world)
+    for version in range(3):
+        usual, ported = tmp_path / f'usual{version}', tmp_path / f'ported{version}'
+        assert cli('--store', store, 'restore', version, usual).returncode == 0
+        p = subprocess.run([*java_command(['-Ddragonbackup.zlib=port']), '--store', str(store), 'restore', str(version), str(ported)],
+                           capture_output=True, text=True, env=java_env())
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert hashes(ported) == hashes(usual)
