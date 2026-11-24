@@ -424,6 +424,60 @@ def test_new_entries_are_kept_as_in_the_jar_until_recompressed(tmp_path):
     check_all(tmp_path, store, expected, label='after')
 
 
+
+def test_recompression_undone_keeps_entries_as_in_the_jar_again(tmp_path):
+    """recompress-jars --undo compresses entries stored whole again and keeps them as the jar
+    has them (about the room a backup gave them), diffs staying diffs; every version restores
+    exactly at each step, an interrupted undo goes on, and recompressing works again after."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    store = tmp_path / 'store'
+    expected = []
+    for version in range(3):
+        (world / 'a.jar').write_bytes(jar(mod(version), method=DECOMPRESSIBLE))
+        backup(store, world)
+        expected.append(hashes(world))
+    many_jars(world, 6)
+    backup(store, world)
+    expected.append(hashes(world))
+
+    def stored():
+        with db(store) as c:
+            return c.execute('SELECT sum(length(data)) FROM jar_groups').fetchone()[0]
+
+    kept = stored()
+    edited = text(100, 40000)[:15000]
+    done = recompress(store)
+    assert done['groups_left'] == 0, done
+    if STANDARD_ZLIB:
+        assert stored() < kept and held_bytes(store).count(edited) == 1
+    nothing = recompress(store, '--undo', '--seconds', '0')
+    assert nothing['groups'] == 0 and nothing['stopped_by'] == 'stopped', nothing
+    if STANDARD_ZLIB:
+        assert nothing['groups_left'] >= 2, nothing
+        p = subprocess.Popen(java_command() + ['--store', str(store), 'recompress-jars', '--undo'], env=java_env(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            p.wait(timeout=0.8)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+    undone = recompress(store, '--undo')
+    assert undone['groups_left'] == 0 and undone['stopped_by'] is None, undone
+    if STANDARD_ZLIB:
+        assert undone['groups'] >= 1 and undone['entries'] > 0, undone
+        assert edited not in held_bytes(store), 'its first version is kept compressed again'
+        assert abs(stored() - kept) < kept * 0.02, (stored(), kept)  # the diffs of its later versions stay
+    assert recompress(store, '--undo')['groups'] == 0
+    check_all(tmp_path, store, expected, label='undone')
+    again = recompress(store)
+    assert again['groups_left'] == 0, again
+    if STANDARD_ZLIB:
+        assert again["groups"] >= undone["groups"] and stored() < kept, again  # (the killed run did some)
+    check_all(tmp_path, store, expected, label='again')
+    with db(store) as c:
+        assert c.execute('PRAGMA freelist_count').fetchone()[0] == 0
+
 def many_jars(world: Path, count: int, seed: int = 0):
     for j in range(count):
         (world / f'm{j}.jar').write_bytes(jar({f'p/{i}.class': text(seed + 1000 * j + i, 30000) for i in range(60)}))

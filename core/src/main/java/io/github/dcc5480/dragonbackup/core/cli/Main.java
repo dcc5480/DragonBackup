@@ -1626,8 +1626,9 @@ public final class Main {
     }
 
     /**
-     * Stores the content of jar entries backups kept as they are (JarGroups.recompress), at
-     * low priority, until done, --seconds have passed, or a backup or edit needs the store.
+     * Stores the content of jar entries backups kept as they are (JarGroups.recompress), or
+     * with --undo keeps them as in the jar again (JarGroups.keepAsInJar), at low priority,
+     * until done, --seconds have passed, or a backup or edit needs the store.
      */
     private int recompressJars(Args a) throws IOException {
         String limit = a.one("--seconds");
@@ -1635,7 +1636,9 @@ public final class Main {
         Thread.currentThread().setPriority(Thread.MIN_PRIORITY);  // where the OS honors it (Windows)
         long start = System.nanoTime();
         try (BackupStore store = BackupStore.open(storePath)) {
-            JarGroups.Recompressed r = JarGroups.recompress(store, () -> System.nanoTime() > deadline);
+            boolean undo = a.flag("--undo");
+            java.util.function.BooleanSupplier stop = () -> System.nanoTime() > deadline;
+            JarGroups.Recompressed r = undo ? JarGroups.keepAsInJar(store, stop) : JarGroups.recompress(store, stop);
             double seconds = (System.nanoTime() - start) / 1e9;
             if (a.flag("--json")) {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -1649,8 +1652,9 @@ public final class Main {
                 m.put("seconds", Math.round(seconds * 10) / 10.0);
                 out.println(Json.write(m, false));
             } else if (!quiet || r.groups > 0) {
-                out.println(String.format("Recompressed %d group(s): %d entries now held decompressed, %d kept as they are;"
-                        + " %s to %s in %.1f s.%s", r.groups, r.entries, r.verbatim, human(r.before), human(r.after), seconds,
+                out.println(String.format((undo ? "Rewrote %d group(s): %d entries kept as in the jar again%s;"
+                        : "Recompressed %d group(s): %d entries now held decompressed, %d kept as they are;")
+                        + " %s to %s in %.1f s.%s", r.groups, r.entries, undo ? "" : r.verbatim, human(r.before), human(r.after), seconds,
                         r.left == 0 ? "" : " " + r.left + " group(s) left for another run"
                         + (r.stoppedBy == null ? "" : " (" + ("busy".equals(r.stoppedBy) ? "a backup or edit was using the store" : "time is up") + ")") + "."));
             }

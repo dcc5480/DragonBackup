@@ -668,6 +668,14 @@ before them, with one thread at low priority (`nice`; on Windows a low thread pr
 the game or server closing stops it, and the next backup's run goes on with what is left.
 `recompressJars` false leaves entries as they are.
 
+`recompress-jars --undo` goes back, for restore speed: every entry held whole with a level
+(recompressed, or a changed entry a backup stored whole) is deflated at that level once, which
+writes its bytes in the jar exactly, and kept as the jar has it again, in the same steps (a
+group per transaction, resumable, stepping aside for backups). Diffs stay diffs: they hold
+the most savings and are cheap to apply. A group left with nothing but bytes kept as in the
+jar is stored without deflating it again. Entries kept this way are pending, so a later
+recompression (the mods' unless `recompressJars` is false) stores their content again.
+
 On the eight releases: the first backup 7.3 s (4.6 s storing whole jars) and updates 4 to 9 s; restores 2.5 to 5.6 s while entries are kept as in the jar, 18 to 24 s once
 recompressed. Recompression took 125 s on one thread, 1,262 MB of groups down to 1,089 MB
 (705,130 entries decompressed, 13,303 kept as they are), the same as storing them decompressed

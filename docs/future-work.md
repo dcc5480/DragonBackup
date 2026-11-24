@@ -214,6 +214,20 @@ restores need the merge.
 
 ## Backup speed
 
+- **Faster compression of our own.** Recompressing jars (the mods' default since store
+  format 13) trades restore time for space: a large modpack's game folder takes about 15%
+  less room (1,305 MB to 1,131 MB over eight releases), but restoring its jars takes 18-24 s
+  instead of 2.5-5.6 s, because each entry held decompressed is deflated again by the
+  engine's pure-Java port of zlib, 1.2-1.3 times as slow as Java's zlib (tools/zlib_speed.py),
+  where a backup's own deflating is about 95% of its CPU time. Ideas: rebuild entries with
+  Java's zlib where it writes standard zlib's bytes (the rebuilt jar is checked against its
+  hash anyway, so a mismatch could fall back to the port); speed up the port's hot paths
+  (longest_match and deflate_slow, over half its time); rebuild a jar's entries on more
+  threads; a faster codec for group data (zstd measured: about 4% smaller than Deflate 6
+  and several times faster, but the pure-Java library uses sun.misc.Unsafe and adds a
+  dependency). `recompress-jars --undo` and `recompressJars` false give the restore speed
+  back now, at the cost of the space.
+
 - **Temporary copies of what did not change**: each backup copies the world (and the game
   folder) to a temporary folder first, which reads and writes every file. Where the copy
   cannot be a clone (NTFS, ext4), that is a full copy every time. Since store format 12 the

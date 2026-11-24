@@ -29,7 +29,8 @@ Edit a store:
   apply-private-rules  Put every stored path in the part the rules choose, in every snapshot
   rewrite          Replace a player's UUID or a text in every stored version
   delete           Delete snapshots and what only they hold
-  recompress-jars  Store the content of jar entries backups kept as they are (smaller)
+  recompress-jars  Store the content of jar entries backups kept as they are (smaller),
+                   or with --undo keep them as in the jar again (faster restores)
 
 Restore:
   restore          Restore a snapshot into a folder
@@ -293,7 +294,7 @@ Examples:
   PROG --store dragon_backups/MyWorld delete 3,7
 
 @@ recompress-jars
-Usage: PROG --store STORE recompress-jars [--seconds N] [--json]
+Usage: PROG --store STORE recompress-jars [--undo] [--seconds N] [--json]
 
 A backup keeps the entries of jars the store had no older version of as the jar has them,
 which is fast to back up and restore. This stores their content instead, which takes less
@@ -303,13 +304,22 @@ so it can be stopped at any time and goes on where it stopped next time. The mod
 in the background, at low priority, after backups. It steps aside (stops) when a backup
 or an edit needs the store.
 
+Restoring recompressed jars takes longer: each entry is compressed again (about 20 s
+instead of 3-6 s for a large modpack's game folder). --undo goes back: every entry stored
+whole is compressed again once, here, and kept as the jar has it, in the same safe steps.
+Entries stored as a diff of an older version stay diffs, which saves the most. To keep it
+that way, turn the mods' background step off (recompressJars false in dragonbackup.json):
+otherwise the next backup recompresses them again.
+
 Options:
+  --undo           Keep the entries as in the jar again (more room, faster restores)
   --seconds N      Stop after about N seconds (default: when every group is done)
   --json           Print what it did as JSON
 
 Examples:
   PROG --store dragon_backups/_environments/server recompress-jars
   PROG --store dragon_backups/_environments/server recompress-jars --seconds 60
+  PROG --store dragon_backups/_environments/server recompress-jars --undo
 
 @@ info
 Usage: PROG --store STORE info SNAPSHOT

@@ -736,7 +736,10 @@ public final class JarGroups {
 
     /** What {@link #recompress} did. */
     public static final class Recompressed {
-        /** Groups rewritten, entries now held decompressed, entries kept verbatim (no level writes them). */
+        /**
+         * Groups rewritten, entries now held decompressed (with undo: kept as in the jar again),
+         * entries kept verbatim (no level writes them).
+         */
         public int groups;
         public int entries;
         public int verbatim;
@@ -764,6 +767,23 @@ public final class JarGroups {
      * time. stop is asked between groups.
      */
     public static Recompressed recompress(BackupStore store, java.util.function.BooleanSupplier stop) throws IOException {
+        return rewrite(store, stop, false);
+    }
+
+    /**
+     * The reverse of {@link #recompress}: entries held whole and decompressed (a level 1-9,
+     * not a diff) are compressed again at their level, which writes their bytes in the jar
+     * exactly, and kept as the jar has them (FORM_PENDING), so restores need not compress
+     * them; diffs stay as they are. Groups of nothing but such bytes are stored without
+     * compressing them again (level 0), like a backup's. Takes more space (about 15% for a
+     * large pack's game folder); recompress (or the mods' background step, unless turned
+     * off) stores their content again. Safe to stop, as recompress.
+     */
+    public static Recompressed keepAsInJar(BackupStore store, java.util.function.BooleanSupplier stop) throws IOException {
+        return rewrite(store, stop, true);
+    }
+
+    private static Recompressed rewrite(BackupStore store, java.util.function.BooleanSupplier stop, boolean undo) throws IOException {
         Recompressed done = new Recompressed();
         if (!store.hasJarGroups()) {
             return done;
@@ -775,7 +795,7 @@ public final class JarGroups {
                 done.stoppedBy = "stopped";
             }
             if (done.stoppedBy != null) {
-                if (hasPending(store, group)) {
+                if (waiting(store, group, undo)) {
                     done.left++;
                 }
                 continue;
@@ -786,21 +806,34 @@ public final class JarGroups {
                 continue;  // deleted meanwhile
             }
             Meta m = Meta.decode(row.meta);
-            if (!hasPending(m)) {
+            if (!waiting(m, undo)) {
                 continue;
             }
             if (rowHash(row.meta, row.data) != row.hash) {
                 throw new IOException("A jar group (" + group + ") does not match its recorded hash (damaged)");
             }
             byte[] held = inflateHeld(group, row, m);
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(held.length * 3);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(undo ? held.length : held.length * 3);
             int level = LEVELS[0];
             int entries = 0;
             int verbatim = 0;
+            boolean allKept = true;
             for (int i = 0; i < m.count; i++) {
                 int off = m.heldOffset[i];
                 int len = m.heldSize[i];
-                if (m.form(i) == FORM_PENDING) {
+                if (undo) {
+                    int form = m.form(i);
+                    if (form >= 1 && form <= 9 && m.base[i] == 0) {
+                        byte[] bytes = ExactDeflate.deflate(held, off, len, form);
+                        m.form[i] = (byte) FORM_PENDING;
+                        m.contentSize[i] = bytes.length;
+                        m.heldSize[i] = bytes.length;
+                        out.write(bytes, 0, bytes.length);
+                        entries++;
+                        continue;
+                    }
+                    allKept &= keptAsInJar(form) || form == FORM_ERASED;
+                } else if (m.form(i) == FORM_PENDING) {
                     byte[] content = null;
                     try {
                         // Bounded for the group as a whole: the jar's own lengths decided how
@@ -825,7 +858,8 @@ public final class JarGroups {
                 out.write(held, off, len);
             }
             byte[] meta = m.encode();
-            byte[] data = Compression.deflate(out.toByteArray(), LEVEL, true);
+            // Bytes kept as in the jar are deflated already (as a backup's groups of them).
+            byte[] data = Compression.deflate(out.toByteArray(), undo && allKept ? 0 : LEVEL, true);
             try (java.io.Closeable lock = store.writeLock(false)) {
                 if (lock == null) {
                     done.stoppedBy = "busy";
@@ -858,18 +892,20 @@ public final class JarGroups {
         return done;
     }
 
-    private static boolean hasPending(Meta m) {
+    /** Whether a group has entries to recompress (pending), or with undo to keep as in the jar (whole, a level). */
+    private static boolean waiting(Meta m, boolean undo) {
         for (int i = 0; i < m.count; i++) {
-            if (m.form(i) == FORM_PENDING) {
+            int form = m.form(i);
+            if (undo ? form >= 1 && form <= 9 && m.base[i] == 0 : form == FORM_PENDING) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean hasPending(BackupStore store, int group) throws IOException {
+    private static boolean waiting(BackupStore store, int group, boolean undo) throws IOException {
         GroupRow row = store.jarGroupRow(group, false);
-        return row != null && hasPending(Meta.decode(row.meta));
+        return row != null && waiting(Meta.decode(row.meta), undo);
     }
 
     private static byte[] heldBytes(BackupStore store, int group, Meta m) throws IOException {
