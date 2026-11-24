@@ -715,8 +715,11 @@ the same (58 s at 9, 60 s at 6) and saves CPU rather than time.
 Everything is bounded, within the engine's default 1 GB heap (`engineMemoryMB`), and the
 eight releases also ran in 384 MB: a group being filled and at most threads + 1 being
 compressed (4 MiB each, more only for a single larger entry); one jar of 8 MiB or more in
-memory at a time, read and handled by the writer thread; no jar over a quarter of the heap, or 512 MiB, is
-split (it is stored in parts as any large file, as is one memory runs out for); diffs only of entries up to 16 MiB. Reading,
+memory at a time, read and handled by the writer thread; a jar of 64 MiB or more (up to 2 GiB) is
+not held at all but hashed, then split as it is read in order, holding its central directory, its
+skeleton and one entry at a time (each at most 64 MiB, or an eighth of the heap; a jar with a
+larger one, as one memory runs out for, is stored in parts as any large file); diffs only of
+entries up to 16 MiB. Reading,
 recently used groups are shared by all threads in at most an eighth of the heap (64 MiB), and
 rebuilt jars of 1 MiB or more take a share of a third of the heap, one builder per 256 MB, so
 threads wait for each other rather than run out of memory.

@@ -125,7 +125,8 @@ public final class LargeFiles {
 
     /**
      * Stores what is written to it as a large file's parts, cut as LargeFiles.read cuts a
-     * file; after close, keys() gives the parts' keys and size() the length.
+     * file (or only hashes them, given no store); after close, keys() gives the parts' keys
+     * and size() the length.
      */
     public static final class PartOutputStream extends java.io.OutputStream {
         private final PartWriter parts;
@@ -133,9 +134,10 @@ public final class LargeFiles {
         private int filled;
         private final ByteArrayOutputStream keys = new ByteArrayOutputStream();
         private boolean closed;
+        private long size;
 
         public PartOutputStream(BackupStore store) {
-            this.parts = new PartWriter(store);
+            this.parts = store == null ? null : new PartWriter(store);
         }
 
         @Override
@@ -160,7 +162,10 @@ public final class LargeFiles {
         private void emit() throws IOException {
             byte[] key = partKey(part, filled);
             keys.write(key, 0, key.length);
-            parts.accept(key, part, filled);
+            if (parts != null) {
+                parts.accept(key, part, filled);
+            }
+            size += filled;
             filled = 0;
         }
 
@@ -177,7 +182,7 @@ public final class LargeFiles {
         }
 
         public long size() {
-            return parts.size;
+            return size;
         }
     }
 

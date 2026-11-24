@@ -260,6 +260,44 @@ def test_a_jar_over_the_large_file_size_is_split_and_restored(tmp_path):
     check_all(tmp_path, store, [first, hashes(world)])
 
 
+def test_a_jar_larger_than_memory_allows_is_split_as_it_is_read(tmp_path):
+    """A jar over a quarter of the heap, which a backup cannot hold, is split as it is read,
+    holding one entry at a time: with a 192 MB heap, versions of a 100 MB jar share entries.
+    An entry too large to hold leaves the jar to be stored in parts."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    entries = {f'assets/f{i}.bin': noise(i, 1 << 20) for i in range(100)}
+    entries['code.class'] = text(1, 50000)
+    (world / 'big.jar').write_bytes(jar(entries, method=zipfile.ZIP_STORED))
+    store = tmp_path / 'store'
+    small = java_command(['-Xmx192m'])
+
+    def backup_small():
+        p = subprocess.run(small + ['--store', str(store), 'backup', str(world), '--no-environment'],
+                           env=java_env(), capture_output=True, text=True)
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert 'stored whole' not in p.stdout + p.stderr
+
+    backup_small()
+    first = hashes(world)
+    entries['code.class'] = text(2, 50000)
+    (world / 'big.jar').write_bytes(jar(entries, method=zipfile.ZIP_STORED))
+    backup_small()
+    second = hashes(world)
+    with db(store) as c:
+        assert [r[0] for r in c.execute('SELECT encoding FROM files WHERE path = "big.jar" ORDER BY version')] == [3, 3]
+        assert c.execute('SELECT count(*) FROM file_parts').fetchone()[0] == 0
+        stored = c.execute('SELECT sum(length(data)) FROM jar_groups').fetchone()[0]
+    assert stored < (100 << 20) * 1.05, 'the second version shares the first one\'s entries'
+    (world / 'big.jar').write_bytes(jar({'one.bin': noise(7, 30 << 20), 'two.bin': noise(8, 40 << 20)}, method=zipfile.ZIP_STORED))
+    p = subprocess.run(small + ['--store', str(store), 'backup', str(world), '--no-environment'],
+                       env=java_env(), capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    with db(store) as c:
+        assert c.execute('SELECT encoding FROM files WHERE path = "big.jar" AND version = 2').fetchone()[0] != 3
+    check_all(tmp_path, store, [first, second, hashes(world)])
+
+
 def test_deleted_jars_leave_nothing_behind(tmp_path):
     world = tmp_path / 'world'
     world.mkdir()

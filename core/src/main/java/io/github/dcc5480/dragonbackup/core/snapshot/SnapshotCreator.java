@@ -1795,6 +1795,8 @@ public final class SnapshotCreator {
         /** A large jar for the writer to read and split (its bytes are read once, there), and where it is. */
         Path largeJar;
         Path largeJarPath;
+        /** A jar of LargeFiles.THRESHOLD bytes or more that changed: split as writeFile reads it. */
+        Path streamedJar;
         String result = "";
         boolean nbt;
         long storedSize;
@@ -1809,6 +1811,13 @@ public final class SnapshotCreator {
             readLargeJar(fr);
         }
         byte[] recipe = null;
+        if (fr.streamedJar != null) {
+            recipe = addJarStreamed(fr);
+            if (recipe == null) {
+                fr.large = fr.streamedJar;  // not split: stored in parts
+            }
+            fr.streamedJar = null;
+        }
         if (fr.jarBytes != null) {
             recipe = addJarDirectly(fr.jarBytes, "added".equals(fr.result));
             if (recipe == null && fr.largeJarPath != null) {
@@ -2113,8 +2122,10 @@ public final class SnapshotCreator {
                     return fr;
                 }
             }
-            if (jars != null && JarLayout.isJarName(fr.key) && size >= JarWriter.PARALLEL_LIMIT && size <= JarWriter.MAX_JAR) {
-                // Read once, by the writer: only one jar this large is in memory at a time.
+            if (jars != null && JarLayout.isJarName(fr.key) && size >= JarWriter.PARALLEL_LIMIT
+                    && (size <= JarWriter.MAX_JAR || LargeFiles.isLarge(size) && size <= Integer.MAX_VALUE)) {
+                // By the writer: only one jar this large is in memory at a time, and one of
+                // LargeFiles.THRESHOLD or more is not held at all.
                 fr.largeJar = path;
                 fr.mode = mode;
                 fr.time = (System.nanoTime() - t0) / 1e9;
@@ -2261,6 +2272,33 @@ public final class SnapshotCreator {
         }
     }
 
+    /**
+     * A jar of LargeFiles.THRESHOLD bytes or more, split as it is read (JarWriter.addStreamed),
+     * its hash that of the bytes read; null to store it in parts, as any large file.
+     */
+    private byte[] addJarStreamed(FileResult fr) {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                LargeFiles.PartOutputStream read = new LargeFiles.PartOutputStream(null);
+                byte[] recipe = jars.addStreamed(fr.streamedJar, "added".equals(fr.result), read);
+                if (recipe != null) {
+                    read.close();
+                    fr.hash = LargeFiles.contentHash(read.keys());
+                    fr.size = read.size();
+                }
+                return recipe;
+            } catch (OutOfMemoryError e) {
+                if (attempt >= JAR_MEMORY_RETRIES || !waitForMemory(attempt)) {
+                    Log.warning("A jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
+                    return null;
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.warning("A jar is stored whole: " + e);
+                return null;
+            }
+        }
+    }
+
     /** A jar's bytes, read again if memory ran out for a moment; null if there is not enough. */
     private static byte[] readJar(Path path) throws IOException {
         for (int attempt = 0; ; attempt++) {
@@ -2288,6 +2326,23 @@ public final class SnapshotCreator {
             prev = null;
         }
         try {
+            long fileSize = Files.size(path);
+            if (LargeFiles.isLarge(fileSize) && fileSize <= Integer.MAX_VALUE) {
+                // Hashed first, so an unchanged one is not split; split by writeFile otherwise.
+                fr.hash = LargeFiles.contentHash(LargeFiles.read(path, null));
+                fr.sample = sample(path, fileSize);
+                if (prev != null && Arrays.equals(store.getFileHash(fr.key, prev.version), fr.hash)) {
+                    fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), fr.mode);
+                    fr.result = "unchanged";
+                    return;
+                }
+                fr.entry = Manifests.fileEntry((long) version, fr.mode);
+                fr.result = prev != null ? "updated" : "added";
+                fr.size = fileSize;
+                fr.storedSize = fileSize;
+                fr.streamedJar = path;
+                return;
+            }
             byte[] data = readJar(path);
             if (data == null) {
                 // Too large to hold now: a large file goes in parts as it is read, without splitting.

@@ -10,6 +10,12 @@ import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 import io.github.dcc5480.dragonbackup.core.store.JarLayout;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -33,7 +39,7 @@ import java.util.concurrent.Future;
 final class JarWriter {
     /** Jars this large are handled by the writer, one at a time, for the memory they take. */
     static final int PARALLEL_LIMIT = 8 << 20;
-    /** A larger jar is stored in parts, as any large file: it has to fit in memory to be split. */
+    /** A larger jar is split as it is read ({@link #addStreamed}) rather than held. */
     static final long MAX_JAR = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 4);
     /** An entry larger than this uncompressed keeps its compressed bytes. */
     private static final int MAX_CONTENT = 32 << 20;
@@ -407,7 +413,12 @@ final class JarWriter {
     /** A new entry: its form, and what the group is to hold for it. */
     private NewEntry fresh(byte[] data, JarLayout layout, int i, long hash, int check, int[] level, Older pairs, int oldJar,
                            BackupStore reader) throws IOException {
-        int off = layout.offset[i];
+        return fresh(data, layout.offset[i], layout, i, hash, check, level, pairs, oldJar, reader);
+    }
+
+    /** As above, with the entry's bytes at off in data. */
+    private NewEntry fresh(byte[] data, int off, JarLayout layout, int i, long hash, int check, int[] level, Older pairs,
+                           int oldJar, BackupStore reader) throws IOException {
         int len = layout.length[i];
         NewEntry e = new NewEntry();
         e.hash = hash;
@@ -478,6 +489,95 @@ final class JarWriter {
             skeletonRef = store(skeletonEntry(skeleton, hash, check, pairs, oldJar, store), newFile);
         }
         return layout.recipe(refs, skeletonRef);
+    }
+
+    /** The most a jar split as it is read holds at once of its skeleton, and of one entry. */
+    static final int MAX_STREAMED_PIECE = (int) Math.min(64L << 20, Runtime.getRuntime().maxMemory() / 8);
+
+    /**
+     * As {@link #addDirect}, for a jar too large to hold: read once, in order, holding one
+     * entry and the skeleton at a time; every byte read also goes to read (for the file's hash,
+     * of the bytes stored should it have changed). Null if it is to be stored as a plain file:
+     * it cannot be read as a zip, is 2 GiB or more, or an entry or its skeleton is larger than
+     * MAX_STREAMED_PIECE.
+     */
+    byte[] addStreamed(Path path, boolean newFile, OutputStream read) throws IOException {
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+            long size = channel.size();
+            JarLayout layout = JarLayout.parse(channel, size);
+            if (layout == null) {
+                return null;
+            }
+            long entries = 0;
+            for (int i = 0; i < layout.count; i++) {
+                if (layout.length[i] > MAX_STREAMED_PIECE) {
+                    return null;
+                }
+                entries += layout.length[i];
+            }
+            if (size - entries > MAX_STREAMED_PIECE) {
+                return null;
+            }
+            EntryIndex index = storedIndex(store);
+            Older pairs = diffs ? older(store) : null;
+            int oldJar = pairs == null ? -1 : pairs.pair(layout);
+            startSession();
+            long[] refs = new long[layout.count];
+            int[] level = {LEVELS[0]};
+            byte[] skeleton = new byte[(int) (size - entries)];
+            int q = 0;
+            byte[] entry = new byte[0];
+            InputStream in = new java.io.BufferedInputStream(Channels.newInputStream(channel.position(0)), 1 << 16);
+            long position = 0;
+            for (int i = 0; i < layout.count; i++) {
+                int gap = (int) (layout.offset[i] - position);
+                readFully(in, skeleton, q, gap, read);
+                q += gap;
+                int len = layout.length[i];
+                if (entry.length < len) {
+                    entry = new byte[Math.max(len, Math.min(MAX_STREAMED_PIECE, entry.length * 2))];
+                }
+                readFully(in, entry, 0, len, read);
+                position = layout.offset[i] + (long) len;
+                long hash = XXHash.xxh3(entry, 0, len);
+                int check = JarGroups.check(layout.crc[i], len);
+                long ref = index.find(hash, check);
+                if (ref < 0) {
+                    ref = added.find(hash, check);
+                }
+                if (ref < 0) {
+                    ref = store(fresh(entry, 0, layout, i, hash, check, level, pairs, oldJar, store), newFile);
+                }
+                refs[i] = ref;
+            }
+            readFully(in, skeleton, q, (int) (size - position), read);
+            if (in.read() >= 0) {
+                throw new IOException("the file grew while it was read");
+            }
+            entry = null;
+            long hash = XXHash.xxh3(skeleton);
+            int check = JarGroups.check(0, skeleton.length);
+            long skeletonRef = index.find(hash, check);
+            if (skeletonRef < 0) {
+                skeletonRef = added.find(hash, check);
+            }
+            if (skeletonRef < 0) {
+                skeletonRef = store(skeletonEntry(skeleton, hash, check, pairs, oldJar, store), newFile);
+            }
+            return layout.recipe(refs, skeletonRef);
+        }
+    }
+
+    private static void readFully(InputStream in, byte[] b, int off, int len, OutputStream copy) throws IOException {
+        int at = off;
+        while (at < off + len) {
+            int n = in.read(b, at, off + len - at);
+            if (n < 0) {
+                throw new IOException("the file is shorter than it was");
+            }
+            at += n;
+        }
+        copy.write(b, off, len);
     }
 
     private void startSession() {

@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.io.Compression;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -91,15 +92,103 @@ public final class JarLayout {
         if (end < 0 || end >= 20 && i32(z, end - 20) == ZIP64_LOCATOR) {
             return null;
         }
+        try {
+            return records(z, end, 0, local -> i32(z, (int) local) == LOCAL
+                    ? local + 30 + u16(z, (int) local + 26) + u16(z, (int) local + 28) : -1);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);  // not thrown: nothing is read
+        }
+    }
+
+    /** The central directory, its end record and comment together, at most. */
+    private static final int MAX_DIRECTORY = 64 << 20;
+
+    /**
+     * As {@link #parse(byte[])}, for a jar read from a file without holding it: only its
+     * central directory and local headers are read. Null if it should be stored whole.
+     */
+    public static JarLayout parse(FileChannel channel, long size) throws IOException {
+        if (size < 22 || size > Integer.MAX_VALUE) {
+            return null;
+        }
+        int tailLength = (int) Math.min(size, 22 + 0xFFFF + 20);  // the longest comment, and the zip64 locator before it
+        byte[] tail = readAt(channel, size - tailLength, tailLength);
+        int e = findEnd(tail, tailLength);
+        if (e < 0 || e >= 20 && i32(tail, e - 20) == ZIP64_LOCATOR) {
+            return null;
+        }
+        long endAt = size - tailLength + e;
+        long cdOffset = u32(tail, e + 16);
+        if (cdOffset > endAt || size - cdOffset > MAX_DIRECTORY) {
+            return null;
+        }
+        byte[] z = readAt(channel, cdOffset, (int) (size - cdOffset));
+        return records(z, (int) (endAt - cdOffset), cdOffset, new LocalHeaders(channel)::dataStart);
+    }
+
+    private static byte[] readAt(FileChannel channel, long position, int length) throws IOException {
+        byte[] out = new byte[length];
+        if (readAtMost(channel, position, out) != length) {
+            throw new IOException("the file is shorter than it was");
+        }
+        return out;
+    }
+
+    private static int readAtMost(FileChannel channel, long position, byte[] out) throws IOException {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(out);
+        while (buf.hasRemaining()) {
+            int n = channel.read(buf, position + buf.position());
+            if (n < 0) {
+                break;
+            }
+        }
+        return buf.position();
+    }
+
+    /** Where an entry's bytes start after its local header: read through a window, as headers mostly come in order. */
+    private static final class LocalHeaders {
+        private final FileChannel channel;
+        private final byte[] window = new byte[1 << 16];
+        private long start = -1;
+        private int filled;
+
+        LocalHeaders(FileChannel channel) {
+            this.channel = channel;
+        }
+
+        long dataStart(long local) throws IOException {
+            if (start < 0 || local < start || local + 30 > start + filled) {
+                start = local;
+                filled = readAtMost(channel, local, window);
+                if (filled < 30) {
+                    start = -1;
+                    return -1;
+                }
+            }
+            int p = (int) (local - start);
+            return i32(window, p) == LOCAL ? local + 30 + u16(window, p + 26) + u16(window, p + 28) : -1;
+        }
+    }
+
+    private interface Locals {
+        /** Where the bytes of the entry whose local header is at local start, or -1 if there is none there. */
+        long dataStart(long local) throws IOException;
+    }
+
+    /**
+     * The entries of a zip whose bytes from base on are z (its central directory, end record at
+     * end, and comment), local headers read by locals.
+     */
+    private static JarLayout records(byte[] z, int end, long base, Locals locals) throws IOException {
         int records = u16(z, end + 10);
         long cdSize = u32(z, end + 12);
         long cdOffset = u32(z, end + 16);
         if (u16(z, end + 4) != 0 || u16(z, end + 6) != 0 || records != u16(z, end + 8) || records == 0xFFFF
-                || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL || cdOffset + cdSize > end) {
+                || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL || cdOffset < base || cdOffset + cdSize > base + end) {
             return null;
         }
-        List<long[]> found = new ArrayList<>();  // data offset, length, method, crc, raw size, record, name offset, name length
-        int c = (int) cdOffset;
+        List<long[]> found = new ArrayList<>();  // data offset, length, method, crc, raw size, record, name offset in z, name length
+        int c = (int) (cdOffset - base);
         for (int r = 0; r < records; r++) {
             if (c > end - 46 || i32(z, c) != CENTRAL) {
                 return null;
@@ -118,9 +207,9 @@ public final class JarLayout {
             }
             boolean directory = nameLength > 0 && z[c + 46 + nameLength - 1] == '/';
             if (!directory && cs > 0 && (flags & 1) == 0 && (method == 8 || method == 0 && cs == us)
-                    && cs < 0xFFFFFFFFL && us < 0xFFFFFFFFL && us <= Integer.MAX_VALUE - 16 && local + 30 <= cdOffset && i32(z, (int) local) == LOCAL) {
-                long data = local + 30 + u16(z, (int) local + 26) + u16(z, (int) local + 28);
-                if (data + cs <= cdOffset) {
+                    && cs < 0xFFFFFFFFL && us < 0xFFFFFFFFL && us <= Integer.MAX_VALUE - 16 && local + 30 <= cdOffset) {
+                long data = locals.dataStart(local);
+                if (data >= 0 && data + cs <= cdOffset) {
                     found.add(new long[]{data, cs, method, u32(z, c + 16), us, r, c + 46L, nameLength});
                 }
             }
