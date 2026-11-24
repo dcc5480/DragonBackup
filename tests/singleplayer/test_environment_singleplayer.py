@@ -5,8 +5,12 @@
 An environment restore replaces files the running game has loaded (mods, configs), so the
 game closes completely and a helper swaps the files in after the process exits.
 """
+import hashlib
+import json
+import subprocess
 import sys
 import time
+import zipfile
 
 import pytest
 
@@ -101,3 +105,79 @@ def test_singleplayer_environment_backup_and_restore(tmp_path, loader, mc_versio
         client.leave_world()
     finally:
         client.quit()
+
+
+RECOMPRESS_TARGETS = [('fabric', '26.3'), ('forge', '1.20.1')]
+
+
+def filler_jar(path, entries=400):
+    """A library jar of distinct, compressible entries (1 MiB each): enough for recompression
+    to take a while at low priority, so quitting the game cuts it off."""
+    base = (b'public static final ResourceLocation getBlockState minecraft:stone {"parent": ' * 16000)[:1 << 20]
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        for i in range(entries):
+            k = (i * 7919) % len(base)
+            z.writestr(f'lib/data/{i}.bin', b'%d\n' % i + base[k:] + base[:k])
+
+
+def recompressing(store) -> bool:
+    """Whether a recompress-jars process is running on this store."""
+    out = subprocess.run(['ps', '-ax', '-o', 'command'], capture_output=True, text=True).stdout
+    return any('recompress-jars' in line and str(store) in line for line in out.splitlines())
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='looks for the process with ps')
+@pytest.mark.parametrize('loader,mc_version', RECOMPRESS_TARGETS, ids=[f'{l}-{v}' for l, v in RECOMPRESS_TARGETS])
+def test_jar_recompression_stops_with_the_game_and_goes_on_next_time(tmp_path, loader, mc_version):
+    """After a first game-folder backup the mod recompresses its jars in the background; the
+    game quitting stops that at once (nothing left running, the store intact), and the next
+    session's backup finishes it."""
+    client = make_client(tmp_path, loader, mc_version)
+    client.prepare()
+    install_world(fresh_world(tmp_path, mc_version), client.saves, WORLD, cheats=True)
+    root = client.root
+    filler_jar(root / 'config' / 'filler-library.jar')
+    want = hashlib.sha256((root / 'config' / 'filler-library.jar').read_bytes()).hexdigest()
+
+    client.start()
+    try:
+        client.open_world(WORLD)
+        mark = client.command('dragonbackup start env')
+        result = client.wait_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        assert 'fail' not in result.lower(), result
+        env_store = next((root / 'dragon_backups' / '_environments').iterdir())
+        deadline = time.time() + 60
+        while not recompressing(env_store) and time.time() < deadline:
+            time.sleep(0.2)
+        assert recompressing(env_store), 'no recompression started after the backup'
+    finally:
+        client.quit()
+    deadline = time.time() + 30
+    while recompressing(env_store) and time.time() < deadline:
+        time.sleep(0.5)
+    assert not recompressing(env_store), 'recompression went on after the game closed'
+
+    left = json.loads(dragonbackup_cli('--store', str(env_store), 'recompress-jars', '--json', '--seconds', '0').stdout.strip())
+    assert left['groups_left'] > 0, ('the game closed after recompression had finished', left)
+    proc = dragonbackup_cli('--store', str(env_store), 'verify', 'all', '--deep')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    client.start()
+    try:
+        client.open_world(WORLD)
+        mark = client.command('dragonbackup start env')
+        result = client.wait_log(r'Environment backup #\d+ complete|failed', timeout=900, start=mark)
+        assert 'fail' not in result.lower(), result
+        client.wait_log(r'Jars recompressed in .*"groups_left":0', timeout=600, start=mark)
+        client.leave_world()
+    finally:
+        client.quit()
+
+    done = json.loads(dragonbackup_cli('--store', str(env_store), 'recompress-jars', '--json').stdout.strip())
+    assert done['groups'] == 0 and done['groups_left'] == 0, done
+    proc = dragonbackup_cli('--store', str(env_store), 'verify', 'all', '--deep')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = tmp_path / 'restored-env'
+    proc = dragonbackup_cli('--store', str(env_store), 'restore', '0', str(out), '--confirm')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert hashlib.sha256((out / 'config' / 'filler-library.jar').read_bytes()).hexdigest() == want

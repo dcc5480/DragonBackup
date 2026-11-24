@@ -269,6 +269,11 @@ public class DragonBackupConfig {
     // Every this many hours, a mirror is checked in the background after its sync (verify all
     // --deep: every snapshot rebuilt and checked against its recorded hashes); 0: never.
     public int mirrorVerifyHours = 24;
+    // After a backup, in the background at low priority: the jar entries it kept as they are in
+    // the jar (those the store had no older version of) are stored decompressed instead, about
+    // 15% less space for a large modpack's game folder; restoring those jars then takes longer
+    // (each entry is compressed again). false: kept as they are (restores as fast as copies).
+    public boolean recompressJars = true;
     public float diffThreshold = 0.5f;
     public boolean verbose = true;
     // Notifications in chat only for players with Dragon Backup permission level 0 (false: everyone).
