@@ -687,7 +687,7 @@ A jar unchanged in size and time is not read; one that changed is read once. Its
 hashed from those bytes, and **only entries not stored yet are decompressed**, checked and
 diffed, so an update's work follows what changed rather than the size of its jars. On the
 eight releases, on two threads: the first backup 52 s, each update 4 to 8 s. A restore took 13
-to 19 s with a 1 GB heap and 21 to 26 s with 512 MB. Diffing took 1.5% of the CPU time of the updates.
+to 19 s with a 1 GB heap and 21 to 28 s with 384 or 512 MB. Diffing took 1.5% of the CPU time of the updates.
 
 The validation after a backup does not compress anything either, as inflating is about 11
 times faster than deflating: a changed jar's skeleton must be the same, and each entry must
@@ -704,10 +704,10 @@ background, and level 6 would take a third off its compression.
 ### Memory
 
 Everything is bounded, within the engine's default 1 GB heap (`engineMemoryMB`), and the
-eight releases also ran in 512 MB: a group being filled and at most threads + 1 being
+eight releases also ran in 384 MB: a group being filled and at most threads + 1 being
 compressed (4 MiB each, more only for a single larger entry); one jar of 8 MiB or more in
-memory at a time, read and handled by the writer thread; no jar over a third of the heap, or 512 MiB, is
-split (it is stored in parts as any large file); diffs only of entries up to 16 MiB. Reading,
+memory at a time, read and handled by the writer thread; no jar over a quarter of the heap, or 512 MiB, is
+split (it is stored in parts as any large file, as is one memory runs out for); diffs only of entries up to 16 MiB. Reading,
 recently used groups are shared by all threads in at most an eighth of the heap (64 MiB), and
 rebuilt jars of 1 MiB or more take a share of a third of the heap, one builder per 256 MB, so
 threads wait for each other rather than run out of memory.

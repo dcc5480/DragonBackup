@@ -2232,11 +2232,45 @@ public final class SnapshotCreator {
 
     /** As prepareJar, for the writer thread: a large jar's recipe, or null to store it as a plain file. */
     private byte[] addJarDirectly(byte[] data, boolean newFile) {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return jars.addDirect(data, newFile);
+            } catch (OutOfMemoryError e) {
+                // What it stored so far stays, found by the next try. A large array can also fail
+                // for a moment while other threads hold off the garbage collector (Java before 22).
+                if (attempt >= JAR_MEMORY_RETRIES || !waitForMemory(attempt)) {
+                    Log.warning("A jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
+                    return null;
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.warning("A jar is stored whole: " + e);
+                return null;
+            }
+        }
+    }
+
+    private static final int JAR_MEMORY_RETRIES = 3;
+
+    private static boolean waitForMemory(int attempt) {
         try {
-            return jars.addDirect(data, newFile);
-        } catch (IOException | RuntimeException e) {
-            Log.warning("A jar is stored whole: " + e);
-            return null;
+            Thread.sleep(200L << attempt);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** A jar's bytes, read again if memory ran out for a moment; null if there is not enough. */
+    private static byte[] readJar(Path path) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return FileOps.readAllBytes(path);
+            } catch (OutOfMemoryError e) {
+                if (attempt >= JAR_MEMORY_RETRIES || !waitForMemory(attempt)) {
+                    return null;
+                }
+            }
         }
     }
 
@@ -2254,7 +2288,18 @@ public final class SnapshotCreator {
             prev = null;
         }
         try {
-            byte[] data = FileOps.readAllBytes(path);
+            byte[] data = readJar(path);
+            if (data == null) {
+                // Too large to hold now: a large file goes in parts as it is read, without splitting.
+                long size = Files.size(path);
+                if (!LargeFiles.isLarge(size)) {
+                    throw new IOException("not enough memory to read it: raise engineMemoryMB");
+                }
+                Log.warning("A large jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
+                processLargeFile(fr, path, size, fr.mode);
+                fr.sample = sample(path, size);
+                return;
+            }
             boolean large = LargeFiles.isLarge(data.length);
             fr.hash = large ? LargeFiles.contentHash(LargeFiles.read(new java.io.ByteArrayInputStream(data), null)) : XXHash.xxh3Digest(data);
             fr.sample = sample(data);
@@ -2286,6 +2331,9 @@ public final class SnapshotCreator {
     private JarWriter.Prepared prepareJar(byte[] data, BackupStore from) {
         try {
             return jars.prepare(data, from);
+        } catch (OutOfMemoryError e) {
+            Log.warning("A jar is stored whole, as splitting it takes more memory than the engine has (engineMemoryMB)");
+            return null;
         } catch (IOException | RuntimeException e) {
             Log.warning("A jar is stored whole: " + e);
             return null;

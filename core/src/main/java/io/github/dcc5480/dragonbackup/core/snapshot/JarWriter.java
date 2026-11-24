@@ -34,7 +34,7 @@ final class JarWriter {
     /** Jars this large are handled by the writer, one at a time, for the memory they take. */
     static final int PARALLEL_LIMIT = 8 << 20;
     /** A larger jar is stored in parts, as any large file: it has to fit in memory to be split. */
-    static final long MAX_JAR = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 3);
+    static final long MAX_JAR = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 4);
     /** An entry larger than this uncompressed keeps its compressed bytes. */
     private static final int MAX_CONTENT = 32 << 20;
     /** Older versions are paired when they share this much of the smaller jar's paths. */
@@ -163,13 +163,60 @@ final class JarWriter {
     // Older versions of a jar: the previous snapshot's, paired by the paths they hold
     // ------------------------------------------------------------------------------
 
+    /** Name hash to the first jar holding it, in flat arrays: a large pack has most of a million names. */
+    private static final class NameIndex {
+        private long[] keys = new long[1 << 12];
+        private int[] jars = new int[1 << 12];  // jar + 1; 0: free
+        private int size;
+
+        private static int slot(long key, int mask) {
+            return (int) (key ^ key >>> 32) * 0x9E3779B1 >>> 7 & mask;
+        }
+
+        int get(long key) {
+            int mask = jars.length - 1;
+            for (int i = slot(key, mask); jars[i] != 0; i = i + 1 & mask) {
+                if (keys[i] == key) {
+                    return jars[i] - 1;
+                }
+            }
+            return -1;
+        }
+
+        void putIfAbsent(long key, int jar) {
+            if ((size + 1) * 4L > jars.length * 3L) {
+                long[] k = keys;
+                int[] j = jars;
+                keys = new long[j.length * 2];
+                jars = new int[j.length * 2];
+                size = 0;
+                for (int i = 0; i < j.length; i++) {
+                    if (j[i] != 0) {
+                        putIfAbsent(k[i], j[i] - 1);
+                    }
+                }
+            }
+            int mask = jars.length - 1;
+            int i = slot(key, mask);
+            while (jars[i] != 0) {
+                if (keys[i] == key) {
+                    return;
+                }
+                i = i + 1 & mask;
+            }
+            keys[i] = key;
+            jars[i] = jar + 1;
+            size++;
+        }
+    }
+
     /** The previous snapshot's jars: for each, its entries' name hashes (sorted) and refs. */
     private static final class Older {
         final List<long[]> names = new ArrayList<>();
         final List<long[]> refs = new ArrayList<>();
         final List<Long> skeletons = new ArrayList<>();
         final int[] identifying;
-        private final Map<Long, Integer> byName = new HashMap<>();
+        private final NameIndex byName = new NameIndex();
 
         Older(BackupStore reader, Map<String, Object> prevFiles) {
             List<Integer> counts = new ArrayList<>();
@@ -194,21 +241,27 @@ final class JarWriter {
                     }
                     long[] hashes = (long[]) named[0];
                     boolean[] says = (boolean[]) named[1];
-                    Integer[] order = new Integer[hashes.length];
-                    for (int i = 0; i < order.length; i++) {
-                        order[i] = i;
-                    }
-                    Arrays.sort(order, (a, b) -> Long.compare(hashes[a], hashes[b]));
-                    long[] sorted = new long[hashes.length];
-                    long[] refs = new long[hashes.length];
                     int count = 0;
                     int jar = names.size();
-                    for (int i = 0; i < order.length; i++) {
-                        sorted[i] = hashes[order[i]];
-                        refs[i] = r.refs[order[i]];
-                        if (says[order[i]]) {
+                    long[] sorted = hashes.clone();
+                    Arrays.sort(sorted);
+                    long[] refs = new long[hashes.length];
+                    for (int i = 0; i < hashes.length; i++) {
+                        refs[Arrays.binarySearch(sorted, hashes[i])] = r.refs[i];
+                        if (says[i]) {
                             count++;
-                            byName.putIfAbsent(sorted[i], jar);
+                            byName.putIfAbsent(hashes[i], jar);
+                        }
+                    }
+                    // A name a zip holds twice: every copy of it in the sorted list has a ref.
+                    for (int i = 1; i < refs.length; i++) {
+                        if (refs[i] == 0 && sorted[i] == sorted[i - 1]) {
+                            refs[i] = refs[i - 1];
+                        }
+                    }
+                    for (int i = refs.length - 2; i >= 0; i--) {
+                        if (refs[i] == 0 && sorted[i] == sorted[i + 1]) {
+                            refs[i] = refs[i + 1];
                         }
                     }
                     names.add(sorted);
@@ -232,8 +285,8 @@ final class JarWriter {
             for (int i = 0; i < jar.count; i++) {
                 if (jar.identifying[i]) {
                     own++;
-                    Integer other = byName.get(jar.nameHash[i]);
-                    if (other != null) {
+                    int other = byName.get(jar.nameHash[i]);
+                    if (other >= 0) {
                         votes.merge(other, 1, Integer::sum);
                     }
                 }

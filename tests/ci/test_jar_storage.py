@@ -432,3 +432,30 @@ def test_validation_tells_a_jar_compressed_differently_from_the_one_stored(tmp_p
     assert cli('--store', store, 'validate', '0', world).returncode != 0
     (world / 'a.jar').write_bytes(jar({**entries, 'a1.class': text(50, 20000)}, level=6))
     assert cli('--store', store, 'validate', '0', world).returncode != 0
+
+
+def test_a_new_version_of_a_jar_with_a_name_twice_is_diffed(tmp_path):
+    def build(version):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                for i in range(20):
+                    z.writestr(f'com/twice/C{i}.class', text(i, 2000))
+                z.writestr('com/twice/Same.class', text(70, 30000))
+                z.writestr('com/twice/Same.class', text(71, 30000) + b'v%d' % version)
+        return out.getvalue()
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    expected = []
+    for version in range(3):
+        for old in world.glob('*.jar'):
+            old.unlink()
+        (world / f'twice-{version}.jar').write_bytes(build(version))
+        p = cli('--store', store, 'backup', world, '--no-environment')
+        assert p.returncode == 0 and 'stored whole' not in p.stdout + p.stderr, p.stdout + p.stderr
+        expected.append(hashes(world))
+    with db(store) as c:
+        assert c.execute('SELECT count(*) FROM files WHERE encoding = 3').fetchone()[0] == 3
+    check_all(tmp_path, store, expected)
