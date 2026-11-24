@@ -611,7 +611,9 @@ were the same as in that version.
 | Whole jars (format 12) | 1,274 MB | 2,386 MB | 3,660 MB |
 | Each entry once, compressed as in the jar | 1,114 MB | 290 MB | 1,403 MB |
 | + Deflate 9 in 4 MiB groups | 970 MB | 273 MB | 1,242 MB |
-| + diffs against the older version (the engine, with headers as entries) | 971 MB | 165 MB | 1,136 MB |
+| + diffs against the older version (with headers as entries) | 971 MB | 165 MB | 1,136 MB |
+| The engine: new entries kept as in the jar, until recompressed | 1,131 MB | 174 MB | 1,305 MB |
+| The engine, recompressed (`recompress-jars`, in the background) | | | 1,131 MB |
 
 The engine compresses groups at level 6, which takes 0.26% more than level 9 (the table's
 level) for a third less compression time (see [What was measured](#what-was-measured-to-choose-this)).
@@ -636,11 +638,40 @@ reader gets the file's bytes from `BackupStore.getFile` (a jar of 64 MiB or more
   in groups of skeletons, so a new version keeps only a diff of its headers (17 MB less on
   the eight releases than a skeleton in each recipe).
 - **An entry** is stored once, under the XXH3-64 of its bytes in the jar with their CRC and
-  length, whichever jars or versions hold it. It is decompressed unless no level of standard
-  zlib writes its bytes again, and then kept compressed as it is (`FORM_VERBATIM`).
+  length, whichever jars or versions hold it. One the store has an older version of (the same
+  path in the paired older jar) is decompressed and diffed; any other is kept as the jar has
+  it (`FORM_PENDING`) until recompressed (below). Decompressed, it is held with the zlib level
+  that writes its bytes again, or kept compressed as it is if no level does (`FORM_VERBATIM`).
 - **A group** holds about 4 MiB of entries, in the order they were read, as one raw deflate
   stream (level 6), with a separate compressed list of its entries (`meta`), so a backup can
   learn what is stored without reading the data. A row records a hash of both columns.
+
+### Kept as in the jar, recompressed later
+
+Checking that standard zlib writes an entry's bytes again means deflating it, and a restore
+deflates every entry it rebuilds: on the first release that made the first backup 60 s (4.6 s
+storing whole jars) and a restore 18 s (2.2 s). So a backup keeps the entries the store has
+no older version of (a first backup's, a new mod's) as the jar has them, in groups of their
+own whose data is stored rather than deflated again (they are deflated already), filled to
+about 4 MiB of what they decompress to. Restoring them copies them.
+
+`recompress-jars` later stores their content instead: a group at a time, each such entry
+decompressed and checked as a backup would, the group compressed at level 6 and put in place
+of the old one in one transaction. Entries keep their group and index, hash and check, so no
+recipe changes, and diffs against them stay valid: diffs are always made against content
+(an entry kept as in the jar is decompressed to be a base). It can stop at any time, power cut
+included, and the next run goes on with the groups still waiting. It takes the store's write
+lock only to put a group in place, after checking that the row is still the one it read, and
+stops if a backup or an edit holds the lock. The space the old groups took goes back to the
+disk. The mods run it after each backup, in the same background thread as mirror syncs and
+before them, with one thread at low priority (`nice`; on Windows a low thread priority);
+the game or server closing stops it, and the next backup's run goes on with what is left.
+`recompressJars` false leaves entries as they are.
+
+On the eight releases: the first backup 7.3 s (4.6 s storing whole jars) and updates 4 to 9 s; restores 2.5 to 5.6 s while entries are kept as in the jar, 18 to 24 s once
+recompressed. Recompression took 125 s on one thread, 1,262 MB of groups down to 1,089 MB
+(705,130 entries decompressed, 13,303 kept as they are), the same as storing them decompressed
+at once.
 
 ### Diffs
 
@@ -689,8 +720,9 @@ first use shows it does not write standard zlib's bytes (zlib-ng), when they use
 A jar unchanged in size and time is not read; one that changed is read once. Its entries are
 hashed from those bytes, and **only entries not stored yet are decompressed**, checked and
 diffed, so an update's work follows what changed rather than the size of its jars. On the
-eight releases, on two threads: the first backup 52 s, each update 4 to 8 s. A restore took 13
-to 19 s with a 1 GB heap and 21 to 28 s with 384 or 512 MB. Diffing took 1.5% of the CPU time of the updates.
+eight releases, on two threads, with every new entry decompressed by the backup: the first
+backup 52 s, each update 4 to 8 s; a restore 13 to 19 s with a 1 GB heap and 21 to 28 s with 384
+or 512 MB (for entries kept as in the jar, see above). Diffing took 1.5% of the CPU time of the updates.
 
 The validation after a backup does not compress anything either, as inflating is about 11
 times faster than deflating: a changed jar's skeleton must be the same, and each entry must
@@ -700,15 +732,17 @@ last update that took 3.6 s, against 8.7 s rebuilding the jars. If anything diff
 rebuilt and compared. `validate --full-validate` and `verify --deep` always rebuild.
 
 On the servers of four modpacks (about 330 to 470 jars), where a backup also copies the world and
-game folder and validates, the first backup took 45 to 106 s (10 to 31 s before this format)
-and an update 23 to 41 s (about 20 to 30 s before). The first backup's cost is paid once, in the
+game folder and validates, with every new entry decompressed by the backup, the first backup
+took 45 to 106 s (10 to 31 s before this format) and an update 23 to 41 s (about 20 to 30 s
+before). The first backup's cost is paid once, in the
 background, and the mod says so when it starts one (a world or game folder with no store yet).
 
-Most of a first backup's time is the check that standard zlib writes each entry's bytes again,
-one deflate of everything (on the first release, 53 s of CPU for 2,025 MB with the ported
-deflate; tries at levels that did not match, 8 s). Compressing groups runs beside it on its own
-threads (at level 9, about 43 s of CPU), so level 6 left the first backup's time on two threads
-the same (58 s at 9, 60 s at 6) and saves CPU rather than time.
+When entries were all decompressed by the backup, most of a first backup's time was the check
+that standard zlib writes each entry's bytes again, one deflate of everything (on the first
+release, 53 s of CPU for 2,025 MB with the ported deflate; tries at levels that did not match,
+8 s). Compressing groups ran beside it on its own threads (at level 9, about 43 s of CPU), so
+level 6 left the first backup's time on two threads the same (58 s at 9, 60 s at 6) and saves
+CPU rather than time. That check now runs in the background (above).
 
 ### Memory
 
@@ -719,7 +753,7 @@ memory at a time, read and handled by the writer thread; a jar of 64 MiB or more
 not held at all but hashed, then split as it is read in order, holding its central directory, its
 skeleton and one entry at a time (each at most 64 MiB, or an eighth of the heap; a jar with a
 larger one, as one memory runs out for, is stored in parts as any large file); diffs only of
-entries up to 16 MiB. Reading,
+entries up to 16 MiB; recompression one group at a time, at most 64 MiB decompressed. Reading,
 recently used groups are shared by all threads in at most an eighth of the heap (64 MiB), and
 rebuilt jars of 1 MiB or more take a share of a third of the heap, one builder per 256 MB, so
 threads wait for each other rather than run out of memory.

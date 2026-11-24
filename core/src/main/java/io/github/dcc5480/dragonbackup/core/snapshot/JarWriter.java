@@ -47,7 +47,6 @@ final class JarWriter {
     private static final double MIN_OVERLAP = 0.5;
     /** A diff is kept if at most this fraction of the entry. */
     private static final double DIFF_RATIO = 0.9;
-    private static final int[] LEVELS = {6, 9, 1, 2, 3, 4, 5, 7, 8};
 
     private final BackupStore store;
     private final boolean diffs;
@@ -60,6 +59,8 @@ final class JarWriter {
     private int nextGroup;
     private OpenGroup open;
     private OpenGroup openSkeletons;
+    /** Entries kept as in the jar until recompressed: a group that holds about GROUP_SIZE once they are. */
+    private OpenGroup openPending;
     private final ExecutorService compressor;
     private final int maxPending;
     private final Deque<Future<Object[]>> pending = new ArrayDeque<>();
@@ -344,6 +345,8 @@ final class JarWriter {
         int step;
         /** A jar's skeleton: kept in groups of skeletons, read together when jars are paired. */
         boolean skeleton;
+        /** For FORM_PENDING: its length decompressed, as the jar says (how full its group gets). */
+        int rawSize;
     }
 
     /** A jar ready for {@link #add}. */
@@ -374,7 +377,7 @@ final class JarWriter {
         Older pairs = diffs ? older(reader) : null;
         int oldJar = pairs == null ? -1 : pairs.pair(layout);
         Prepared p = new Prepared(data, layout);
-        int[] level = {LEVELS[0]};
+        int[] level = {JarGroups.LEVELS[0]};
         for (int i = 0; i < layout.count; i++) {
             long hash = XXHash.xxh3(data, layout.offset[i], layout.length[i]);
             int check = JarGroups.check(layout.crc[i], layout.length[i]);
@@ -427,9 +430,17 @@ final class JarWriter {
         if (layout.method[i] == 0) {
             content = Arrays.copyOfRange(data, off, off + len);
             e.form = JarGroups.FORM_STORED;
+        } else if (layout.rawSize[i] <= MAX_CONTENT && !(oldJar >= 0 && pairs.refOf(oldJar, layout.nameHash[i]) >= 0)) {
+            // No older version to diff against: kept as the jar has it, nothing compressed now
+            // or on a restore; recompressed in the background (JarGroups.recompress).
+            e.form = JarGroups.FORM_PENDING;
+            e.held = Arrays.copyOfRange(data, off, off + len);
+            e.contentSize = len;
+            e.rawSize = layout.rawSize[i];
+            return e;
         } else if (layout.rawSize[i] <= MAX_CONTENT) {
             content = inflated(data, off, len, layout.rawSize[i]);
-            int found = content == null ? -1 : findLevel(content, data, off, len, level[0]);
+            int found = content == null ? -1 : JarGroups.findLevel(content, data, off, len, level[0]);
             if (found > 0) {
                 e.form = found;
                 level[0] = found;
@@ -465,7 +476,7 @@ final class JarWriter {
         int oldJar = pairs == null ? -1 : pairs.pair(layout);
         startSession();
         long[] refs = new long[layout.count];
-        int[] level = {LEVELS[0]};
+        int[] level = {JarGroups.LEVELS[0]};
         for (int i = 0; i < layout.count; i++) {
             long hash = XXHash.xxh3(data, layout.offset[i], layout.length[i]);
             int check = JarGroups.check(layout.crc[i], layout.length[i]);
@@ -523,7 +534,7 @@ final class JarWriter {
             int oldJar = pairs == null ? -1 : pairs.pair(layout);
             startSession();
             long[] refs = new long[layout.count];
-            int[] level = {LEVELS[0]};
+            int[] level = {JarGroups.LEVELS[0]};
             byte[] skeleton = new byte[(int) (size - entries)];
             int q = 0;
             byte[] entry = new byte[0];
@@ -607,19 +618,6 @@ final class JarWriter {
         }
     }
 
-    /** The level whose output is these bytes (the jar's last level first), or -1. */
-    private static int findLevel(byte[] content, byte[] data, int off, int len, int first) {
-        if (ExactDeflate.matches(content, data, off, len, first)) {
-            return first;
-        }
-        for (int level : LEVELS) {
-            if (level != first && ExactDeflate.matches(content, data, off, len, level)) {
-                return level;
-            }
-        }
-        return -1;
-    }
-
     /** Images and sound hardly ever diff, nested jars do. */
     private static boolean worthDiffing(byte[] content) {
         return content.length <= ByteDiff.MAX_INPUT
@@ -638,7 +636,8 @@ final class JarWriter {
         JarGroups.Reader groups = reader.jarReader();
         JarGroups.Meta m = groups.meta(JarGroups.group(ref));
         int index = JarGroups.index(ref);
-        if (index >= m.count || m.form(index) == JarGroups.FORM_VERBATIM || m.form(index) == JarGroups.FORM_ERASED) {
+        if (index >= m.count || m.form(index) == JarGroups.FORM_ERASED
+                || JarGroups.keptAsInJar(m.form(index)) && m.contentSize[index] > ByteDiff.MAX_INPUT) {
             return;
         }
         int n = m.step[index] + 1;
@@ -659,10 +658,15 @@ final class JarWriter {
                 return;
             }
         }
-        if (m.contentSize[index] > ByteDiff.MAX_INPUT) {
+        if (!JarGroups.keptAsInJar(m.form(index)) && m.contentSize[index] > ByteDiff.MAX_INPUT) {
             return;
         }
-        byte[] old = groups.content(base);
+        // Against its content decompressed, also of an entry kept as in the jar (which stays
+        // the same when it is recompressed).
+        byte[] old = groups.decompressed(base);
+        if (old.length > ByteDiff.MAX_INPUT) {
+            return;
+        }
         byte[] d = ByteDiff.encode(old, content);
         if (d == null || d.length > content.length * DIFF_RATIO) {
             return;
@@ -683,6 +687,9 @@ final class JarWriter {
         final int id;
         final List<NewEntry> entries = new ArrayList<>();
         long size;
+        /** Its entries' lengths decompressed, for groups of entries kept as in the jar. */
+        long raw;
+        boolean pending;
 
         OpenGroup(int id) {
             this.id = id;
@@ -715,21 +722,27 @@ final class JarWriter {
     }
 
     private long append(NewEntry e) throws IOException {
-        OpenGroup g = e.skeleton ? openSkeletons : open;
-        if (g != null && (g.size + e.held.length > JarGroups.GROUP_SIZE || g.entries.size() >= JarGroups.MAX_ENTRIES)) {
+        boolean kept = e.form == JarGroups.FORM_PENDING;
+        OpenGroup g = e.skeleton ? openSkeletons : kept ? openPending : open;
+        if (g != null && (g.size + e.held.length > JarGroups.GROUP_SIZE || g.raw + e.rawSize > JarGroups.GROUP_SIZE
+                || g.entries.size() >= JarGroups.MAX_ENTRIES)) {
             seal(g);
             g = null;
         }
         if (g == null) {
             g = new OpenGroup(nextGroup++);
+            g.pending = kept;
             if (e.skeleton) {
                 openSkeletons = g;
+            } else if (kept) {
+                openPending = g;
             } else {
                 open = g;
             }
         }
         g.entries.add(e);
         g.size += e.held.length;
+        g.raw += e.rawSize;
         return JarGroups.ref(g.id, g.entries.size() - 1);
     }
 
@@ -739,6 +752,8 @@ final class JarWriter {
         }
         if (g == open) {
             open = null;
+        } else if (g == openPending) {
+            openPending = null;
         } else {
             openSkeletons = null;
         }
@@ -762,7 +777,8 @@ final class JarWriter {
                 at += e.held.length;
                 e.held = null;
             }
-            return new Object[]{g.id, m.encode(), Compression.deflate(held, JarGroups.LEVEL, true)};
+            // Entries kept as in the jar are deflated already: stored as they are (level 0).
+            return new Object[]{g.id, m.encode(), Compression.deflate(held, g.pending ? 0 : JarGroups.LEVEL, true)};
         }));
     }
 
@@ -790,6 +806,7 @@ final class JarWriter {
     long[] finish() throws IOException {
         seal(open);
         seal(openSkeletons);
+        seal(openPending);
         while (!pending.isEmpty()) {
             writeOldest();
         }

@@ -246,6 +246,25 @@ restores need the merge.
   could remove the rest, but it changes which chunks get diffs, so it needs measuring
   on more series first.
 
+- **Saving before a backup without waiting for chunk generation**: the save before a
+  backup is Minecraft's full save without the disk flush. It serializes changed chunks on
+  the server thread, and also waits for every loaded chunk still being generated. On a
+  world created seconds before (1.20.1, generating its view area) that held the server for
+  13 s; a scheduled backup's save on the same game took 0.2 s. Minecraft's lighter save
+  (the autosave's) skips chunks saved in the last 10 s (1.18+), so it can miss changes. A
+  save of every finished chunk that does not wait for generation would need a mixin per
+  version; uncommon (exploring, pregenerating, new worlds), so not done.
+
+- **Exact chunk compression on any machine**: chunk content is always restored exactly, and
+  chunks stored whole byte for byte, but a chunk rebuilt from a diff is compressed again,
+  matching its old bytes only if the restoring zlib behaves like the one that wrote it.
+  The engine keeps Java's zlib where it writes standard zlib's bytes and otherwise uses its
+  own port (`ExactDeflate`, about 18% slower). Options: always the port for chunks (same
+  bytes everywhere, slower restores), or record which zlib wrote a world. Also: when the
+  port is in use (a zlib-ng JVM) but does not reproduce a world's chunks either, because
+  that JVM's game wrote them, Java's zlib would, and faster; the backup's sample check
+  could notice and the restore use it.
+
 ## Memory
 
 - **Manifests region by region.** A backup holds the previous snapshot's list of chunks and

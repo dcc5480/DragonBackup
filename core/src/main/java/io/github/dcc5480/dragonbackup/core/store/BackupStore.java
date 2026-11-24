@@ -1445,7 +1445,15 @@ public final class BackupStore implements AutoCloseable {
             flush();
             conn.setAutoCommit(true);
             try (Statement st = conn.createStatement()) {
-                st.execute("PRAGMA incremental_vacuum");
+                // Each step of incremental_vacuum frees one page, and the driver steps a
+                // statement without result columns once: so it runs until none are free.
+                if (longPragma(st, "auto_vacuum") == 2) {
+                    try (PreparedStatement vacuum = conn.prepareStatement("PRAGMA incremental_vacuum")) {
+                        for (long free = longPragma(st, "freelist_count"); free > 0; free--) {
+                            vacuum.execute();
+                        }
+                    }
+                }
                 st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
             } finally {
                 conn.setAutoCommit(false);
@@ -1836,6 +1844,23 @@ public final class BackupStore implements AutoCloseable {
             afterWrite();
         } catch (SQLException e) {
             throw new StoreException("Cannot store a jar group", e);
+        }
+    }
+
+    /**
+     * Ends the read transaction this connection may still be in (nothing written since the
+     * last commit), so what is read next is what other processes have committed since.
+     */
+    public void readAfresh() {
+        if (pendingWrites > 0) {
+            throw new IllegalStateException("writes not committed");
+        }
+        try {
+            conn.commit();
+        } catch (SQLException e) {
+            if (!String.valueOf(e.getMessage()).contains("no transaction is active")) {
+                throw new StoreException("Commit failed", e);
+            }
         }
     }
 

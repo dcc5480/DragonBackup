@@ -129,7 +129,7 @@ public final class Main {
     }
 
     private static final List<String> VALUE_OPTIONS = Arrays.asList(
-            "--store", "--threads", "--name", "-n", "--diff-threshold", "--exclude", "--include",
+            "--store", "--threads", "--name", "-n", "--diff-threshold", "--exclude", "--include", "--seconds",
             "--policy-file", "--environment", "--environment-store", "--environment-name", "--environment-exclude",
             "--environment-include", "--environment-policy-file", "--region", "-r", "--from", "--to", "--dimension",
             "--world-path", "--additional-world-path", "--store-path", "--restore-path", "--world-name", "--notify-failure-path",
@@ -316,6 +316,8 @@ public final class Main {
                 return rewrite(a);
             case "delete":
                 return delete(a);
+            case "recompress-jars":
+                return recompressJars(a);
             default:
                 throw new UsageException("unknown command " + command);
         }
@@ -324,7 +326,7 @@ public final class Main {
     /** Commands that read or edit an existing store: they must not create one where there is none. */
     private static final List<String> READ_COMMANDS = Arrays.asList("list", "info", "note", "stats", "verify", "validate", "restore",
             "restore-files", "restore-chunks", "snapshot-counts", "find", "remove", "move-private", "move-main", "apply-private-rules", "rewrite", "delete",
-            "recover");
+            "recover", "recompress-jars");
 
     /** Refuses a path that holds no store, naming the stores below it (such as dragon_backups/). */
     static void requireStore(Path path) throws IOException {
@@ -1618,6 +1620,39 @@ public final class Main {
             Manifests.writeMain(store, path, manifest);
             if (!quiet) {
                 out.println(text.isEmpty() ? "Removed the note of snapshot " + version + "." : "Set the note of snapshot " + version + ".");
+            }
+            return 0;
+        }
+    }
+
+    /**
+     * Stores the content of jar entries backups kept as they are (JarGroups.recompress), at
+     * low priority, until done, --seconds have passed, or a backup or edit needs the store.
+     */
+    private int recompressJars(Args a) throws IOException {
+        String limit = a.one("--seconds");
+        long deadline = limit == null ? Long.MAX_VALUE : System.nanoTime() + (long) (Double.parseDouble(limit) * 1e9);
+        Thread.currentThread().setPriority(Thread.MIN_PRIORITY);  // where the OS honors it (Windows)
+        long start = System.nanoTime();
+        try (BackupStore store = BackupStore.open(storePath)) {
+            JarGroups.Recompressed r = JarGroups.recompress(store, () -> System.nanoTime() > deadline);
+            double seconds = (System.nanoTime() - start) / 1e9;
+            if (a.flag("--json")) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("groups", r.groups);
+                m.put("entries", r.entries);
+                m.put("verbatim", r.verbatim);
+                m.put("bytes_before", r.before);
+                m.put("bytes_after", r.after);
+                m.put("groups_left", r.left);
+                m.put("stopped_by", r.stoppedBy);
+                m.put("seconds", Math.round(seconds * 10) / 10.0);
+                out.println(Json.write(m, false));
+            } else if (!quiet || r.groups > 0) {
+                out.println(String.format("Recompressed %d group(s): %d entries now held decompressed, %d kept as they are;"
+                        + " %s to %s in %.1f s.%s", r.groups, r.entries, r.verbatim, human(r.before), human(r.after), seconds,
+                        r.left == 0 ? "" : " " + r.left + " group(s) left for another run"
+                        + (r.stoppedBy == null ? "" : " (" + ("busy".equals(r.stoppedBy) ? "a backup or edit was using the store" : "time is up") + ")") + "."));
             }
             return 0;
         }

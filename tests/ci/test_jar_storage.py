@@ -3,6 +3,8 @@ jar restored byte for byte, whatever kind of zip it is."""
 import contextlib
 import hashlib
 import io
+import json
+import os
 import random
 import sqlite3
 import struct
@@ -99,6 +101,13 @@ def db(store):
         c.close()
 
 
+def recompress(store, *extra) -> dict:
+    """Runs recompress-jars, which stores the content of entries backups kept as in the jar."""
+    p = cli('--store', store, 'recompress-jars', '--json', *extra)
+    assert p.returncode == 0, p.stdout + p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
 def held_bytes(store) -> bytes:
     """Everything the store's jar groups hold, inflated."""
     with db(store) as c:
@@ -117,6 +126,8 @@ def test_versions_of_a_renamed_jar_share_entries_and_restore_exactly(tmp_path):
         (world / 'mods' / f'example-1.{version}.jar').write_bytes(jar(mod(version), method=DECOMPRESSIBLE))
         backup(store, world)
         expected.append(hashes(world))
+    check_all(tmp_path, store, expected, label='kept')
+    recompress(store)
     with db(store) as c:
         assert c.execute('SELECT value FROM store_meta WHERE key = "format_version"').fetchone()[0] == '13'
         assert c.execute('SELECT count(*) FROM files WHERE encoding = 3').fetchone()[0] == 4
@@ -138,7 +149,11 @@ def test_any_deflate_level_rebuilds_exactly(tmp_path, level):
     (world / 'a.jar').write_bytes(jar({f'f{i}': text(i, 70000) for i in range(3)}, level=level))
     store = tmp_path / 'store'
     backup(store, world)
+    assert text(1, 70000) not in held_bytes(store), 'a first backup keeps entries as the jar has them'
+    check_all(tmp_path, store, [hashes(world)], label='kept')
+    done = recompress(store)
     if STANDARD_ZLIB:  # else kept as compressed, and still rebuilt exactly
+        assert done['entries'] == 3 and done['verbatim'] == 0, done
         assert text(1, 70000) in held_bytes(store), 'the entry is held decompressed'
     check_all(tmp_path, store, [hashes(world)])
 
@@ -328,12 +343,15 @@ def test_deleted_jars_leave_nothing_behind(tmp_path):
     (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'secret.class': secret}, method=DECOMPRESSIBLE))
     store = tmp_path / 'store'
     backup(store, world)
+    recompress(store)
     assert b'THE-DELETED-ENTRY-' in held_bytes(store)
     (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'other.class': text(52, 800)}, method=DECOMPRESSIBLE))
     backup(store, world)
     last = hashes(world)
-    p = cli('--store', store, 'delete', '0')
+    p = cli('--store', store, 'delete', '0', '--no-compact')
     assert p.returncode == 0, p.stdout + p.stderr
+    with db(store) as c:  # without compacting, the freed pages still go back to the disk
+        assert c.execute('PRAGMA freelist_count').fetchone()[0] == 0
     held = held_bytes(store)
     assert b'THE-DELETED-ENTRY-' not in held, 'a deleted entry\'s bytes stay nowhere'
     assert keep in held
@@ -367,6 +385,93 @@ def test_a_delete_whose_compaction_cannot_take_the_stores_place_keeps_it(tmp_pat
     assert not (store / 'store.db.compacting').exists()
     check_all(tmp_path, store, [last], versions=[1])
     backup(store, world)
+
+
+def test_new_entries_are_kept_as_in_the_jar_until_recompressed(tmp_path):
+    """A first backup keeps entries as the jar has them (nothing compressed on the backup or
+    a restore); a new version's changed entries are diffed against their content all the
+    same; recompress-jars then stores the content, every version still restores exactly, and
+    a second run has nothing to do."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    store = tmp_path / 'store'
+    expected = []
+    for version in range(3):
+        (world / 'a.jar').write_bytes(jar(mod(version), method=DECOMPRESSIBLE))
+        (world / 'b.jar').write_bytes(jar({f'x/{i}.json': text(500 + i, 4000) for i in range(30)}, method=DECOMPRESSIBLE))
+        backup(store, world)
+        expected.append(hashes(world))
+    edited = text(100, 40000)[:15000]
+    if STANDARD_ZLIB:  # (else stored entries: content already)
+        assert edited not in held_bytes(store)
+    with db(store) as c:  # the edited class's later versions are diffs against the first, kept as in the jar
+        stored = c.execute('SELECT sum(length(data)) FROM jar_groups').fetchone()[0]
+    assert stored < 3 * len(jar(mod(0), method=DECOMPRESSIBLE)) + 3 * 120000
+    check_all(tmp_path, store, expected, label='kept')
+    done = recompress(store)
+    assert done['groups_left'] == 0 and done['stopped_by'] is None, done
+    if STANDARD_ZLIB:
+        assert done['groups'] >= 1 and done['verbatim'] == 0, done
+        assert done['bytes_after'] < done['bytes_before'], done
+        assert held_bytes(store).count(edited) == 1, 'held once, its later versions diffs'
+    check_all(tmp_path, store, expected)
+    again = recompress(store)
+    assert again['groups'] == 0 and again['groups_left'] == 0, again
+    # Backups go on from recompressed groups.
+    (world / 'a.jar').write_bytes(jar(mod(3), method=DECOMPRESSIBLE))
+    backup(store, world)
+    expected.append(hashes(world))
+    check_all(tmp_path, store, expected, label='after')
+
+
+def many_jars(world: Path, count: int, seed: int = 0):
+    for j in range(count):
+        (world / f'm{j}.jar').write_bytes(jar({f'p/{i}.class': text(seed + 1000 * j + i, 30000) for i in range(60)}))
+
+
+def test_recompression_stopped_or_killed_goes_on_next_time(tmp_path):
+    """Recompression stopped by its time limit, or killed partway (as a game closing does),
+    leaves every version restorable, and the next run finishes it."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    store = tmp_path / 'store'
+    many_jars(world, 12)
+    backup(store, world)
+    expected = [hashes(world)]
+    none = recompress(store, '--seconds', '0')
+    assert none['groups'] == 0 and none['groups_left'] > 0 and none['stopped_by'] == 'stopped', none
+    for attempt in range(3):
+        p = subprocess.Popen(java_command() + ['--store', str(store), 'recompress-jars'], env=java_env(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            p.wait(timeout=0.6 + attempt * 0.4)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        check_all(tmp_path, store, expected, label=f'k{attempt}')
+    rest = recompress(store)
+    assert rest['groups_left'] == 0, rest
+    assert recompress(store)['groups'] == 0
+    with db(store) as c:  # the old groups' space is given back to the disk
+        assert c.execute('PRAGMA freelist_count').fetchone()[0] == 0
+    check_all(tmp_path, store, expected)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='the lock is taken with fcntl')
+def test_recompression_steps_aside_while_the_store_is_in_use(tmp_path):
+    import fcntl
+    world = tmp_path / 'world'
+    world.mkdir()
+    store = tmp_path / 'store'
+    many_jars(world, 3)
+    backup(store, world)
+    with open(store / 'write.lock', 'a+b') as f:
+        fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy = recompress(store)
+        fcntl.lockf(f, fcntl.LOCK_UN)
+    assert busy['groups'] == 0 and busy['stopped_by'] == 'busy' and busy['groups_left'] > 0, busy
+    assert recompress(store)['groups_left'] == 0
+    check_all(tmp_path, store, [hashes(world)])
 
 
 def test_removing_every_jar_removes_its_groups(tmp_path):

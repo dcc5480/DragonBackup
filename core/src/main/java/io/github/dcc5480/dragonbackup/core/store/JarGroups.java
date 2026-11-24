@@ -13,6 +13,7 @@ import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 
@@ -23,8 +24,8 @@ import java.util.concurrent.Semaphore;
  * there ({@link #ref}).
  *
  * <p>A group's meta column is a raw deflate stream of: LEB128 entry count, then by column:
- * form (1 byte each: {@link #FORM_STORED}, a deflate level 1-9, {@link #FORM_VERBATIM} or
- * {@link #FORM_ERASED}), the length of its content, the length of what the group holds for it
+ * form (1 byte each: {@link #FORM_STORED}, a deflate level 1-9, {@link #FORM_VERBATIM},
+ * {@link #FORM_PENDING} or {@link #FORM_ERASED}), the length of its content, the length of what the group holds for it
  * (the content, or a ByteDiff), the XXH3-64 of the entry's bytes in the jar, its check (CRC and
  * length of those bytes mixed), the ref + 1 of its diff's base (0: none) and its place in its
  * jump chain. Its data column is a raw deflate stream of what it holds, in order.
@@ -39,8 +40,37 @@ public final class JarGroups {
     public static final int FORM_STORED = 0;
     /** Its deflated bytes kept as they are: no level of standard zlib writes them. */
     public static final int FORM_VERBATIM = 255;
+    /**
+     * Its deflated bytes kept as they are, not checked yet: an entry the store had no older
+     * version of, which a backup keeps as the jar has it (no compressing on the backup or a
+     * restore); {@link #recompress} later stores its content instead, or makes it verbatim.
+     */
+    public static final int FORM_PENDING = 253;
+    /** Deflate levels in the order they are tried. */
+    public static final int[] LEVELS = {6, 9, 1, 2, 3, 4, 5, 7, 8};
+
+    /** The level of standard zlib that writes these bytes from content (first tried first), or -1. */
+    public static int findLevel(byte[] content, byte[] data, int off, int len, int first) {
+        if (ExactDeflate.matches(content, data, off, len, first)) {
+            return first;
+        }
+        for (int level : LEVELS) {
+            if (level != first && ExactDeflate.matches(content, data, off, len, level)) {
+                return level;
+            }
+        }
+        return -1;
+    }
+
+    /** Whether a form keeps the entry's bytes as they are in the jar (deflated). */
+    public static boolean keptAsInJar(int form) {
+        return form == FORM_VERBATIM || form == FORM_PENDING;
+    }
+
     /** No longer named by any jar, its bytes overwritten with zeros (see {@link #collect}). */
     public static final int FORM_ERASED = 254;
+    /** The most an entry kept as in the jar may decompress to, as a diff's base or when recompressed. */
+    static final int MAX_DECOMPRESSED = 64 << 20;
     /** A jump chain's last diff number: the next version is stored whole (at most 10 diffs to apply). */
     public static final int MAX_STEP = 1023;
     /** More steps than a chain can have: a stored loop, or damage. */
@@ -287,12 +317,17 @@ public final class JarGroups {
             return (Meta) load(group, false)[0];
         }
 
-        /** An entry's content (uncompressed, or its bytes if verbatim), through its diff chain. */
+        /** An entry's content (uncompressed, or its bytes if kept as in the jar), through its diff chain. */
         public byte[] content(long ref) throws IOException {
-            return content(ref, 0);
+            return content(ref, 0, false);
         }
 
-        private byte[] content(long ref, int depth) throws IOException {
+        /** An entry's content uncompressed, whatever its form (what diffs are made against). */
+        public byte[] decompressed(long ref) throws IOException {
+            return content(ref, 0, true);
+        }
+
+        private byte[] content(long ref, int depth, boolean decompress) throws IOException {
             if (depth > MAX_CHAIN) {
                 throw new IOException("A jar entry's diff chain is broken (damaged)");
             }
@@ -310,12 +345,15 @@ public final class JarGroups {
                 if (len != m.contentSize[index]) {
                     throw new IOException("A jar entry's length is wrong (damaged)");
                 }
+                if (decompress && keptAsInJar(m.form(index))) {
+                    return Compression.inflateRaw(held, off, len, null, MAX_DECOMPRESSED);
+                }
                 return Arrays.copyOfRange(held, off, off + len);
             }
             // The diff, copied: loading its base may push this group out of the cache, which is fine.
             byte[] diff = Arrays.copyOfRange(held, off, off + len);
             int size = m.contentSize[index];
-            byte[] base = content(m.base[index] - 1, depth + 1);
+            byte[] base = content(m.base[index] - 1, depth + 1, true);
             return ByteDiff.apply(base, diff, size);
         }
 
@@ -336,13 +374,14 @@ public final class JarGroups {
 
         /** An entry's bytes as they are in the jar, by the engine's own deflate on any machine. */
         private byte[] jarBytes(long ref) throws IOException {
-            Meta m = meta(group(ref));
+            // Meta and bytes from one read of the row (recompression may replace it meanwhile).
+            Meta m = (Meta) load(group(ref), true)[0];
             if (index(ref) >= m.count) {
                 throw new IOException("A jar entry is missing from its group (damaged)");
             }
             int form = m.form(index(ref));
             byte[] content = content(ref);
-            if (form == FORM_STORED || form == FORM_VERBATIM) {
+            if (form == FORM_STORED || keptAsInJar(form)) {
                 return content;
             }
             if (form < 1 || form > 9) {
@@ -375,7 +414,7 @@ public final class JarGroups {
                     }
                     position = l.offset[i] + l.length[i];
                     long ref = r.refs[i];
-                    Meta m = meta(group(ref));
+                    Meta m = (Meta) load(group(ref), true)[0];
                     int at = index(ref);
                     if (at >= m.count || m.hash[at] != XXHash.xxh3(data, l.offset[i], l.length[i])
                             || m.check[at] != check(l.crc[i], l.length[i])) {
@@ -383,7 +422,7 @@ public final class JarGroups {
                     }
                     int form = m.form(at);
                     byte[] content = content(ref);
-                    if (form == FORM_STORED || form == FORM_VERBATIM) {
+                    if (form == FORM_STORED || keptAsInJar(form)) {
                         if (!sameBytes(content, data, l.offset[i], l.length[i])) {
                             return false;
                         }
@@ -693,6 +732,144 @@ public final class JarGroups {
             changed++;
         }
         return changed;
+    }
+
+    /** What {@link #recompress} did. */
+    public static final class Recompressed {
+        /** Groups rewritten, entries now held decompressed, entries kept verbatim (no level writes them). */
+        public int groups;
+        public int entries;
+        public int verbatim;
+        /** Bytes of the groups' data before and after. */
+        public long before;
+        public long after;
+        /** Groups with entries still waiting (stopped early, or the store was busy). */
+        public int left;
+        /** Why it stopped before the end: null when it went through every group. */
+        public String stoppedBy;
+    }
+
+    /**
+     * Stores the content of entries a backup kept as they are in the jar (FORM_PENDING), a
+     * group at a time: each entry decompressed and checked, as a backup would, to be held
+     * decompressed with the level that writes its bytes again (or kept as it is,
+     * FORM_VERBATIM, if none does); the group compressed again and put in place of the old
+     * one in one transaction. An entry keeps its group and index, hash and check, so no jar's
+     * recipe changes, and a diff against it stays valid (diffs are against content).
+     *
+     * <p>Safe to stop at any time, by power loss too: a group is replaced whole or not at
+     * all, and the next run goes on with the groups still waiting. It takes the store's write
+     * lock only to put a group in place, after checking that the row is still the one it read;
+     * if a backup or an edit holds the lock, it stops (stoppedBy "busy"), to go on another
+     * time. stop is asked between groups.
+     */
+    public static Recompressed recompress(BackupStore store, java.util.function.BooleanSupplier stop) throws IOException {
+        Recompressed done = new Recompressed();
+        if (!store.hasJarGroups()) {
+            return done;
+        }
+        store.readAfresh();
+        List<Integer> ids = store.jarGroupIds();
+        for (int group : ids) {
+            if (done.stoppedBy == null && stop.getAsBoolean()) {
+                done.stoppedBy = "stopped";
+            }
+            if (done.stoppedBy != null) {
+                if (hasPending(store, group)) {
+                    done.left++;
+                }
+                continue;
+            }
+            store.readAfresh();
+            GroupRow row = store.jarGroupRow(group, true);
+            if (row == null) {
+                continue;  // deleted meanwhile
+            }
+            Meta m = Meta.decode(row.meta);
+            if (!hasPending(m)) {
+                continue;
+            }
+            if (rowHash(row.meta, row.data) != row.hash) {
+                throw new IOException("A jar group (" + group + ") does not match its recorded hash (damaged)");
+            }
+            byte[] held = inflateHeld(group, row, m);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(held.length * 3);
+            int level = LEVELS[0];
+            int entries = 0;
+            int verbatim = 0;
+            for (int i = 0; i < m.count; i++) {
+                int off = m.heldOffset[i];
+                int len = m.heldSize[i];
+                if (m.form(i) == FORM_PENDING) {
+                    byte[] content = null;
+                    try {
+                        // Bounded for the group as a whole: the jar's own lengths decided how
+                        // full it got, and a jar may say less than its entries hold.
+                        content = Compression.inflateRaw(held, off, len, null, MAX_DECOMPRESSED - out.size());
+                    } catch (IOException e) {
+                        // not a deflate stream that ends: kept as it is
+                    }
+                    int found = content == null ? -1 : findLevel(content, held, off, len, level);
+                    if (found > 0) {
+                        level = found;
+                        m.form[i] = (byte) found;
+                        m.contentSize[i] = content.length;
+                        m.heldSize[i] = content.length;
+                        out.write(content, 0, content.length);
+                        entries++;
+                        continue;
+                    }
+                    m.form[i] = (byte) FORM_VERBATIM;
+                    verbatim++;
+                }
+                out.write(held, off, len);
+            }
+            byte[] meta = m.encode();
+            byte[] data = Compression.deflate(out.toByteArray(), LEVEL, true);
+            try (java.io.Closeable lock = store.writeLock(false)) {
+                if (lock == null) {
+                    done.stoppedBy = "busy";
+                    done.left++;
+                    continue;
+                }
+                store.readAfresh();
+                Long now = store.jarGroupHash(group);
+                if (now == null || now != row.hash) {
+                    done.left += now == null ? 0 : 1;  // changed meanwhile (an edit): read again next time
+                    continue;
+                }
+                store.replaceJarGroup(group, meta, data);
+                store.flush();
+            }
+            done.groups++;
+            done.entries += entries;
+            done.verbatim += verbatim;
+            done.before += row.data.length;
+            done.after += data.length;
+        }
+        if (done.groups > 0) {
+            // The space the old groups took back to the disk (stores made with incremental auto_vacuum).
+            try (java.io.Closeable lock = store.writeLock(false)) {
+                if (lock != null) {
+                    store.finishErasure();
+                }
+            }
+        }
+        return done;
+    }
+
+    private static boolean hasPending(Meta m) {
+        for (int i = 0; i < m.count; i++) {
+            if (m.form(i) == FORM_PENDING) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasPending(BackupStore store, int group) throws IOException {
+        GroupRow row = store.jarGroupRow(group, false);
+        return row != null && hasPending(Meta.decode(row.meta));
     }
 
     private static byte[] heldBytes(BackupStore store, int group, Meta m) throws IOException {
