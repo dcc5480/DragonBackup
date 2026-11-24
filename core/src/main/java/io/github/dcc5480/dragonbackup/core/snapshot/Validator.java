@@ -5,6 +5,7 @@ import io.github.dcc5480.dragonbackup.core.hash.XXHash;
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.store.JarGroups;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 
@@ -612,6 +613,10 @@ public final class Validator {
             return;
         }
         try (JarGroups.Hold hold = JarGroups.hold(reader, key, ref.version)) {
+            if (!full && !ref.isDiff && sameJar(reader, key, ref.version, origData)) {
+                countFile(result, isNbt, true, key + " - ");
+                return;
+            }
             byte[] stored;
             try {
                 if (ref.isDiff) {
@@ -636,6 +641,21 @@ public final class Validator {
         }
     }
 
+    /**
+     * Whether a jar stored by entries is these bytes, compared without compressing them again
+     * (JarGroups.Reader.sameJar). False for any other file, and if unsure: the caller then
+     * rebuilds it and compares.
+     */
+    private static boolean sameJar(BackupStore reader, String key, int version, byte[] data) {
+        try {
+            String stored = reader.storedFileKey(key, version);
+            Object[] raw = stored == null ? null : reader.rawFileRow(stored, version);
+            return raw != null && (Integer) raw[1] == FileEncoding.JAR && reader.jarReader().sameJar((byte[]) raw[0], data);
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /** A large file (see LargeFiles), compared part by part, never read whole. */
     private void validateLargeFile(int snapshotVersion, String key, Manifests.Ref ref, Path orig, Result result) throws IOException {
         BackupStore reader = reader();
@@ -649,6 +669,8 @@ public final class Validator {
             if (!LargeFiles.isLargeVersion(reader, key, ref.version, row)
                     || !full && ref.version != snapshotVersion && row.contentHash != null) {
                 ok = row.contentHash != null && Arrays.equals(LargeFiles.fileHash(orig), row.contentHash);
+            } else if (!full && row.jar && sameLargeJar(reader, key, ref.version, orig)) {
+                ok = true;
             } else {
                 try (InputStream a = Files.newInputStream(orig); InputStream b = LargeFiles.openVersion(reader, key, ref.version, true)) {
                     ok = LargeFiles.sameBytes(a, b);
@@ -659,6 +681,17 @@ public final class Validator {
             return;
         }
         countFile(result, false, ok, key + " - content differs");
+    }
+
+    /** sameJar for a large jar, held whole while it is compared (within the jars' memory budget). */
+    private static boolean sameLargeJar(BackupStore reader, String key, int version, Path orig) throws IOException {
+        long size = Files.size(orig);
+        if (size > Runtime.getRuntime().maxMemory() / 3) {
+            return false;
+        }
+        try (JarGroups.Hold hold = JarGroups.holdBytes(size)) {
+            return sameJar(reader, key, version, FileOps.readAllBytes(orig));
+        }
     }
 
     private static void countFile(Result r, boolean nbt, boolean ok, String error) {

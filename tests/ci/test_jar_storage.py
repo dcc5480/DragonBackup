@@ -415,3 +415,20 @@ def test_chunks_restore_the_same_with_the_engines_own_deflate(tmp_path):
                            capture_output=True, text=True, env=java_env())
         assert p.returncode == 0, p.stdout + p.stderr
         assert hashes(ported) == hashes(usual)
+
+
+def test_validation_tells_a_jar_compressed_differently_from_the_one_stored(tmp_path):
+    """It compares without recompressing, but the jar's bytes must still be the stored ones."""
+    world, store = tmp_path / 'world', tmp_path / 'store'
+    world.mkdir()
+    entries = {f'a{i}.class': text(i, 20000) for i in range(3)}
+    (world / 'a.jar').write_bytes(jar(entries, level=6))
+    backup(store, world)
+    assert cli('--store', store, 'validate', '0', world).returncode == 0
+    assert cli('--store', store, 'validate', '0', world, '--full-validate').returncode == 0
+    same_content = jar(entries, level=1)
+    assert same_content != (world / 'a.jar').read_bytes()
+    (world / 'a.jar').write_bytes(same_content)
+    assert cli('--store', store, 'validate', '0', world).returncode != 0
+    (world / 'a.jar').write_bytes(jar({**entries, 'a1.class': text(50, 20000)}, level=6))
+    assert cli('--store', store, 'validate', '0', world).returncode != 0

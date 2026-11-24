@@ -687,7 +687,18 @@ A jar unchanged in size and time is not read; one that changed is read once. Its
 hashed from those bytes, and **only entries not stored yet are decompressed**, checked and
 diffed, so an update's work follows what changed rather than the size of its jars. On the
 eight releases, on two threads: the first backup 52 s, each update 4 to 8 s. A restore took 13
-to 17 s with a 1 GB heap and 21 to 26 s with 512 MB. Diffing took 1.5% of the CPU time of the updates.
+to 19 s with a 1 GB heap and 21 to 26 s with 512 MB. Diffing took 1.5% of the CPU time of the updates.
+
+The validation after a backup does not compress anything either, as inflating is about 11
+times faster than deflating: a changed jar's skeleton must be the same, and each entry must
+have the hash, CRC and length it was stored from and decompress to its stored content (the
+backup checked, when it stored the entry, that its form writes those compressed bytes). On the
+last update that took 3.6 s, against 8.7 s rebuilding the jars. If anything differs, the jar is
+rebuilt and compared. `validate --full-validate` and `verify --deep` always rebuild.
+
+On modpack servers with 400 or more jars, sandboxed, where a backup also copies the world and game
+folder and validates, the first backup took about 110 s (about 25 s before this format) and an
+update 30 to 50 s (about 20 to 30 s). The first backup is paid once.
 
 ### Memory
 

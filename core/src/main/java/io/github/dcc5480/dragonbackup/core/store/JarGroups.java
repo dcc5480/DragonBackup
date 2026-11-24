@@ -332,7 +332,7 @@ public final class JarGroups {
             }
         }
 
-        /** An entry's bytes as they are in the jar. */
+        /** An entry's bytes as they are in the jar, by the engine's own deflate on any machine. */
         private byte[] jarBytes(long ref) throws IOException {
             Meta m = meta(group(ref));
             if (index(ref) >= m.count) {
@@ -340,7 +340,76 @@ public final class JarGroups {
             }
             int form = m.form(index(ref));
             byte[] content = content(ref);
-            return form == FORM_STORED || form == FORM_VERBATIM ? content : ExactDeflateLevels.deflate(content, form);
+            if (form == FORM_STORED || form == FORM_VERBATIM) {
+                return content;
+            }
+            if (form < 1 || form > 9) {
+                throw new IOException("A jar entry's form is damaged");
+            }
+            return ExactDeflate.deflate(content, form);
+        }
+
+        /**
+         * Whether a stored jar is these bytes, without compressing anything: its skeleton is the
+         * same, and each entry has the compressed bytes it was stored from (their hash, CRC and
+         * length) and decompresses to its stored content. A backup checked that those compressed
+         * bytes are what the entry's form writes when it stored it. For validating a backup;
+         * false is not final (a full rebuild decides).
+         */
+        public boolean sameJar(byte[] stored, byte[] data) throws IOException {
+            try {
+                JarLayout l = JarLayout.parse(data);
+                if (l == null) {
+                    return false;
+                }
+                JarLayout.Recipe r = JarLayout.readRecipe(stored);
+                if (r.count != l.count || !Arrays.equals(content(r.skeleton), l.skeleton(data))) {
+                    return false;
+                }
+                int position = 0;
+                for (int i = 0; i < l.count; i++) {
+                    if (r.gap[i] != l.offset[i] - position || r.central[i] != l.central[i]) {
+                        return false;
+                    }
+                    position = l.offset[i] + l.length[i];
+                    long ref = r.refs[i];
+                    Meta m = meta(group(ref));
+                    int at = index(ref);
+                    if (at >= m.count || m.hash[at] != XXHash.xxh3(data, l.offset[i], l.length[i])
+                            || m.check[at] != check(l.crc[i], l.length[i])) {
+                        return false;
+                    }
+                    int form = m.form(at);
+                    byte[] content = content(ref);
+                    if (form == FORM_STORED || form == FORM_VERBATIM) {
+                        if (!sameBytes(content, data, l.offset[i], l.length[i])) {
+                            return false;
+                        }
+                    } else if (form < 1 || form > 9 || content.length != l.rawSize[i]) {
+                        return false;
+                    } else {
+                        byte[] inflated = Compression.inflateRaw(data, l.offset[i], l.length[i], null, content.length);
+                        if (!Arrays.equals(inflated, content)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            } finally {
+                release();
+            }
+        }
+
+        private static boolean sameBytes(byte[] a, byte[] b, int off, int len) {
+            if (a.length != len) {
+                return false;
+            }
+            for (int i = 0; i < len; i++) {
+                if (a[i] != b[off + i]) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /**
@@ -351,7 +420,11 @@ public final class JarGroups {
         public byte[] rebuild(byte[] stored, long size, byte[] hash) throws IOException {
             for (int attempt = 0; ; attempt++) {
                 try {
-                    return rebuildOnce(stored, size, hash);
+                    byte[] out = rebuildOnce(stored, size);
+                    if (hash != null && !Arrays.equals(XXHash.xxh3Digest(out), hash)) {
+                        throw new IOException("A rebuilt jar does not match its recorded hash (damaged)");
+                    }
+                    return out;
                 } catch (OutOfMemoryError | BackupStore.StoreException e) {
                     if (attempt >= MEMORY_RETRIES || !outOfMemory(e)) {
                         throw e;
@@ -365,7 +438,7 @@ public final class JarGroups {
             }
         }
 
-        private byte[] rebuildOnce(byte[] stored, long size, byte[] hash) throws IOException {
+        private byte[] rebuildOnce(byte[] stored, long size) throws IOException {
             if (size < 0 || size > Integer.MAX_VALUE - 16) {
                 throw new IOException("A stored jar's length is wrong (damaged)");
             }
@@ -394,9 +467,6 @@ public final class JarGroups {
                 throw new IOException("A stored jar's recipe does not add up to its length (damaged)");
             }
             System.arraycopy(skeleton, s, out, q, tail);
-            if (hash != null && !Arrays.equals(XXHash.xxh3Digest(out), hash)) {
-                throw new IOException("A rebuilt jar does not match its recorded hash (damaged)");
-            }
             return out;
         }
 
@@ -528,7 +598,11 @@ public final class JarGroups {
 
     /** For the time a file version's bytes are in memory: waits if it is a jar too many. */
     public static Hold hold(BackupStore store, String path, int version) throws IOException {
-        long size = store.jarRebuildSize(path, version);
+        return holdBytes(store.jarRebuildSize(path, version));
+    }
+
+    /** As hold, for a jar of size bytes held whole. */
+    public static Hold holdBytes(long size) throws IOException {
         if (size < BUDGET_FROM) {
             return NONE;
         }
@@ -546,16 +620,6 @@ public final class JarGroups {
             throw new IOException("Interrupted", e);
         }
         return new Hold(permits);
-    }
-
-    /** Entries' deflate forms, level by level (a level outside 1-9 is damage). */
-    private static final class ExactDeflateLevels {
-        static byte[] deflate(byte[] content, int form) throws IOException {
-            if (form < 1 || form > 9) {
-                throw new IOException("A jar entry's form is damaged");
-            }
-            return ExactDeflate.deflate(content, form);
-        }
     }
 
     /**
