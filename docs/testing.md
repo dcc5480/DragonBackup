@@ -228,6 +228,9 @@ python3 tools/modpack_series.py --top 50 --sample 10 --seed 1     # an overnight
 # each backed up into one store, the store deep-verified, every release restored exactly.
 # Same key; about 10 GB of downloads (deleted as it goes) and 15 minutes
 python3 tools/jar_series.py [--versions 8] [--heap 1024m] [--cache DIR]
+# How much slower the engine's zlib port is than Java's zlib on this machine (levels 6 and 9,
+# on the chunk corpus and the engine's own jar; more jars or region files may be given)
+python3 tools/zlib_speed.py [FILE_OR_FOLDER ...]
 # Damaged and crafted copies of a small store (bytes changed or cut in store.db, manifests and
 # payloads; rows' data and numbers replaced; streams that inflate to a gigabyte; paths leading
 # out of the folder), each run through verify --deep, a restore and an edit with a 256 MB heap:

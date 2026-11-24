@@ -80,6 +80,8 @@ def builtin_steps(args) -> list:
              cmd=[py, '-m', 'pytest', 'tests/ci/test_windows_machine.py', 'tests/ci/test_symlinks.py',
                   'tests/ci/test_backslash_names.py', '-q', '-rs'], pytest=True),
         dict(name='windows-speed', group='os', platforms=['win32'], cmd=[py, 'tools/windows_speed.py']),
+        # The engine's zlib port against Java's zlib on this machine (jars, and chunks where Java's is not standard).
+        dict(name='zlib-speed', group='os', cmd=[py, 'tools/zlib_speed.py']),
         dict(name='upgrade-own-12111', group='upgrades', inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
              cmd=[py, 'tools/upgrade_series.py', TESTS / 'vanilla-1.21.11' / 'ENT-1', '1.21.11', '26.1.2', '26.3',
                   '--out', '{out}/upgrade-own-12111']),
