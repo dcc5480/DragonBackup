@@ -31,7 +31,10 @@ final class EditFinish {
         long[] space = store.compactSpace();
         progress.stage("Compacting", 0, space[0]);
         if (!store.compact(progress::bytesDone)) {
-            String warning = "Did not compact the store: that needs about " + FileOps.formatBytes(space[0] + space[0] / 10)
+            String warning = store.compactRefused() != null
+                    ? "Did not compact the store: " + store.compactRefused() + ". Later backups reuse the freed space;"
+                    + " what was deleted is overwritten either way."
+                    : "Did not compact the store: that needs about " + FileOps.formatBytes(space[0] + space[0] / 10)
                     + " free on its disk, which has " + FileOps.formatBytes(space[1]) + ". Later backups reuse the freed space;"
                     + " what was deleted is overwritten either way.";
             warnings.add(warning);

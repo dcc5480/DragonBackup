@@ -2,6 +2,7 @@ package io.github.dcc5480.dragonbackup.core.store;
 
 import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
+import io.github.dcc5480.dragonbackup.core.util.Log;
 
 import java.io.File;
 import java.io.IOException;
@@ -1481,10 +1482,12 @@ public final class BackupStore implements AutoCloseable {
      * Rebuilds the database without its free pages, giving their space back to the disk:
      * VACUUM INTO a new file beside it, which then takes its place (the old file is intact
      * until then). Returns false, changing nothing, when the disk has less free space than the
-     * database holds (plus a margin). While it runs, written (if given) is told the new
+     * database holds (plus a margin), or when the new file cannot take the old one's place
+     * ({@link #compactRefused} says why). While it runs, written (if given) is told the new
      * file's size now and then: it grows to about compactSpace()[0].
      */
     public boolean compact(java.util.function.LongConsumer written) throws IOException {
+        compactRefused = null;
         flush();
         long[] space = compactSpace();
         if (space[1] < space[0] + space[0] / 10 + (64L << 20)) {
@@ -1528,20 +1531,47 @@ public final class BackupStore implements AutoCloseable {
                 }
             }
             conn.close();
-            FileOps.replaceDurably(tmp, db);
+            try {
+                if (Boolean.getBoolean("dragonbackup.testCompactSwapFails")) {
+                    throw new IOException("the swap was refused (test)");
+                }
+                FileOps.replaceDurably(tmp, db);
+            } catch (IOException e) {
+                // Another process has the database open (Windows will not replace an open
+                // file; a mirror sync reads the store from its own): the old one stays.
+                compactRefused = "the store is open in another process (" + e.getMessage() + ")";
+                try {
+                    FileOps.deleteWithRetries(tmp);
+                } catch (IOException left) {
+                    Log.warning("Could not delete " + tmp + ": " + left.getMessage());
+                }
+                reopen(db);
+                return false;
+            }
             Files.deleteIfExists(root.resolve(DB_FILENAME + "-wal"));
             Files.deleteIfExists(root.resolve(DB_FILENAME + "-shm"));
-            conn = DriverManager.getConnection("jdbc:sqlite:" + db);
-            try (Statement st = conn.createStatement()) {
-                journal(st);
-                st.execute("PRAGMA busy_timeout=60000");
-            }
-            conn.setAutoCommit(false);
+            reopen(db);
             return true;
         } catch (SQLException e) {
             Files.deleteIfExists(tmp);
             throw new IOException("Cannot compact the store: " + e.getMessage(), e);
         }
+    }
+
+    /** Why the last compact() changed nothing although the disk had room, or null. */
+    private String compactRefused;
+
+    public String compactRefused() {
+        return compactRefused;
+    }
+
+    private void reopen(Path db) throws SQLException {
+        conn = DriverManager.getConnection("jdbc:sqlite:" + db);
+        try (Statement st = conn.createStatement()) {
+            journal(st);
+            st.execute("PRAGMA busy_timeout=60000");
+        }
+        conn.setAutoCommit(false);
     }
 
     /** Drops the prepared statements (they belong to a connection being replaced). */

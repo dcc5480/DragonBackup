@@ -350,6 +350,25 @@ def test_deleted_jars_leave_nothing_behind(tmp_path):
     assert hashes(out) == hashes(world)
 
 
+def test_a_delete_whose_compaction_cannot_take_the_stores_place_keeps_it(tmp_path):
+    """On Windows a database another process has open (a mirror sync) cannot be replaced: the
+    delete still succeeds, warns, keeps the database it compacted from and leaves no copy."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    store = tmp_path / 'store'
+    for version in range(2):
+        (world / 'a.jar').write_bytes(jar(mod(version), method=DECOMPRESSIBLE))
+        backup(store, world)
+    last = hashes(world)
+    p = subprocess.run(java_command(['-Ddragonbackup.testCompactSwapFails=true']) + ['--store', str(store), 'delete', '0'],
+                       env=java_env(), capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert 'Did not compact the store: the store is open in another process' in p.stdout + p.stderr
+    assert not (store / 'store.db.compacting').exists()
+    check_all(tmp_path, store, [last], versions=[1])
+    backup(store, world)
+
+
 def test_removing_every_jar_removes_its_groups(tmp_path):
     world = tmp_path / 'world'
     (world / 'mods').mkdir(parents=True)
