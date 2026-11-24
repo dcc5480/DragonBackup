@@ -1,5 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.io;
 
+import io.github.dcc5480.dragonbackup.core.io.zlib.ExactDeflate;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
@@ -115,6 +117,47 @@ public final class Compression {
         return deflate(data, level, false);
     }
 
+    /** Whether this JVM's Deflater writes standard zlib's bytes (asked once, when first needed). */
+    private static final class Standard {
+        static final boolean JVM = !"port".equals(System.getProperty("dragonbackup.zlib")) && ExactDeflate.jvmIsStandard();
+    }
+
+    /**
+     * Whether restored chunks and NBT files are compressed by the engine's own port of zlib:
+     * only on a JVM whose Deflater writes other bytes than standard zlib (zlib-ng), so that a
+     * restore gives the same bytes on every machine. The port takes about 1.2 times as long.
+     */
+    public static boolean usesPortedDeflate() {
+        return !Standard.JVM;
+    }
+
+    /** A raw deflate stream as standard zlib writes it, whatever zlib this JVM has. */
+    private static byte[] deflateStandard(byte[] data, int level) {
+        return Standard.JVM ? deflate(data, level, true) : ExactDeflate.deflate(data, level);
+    }
+
+    /** A zlib stream as standard zlib writes it, whatever zlib this JVM has. */
+    private static byte[] zlibStandard(byte[] data, int level) {
+        if (Standard.JVM) {
+            return zlibCompress(data, level);
+        }
+        byte[] body = ExactDeflate.deflate(data, level);
+        int flags = level < 2 ? 0 : level < 6 ? 1 : level == 6 ? 2 : 3;
+        int header = 0x7800 | flags << 6;
+        header += 31 - header % 31;
+        java.util.zip.Adler32 adler = new java.util.zip.Adler32();
+        adler.update(data, 0, data.length);
+        long sum = adler.getValue();
+        byte[] out = new byte[body.length + 6];
+        out[0] = (byte) (header >>> 8);
+        out[1] = (byte) header;
+        System.arraycopy(body, 0, out, 2, body.length);
+        for (int i = 0; i < 4; i++) {
+            out[out.length - 1 - i] = (byte) (sum >>> (8 * i));
+        }
+        return out;
+    }
+
     /** Inflates a zlib (nowrap=false) or raw deflate stream; returns [data, bytes consumed]. */
     private static byte[] inflate(byte[] data, int off, int len, boolean nowrap, int[] consumed, int max) throws IOException {
         return inflate(data, off, len, nowrap, consumed, null, Integer.MAX_VALUE, max);
@@ -216,7 +259,7 @@ public final class Compression {
     }
 
     private static byte[] gzipWithHeader(byte[] data, byte[] header, int level) {
-        byte[] body = deflate(data, level, true);
+        byte[] body = deflateStandard(data, level);
         CRC32 crc = new CRC32();
         crc.update(data, 0, data.length);
         byte[] out = new byte[header.length + body.length + 8];
@@ -337,8 +380,8 @@ public final class Compression {
     /**
      * Whether compressing raw again gives blob's bytes: what a restore that rebuilds the chunk
      * (from a diff, or with re-saved LastUpdate/InhabitedTime) writes. Not when the chunk was
-     * written by another deflate library than Java's (zlib-ng, libdeflate), which gives other,
-     * equally valid bytes.
+     * written by another deflate library than standard zlib (zlib-ng, libdeflate), which gives
+     * other, equally valid bytes.
      */
     public static boolean reproducesChunk(byte[] raw, byte[] blob) {
         if (blob.length < 5) {
@@ -374,7 +417,7 @@ public final class Compression {
                 body = javaGzip(raw, 0);
                 break;
             case 2:
-                body = zlibCompress(raw, 6);
+                body = zlibStandard(raw, 6);
                 break;
             case 3:
                 body = raw;
@@ -468,7 +511,7 @@ public final class Compression {
             return gzipWithHeader(raw, header, 9);
         }
         if (container.equals("zlib")) {
-            return zlibCompress(raw, 6);
+            return zlibStandard(raw, 6);
         }
         return raw;
     }

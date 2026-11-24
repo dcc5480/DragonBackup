@@ -25,6 +25,19 @@ LZ4 (https://github.com/lz4/lz4)
     lz4-java's compressor is itself a port of LZ4's; Lz4Block.java also reproduces the
     output of LZ4_compress_default.
 
+JZlib (https://github.com/ymnk/jzlib)
+    Copyright (c) 2000-2011 ymnk, JCraft, Inc.
+    BSD 3-Clause License (the text is at the top of each file named here).
+    Deflate.java, Tree.java, StaticTree.java and ZStream.java in
+    core/src/main/java/io/github/dcc5480/dragonbackup/core/io/zlib/ are JZlib's. Changed:
+    raw deflate only (no wrappers, checksums, dictionaries or parameter changes), and
+    without the block-truncation heuristic zlib compiles out, so that the output is the
+    bytes zlib writes.
+
+zlib (https://zlib.net)
+    Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler.
+    zlib License (section D). JZlib is based on zlib.
+
 xxHash (https://github.com/Cyan4973/xxHash)
     Copyright (c) 2012-2023, Yann Collet.
     BSD 2-Clause License (section B).
@@ -295,3 +308,20 @@ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
 LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
+
+D. zlib License
+---------------
+
+This software is provided 'as-is', without any express or implied warranty. In no event
+will the authors be held liable for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial
+applications, and to alter it and redistribute it freely, subject to the following
+restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim that you
+   wrote the original software. If you use this software in a product, an acknowledgment
+   in the product documentation would be appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be misrepresented
+   as being the original software.
+3. This notice may not be removed or altered from any source distribution.
