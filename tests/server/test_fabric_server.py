@@ -80,6 +80,7 @@ def test_backup_captures_unsaved_changes_and_restores_exactly(tmp_path, mc_versi
         assert 'succeeded' in result, result
         unforced = server.lines_since(mark, r'storage waits, without the disk flush')
         assert bool(unforced) == unforced_save(mc_version), unforced
+        server.wait_for_log(r'Starting the first backup\.\.\. it stores everything', timeout=1, start=mark)
         server.wait_for_log(r'Spawning backup process: .* --diff-threshold 0\.4 ', timeout=1)
         # Over RCON a command answered later replies at once (some servers send no reply otherwise).
         assert 'Reading the backups' in server.command('dragonbackup list')

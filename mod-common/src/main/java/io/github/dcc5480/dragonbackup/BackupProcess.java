@@ -5790,9 +5790,22 @@ public class BackupProcess {
             if (isQuiet()) {
                 return;
             }
+            boolean first = chunkRange == null && isFirstBackup();
             runServerTaskSafely(() -> {
-                broadcastMessage("§a[DragonBackup] Starting backup...", DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
+                broadcastMessage(first
+                    ? "§a[DragonBackup] Starting the first backup... it stores everything, so it takes longer than later ones."
+                    : "§a[DragonBackup] Starting backup...", DragonBackupWorldSettings.shouldNotifyOpsOnly(server));
             }, "broadcast backup start");
+        }
+
+        /** True when the world or its game folder has no store yet. */
+        private boolean isFirstBackup() {
+            try {
+                return !Files.isRegularFile(snapshotStore(this, false).resolve("store.db"))
+                    || !Files.isRegularFile(snapshotStore(this, true).resolve("store.db"));
+            } catch (IOException | RuntimeException e) {
+                return false;
+            }
         }
 
         private String formatNotificationMessage(String message) {

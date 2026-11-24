@@ -662,7 +662,7 @@ final class JarWriter {
                 at += e.held.length;
                 e.held = null;
             }
-            return new Object[]{g.id, m.encode(), Compression.deflate(held, 9, true)};
+            return new Object[]{g.id, m.encode(), Compression.deflate(held, JarGroups.LEVEL, true)};
         }));
     }
 

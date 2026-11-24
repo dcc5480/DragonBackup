@@ -31,6 +31,8 @@ import java.util.concurrent.Semaphore;
  */
 public final class JarGroups {
     public static final int GROUP_SIZE = 4 << 20;
+    /** Deflate level of group data: 6 took 0.26% more space than 9 for about a third less CPU (java-engine.md). */
+    public static final int LEVEL = 6;
     /** Entries in one group at most (an index is 16 bits). */
     public static final int MAX_ENTRIES = 1 << 16;
     /** Stored uncompressed in the jar. */
@@ -685,7 +687,7 @@ public final class JarGroups {
                 }
             }
             byte[] meta = m.encode();
-            byte[] data = Compression.deflate(held, 9, true);
+            byte[] data = Compression.deflate(held, JarGroups.LEVEL, true);
             store.replaceJarGroup(group, meta, data);
             reader.release();
             changed++;

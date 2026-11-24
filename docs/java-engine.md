@@ -613,6 +613,9 @@ were the same as in that version.
 | + Deflate 9 in 4 MiB groups | 970 MB | 273 MB | 1,242 MB |
 | + diffs against the older version (the engine, with headers as entries) | 971 MB | 165 MB | 1,136 MB |
 
+The engine compresses groups at level 6, which takes 0.26% more than level 9 (the table's
+level) for a third less compression time (see [What was measured](#what-was-measured-to-choose-this)).
+
 ### How a jar is stored
 
 Files whose name ends in `.jar` and that read as a zip (`JarLayout`) have a row in `files`
@@ -636,7 +639,7 @@ reader gets the file's bytes from `BackupStore.getFile` (a jar of 64 MiB or more
   length, whichever jars or versions hold it. It is decompressed unless no level of standard
   zlib writes its bytes again, and then kept compressed as it is (`FORM_VERBATIM`).
 - **A group** holds about 4 MiB of entries, in the order they were read, as one raw deflate
-  stream (level 9), with a separate compressed list of its entries (`meta`), so a backup can
+  stream (level 6), with a separate compressed list of its entries (`meta`), so a backup can
   learn what is stored without reading the data. A row records a hash of both columns.
 
 ### Diffs
@@ -699,7 +702,13 @@ rebuilt and compared. `validate --full-validate` and `verify --deep` always rebu
 On the servers of four modpacks (about 330 to 470 jars), where a backup also copies the world and
 game folder and validates, the first backup took 45 to 106 s (10 to 31 s before this format)
 and an update 23 to 41 s (about 20 to 30 s before). The first backup's cost is paid once, in the
-background, and level 6 would take a third off its compression.
+background, and the mod says so when it starts one (a world or game folder with no store yet).
+
+Most of a first backup's time is the check that standard zlib writes each entry's bytes again,
+one deflate of everything (on the first release, 53 s of CPU for 2,025 MB with the ported
+deflate; tries at levels that did not match, 8 s). Compressing groups runs beside it on its own
+threads (at level 9, about 43 s of CPU), so level 6 left the first backup's time on two threads
+the same (58 s at 9, 60 s at 6) and saves CPU rather than time.
 
 ### Memory
 
@@ -743,7 +752,8 @@ update adds is removed before compression. Other choices, each on the same data:
 - **Order in a group:** as read (each jar's entries together) took 1,126.5 MB, sorted by file
   type and name across jars 1,143.1 MB, and a group per file type 1,124.9 MB, not worth having.
 - **Level:** Deflate 6 took 0.26% more (1,127.8 MB) and a third less compression CPU (39 s
-  against 59 s).
+  against 59 s), so it is used. Groups do not record their level (inflating needs none), so it
+  could differ by backup; an update compresses so little that it was not worth a rule.
 - **Preset dictionaries:** with zstd 9, one trained on the pack itself saved 2.3% at 64 KiB
   groups, 0.5% at 1 MiB and nothing from 16 MiB. Most of what is compressed is images and
   sound (504 of 652 MB), which no dictionary helps. None is used, and a shipped one could not be
