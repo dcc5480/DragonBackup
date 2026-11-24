@@ -29,6 +29,21 @@ def text(seed: int, size: int) -> bytes:
     return bytes(out[:size])
 
 
+def _standard_zlib() -> bool:
+    """Whether this Python's zlib writes standard zlib's bytes (Windows builds use zlib-ng,
+    whose entries the engine keeps compressed as they are, as it should)."""
+    h = hashlib.sha256()
+    for level in (1, 6, 9):
+        c = zlib.compressobj(level, zlib.DEFLATED, -15)
+        h.update(c.compress(text(1, 70000)) + c.flush())
+    return h.hexdigest() == 'e415078be968d5574c4e9875f9c5b54afd7acb43543932060e0309d6fb67c270'
+
+
+STANDARD_ZLIB = _standard_zlib()
+# For tests about what the groups hold: entries the engine decompresses on any platform.
+DECOMPRESSIBLE = zipfile.ZIP_DEFLATED if STANDARD_ZLIB else zipfile.ZIP_STORED
+
+
 def jar(entries: dict, method=zipfile.ZIP_DEFLATED, level=6, comment=b'') -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, 'w') as z:
@@ -92,7 +107,7 @@ def test_versions_of_a_renamed_jar_share_entries_and_restore_exactly(tmp_path):
     for version in range(4):
         for old in (world / 'mods').glob('*'):
             old.unlink()
-        (world / 'mods' / f'example-1.{version}.jar').write_bytes(jar(mod(version)))
+        (world / 'mods' / f'example-1.{version}.jar').write_bytes(jar(mod(version), method=DECOMPRESSIBLE))
         backup(store, world)
         expected.append(hashes(world))
     with db(store) as c:
@@ -101,7 +116,7 @@ def test_versions_of_a_renamed_jar_share_entries_and_restore_exactly(tmp_path):
         assert c.execute('SELECT count(*) FROM files WHERE path LIKE "%.jar" AND encoding != 3').fetchone()[0] == 0
         stored = c.execute('SELECT sum(length(meta)) + sum(length(data)) FROM jar_groups').fetchone()[0]
         recipes = c.execute('SELECT sum(length(data)) FROM files WHERE encoding = 3').fetchone()[0]
-    one = len(jar(mod(0)))
+    one = len(jar(mod(0), method=DECOMPRESSIBLE))
     assert stored + recipes < one * 1.35, 'later versions should cost a small part of a whole jar'
     # The edited class, 40 KB, was diffed: the groups hold it whole once.
     held = held_bytes(store)
@@ -116,8 +131,8 @@ def test_any_deflate_level_rebuilds_exactly(tmp_path, level):
     (world / 'a.jar').write_bytes(jar({f'f{i}': text(i, 70000) for i in range(3)}, level=level))
     store = tmp_path / 'store'
     backup(store, world)
-    held = held_bytes(store)
-    assert text(1, 70000) in held, 'the entry is held decompressed'
+    if STANDARD_ZLIB:  # else kept as compressed, and still rebuilt exactly
+        assert text(1, 70000) in held_bytes(store), 'the entry is held decompressed'
     check_all(tmp_path, store, [hashes(world)])
 
 
@@ -303,11 +318,11 @@ def test_deleted_jars_leave_nothing_behind(tmp_path):
     world.mkdir()
     secret = b'THE-DELETED-ENTRY-' + text(50, 5000)
     keep = text(51, 5000)
-    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'secret.class': secret}))
+    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'secret.class': secret}, method=DECOMPRESSIBLE))
     store = tmp_path / 'store'
     backup(store, world)
     assert b'THE-DELETED-ENTRY-' in held_bytes(store)
-    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'other.class': text(52, 800)}))
+    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'other.class': text(52, 800)}, method=DECOMPRESSIBLE))
     backup(store, world)
     last = hashes(world)
     p = cli('--store', store, 'delete', '0')
@@ -321,7 +336,7 @@ def test_deleted_jars_leave_nothing_behind(tmp_path):
     assert cli('--store', store, 'restore', '1', out).returncode == 0
     assert hashes(out) == last
     # A backup after the delete goes on from what is left.
-    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'third.class': text(53, 900)}))
+    (world / 'a.jar').write_bytes(jar({'keep.class': keep, 'third.class': text(53, 900)}, method=DECOMPRESSIBLE))
     backup(store, world)
     out = tmp_path / 'third'
     assert cli('--store', store, 'restore', '2', out).returncode == 0
