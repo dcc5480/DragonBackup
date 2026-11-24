@@ -224,6 +224,10 @@ DRAGONBACKUP_CLIENT_TESTS=1 DRAGONBACKUP_CLOUD_FOLDERS=FOLDER:FOLDER python3 -m 
 # pack; the report names the packs (tmp/modpacks/)
 python3 tools/modpack_series.py --top 20 --list                 # the packs and versions, no download
 python3 tools/modpack_series.py --top 50 --sample 10 --seed 1     # an overnight run
+# Mod jars of a pack's eight releases through the engine only (no mod runs, so on any OS):
+# each backed up into one store, the store deep-verified, every release restored exactly.
+# Same key; about 10 GB of downloads (deleted as it goes) and 15 minutes
+python3 tools/jar_series.py [--versions 8] [--heap 1024m] [--cache DIR]
 # Damaged and crafted copies of a small store (bytes changed or cut in store.db, manifests and
 # payloads; rows' data and numbers replaced; streams that inflate to a gigabyte; paths leading
 # out of the folder), each run through verify --deep, a restore and an edit with a 256 MB heap:

@@ -102,6 +102,10 @@ def builtin_steps(args) -> list:
         dict(name='large-atm10', group='large', inputs=[atm10 / 'saves' / 'Test1'],
              cmd=[py, 'tools/run_series.py', atm10 / 'saves' / 'Test1', '--environment', atm10, '--mutate', '3',
                   '--work', '{out}/large-work', '--report', '{out}/large-report.txt']),
+        # Mod jars of a pack's eight releases through the engine (no mod is run): store format 13 on
+        # this OS. Downloads about 10 GB from CurseForge (needs its key), so only when named.
+        dict(name='jar-series', group='large', optional=True,
+             cmd=[py, 'tools/jar_series.py', '--out', '{out}/jar-series']),
         dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
              cmd=[py, 'tools/full_disk.py', '--out', '{out}/full-disk']),
         dict(name='filesystems', group='disk', platforms=['darwin'],
