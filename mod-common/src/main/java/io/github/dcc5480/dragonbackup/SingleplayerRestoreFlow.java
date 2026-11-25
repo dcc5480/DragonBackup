@@ -22,6 +22,9 @@ package io.github.dcc5480.dragonbackup;
  *       closes ({@link #closing}) so that a helper swaps it in once the game has exited.</li>
  *   <li>The restored world is opened again (config {@code reopenWorldAfterRestore}), or the
  *       title screen comes back; after a failed swap, the screen first says so for a while.</li>
+ *   <li>If the reopened world is disconnected within a minute (where a loader reports it,
+ *       {@link #reopenAfterDisconnect}), it is opened once more: some older mods handle their
+ *       first packet before the game has made the player, and fail when that race is lost.</li>
  * </ol>
  */
 public final class SingleplayerRestoreFlow {
@@ -46,6 +49,12 @@ public final class SingleplayerRestoreFlow {
     /** Whether the restore is prepared, and so can no longer be cancelled. */
     private static volatile java.util.function.BooleanSupplier committed;
     private static volatile boolean cancelling;
+    /** The world a restore last reopened, and when: opened once more if disconnected soon after. */
+    private static volatile String reopened;
+    private static volatile long reopenedAt;
+    /** Opening a reopened world again after a disconnect: the server stopping meanwhile is no failed swap. */
+    private static volatile boolean reopeningAgain;
+    static final long REOPEN_AGAIN_WITHIN_MS = 60_000L;
 
     private SingleplayerRestoreFlow() {
     }
@@ -123,6 +132,9 @@ public final class SingleplayerRestoreFlow {
     /** Called after the integrated server stopped, whether or not a swap ran. */
     static void swapFinished(boolean succeeded) {
         preparing = false;
+        if (reopeningAgain) {
+            return;
+        }
         swapSucceeded = succeeded;
         if (!succeeded && waiting) {
             failedAt = System.currentTimeMillis();
@@ -202,6 +214,33 @@ public final class SingleplayerRestoreFlow {
             return null;
         }
         Log.info("Opening the restored world {}", folder);
+        reopened = reopeningAgain ? null : folder;
+        reopenedAt = System.currentTimeMillis();
+        reopeningAgain = false;
         return folder;
+    }
+
+    /**
+     * Out of a world, the game is about to show its "disconnected" screen: if a restore
+     * reopened this session's world less than a minute ago, and has not reopened it again
+     * yet, it is opened once more instead (the restore screen showing meanwhile), and this
+     * returns true. Otherwise false, and the game shows its screen.
+     */
+    public static boolean reopenAfterDisconnect() {
+        String folder = reopened;
+        reopened = null;
+        if (folder == null || System.currentTimeMillis() - reopenedAt > REOPEN_AGAIN_WITHIN_MS) {
+            return false;
+        }
+        Log.warn("The restored world {} was disconnected as it opened (see the errors above: most likely another mod's);"
+                + " opening it once more", folder);
+        reopeningAgain = true;
+        reopenWorldFolder = folder;
+        swapSucceeded = true;
+        swapPending = false;
+        failedAt = 0L;
+        setText("Opening the restored world again...");
+        waiting = true;
+        return true;
     }
 }

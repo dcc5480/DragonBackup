@@ -29,7 +29,7 @@ import net.minecraftforge.common.MinecraftForge;
 @Mod(
     modid      = DragonBackupMod.MODID,
     name       = "Dragon Backup",
-    version    = "@MOD_VERSION@",
+    version    = ModVersion.VALUE,
     acceptedMinecraftVersions = "[1.7.10]",
     dependencies = "required-after:Forge"
 )
@@ -37,63 +37,13 @@ public class DragonBackupMod {
 
     public static final String MODID  = "dragonbackup";
     public static final Logger LOGGER = LogManager.getLogger(MODID);
-    private static final String RESOURCE_EXPANDED_VERSION = readExpandedVersionFromMcmodInfo();
 
     public static String getModVersion() {
-        if (RESOURCE_EXPANDED_VERSION != null && !RESOURCE_EXPANDED_VERSION.isEmpty()) {
-            return RESOURCE_EXPANDED_VERSION;
-        }
-        try {
-            if (Loader.instance().getIndexedModList().containsKey(MODID)) {
-                String version = Loader.instance().getIndexedModList().get(MODID).getVersion();
-                if (version != null && version.indexOf('@') < 0) {
-                    return version;
-                }
-            }
-        } catch (Exception e) {
-            LOGGER.warn("Could not resolve Forge mod version", e);
-        }
-        return "unknown";
+        return ModVersion.VALUE;
     }
 
     public static String getMinecraftVersion() {
         return "1.7.10";
-    }
-
-    private static String readExpandedVersionFromMcmodInfo() {
-        try {
-            java.io.InputStream stream = DragonBackupMod.class.getResourceAsStream("/mcmod.info");
-            if (stream == null) {
-                return null;
-            }
-
-            java.io.InputStreamReader reader = new java.io.InputStreamReader(stream, "UTF-8");
-            try {
-                JsonElement root = new JsonParser().parse(reader);
-                if (root.isJsonArray()) {
-                    JsonArray array = root.getAsJsonArray();
-                    for (JsonElement element : array) {
-                        if (!element.isJsonObject()) {
-                            continue;
-                        }
-                        JsonObject object = element.getAsJsonObject();
-                        if (!object.has("modid") || !MODID.equals(object.get("modid").getAsString())) {
-                            continue;
-                        }
-                        if (!object.has("version") || object.get("version").isJsonNull()) {
-                            return null;
-                        }
-                        String version = object.get("version").getAsString();
-                        return version.indexOf('@') >= 0 ? null : version;
-                    }
-                }
-            } finally {
-                reader.close();
-            }
-        } catch (Exception e) {
-            LOGGER.warn("Could not read expanded Forge mod version from mcmod.info", e);
-        }
-        return null;
     }
 
     public static IChatComponent formatChatMessage(String message) {

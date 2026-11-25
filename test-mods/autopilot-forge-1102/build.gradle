@@ -35,7 +35,10 @@ unimined.minecraft {
 def renamed = tasks.register('renameFor189', Sync) {
     from '../autopilot-forge-1122/src/main/java'
     into layout.buildDirectory.dir('generated/sources/names189')
-    filter { String line -> line.replaceAll(/\bmc\.world\b/, 'mc.theWorld').replaceAll(/\bmc\.player\b/, 'mc.thePlayer') }
+    filter { String line -> line.replaceAll(/\bmc\.world\b/, 'mc.theWorld').replaceAll(/\bmc\.player\b/, 'mc.thePlayer')
+        .replaceAll(/\bmc\.getConnection\(\)/, 'mc.getNetHandler()')
+        .replaceAll(/net\.minecraft\.util\.text\.TextComponentString/, 'net.minecraft.util.ChatComponentText')
+        .replaceAll(/\bTextComponentString\b/, 'ChatComponentText') }
 }
 sourceSets.main.java.srcDirs = [mcVersion == '1.8.9' ? renamed : '../autopilot-forge-1122/src/main/java']
 sourceSets.main.resources.srcDirs = ['../autopilot-forge-1122/src/main/resources']

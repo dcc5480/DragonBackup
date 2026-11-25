@@ -6,9 +6,11 @@ import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiDisconnected;
 import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.util.text.TextComponentString;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +36,8 @@ public class AutopilotMod {
     private long leaveId;
     private int leaveTicks;
     private int leaveWaited;
+    /** drop_next_join: the next world joined is disconnected at once, as a mod failing on its first packet does. */
+    private boolean dropNextJoin;
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
@@ -58,6 +62,17 @@ public class AutopilotMod {
             log(nowInWorld ? "event joined" : "event left");
             if (!nowInWorld) {
                 announcedTitle = false;
+            } else if (dropNextJoin) {
+                // What the game does when the connection fails (NetHandlerPlayClient.onDisconnect):
+                // leave the world, then show the disconnected screen. Closing the connection
+                // itself would race the integrated server stopping on its own, which can make
+                // 1.8 to 1.12 wait forever (a hang of the game's own, not what this tests).
+                dropNextJoin = false;
+                log("event dropping the connection");
+                mc.loadWorld((WorldClient) null);
+                mc.displayGuiScreen(new GuiDisconnected(new GuiMainMenu(), "disconnect.lost",
+                        new TextComponentString("Dropped by the test autopilot")));
+                return;
             }
         }
         if (leaveId != 0) {
@@ -121,6 +136,8 @@ public class AutopilotMod {
                 leaveTicks = 10;
                 leaveWaited = 0;
                 return;
+            } else if ("drop_next_join".equals(op)) {
+                dropNextJoin = true;
             } else if ("quit".equals(op)) {
                 mc.shutdown();
             } else {
