@@ -154,6 +154,22 @@ def screen_locked() -> bool:
         return False
     return re.search(r'<key>CGSSessionScreenIsLocked</key>\s*<true/>', out) is not None
 
+
+def stuck_game_clients() -> list:
+    """PIDs of macOS game clients stuck exiting (ps state U and E: a hung LWJGL 2 client that
+    was killed). They ignore even kill -9, only a logout or restart clears them, and while one
+    is there new LWJGL 2 clients can hang creating their window, with the screen unlocked too."""
+    try:
+        out = subprocess.run(['ps', '-axo', 'pid=,stat=,command='], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    stuck = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and 'U' in parts[1] and 'E' in parts[1] and '/java' in parts[2] and '-Djava.library.path=' in parts[2]:
+            stuck.append(int(parts[0]))
+    return stuck
+
 class TestClient:
     """A throwaway game directory plus the running client process."""
 
@@ -220,6 +236,9 @@ class TestClient:
             # An LWJGL 2 client hangs creating its window while the screen is locked, and a
             # hung one cannot be killed (only a logout clears it): refuse instead.
             raise ScreenLockedError(f'the screen is locked: a {self.mc_version} client (LWJGL 2) would hang starting')
+        if platform.system() == 'Darwin' and fetch.release(self.mc_version) < (13, 0) and stuck_game_clients():
+            raise ScreenLockedError(f'game clients stuck exiting (pids {stuck_game_clients()}; only a logout or restart'
+                                    f' clears them): a {self.mc_version} client (LWJGL 2) could hang starting')
         for attempt in range(attempts):
             try:
                 return self._start_once(timeout, server, until)
@@ -236,6 +255,7 @@ class TestClient:
 
     def _start_once(self, timeout: float, server: Optional[tuple], until: Optional[str] = None) -> None:
         java = fetch.java_for(fetch.required_java(self.mc_version))
+        self._java = java
         if platform.system() == 'Darwin' and not (6, 0) <= fetch.release(self.mc_version) < (8, 0) \
                 and fetch.release(self.mc_version) < (13, 0):
             # 1.6 and 1.7 need the flag: without it, LWJGL 2.9.0 can crash creating their window.
@@ -374,7 +394,27 @@ class TestClient:
                 raise RuntimeError(f'Client exited while waiting for {pattern!r}; see {self.root / "harness-client.log"}. '
                                    f'Its last lines:\n{last}')
             time.sleep(0.25)
-        raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-client.log"}')
+        dump = self._thread_dump()
+        raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-client.log"}'
+                           + (f' and the thread dump in {dump}' if dump else ''))
+
+    def _thread_dump(self) -> Optional[Path]:
+        """A stuck client's threads (jstack beside its java), for what it was waiting on; None if none could be taken."""
+        java = getattr(self, '_java', None)
+        if self.process is None or self.process.poll() is not None or java is None:
+            return None
+        jstack = Path(java).parent / ('jstack.exe' if platform.system() == 'Windows' else 'jstack')
+        if not jstack.exists():
+            jstack = Path(java).parent.parent.parent / 'bin' / jstack.name  # a JDK 8's jre/bin/java
+        if not jstack.exists():
+            return None
+        out = self.root / f'jstack-{int(time.time())}.txt'
+        try:
+            p = subprocess.run([str(jstack), str(self.process.pid)], capture_output=True, text=True, timeout=60)
+            out.write_text(p.stdout + p.stderr)
+            return out
+        except (OSError, subprocess.SubprocessError):
+            return None
 
     def request(self, op: str, argument: str = '', timeout: float = 120) -> str:
         """Ask the autopilot to perform op; returns its ack line."""
