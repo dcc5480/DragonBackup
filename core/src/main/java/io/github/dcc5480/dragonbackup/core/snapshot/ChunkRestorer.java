@@ -548,8 +548,8 @@ public final class ChunkRestorer {
     /**
      * Puts each restored chunk's .mcc file in place (or removes a stale one, as Minecraft
      * does when it writes a chunk back into the region file). Existing files are backed up.
-     * The contents come from the chunk itself (store format 5) or, in older stores, from the
-     * snapshot's copy of the file.
+     * The contents come from the chunk itself, or failing that from the snapshot's copy of the
+     * file.
      */
     private static void syncExternalChunks(Parts parts, Path world, String key, Map<Integer, byte[]> regionPlan,
                                            Map<String, Object> otherFiles, Path backupDir, Report report,

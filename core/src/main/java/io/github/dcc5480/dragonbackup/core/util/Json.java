@@ -46,13 +46,10 @@ public final class Json {
         return (Map<String, Object>) v;
     }
 
-    /**
-     * A snapshot payload ({"regions": {region: entry}, ...}), or with regionsAtTop a regions
-     * file of an older store ({region: entry}), its region entries as ChunkMap.
-     */
+    /** A snapshot payload ({"regions": {region: entry}, ...}), its region entries as ChunkMap. */
     @SuppressWarnings("unchecked")
-    public static Map<String, Object> parsePayload(InputStream in, boolean regionsAtTop) throws IOException {
-        Object v = new Parser(in).document(regionsAtTop ? REGIONS : PAYLOAD);
+    public static Map<String, Object> parsePayload(InputStream in) throws IOException {
+        Object v = new Parser(in).document(PAYLOAD);
         if (!(v instanceof Map)) {
             throw new IOException("JSON value is not an object");
         }

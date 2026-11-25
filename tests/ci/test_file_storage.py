@@ -193,29 +193,6 @@ def test_damage_is_found(tmp_path):
     assert proc.returncode != 0, proc.stdout + proc.stderr
 
 
-def test_versions_stored_before_format_8(tmp_path):
-    """Versions from older stores (raw, no recorded length) are read as before, and a log
-    that grew is stored as an append diff against one by comparing its bytes."""
-    root, store = tmp_path / 'env', tmp_path / 'store'
-    root.mkdir()
-    log = _log_lines(0, 400)
-    (root / 'server.log').write_bytes(log)
-    (root / 'notes.txt').write_bytes(b'notes\n' * 1000)
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
-    for path, data in (('server.log', log), ('notes.txt', b'notes\n' * 1000)):
-        conn = sqlite3.connect(_db(store, path))
-        conn.execute('UPDATE files SET data = ?, encoding = 0, size = NULL WHERE path = ?', (data, path))
-        conn.commit()
-        conn.close()
-    first = tmp_path / 'state-0'
-    shutil.copytree(root, first)
-    (root / 'server.log').write_bytes(log + _log_lines(400, 50))
-    _ok(cli('--store', str(store), 'backup', str(root), '--no-environment'))
-    is_diff, _, _, data = _rows(store)[('server.log', 1)]
-    assert is_diff == 1 and data[0] == APPEND_TAG
-    _check_every_snapshot(store, [first, root], tmp_path)
-
-
 def _big_log(start, size):
     """size bytes of log lines numbered from start (the last one cut off), every line
     different, and the next line's number."""

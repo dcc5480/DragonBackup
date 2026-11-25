@@ -714,20 +714,9 @@ public final class Manifests {
     @SuppressWarnings("unchecked")
     public static Map<String, Object> load(BackupStore store, int version, FullPayload full) throws IOException {
         Map<String, Object> manifest = loadMain(store, version);
-        Map<String, Object> regions;
-        Map<String, Object> otherFiles;
-        if (manifest.containsKey("payload_file")) {
-            Map<String, Object> p = loadPayload(store.snapshotsDir, text(manifest, "payload_file", version), full);
-            regions = section(p, "regions", version);
-            otherFiles = section(p, "other_files", version);
-        } else if (manifest.containsKey("regions_file")) {
-            Path payload = store.snapshotsDir.resolve(text(manifest, "regions_file", version));
-            regions = readGzip(payload, true);
-            otherFiles = section(manifest, "other_files", version);
-        } else {
-            regions = section(manifest, "regions", version);
-            otherFiles = section(manifest, "other_files", version);
-        }
+        Map<String, Object> p = loadPayload(store.snapshotsDir, text(manifest, "payload_file", version), full);
+        Map<String, Object> regions = section(p, "regions", version);
+        Map<String, Object> otherFiles = section(p, "other_files", version);
         for (Map.Entry<String, Object> e : regions.entrySet()) {
             String stray = e.getValue() instanceof Map ? ChunkMap.strayKey((Map<?, ?>) e.getValue()) : null;
             if (stray != null) {
@@ -735,9 +724,8 @@ public final class Manifests {
                         + "\", which is not a chunk");
             }
         }
-        boolean exact = Boolean.TRUE.equals(manifest.get("keys_exact"));
-        manifest.put("regions", exact ? regions : legacyKeys(regions));
-        manifest.put("other_files", exact ? otherFiles : legacyKeys(otherFiles));
+        manifest.put("regions", regions);
+        manifest.put("other_files", otherFiles);
         return manifest;
     }
 
@@ -762,36 +750,13 @@ public final class Manifests {
         return (String) v;
     }
 
-    /** Keys of a manifest from before store format 7, as BackupStore.legacyKey. */
-    private static Map<String, Object> legacyKeys(Map<String, Object> m) {
-        boolean needed = false;
-        for (String k : m.keySet()) {
-            if (k.indexOf('\\') >= 0) {
-                needed = true;
-                break;
-            }
-        }
-        if (!needed) {
-            return m;
-        }
-        Map<String, Object> out = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> e : m.entrySet()) {
-            out.putIfAbsent(BackupStore.legacyKey(e.getKey()), e.getValue());
-        }
-        return out;
-    }
-
     /** A payload file (region entries as ChunkMap), read as a stream. */
     public static Map<String, Object> readGzipJson(Path path) throws IOException {
-        return readGzip(path, false);
-    }
-
-    private static Map<String, Object> readGzip(Path path, boolean regionsAtTop) throws IOException {
         if (!Files.exists(path)) {
             throw new IOException("Snapshot payload file not found: " + path);
         }
         try (InputStream in = new GZIPInputStream(Files.newInputStream(path), 1 << 16)) {
-            return Json.parsePayload(in, regionsAtTop);
+            return Json.parsePayload(in);
         } catch (java.nio.file.NoSuchFileException | java.nio.file.AccessDeniedException e) {
             throw e;
         } catch (IOException | RuntimeException e) {

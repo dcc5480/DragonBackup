@@ -451,8 +451,7 @@ public final class Restorer {
 
     /**
      * The length an entry restores to, for progress: a region file's source length as its
-     * entry records it, an other file's stored length (0 when unknown, as for versions
-     * stored before format 8, or for a removed file).
+     * entry records it, an other file's stored length (0 when unknown, as for a removed file).
      */
     public static long entryBytes(BackupStore store, String key, Object info, boolean region) {
         if (region) {

@@ -66,8 +66,8 @@ class PaletteFormTest {
 
     /** A diff as engines before store format 12's palette forms made it (tag 0x02). */
     static Diff olderDiff(byte[] fromRaw, byte[] toRaw) throws IOException {
-        Map<String, Object> a = Level2.canonicalize(Nbt.parse(fromRaw).value, true);
-        Map<String, Object> b = Level2.canonicalize(Nbt.parse(toRaw).value, true);
+        Map<String, Object> a = Level2.canonicalize(Nbt.parse(fromRaw).value);
+        Map<String, Object> b = Level2.canonicalize(Nbt.parse(toRaw).value);
         Diff d = new Diff(":0", DiffEngine.diff(a, b));
         Diff stored = DiffCodec.deserialize(DiffCodec.serialize(d));
         assertFalse(stored.namedPalettes);
@@ -200,7 +200,7 @@ class PaletteFormTest {
         byte[] stored = DiffCodec.serialize(d);
         assertEquals(DiffDictionaries.NAMED_TAG, stored[0] & 0xFF);
         Diff back = DiffCodec.deserialize(stored);
-        assertTrue(back.namedPalettes && back.compact);
+        assertTrue(back.namedPalettes);
         assertEquals(Level2.FORM_26, back.paletteForm);
         assertEquals(3, (int) DiffCodec.baseVersion(stored));
     }

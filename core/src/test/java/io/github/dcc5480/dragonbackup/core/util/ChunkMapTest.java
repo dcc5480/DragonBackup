@@ -207,16 +207,12 @@ public class ChunkMapTest {
         byte[] text = Json.write(p, false).getBytes(StandardCharsets.UTF_8);
         assertTrue(text.length > 3 * (1 << 16), "crosses buffer boundaries");
         for (InputStream in : new InputStream[]{new ByteArrayInputStream(text), trickle(text)}) {
-            Map<String, Object> read = Json.parsePayload(in, false);
+            Map<String, Object> read = Json.parsePayload(in);
             assertEquals(p, read);
             Map<?, ?> regions = (Map<?, ?>) read.get("regions");
             assertTrue(regions.values().iterator().next() instanceof ChunkMap);
             assertFalse(read.get("other_files") instanceof ChunkMap);
         }
-        Map<String, Object> regionsOnly = Json.parsePayload(new ByteArrayInputStream(Json.write(p.get("regions"), false)
-                .getBytes(StandardCharsets.UTF_8)), true);
-        assertEquals(p.get("regions"), regionsOnly);
-        assertTrue(regionsOnly.values().iterator().next() instanceof ChunkMap);
     }
 
     @Test
@@ -228,7 +224,7 @@ public class ChunkMapTest {
         assertEquals(Arrays.asList(1L, -2L, 3.5, -250.0, new java.math.BigInteger("12345678901234567890"), 4L,
                 Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, Double.NaN, true, false, null), a);
         assertEquals("x\"y\\z/\b\f\n\r\t\u00e9\ud83d\ude00 \u00fc\u20ac\ud83d\ude00", m.get("s"));
-        assertEquals(m, Json.parsePayload(trickle(text.getBytes(StandardCharsets.UTF_8)), false));
+        assertEquals(m, Json.parsePayload(trickle(text.getBytes(StandardCharsets.UTF_8))));
         assertEquals(m, Json.parse(Json.write(m, false)));
         assertThrows(IOException.class, () -> Json.parse("{\"a\": 1} x"));
         assertThrows(IOException.class, () -> Json.parse("{\"a\": 1"));

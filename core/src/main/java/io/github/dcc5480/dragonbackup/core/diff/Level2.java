@@ -34,15 +34,11 @@ public final class Level2 {
 
     static final String BLOCK_HASHES = "block_hashes";
     static final String BIOME_HASHES = "biome_hashes";
-    static final String BLOCK_COLLISION = "_block_hash_collision";
-    static final String BIOME_COLLISION = "_biome_hash_collision";
 
     /** Keys added while working on parsed NBT; never diffed. */
     static final Set<String> INTERNAL_KEYS = new HashSet<>();
 
     static {
-        INTERNAL_KEYS.add(BLOCK_COLLISION);
-        INTERNAL_KEYS.add(BIOME_COLLISION);
         INTERNAL_KEYS.add("_hash_to_block");
         INTERNAL_KEYS.add("_hash_to_biome");
         INTERNAL_KEYS.add("_biome_format");
@@ -377,19 +373,14 @@ public final class Level2 {
         return false;
     }
 
-    /** Canonicalizes a freshly parsed chunk in place (canonicalize_chunk_level2). */
-    public static Map<String, Object> canonicalize(Map<String, Object> nbt) {
-        return canonicalize(nbt, false);
-    }
-
     /**
-     * With exactPalettes, a section whose palette names the same block state or biome twice
-     * (Minecraft's upgrade of pre-1.18 chunks can write one) keeps its packed data: hashes do
-     * not say which of the two entries a cell used. Only store format 4 chains replay this
-     * way (see ChunkDiffs.exactPalettes); dragonbackup.chunk_diff does the same.
+     * Canonicalizes a freshly parsed chunk in place (canonicalize_chunk_level2). A section
+     * whose palette names the same block state or biome twice (Minecraft's upgrade of
+     * pre-1.18 chunks can write one) keeps its packed data: hashes do not say which of the
+     * two entries a cell used.
      */
     @SuppressWarnings("unchecked")
-    public static Map<String, Object> canonicalize(Map<String, Object> nbt, boolean exactPalettes) {
+    public static Map<String, Object> canonicalize(Map<String, Object> nbt) {
         if (!chunkUsesLevel2(nbt)) {
             return nbt;
         }
@@ -413,11 +404,8 @@ public final class Level2 {
             if (truthy(palette) && truthy(data)) {
                 boolean[] collision = new boolean[1];
                 long[] hashes = decodeBlockHashes(palette, data, collision, isNew || paddedLegacy);
-                if (!(collision[0] && exactPalettes)) {
+                if (!collision[0]) {
                     section.put(BLOCK_HASHES, hashes);
-                    if (collision[0]) {
-                        section.put(BLOCK_COLLISION, Boolean.TRUE);
-                    }
                     if (isNew) {
                         Map<String, Object> bsc = asMap(section.get("block_states"));
                         if (bsc.containsKey("data")) {
@@ -437,11 +425,8 @@ public final class Level2 {
                     if (truthy(bp) && truthy(bd)) {
                         boolean[] collision = new boolean[1];
                         long[] hashes = decodeBiomeHashes(bp, bd, collision);
-                        if (!(collision[0] && exactPalettes)) {
+                        if (!collision[0]) {
                             section.put(BIOME_HASHES, hashes);
-                            if (collision[0]) {
-                                section.put(BIOME_COLLISION, Boolean.TRUE);
-                            }
                             bc.put("data", new long[0]);
                         }
                     }

@@ -60,20 +60,17 @@ public final class ChunkDiffs {
         final Map<String, Object> state;
         final byte[] baseRawIfNoDiffs;
         public final int compressionType;
-        /** The palettes mode the chain replays with (see {@link #exactPalettes}). */
-        final boolean exactPalettes;
         /** Whether state's block palettes are in one form (a Diff.namedPalettes diff was replayed). */
         final boolean named;
         /** With named: the form the version this chain ends at is written in (Level2.FORM_*). */
         final int form;
 
         ChainState(Object rootName, Map<String, Object> state, byte[] baseRawIfNoDiffs, int compressionType,
-                   boolean exactPalettes, boolean named, int form) {
+                   boolean named, int form) {
             this.rootName = rootName;
             this.state = state;
             this.baseRawIfNoDiffs = baseRawIfNoDiffs;
             this.compressionType = compressionType;
-            this.exactPalettes = exactPalettes;
             this.named = named;
             this.form = form;
         }
@@ -125,20 +122,6 @@ public final class ChunkDiffs {
         return new int[]{named ? 1 : 0, form};
     }
 
-    /**
-     * Whether a chain replays with exact palettes (Level2.canonicalize): only when every diff
-     * in it is in the store format 4 layout. Older diffs were computed and verified without
-     * them and must replay exactly as they were written.
-     */
-    public static boolean exactPalettes(List<Diff> diffs) {
-        for (Diff d : diffs) {
-            if (!d.compact) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /** Parses and canonicalizes a full base blob, then applies diffs (oldest first). */
     public static ChainState replay(byte[] baseBlob, List<Diff> diffs) throws IOException {
         byte[] baseRaw = Compression.decompressChunk(baseBlob);
@@ -149,10 +132,9 @@ public final class ChunkDiffs {
         if (root.lossyKeys) {
             throw new IOException("Chunk has compound keys that are not valid modified UTF-8");
         }
-        boolean exact = exactPalettes(diffs);
-        Map<String, Object> state = Level2.canonicalize(root.value, exact);
+        Map<String, Object> state = Level2.canonicalize(root.value);
         int[] mode = applyAll(state, diffs);
-        return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF, exact, mode[0] == 1, mode[1]);
+        return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF, mode[0] == 1, mode[1]);
     }
 
     /** Uncompressed NBT rebuilt from a base blob and diffs (rebuild_chunk_raw). */
@@ -162,7 +144,7 @@ public final class ChunkDiffs {
             throw new IOException("Cannot decompress chunk");
         }
         Nbt.Root root = Nbt.parse(baseRaw);
-        Map<String, Object> state = Level2.canonicalize(root.value, exactPalettes(diffs));
+        Map<String, Object> state = Level2.canonicalize(root.value);
         int[] mode = applyAll(state, diffs);
         return Nbt.write(root.name, Level2.reencode(state, mode[0] == 1 ? mode[1] : Level2.FORM_AS_IS));
     }
@@ -241,11 +223,11 @@ public final class ChunkDiffs {
             }
             // Block palettes in one form on both sides (Level2.FORM_26), so a chunk crossing
             // into 26.x diffs as what changed in it; the new version's form goes with the diff.
-            Map<String, Object> oldC = Level2.canonicalize(oldRoot.value, chain.exactPalettes);
+            Map<String, Object> oldC = Level2.canonicalize(oldRoot.value);
             if (Level2.paletteForm(oldC) == Level2.FORM_26) {
                 Level2.toNamed(oldC);
             }
-            Map<String, Object> newC = Level2.canonicalize(newRoot.value, chain.exactPalettes);
+            Map<String, Object> newC = Level2.canonicalize(newRoot.value);
             int form = Level2.paletteForm(newC);
             if (form == Level2.FORM_26) {
                 Level2.toNamed(newC);

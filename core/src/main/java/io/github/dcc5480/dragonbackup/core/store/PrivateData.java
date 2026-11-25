@@ -6,12 +6,9 @@ import io.github.dcc5480.dragonbackup.core.util.Json;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -205,8 +202,6 @@ public final class PrivateData {
             if (link instanceof String && !Paths.get((String) link).isAbsolute()) {
                 Path root = backupRoot(storeRoot);
                 resolved = root != null && insideLink((String) link) ? root.resolve((String) link).normalize() : null;
-            } else if (link instanceof String) {
-                resolved = Paths.get((String) link);  // a manifest from before format 9
             }
             if (recorded instanceof String && (resolved == null || !isStore(resolved) || isStore(Paths.get((String) recorded)))) {
                 resolved = Paths.get((String) recorded);
@@ -239,70 +234,5 @@ public final class PrivateData {
         Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
         Files.write(tmp, Json.write(data, true).getBytes(StandardCharsets.UTF_8));
         FileOps.replaceDurably(tmp, file);
-    }
-
-    /**
-     * Store format 9: moves every manifest's private metadata into private/snapshots/ and the
-     * logs (with the mods' status files) from logs/ into private/logs/.
-     */
-    @SuppressWarnings("unchecked")
-    static void upgrade(Path storeRoot) throws IOException {
-        Path snapshots = storeRoot.resolve("snapshots");
-        if (Files.isDirectory(snapshots)) {
-            List<Path> manifests = new ArrayList<>();
-            try (DirectoryStream<Path> s = Files.newDirectoryStream(snapshots, "*.json")) {
-                s.forEach(manifests::add);
-            }
-            for (Path manifestPath : manifests) {
-                Map<String, Object> manifest = Json.parseObject(new String(FileOps.readAllBytes(manifestPath), StandardCharsets.UTF_8));
-                if (!(manifest.get("metadata") instanceof Map)) {
-                    continue;
-                }
-                Map<String, Object> metadata = (Map<String, Object>) manifest.get("metadata");
-                Map<String, Object> values = split(storeRoot, metadata);
-                if (values.isEmpty()) {
-                    continue;
-                }
-                write(storeRoot, manifestPath, values);
-                Path tmp = manifestPath.resolveSibling(manifestPath.getFileName() + ".tmp");
-                Files.write(tmp, Json.write(manifest, false).getBytes(StandardCharsets.UTF_8));
-                Files.move(tmp, manifestPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            }
-        }
-        moveLogs(storeRoot.resolve("logs"), logsDir(storeRoot));
-    }
-
-    /** Moves an old logs folder into the new one; a log both have keeps the old lines first. */
-    static void moveLogs(Path from, Path to) throws IOException {
-        if (!Files.isDirectory(from)) {
-            return;
-        }
-        Files.createDirectories(to);
-        List<Path> entries = new ArrayList<>();
-        try (DirectoryStream<Path> s = Files.newDirectoryStream(from)) {
-            s.forEach(entries::add);
-        }
-        for (Path entry : entries) {
-            Path target = to.resolve(entry.getFileName().toString());
-            if (Files.isDirectory(entry)) {
-                moveLogs(entry, target);
-            } else if (!Files.exists(target)) {
-                Files.move(entry, target);
-            } else {
-                byte[] old = Files.readAllBytes(entry);
-                byte[] current = Files.readAllBytes(target);
-                byte[] joined = Arrays.copyOf(old, old.length + current.length);
-                System.arraycopy(current, 0, joined, old.length, current.length);
-                Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-                Files.write(tmp, joined);
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                Files.delete(entry);
-            }
-        }
-        try {
-            Files.delete(from);
-        } catch (IOException ignored) {
-            // something else appeared in it meanwhile; it stays
-        }
     }
 }

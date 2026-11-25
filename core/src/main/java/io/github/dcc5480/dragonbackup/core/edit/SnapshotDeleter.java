@@ -109,7 +109,7 @@ public final class SnapshotDeleter {
             remaining.remove(v);
             result.deleted.add(v);
         }
-        Collector collector = new Collector(store, lastSnapshot, EditFinish.legacyKeys(store, manifests), key -> true);
+        Collector collector = new Collector(store, lastSnapshot, key -> true);
         collector.progress = progress;
         for (int v : remaining.keySet()) {
             Map<String, Object> m = Manifests.load(store, v);

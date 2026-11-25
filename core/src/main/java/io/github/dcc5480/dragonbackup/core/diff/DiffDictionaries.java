@@ -9,27 +9,21 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Built-in preset dictionaries for stored diffs (store format 3).
+ * Built-in preset dictionaries for stored diffs.
  *
  * <p>Diffs are small (often under 200 bytes of msgpack) and repeat the same keys, NBT
  * paths, tag names and block names from chunk to chunk, which plain zlib cannot exploit
  * within one diff. A 32 KiB dictionary trained on diffs from Minecraft Alpha to 1.21
  * (by tools/build_diff_dictionary.py, removed with the Python engine) ships with the engine as
- * {@code dragonbackup/diff-dictionary-<id>.bin}. A stored diff is either a zlib stream (no
- * dictionary, as in format 2) or {@code 0x01, dictionary id (LEB128), raw deflate stream};
- * a zlib stream never starts with 0x01.
- *
- * <p>Store format 4 diffs use the compact layout ({@link DiffCodec}) and start with
- * {@code 0x02, dictionary id (LEB128)}; dictionary 2 was trained on that layout.
+ * {@code dragonbackup/diff-dictionary-<id>.bin}. A stored diff is in the compact layout
+ * ({@link DiffCodec}): {@code 0x02} (or 0x03, see NAMED_TAG), the dictionary id (LEB128),
+ * then a raw deflate stream. Dictionary 2 was trained on that layout; dictionary 1, for an
+ * earlier layout, is no longer shipped.
  *
  * <p>Shipped dictionaries never change. A better one is added under the next id and made
  * current; older diffs keep naming the dictionary they were compressed with.
  */
 public final class DiffDictionaries {
-    /** First byte of a diff compressed with a dictionary. */
-    public static final int TAG = 0x01;
-    /** The dictionary format 3 diffs were compressed with. */
-    public static final int CURRENT = 1;
     /** First byte of a diff in the compact layout (store format 4). */
     public static final int COMPACT_TAG = 0x02;
     /**
@@ -67,21 +61,6 @@ public final class DiffDictionaries {
         return d;
     }
 
-    /** Compresses diff msgpack for storage with the current dictionary. */
-    public static byte[] encode(byte[] msgpack) {
-        byte[] body;
-        try {
-            body = Compression.deflate(msgpack, LEVEL, true, dictionary(CURRENT));
-        } catch (IOException e) {
-            throw new IllegalStateException("The built-in diff dictionary is missing from the engine", e);
-        }
-        byte[] out = new byte[2 + body.length];
-        out[0] = (byte) TAG;
-        out[1] = (byte) CURRENT;  // ids below 128 take one byte
-        System.arraycopy(body, 0, out, 2, body.length);
-        return out;
-    }
-
     /** Compresses compact diff msgpack for storage with the current compact dictionary. */
     public static byte[] encodeCompact(byte[] msgpack) {
         return encodeCompact(msgpack, COMPACT_TAG);
@@ -112,15 +91,15 @@ public final class DiffDictionaries {
         return stored.length > 0 && (stored[0] & 0xFF) == NAMED_TAG;
     }
 
-    /** The msgpack of a stored diff in any format (the compact layout for 0x02 diffs). */
+    /** The msgpack of a stored diff. */
     public static byte[] decode(byte[] stored) throws IOException {
         return decode(stored, Integer.MAX_VALUE);
     }
 
     /** As decode, but only the first limit bytes of a diff that uses a dictionary (all of others). */
     public static byte[] decode(byte[] stored, int limit) throws IOException {
-        if (!usesDictionary(stored)) {
-            return Compression.zlibDecompress(stored, 0, stored.length);
+        if (!isCompact(stored)) {
+            throw new IOException("A diff in a layout from before store format 4, which this version does not read");
         }
         int id = 0;
         int shift = 0;
@@ -138,10 +117,5 @@ public final class DiffDictionaries {
         }
         return limit == Integer.MAX_VALUE ? Compression.inflateRaw(stored, p, stored.length - p, dictionary(id))
                 : Compression.inflateRawHead(stored, p, stored.length - p, dictionary(id), limit);
-    }
-
-    /** Whether a stored diff uses a dictionary. */
-    public static boolean usesDictionary(byte[] stored) {
-        return stored.length > 0 && ((stored[0] & 0xFF) == TAG || isCompact(stored));
     }
 }

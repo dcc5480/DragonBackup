@@ -276,25 +276,9 @@ public final class StoreRewriter {
         result.storedWhole = storedWhole;
 
         // Snapshots: renamed keys, region hashes of changed regions dropped, edit notes.
-        boolean legacyKeys = false;
-        for (int v : manifests.keySet()) {
-            legacyKeys |= !Boolean.TRUE.equals(Manifests.loadMain(store, v).get("keys_exact"));
-        }
-        java.util.function.UnaryOperator<String> name = legacyKeys ? k -> k.replace('\\', '/') : k -> k;
-        Set<String> changedFileNames = new HashSet<>();
-        for (String row : changedFiles) {
-            int nul = row.lastIndexOf('\0');
-            changedFileNames.add(name.apply(row.substring(0, nul)) + row.substring(nul));
-        }
-        Set<String> changedChunkNames = new HashSet<>();
-        for (String row : changedChunks) {
-            int bar = row.indexOf('|');
-            changedChunkNames.add(name.apply(row.substring(0, bar)) + row.substring(bar));
-        }
-        Map<String, String> renamedKeys = new HashMap<>();
-        for (Map.Entry<String, String> e : newNames.entrySet()) {
-            renamedKeys.put(name.apply(e.getKey()), name.apply(e.getValue()));
-        }
+        Set<String> changedFileNames = changedFiles;
+        Set<String> changedChunkNames = changedChunks;
+        Map<String, String> renamedKeys = newNames;
         Map<Integer, Map<String, Object>> notes = new TreeMap<>();
         for (int v : manifests.keySet()) {
             Map<String, Object> m = Manifests.load(store, v);

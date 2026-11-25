@@ -29,9 +29,6 @@ import java.util.Map;
  * Diff.namedPalettes): the same layout, {@code [base, ops, form]} with form the integer
  * Level2.FORM_* of the version the diff makes.
  *
- * <p>Store format 3 (tag 0x01) and 2 (zlib): msgpack of
- * {@code {"base": ..., "ops": [{"p": path, "o": op, "v": value}, ...], "file": {...}}}.
- *
  * <p>NBT scalars are msgpack extension types carrying their tag type (1-5, payload is the
  * msgpack integer or big-endian float); doubles and untyped values are plain msgpack
  * numbers. Arrays are {@code {"_type": "IntArray", "data": [...]}} maps (ByteArray data is
@@ -42,38 +39,6 @@ public final class DiffCodec {
     static final int EXT_EMPTY_LIST = 9;
 
     private DiffCodec() {
-    }
-
-    /** The msgpack bytes (before zlib) of a diff. */
-    public static byte[] packMsg(Diff diff) {
-        MsgPack.Writer w = new MsgPack.Writer();
-        w.mapHeader(diff.hasFileMeta ? 3 : 2);
-        w.string("base");
-        w.string(diff.base);
-        w.string("ops");
-        w.arrayHeader(diff.ops.size());
-        for (Op op : diff.ops) {
-            w.mapHeader(3);
-            w.string("p");
-            w.string(op.path);
-            w.string("o");
-            w.string(op.kind.wire);
-            w.string("v");
-            if (op.kind.hasNbtValue()) {
-                writeNbt(w, op.value);
-            } else {
-                writeStructural(w, op.value);
-            }
-        }
-        if (diff.hasFileMeta) {
-            w.string("file");
-            w.mapHeader(2);
-            w.string("root");
-            writeNbtString(w, diff.fileRoot);
-            w.string("container");
-            w.string(diff.fileContainer);
-        }
-        return w.toByteArray();
     }
 
     /** A diff as stored: the compact layout, compressed with the current dictionary. */
@@ -382,7 +347,6 @@ public final class DiffCodec {
     // Reading
     // ------------------------------------------------------------------------------
 
-    /** A stored diff, in any format. */
     /**
      * The base version a stored diff names ({@link Diff#baseVersion}), inflating only the
      * start of a compact diff when its base is a plain number.
@@ -408,10 +372,11 @@ public final class DiffCodec {
     }
 
     public static Diff deserialize(byte[] stored) throws IOException {
-        byte[] msg = DiffDictionaries.decode(stored);
-        Diff diff = DiffDictionaries.isCompact(stored) ? unpackCompact(msg) : unpackMsg(msg);
+        if (!DiffDictionaries.isCompact(stored)) {
+            throw new IOException("A diff in a layout from before store format 4, which this version does not read");
+        }
+        Diff diff = unpackCompact(DiffDictionaries.decode(stored));
         diff.serialized = stored;
-        diff.compact = DiffDictionaries.isCompact(stored);
         diff.namedPalettes = DiffDictionaries.isNamed(stored);
         if (diff.namedPalettes && diff.hasFileMeta) {
             throw new IOException("A diff with block palette forms names a file");
@@ -535,34 +500,6 @@ public final class DiffCodec {
         out.put("type", PATCH_TYPES[(int) code]);
         out.put("patches", patches);
         return out;
-    }
-
-    @SuppressWarnings("unchecked")
-    public static Diff unpackMsg(byte[] msg) throws IOException {
-        Object top = MsgPack.unpack(msg);
-        if (!(top instanceof Map)) {
-            throw new IOException("Diff is not a map");
-        }
-        Map<Object, Object> obj = (Map<Object, Object>) top;
-        Object base = obj.get("base");
-        Object rawOps = obj.get("ops");
-        if (!(rawOps instanceof List)) {
-            throw new IOException("Diff has no operations list");
-        }
-        List<Op> ops = new ArrayList<>();
-        for (Object item : (List<Object>) rawOps) {
-            Map<Object, Object> m = (Map<Object, Object>) item;
-            String path = (String) m.get("p");
-            Op.Kind kind = Op.Kind.fromWire((String) m.get("o"));
-            Object value = m.get("v");
-            ops.add(new Op(path, kind, kind.hasNbtValue() ? toNbt(value) : toStructural(value)));
-        }
-        Object file = obj.get("file");
-        if (file instanceof Map) {
-            Map<Object, Object> f = (Map<Object, Object>) file;
-            return new Diff(base == null ? null : base.toString(), ops, true, f.get("root"), (String) f.get("container"));
-        }
-        return new Diff(base == null ? null : base.toString(), ops);
     }
 
     /** Structural values keep msgpack's decoded form, with map keys as Strings. */

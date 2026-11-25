@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -87,15 +88,15 @@ class StoreFormatsTest {
     }
 
     @Test
-    void theDictionaryCompressesDiffsAndOlderFormatsStayReadable() throws IOException {
-        byte[] msg = {(byte) 0x82, (byte) 0xa4, 'b', 'a', 's', 'e', (byte) 0xa2, ':', '3', (byte) 0xa3, 'o', 'p', 's', (byte) 0x91,
-            (byte) 0x83, (byte) 0xa1, 'p', (byte) 0xaa, 'L', 'a', 's', 't', 'U', 'p', 'd', 'a', 't', 'e', (byte) 0xa1, 'o', (byte) 0xa3,
-            's', 'e', 't', (byte) 0xa1, 'v', (byte) 0xc7, 1, 4, 5};
-        byte[] stored = DiffDictionaries.encode(msg);
-        assertTrue(DiffDictionaries.usesDictionary(stored));
+    void theDictionaryCompressesDiffsAndOlderLayoutsAreRefused() throws IOException {
+        Diff d = new Diff(":3", Collections.singletonList(new Op("Level.LastUpdate", Op.Kind.SET, 5L)));
+        byte[] msg = DiffCodec.packCompact(d);
+        byte[] stored = DiffDictionaries.encodeCompact(msg);
+        assertTrue(DiffDictionaries.isCompact(stored));
         assertArrayEquals(msg, DiffDictionaries.decode(stored));
-        assertTrue(stored.length < Compression.zlibCompress(msg, 6).length / 2, "the dictionary knows the common keys and paths");
-        assertArrayEquals(msg, DiffDictionaries.decode(Compression.zlibCompress(msg, 6)), "format 2: plain zlib");
+        assertTrue(stored.length < Compression.zlibCompress(msg, 6).length, "the dictionary knows the common keys and paths");
+        IOException old = assertThrows(IOException.class, () -> DiffDictionaries.decode(Compression.zlibCompress(msg, 6)));
+        assertTrue(old.getMessage().contains("before store format 4"), old.getMessage());
         byte[] unknown = stored.clone();
         unknown[1] = 99;
         IOException e = assertThrows(IOException.class, () -> DiffDictionaries.decode(unknown));
@@ -133,7 +134,7 @@ class StoreFormatsTest {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> asRead(Map<String, Object> p, boolean chunkMaps) throws IOException {
         Map<String, Object> copy = io.github.dcc5480.dragonbackup.core.util.Json.parsePayload(new java.io.ByteArrayInputStream(
-                io.github.dcc5480.dragonbackup.core.util.Json.write(p, false).getBytes(StandardCharsets.UTF_8)), false);
+                io.github.dcc5480.dragonbackup.core.util.Json.write(p, false).getBytes(StandardCharsets.UTF_8)));
         if (!chunkMaps) {
             Map<String, Object> regions = new LinkedHashMap<>();
             for (Map.Entry<String, Object> e : ((Map<String, Object>) copy.get("regions")).entrySet()) {

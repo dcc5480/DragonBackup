@@ -279,10 +279,6 @@ public final class PartMover {
                     + (shown < result.copiesLeft.size() ? "\n  (and " + (result.copiesLeft.size() - shown) + " more, all in the store's log)" : "")
                     + "\nMove those paths too, or add --leave-copies to move anyway (the copies stay where they are). Nothing was moved");
         }
-        if (EditFinish.legacyKeys(source, source.manifestFiles())) {
-            throw new IOException("The store has snapshots from before keys_exact (made by an early version on Windows), whose"
-                    + " paths may be stored with backslashes: moving their files is not supported. Nothing was moved");
-        }
         Predicate<String> moving = key -> regionKeys.contains(key) || fileKeys.contains(key);
 
         // 1. The versions, where they go.

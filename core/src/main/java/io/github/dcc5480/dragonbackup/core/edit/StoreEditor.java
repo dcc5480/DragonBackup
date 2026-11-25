@@ -122,18 +122,14 @@ public final class StoreEditor {
         result.sizeBefore = EditFinish.storeSize(store);
         TreeMap<Integer, Path> manifests = store.manifestFiles();
         int lastSnapshot = manifests.isEmpty() ? -1 : manifests.lastKey();
-        boolean legacyKeys = EditFinish.legacyKeys(store, manifests);
-        // Snapshot keys are as Manifests.load gives them (legacy keys with '/'); stored keys
-        // in a store with legacy keys may still hold backslash separators.
-        java.util.function.Predicate<String> scope = key -> selects.test(key) || (legacyKeys && selects.test(key.replace('\\', '/')));
-        Collector collector = new Collector(store, lastSnapshot, legacyKeys, scope);
+        Collector collector = new Collector(store, lastSnapshot, selects);
         collector.progress = progress;
         // A region file Minecraft moved keeps its chunks under its old path (Manifests.ROWS_KEY):
         // removing it may delete versions there too, but only where every entry stored under
         // that path is named. Newest first, so a moved path is seen before its old path's entries.
         Set<String> movedRows = new java.util.HashSet<>();
         Set<String> unnamedRows = new java.util.HashSet<>();
-        java.util.function.Predicate<String> regionScope = rows -> scope.test(rows) || movedRows.contains(rows);
+        java.util.function.Predicate<String> regionScope = rows -> selects.test(rows) || movedRows.contains(rows);
         collector.regionScope = regionScope;
         for (int v : manifests.descendingKeySet()) {
             Map<String, Object> m = Manifests.load(store, v);

@@ -78,8 +78,6 @@ public final class BackupStore implements AutoCloseable {
     private final Map<String, Integer> regionIds = new HashMap<>();
     private final Map<Integer, String> regionPaths = new HashMap<>();
     private int pendingWrites;
-    /** The store's format before this open upgraded it, or 0 for a new store. */
-    private int formatBefore;
 
     private PreparedStatement insertChunk;
     private PreparedStatement insertFile;
@@ -231,19 +229,6 @@ public final class BackupStore implements AutoCloseable {
                 }
             }
             loadRegions();
-            if (!readOnly && formatBefore > 0 && formatBefore < 9) {
-                try {
-                    PrivateData.upgrade(this.root);
-                } catch (IOException | RuntimeException e) {
-                    // Tried again at the next open.
-                    try (Statement st = conn.createStatement()) {
-                        st.execute("UPDATE store_meta SET value = '" + formatBefore + "' WHERE key = 'format_version'");
-                    }
-                    conn.close();
-                    throw new IOException("Cannot upgrade the store to format 9 (moving private data into "
-                            + PrivateData.dir(this.root) + "): " + e.getMessage(), e);
-                }
-            }
             // Writers batch commits; readers use autocommit so they never pin an old snapshot.
             conn.setAutoCommit(readOnly);
         } catch (SQLException e) {
@@ -334,7 +319,6 @@ public final class BackupStore implements AutoCloseable {
                 throw new SQLException("The store was written by a newer version of Dragon Backup (store format "
                         + current + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update Dragon Backup to use it.");
             }
-            formatBefore = current != null ? parseFormat(current) : 0;
             if (current == null) {
                 boolean hasData;
                 try (ResultSet rs = st.executeQuery("SELECT 1 FROM chunks LIMIT 1")) {
@@ -345,9 +329,12 @@ public final class BackupStore implements AutoCloseable {
                         hasData = rs.next();
                     }
                 }
-                st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('created_format_version', '"
-                        + (hasData ? 1 : STORE_FORMAT_VERSION) + "')");
-                formatBefore = hasData ? 1 : 0;
+                if (hasData) {
+                    throw new SQLException(tooOld(1));
+                }
+                st.execute("INSERT OR IGNORE INTO store_meta (key, value) VALUES ('created_format_version', '" + STORE_FORMAT_VERSION + "')");
+            } else {
+                checkCreatedFormat(st);
             }
             if (current == null || parseFormat(current) != STORE_FORMAT_VERSION) {  // as it is: written again for nothing
                 st.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('format_version', '" + STORE_FORMAT_VERSION + "')");
@@ -359,19 +346,48 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** Refuses (read-only) a store written by a newer version, as createSchema does. */
+    /** Refuses (read-only) a store written by a newer version, or created before format 9, as createSchema does. */
     private void checkReadableFormat() throws SQLException {
-        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'format_version'")) {
-            if (rs.next() && parseFormat(rs.getString(1)) > STORE_FORMAT_VERSION) {
-                throw new SQLException("The store was written by a newer version of Dragon Backup (store format " + rs.getString(1)
+        try (Statement st = conn.createStatement()) {
+            String current = null;
+            try (ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'format_version'")) {
+                if (rs.next()) {
+                    current = rs.getString(1);
+                }
+            } catch (SQLException e) {
+                throw new SQLException(tooOld(1), e);  // no store_meta: from before formats were recorded
+            }
+            if (current == null) {
+                throw new SQLException(tooOld(1));
+            }
+            if (parseFormat(current) > STORE_FORMAT_VERSION) {
+                throw new SQLException("The store was written by a newer version of Dragon Backup (store format " + current
                         + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update Dragon Backup to use it.");
             }
-        } catch (SQLException e) {
-            if (e.getMessage() != null && e.getMessage().contains("newer version")) {
-                throw e;
-            }
-            // no store_meta: a store from before formats were recorded
+            checkCreatedFormat(st);
         }
+    }
+
+    /** The oldest store format this version reads: stores created before it are refused. */
+    public static final int OLDEST_FORMAT = 9;
+
+    /** Refuses a store created before OLDEST_FORMAT (its rows and diffs are in layouts this version does not read). */
+    private static void checkCreatedFormat(Statement st) throws SQLException {
+        int created = 1;
+        try (ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'created_format_version'")) {
+            if (rs.next()) {
+                created = parseFormat(rs.getString(1));
+            }
+        }
+        if (created < OLDEST_FORMAT) {
+            throw new SQLException(tooOld(created));
+        }
+    }
+
+    private static String tooOld(int created) {
+        return "The store was created by an early pre-release of Dragon Backup (store format " + created + "), which this"
+                + " version no longer reads (it reads stores created at format " + OLDEST_FORMAT + " or later). Restore what you"
+                + " need from it with the version that made it, or rebuild it with tools/rebuild_store.py --source-cli.";
     }
 
     /**
@@ -474,23 +490,13 @@ public final class BackupStore implements AutoCloseable {
         return File.separatorChar == '\\' ? path.replace('\\', '/') : path;
     }
 
-    /**
-     * A key from a manifest written before store format 7 (no "keys_exact"): those engines
-     * turned every backslash into '/', and the oldest wrote Windows separators as they were.
-     */
-    public static String legacyKey(String path) {
-        return path.replace('\\', '/');
-    }
-
     private int regionId(String key, boolean create) throws SQLException {
         Integer id = regionIds.get(key);
         if (id != null) {
             return id;
         }
         if (!create) {
-            // Rows the oldest Windows engines wrote, with backslash separators (as keyVariants).
-            id = regionIds.get(key.replace('/', '\\'));
-            return id != null ? id : -1;
+            return -1;
         }
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO regions (path) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, key);
@@ -1032,16 +1038,14 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** The key a file version is stored under (the key, or its backslash form, as getFile reads), or null. */
+    /** The key a file version is stored under (the key itself), or null if there is no such version. */
     public String storedFileKey(String path, int version) {
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM files WHERE path = ? AND version = ?")) {
-            for (String variant : keyVariants(path)) {
-                ps.setString(1, variant);
-                ps.setInt(2, version);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        return variant;
-                    }
+            ps.setString(1, path);
+            ps.setInt(2, version);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return path;
                 }
             }
             return null;
@@ -1653,59 +1657,56 @@ public final class BackupStore implements AutoCloseable {
             if (selectFile == null) {
                 selectFile = conn.prepareStatement("SELECT data, is_diff, content_hash, parts, encoding, size FROM files WHERE path = ? AND version = ?");
             }
-            for (String variant : keyVariants(path)) {
-                selectFile.setString(1, variant);
-                selectFile.setInt(2, version);
-                byte[] data;
-                boolean isDiff;
-                byte[] hash;
-                boolean parts;
-                int encoding;
-                long size;
-                try (ResultSet rs = selectFile.executeQuery()) {
-                    if (!rs.next()) {
-                        continue;
+            selectFile.setString(1, path);
+            selectFile.setInt(2, version);
+            byte[] data;
+            boolean isDiff;
+            byte[] hash;
+            boolean parts;
+            int encoding;
+            long size;
+            try (ResultSet rs = selectFile.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                data = rs.getBytes(1);
+                isDiff = rs.getInt(2) != 0;
+                hash = rs.getBytes(3);
+                parts = rs.getInt(4) != 0;
+                encoding = rs.getInt(5);
+                size = rs.getLong(6);
+                if (rs.wasNull() || size < 0) {
+                    size = -1;  // rows from before format 8
+                }
+            }
+            if (encoding == FileEncoding.SAME_AS) {
+                FileEncoding.SameAs same = FileEncoding.decodeSameAs(data);
+                if (selectSameAsTarget == null) {
+                    selectSameAsTarget = conn.prepareStatement("SELECT data, encoding FROM files WHERE path = ? AND version = ? AND is_diff = 0 AND parts = 0");
+                }
+                selectSameAsTarget.setString(1, same.path);
+                selectSameAsTarget.setInt(2, same.version);
+                try (ResultSet rs = selectSameAsTarget.executeQuery()) {
+                    if (!rs.next() || rs.getInt(2) == FileEncoding.SAME_AS) {
+                        return null;
                     }
                     data = rs.getBytes(1);
-                    isDiff = rs.getInt(2) != 0;
-                    hash = rs.getBytes(3);
-                    parts = rs.getInt(4) != 0;
-                    encoding = rs.getInt(5);
-                    size = rs.getLong(6);
-                    if (rs.wasNull() || size < 0) {
-                        size = -1;  // rows from before format 8
-                    }
+                    encoding = rs.getInt(2);
                 }
-                if (encoding == FileEncoding.SAME_AS) {
-                    FileEncoding.SameAs same = FileEncoding.decodeSameAs(data);
-                    if (selectSameAsTarget == null) {
-                        selectSameAsTarget = conn.prepareStatement("SELECT data, encoding FROM files WHERE path = ? AND version = ? AND is_diff = 0 AND parts = 0");
-                    }
-                    selectSameAsTarget.setString(1, same.path);
-                    selectSameAsTarget.setInt(2, same.version);
-                    try (ResultSet rs = selectSameAsTarget.executeQuery()) {
-                        if (!rs.next() || rs.getInt(2) == FileEncoding.SAME_AS) {
-                            return null;
-                        }
-                        data = rs.getBytes(1);
-                        encoding = rs.getInt(2);
-                    }
-                }
-                if (encoding == FileEncoding.DEFLATE) {
-                    // No longer than the file was (its recorded size), so a damaged or crafted row fails at once.
-                    data = FileEncoding.inflate(data, 0, size >= 0 && size < Compression.MAX_INFLATED ? (int) size : Compression.MAX_INFLATED);
-                } else if (encoding == FileEncoding.JAR) {
-                    if (size >= PART_THRESHOLD) {
-                        // A large file's: read as a stream (LargeFiles.openVersion), data its recipe.
-                        Row row = new Row(data, false, hash, null, true);
-                        row.jar = true;
-                        return row;
-                    }
-                    data = jarReader().rebuild(data, size, hash);
-                }
-                return new Row(data, isDiff, hash, null, parts);
             }
-            return null;
+            if (encoding == FileEncoding.DEFLATE) {
+                // No longer than the file was (its recorded size), so a damaged or crafted row fails at once.
+                data = FileEncoding.inflate(data, 0, size >= 0 && size < Compression.MAX_INFLATED ? (int) size : Compression.MAX_INFLATED);
+            } else if (encoding == FileEncoding.JAR) {
+                if (size >= PART_THRESHOLD) {
+                    // A large file's: read as a stream (LargeFiles.openVersion), data its recipe.
+                    Row row = new Row(data, false, hash, null, true);
+                    row.jar = true;
+                    return row;
+                }
+                data = jarReader().rebuild(data, size, hash);
+            }
+            return new Row(data, isDiff, hash, null, parts);
         } catch (SQLException e) {
             throw new StoreException("Cannot read file " + path, e);
         } catch (IOException e) {
@@ -1719,13 +1720,11 @@ public final class BackupStore implements AutoCloseable {
      */
     public Row getFileInfo(String path, int version) {
         try (PreparedStatement ps = conn.prepareStatement("SELECT is_diff, content_hash, parts FROM files WHERE path = ? AND version = ?")) {
-            for (String variant : keyVariants(path)) {
-                ps.setString(1, variant);
-                ps.setInt(2, version);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        return new Row(null, rs.getInt(1) != 0, rs.getBytes(2), null, rs.getInt(3) != 0);
-                    }
+            ps.setString(1, path);
+            ps.setInt(2, version);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return new Row(null, rs.getInt(1) != 0, rs.getBytes(2), null, rs.getInt(3) != 0);
                 }
             }
             return null;
@@ -1885,14 +1884,12 @@ public final class BackupStore implements AutoCloseable {
     long jarRebuildSize(String path, int version) {
         try (PreparedStatement ps = conn.prepareStatement("SELECT size FROM files WHERE path = ? AND version = ? AND encoding = "
                 + FileEncoding.JAR)) {
-            for (String variant : keyVariants(path)) {
-                ps.setString(1, variant);
-                ps.setInt(2, version);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        long size = rs.getLong(1);
-                        return size >= PART_THRESHOLD ? 0 : size;
-                    }
+            ps.setString(1, path);
+            ps.setInt(2, version);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    long size = rs.getLong(1);
+                    return size >= PART_THRESHOLD ? 0 : size;
                 }
             }
             return 0;
@@ -1921,13 +1918,11 @@ public final class BackupStore implements AutoCloseable {
             if (selectFileIsDiff == null) {
                 selectFileIsDiff = conn.prepareStatement("SELECT is_diff FROM files WHERE path = ? AND version = ?");
             }
-            for (String variant : keyVariants(path)) {
-                selectFileIsDiff.setString(1, variant);
-                selectFileIsDiff.setInt(2, version);
-                try (ResultSet rs = selectFileIsDiff.executeQuery()) {
-                    if (rs.next()) {
-                        return rs.getInt(1) != 0;
-                    }
+            selectFileIsDiff.setString(1, path);
+            selectFileIsDiff.setInt(2, version);
+            try (ResultSet rs = selectFileIsDiff.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1) != 0;
                 }
             }
             return null;
@@ -1942,14 +1937,12 @@ public final class BackupStore implements AutoCloseable {
             if (selectFileSize == null) {
                 selectFileSize = conn.prepareStatement("SELECT size FROM files WHERE path = ? AND version = ?");
             }
-            for (String variant : keyVariants(path)) {
-                selectFileSize.setString(1, variant);
-                selectFileSize.setInt(2, version);
-                try (ResultSet rs = selectFileSize.executeQuery()) {
-                    if (rs.next()) {
-                        long size = rs.getLong(1);
-                        return rs.wasNull() ? null : size;
-                    }
+            selectFileSize.setString(1, path);
+            selectFileSize.setInt(2, version);
+            try (ResultSet rs = selectFileSize.executeQuery()) {
+                if (rs.next()) {
+                    long size = rs.getLong(1);
+                    return rs.wasNull() ? null : size;
                 }
             }
             return null;
@@ -2061,13 +2054,11 @@ public final class BackupStore implements AutoCloseable {
             if (selectFileHash == null) {
                 selectFileHash = conn.prepareStatement("SELECT content_hash FROM files WHERE path = ? AND version = ?");
             }
-            for (String variant : keyVariants(path)) {
-                selectFileHash.setString(1, variant);
-                selectFileHash.setInt(2, version);
-                try (ResultSet rs = selectFileHash.executeQuery()) {
-                    if (rs.next()) {
-                        return rs.getBytes(1);
-                    }
+            selectFileHash.setString(1, path);
+            selectFileHash.setInt(2, version);
+            try (ResultSet rs = selectFileHash.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getBytes(1);
                 }
             }
             return null;
@@ -2083,36 +2074,17 @@ public final class BackupStore implements AutoCloseable {
                 selectFileChain = conn.prepareStatement("SELECT version, is_diff FROM files WHERE path = ? AND version <= ? ORDER BY version");
             }
             TreeMap<Integer, VersionInfo> versions = new TreeMap<>();
-            for (String variant : keyVariants(path)) {
-                selectFileChain.setString(1, variant);
-                selectFileChain.setInt(2, maxVersion);
-                try (ResultSet rs = selectFileChain.executeQuery()) {
-                    while (rs.next()) {
-                        versions.put(rs.getInt(1), new VersionInfo(rs.getInt(1), rs.getInt(2) != 0, null, null));
-                    }
+            selectFileChain.setString(1, path);
+            selectFileChain.setInt(2, maxVersion);
+            try (ResultSet rs = selectFileChain.executeQuery()) {
+                while (rs.next()) {
+                    versions.put(rs.getInt(1), new VersionInfo(rs.getInt(1), rs.getInt(2) != 0, null, null));
                 }
             }
             return new ArrayList<>(versions.values());
         } catch (SQLException e) {
             throw new StoreException("Cannot read file versions " + path, e);
         }
-    }
-
-    /**
-     * The key as it is (keys are never converted again: on Windows a key from a Linux store
-     * may hold a backslash), then its backslash-separated form, for rows the oldest Windows
-     * engines wrote.
-     */
-    private static List<String> keyVariants(String path) {
-        String normalized = path;
-        String legacy = normalized.replace('/', '\\');
-        if (legacy.equals(normalized)) {
-            return Collections.singletonList(normalized);
-        }
-        List<String> out = new ArrayList<>(2);
-        out.add(normalized);
-        out.add(legacy);
-        return out;
     }
 
     // ------------------------------------------------------------------------------

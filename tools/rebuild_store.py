@@ -7,7 +7,11 @@ store written by an older engine (or format) is checked against what the current
 makes of the same worlds: backup and restore times, the new store's size against the old,
 and any snapshot that does not come back byte for byte.
 
-    python3 tools/rebuild_store.py SOURCE_STORE --out tmp/rebuilt/name
+    python3 tools/rebuild_store.py SOURCE_STORE --out tmp/rebuilt/name [--source-cli OLD_CLI_JAR]
+
+A store created before store format 9 is no longer read by the current engine: give
+--source-cli the CLI jar of an earlier build (core/build/libs/dragonbackup-cli.jar built at a
+commit before the cut, or a mod's config/dragonbackup/cli/ copy) to restore it with that one.
 
 Results: OUT/report.json and OUT/report.txt; the rebuilt store stays in OUT/store unless
 --discard-store. Paths the current rules leave out of a backup are not compared.
@@ -31,9 +35,9 @@ import sensitive  # noqa: E402
 from storeinfo import manifest, stored_paths  # noqa: E402
 
 
-def cli(*args) -> float:
+def cli(*args, command=None) -> float:
     start = time.monotonic()
-    proc = subprocess.run(java_command() + [str(a) for a in args], env=java_env(), capture_output=True, text=True)
+    proc = subprocess.run((command or java_command()) + [str(a) for a in args], env=java_env(), capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f'dragonbackup {" ".join(map(str, args))} failed:\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}')
     return time.monotonic() - start
@@ -53,7 +57,12 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--discard-store', action='store_true')
     parser.add_argument('--limit', type=int, help='only the first N snapshots')
+    parser.add_argument('--source-cli', type=Path, help="an earlier engine's CLI jar to restore SOURCE with")
     args = parser.parse_args()
+    old = None
+    if args.source_cli:
+        current = java_command()
+        old = [current[0], '-jar', str(args.source_cli.resolve())]
     source = args.source.resolve()
     out = args.out.resolve()
     store = out / 'store'
@@ -69,7 +78,7 @@ def main():
             for d in (original, again):
                 if d.exists():
                     shutil.rmtree(d)
-            restore_old = cli('--store', source, '-q', 'restore', n, original)
+            restore_old = cli('--store', source, '-q', 'restore', n, original, command=old)
             before = size(store)
             backup = cli('--store', store, '-q', 'backup', original, '--no-environment')
             restore_new = cli('--store', store, '-q', 'restore', i, again)

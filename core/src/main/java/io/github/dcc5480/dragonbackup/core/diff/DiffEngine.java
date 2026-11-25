@@ -150,9 +150,7 @@ public final class DiffEngine {
                 if (oldArr instanceof long[] && newArr instanceof long[]) {
                     long[] a = (long[]) oldArr;
                     long[] b = (long[]) newArr;
-                    String collisionKey = key.equals(Level2.BLOCK_HASHES) ? Level2.BLOCK_COLLISION : Level2.BIOME_COLLISION;
-                    boolean collision = Level2.truthy(oldMap.get(collisionKey)) || Level2.truthy(newMap.get(collisionKey));
-                    if (collision || crossPaletteCollision(oldMap, newMap, key)) {
+                    if (crossPaletteCollision(oldMap, newMap, key)) {
                         if (!Arrays.equals(a, b)) {
                             ops.add(new Op(child, Op.Kind.REPLACE, b));
                         }

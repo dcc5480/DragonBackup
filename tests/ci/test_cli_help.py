@@ -138,18 +138,10 @@ def test_reading_an_older_store_changes_nothing(tmp_path):
     import shutil
     import sqlite3
     store = _small_store(tmp_path)
-    shutil.rmtree(store / 'private')
+    shutil.rmtree(store / 'private')  # a copy without its private part
     conn = sqlite3.connect(store / 'store.db')
-    if sqlite3.sqlite_version_info >= (3, 35):
-        conn.execute('ALTER TABLE chunks DROP COLUMN compression')
-    else:  # no DROP COLUMN before SQLite 3.35 (as some Linux Pythons have): the table again without it
-        sql, = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'chunks'").fetchone()
-        conn.execute(sql.replace('CREATE TABLE chunks', 'CREATE TABLE chunks_old').replace(', compression INTEGER', ''))
-        columns = 'region_id, cx, cz, version, is_diff, data, content_hash, blob_hash'
-        conn.execute(f'INSERT INTO chunks_old ({columns}) SELECT {columns} FROM chunks')
-        conn.execute('DROP TABLE chunks')
-        conn.execute('ALTER TABLE chunks_old RENAME TO chunks')
-    conn.execute("UPDATE store_meta SET value = '8' WHERE key = 'format_version'")
+    conn.execute('DROP TABLE jar_groups')  # as format 12 had it
+    conn.execute("UPDATE store_meta SET value = '12' WHERE key = 'format_version'")
     conn.commit()
     conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     conn.close()

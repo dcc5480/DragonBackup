@@ -26,7 +26,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Predicate;
-import java.util.function.UnaryOperator;
 
 /**
  * Deletes the stored versions no snapshot names (for remove and delete), after the
@@ -100,7 +99,6 @@ public final class Collector {
 
     private final BackupStore store;
     private final int lastVersion;
-    private final UnaryOperator<String> name;
     private final Predicate<String> scope;
     /** Which region files as stored may lose versions (scope, unless an edit widens it). */
     Predicate<String> regionScope;
@@ -119,14 +117,11 @@ public final class Collector {
     /**
      * @param lastVersion the last snapshot's version before the edit: newer rows are a
      *                    backup's and stay
-     * @param legacyKeys  the store has manifests from before keys_exact: names compare with
-     *                    '/' for '\' (keeping a version too many is safe, deleting one is not)
      * @param scope       which stored files and region files may lose versions (keys as stored)
      */
-    Collector(BackupStore store, int lastVersion, boolean legacyKeys, Predicate<String> scope) {
+    Collector(BackupStore store, int lastVersion, Predicate<String> scope) {
         this.store = store;
         this.lastVersion = lastVersion;
-        this.name = legacyKeys ? k -> k.replace('\\', '/') : k -> k;
         this.scope = scope;
         this.regionScope = scope;
     }
@@ -146,7 +141,7 @@ public final class Collector {
         for (Map.Entry<String, Object> e : files.entrySet()) {
             Integer version = keys.test(e.getKey()) ? Manifests.parseFileRef(e.getValue()).version : null;
             if (version != null) {
-                namedFiles.computeIfAbsent(name.apply(e.getKey()), k -> new HashSet<>()).add(version);
+                namedFiles.computeIfAbsent(e.getKey(), k -> new HashSet<>()).add(version);
             }
         }
         for (Map.Entry<String, Object> r : regions.entrySet()) {
@@ -157,7 +152,7 @@ public final class Collector {
             if (!regionKeys.test(rows)) {
                 continue;
             }
-            String region = name.apply(rows);
+            String region = rows;
             for (Map.Entry<String, Object> c : ((Map<String, Object>) r.getValue()).entrySet()) {
                 String k = c.getKey();
                 if (k.equals(Manifests.TIMESTAMPS_KEY)) {
@@ -249,7 +244,7 @@ public final class Collector {
 
     private boolean deadFile(String path, int version) {
         return version <= lastVersion && scope.test(path) && !placeholderFiles.contains(path + "\0" + version)
-                && !namedFiles.getOrDefault(name.apply(path), Collections.emptySet()).contains(version);
+                && !namedFiles.getOrDefault(path, Collections.emptySet()).contains(version);
     }
 
     private void collectFile(String path, Map<String, List<Object[]>> crossByTarget, boolean dryRun) throws IOException {
@@ -633,13 +628,13 @@ public final class Collector {
     // ------------------------------------------------------------------------------
 
     private void collectRegion(String region, boolean dryRun) throws IOException {
-        LongSet named = namedChunks.get(name.apply(region));
+        LongSet named = namedChunks.get(region);
         for (Map.Entry<Integer, List<BackupStore.VersionInfo>> e : store.regionIndex(region).entrySet()) {
             collectChunk(region, e.getKey(), e.getValue(), named, dryRun);
         }
         for (String table : new String[]{"region_timestamps", "chunk_volatile"}) {
             Set<Integer> kept = (table.equals("chunk_volatile") ? namedVolatile : namedTimestamps)
-                    .getOrDefault(name.apply(region), Collections.emptySet());
+                    .getOrDefault(region, Collections.emptySet());
             for (int version : store.regionRowVersions(region, table)) {
                 if (version <= lastVersion && !kept.contains(version)) {
                     if (!dryRun) {

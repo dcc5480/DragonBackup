@@ -1375,19 +1375,14 @@ public final class SnapshotCreator {
     }
 
     /**
-     * The compression type a stored chunk version is restored with: its diff row's, or for
-     * diffs from before store format 9 that of the full version they start from, the latest
-     * full one up to it (a diff never reaches past one); -1 if unknown.
+     * The compression type a stored chunk version is restored with: its diff row's, or a full
+     * version's own; -1 if unknown.
      */
     private static int storedType(BackupStore reader, String region, int x, int z, List<BackupStore.VersionInfo> versions, int version) {
         if (versions != null) {
-            for (int i = versions.size() - 1; i >= 0; i--) {
-                BackupStore.VersionInfo v = versions.get(i);
-                if (v.version == version && v.isDiff && v.compression != null) {
-                    return v.compression;
-                }
-                if (v.version <= version && !v.isDiff) {
-                    return reader.chunkType(region, x, z, v.version);
+            for (BackupStore.VersionInfo v : versions) {
+                if (v.version == version) {
+                    return v.isDiff ? (v.compression != null ? v.compression : -1) : reader.chunkType(region, x, z, v.version);
                 }
             }
         }
@@ -2506,7 +2501,7 @@ public final class SnapshotCreator {
         Long baseSize = reader.getFileSize(key, base);
         int length;
         if (baseSize == null) {
-            // A version stored before format 8, or in parts: compare its bytes.
+            // A version stored in parts (no recorded length): compare its bytes.
             byte[] baseData = resolveOrNull(reader, key, base);
             if (baseData == null || data.length <= baseData.length || !startsWith(data, baseData)) {
                 return null;

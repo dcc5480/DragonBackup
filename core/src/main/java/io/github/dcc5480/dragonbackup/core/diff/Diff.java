@@ -20,8 +20,6 @@ public final class Diff {
     public final boolean hasFileMeta;
     /** Serialized (stored) form, when known. */
     public byte[] serialized;
-    /** In the compact layout of store format 4 (new diffs are); see ChunkDiffs.exactPalettes. */
-    public boolean compact = true;
     /**
      * A chunk diff made with block palettes in one form (tag 0x03, store format 12): its
      * chain's state has them so (Level2.toNamed) from this diff on, and {@link #paletteForm}

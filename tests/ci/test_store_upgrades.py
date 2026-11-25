@@ -1,7 +1,8 @@
 """Stores written by older engines (tests/fixtures/stores/store-format-N.zip, made by
 tools/make_store_fixture.py from our own test corpus): the current engine verifies them and
 restores every snapshot exactly as it was; a backup into one upgrades it, and afterwards
-every old snapshot still verifies and restores exactly, beside the new one."""
+every old snapshot still verifies and restores exactly, beside the new one. Stores created
+before store format 9 are refused, unchanged."""
 import hashlib
 import json
 import sqlite3
@@ -56,3 +57,24 @@ def test_an_older_store_is_read_and_upgraded_without_loss(tmp_path, fixture):
     out = tmp_path / 'new'
     assert cli('--store', str(store), 'restore', str(len(expected)), str(out)).returncode == 0
     assert _hashes(out) == _hashes(world)
+
+
+def test_a_store_created_before_format_9_is_refused_unchanged(tmp_path):
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'level.dat').write_bytes(b'level')
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    with sqlite3.connect(store / 'store.db') as db:
+        db.execute("UPDATE store_meta SET value = '8' WHERE key = 'created_format_version'")
+        db.execute("UPDATE store_meta SET value = '8' WHERE key = 'format_version'")
+    db.close()
+    before = {p: p.read_bytes() for p in store.rglob('*') if p.is_file() and not p.name.startswith('store.db-') and 'logs' not in p.parts}
+    for args in (['list'], ['verify', 'all'], ['restore', '0', str(tmp_path / 'out')], ['backup', str(world), '--no-environment']):
+        proc = cli('--store', str(store), *args)
+        assert proc.returncode != 0, args
+        assert 'early pre-release' in proc.stdout + proc.stderr and 'store format 8' in proc.stdout + proc.stderr, (args, proc.stderr)
+    after = {p: p.read_bytes() for p in store.rglob('*') if p.is_file() and not p.name.startswith('store.db-') and 'logs' not in p.parts}  # SQLite's own; a refused command is logged
+    assert after == before
+    wal = store / 'store.db-wal'
+    assert not wal.exists() or wal.stat().st_size == 0, 'nothing written to the database either'

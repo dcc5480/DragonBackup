@@ -1059,10 +1059,15 @@ may have a private part, so that older versions, which would restore without it,
 
 ## Store format 9
 
-The store format to be kept from the first release on (now with format 10's private part, format 11's links and format 12's times). Format 8 stores are upgraded in
-place the first time a backup or an editing command writes to them. Commands that only
-read a store (`BackupStore.openReadOnly`) never upgrade it: they open it read-only, and
-temporary tables and views stand in for the tables and columns an older store lacks.
+The oldest store format this engine reads: a store created before format 9 is refused
+(`BackupStore.OLDEST_FORMAT`, by its `created_format_version`), with a message saying to
+restore from it with the version that made it, or to rebuild it with
+`tools/rebuild_store.py --source-cli <an earlier CLI jar>`. Stores created at format 9 or
+later are upgraded in place the first time a backup or an editing command writes to them.
+Commands that only read a store (`BackupStore.openReadOnly`) never upgrade it: they open it
+read-only, and temporary tables and views stand in for the tables and columns a store from
+an older format lacks. (The sections on formats 2 to 8 above describe how the stored
+layouts came to be; this engine no longer reads stores those engines created.)
 
 ### Private data out of the manifests
 
@@ -1164,9 +1169,7 @@ consistent store at every step, so an interrupted run is finished by running it 
 deletes the latest snapshots, so numbers are not used again; a backup's previous snapshot
 is the latest one there is.
 
-Keys are compared as stored. In a store with manifests from before `keys_exact`, a
-backslash in a stored key also matches as `/`, and a version is kept if a snapshot names
-it under either spelling: keeping one version too many is safe, deleting one is not.
+Keys are compared as stored.
 
 ### Rewriting
 
@@ -1223,8 +1226,7 @@ deep where they now are (`Verifier.verifyPaths`); a main snapshot with a new pri
 snapshot is made to name it; and only then does the source part lose the paths, through
 `StoreEditor` and `Collector` with the edit note `"moved"` (`"to"`; the target part's note
 says `"from"`). Interrupted anywhere, a path is at worst in both parts with the same
-content, which restores the same, and moving again finishes. A store with legacy keys
-(before `keys_exact`) is refused, since its stored keys may differ from the manifests'.
+content, which restores the same, and moving again finishes.
 
 A snapshot sharing an earlier one's private part (a chunk range backup names its base's)
 goes on sharing it when the entries it moves are exactly those the earlier snapshot moves

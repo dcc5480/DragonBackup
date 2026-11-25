@@ -54,16 +54,6 @@ final class EditFinish {
         return size;
     }
 
-    /** Whether the store has manifests from before keys_exact (keys with backslash separators). */
-    static boolean legacyKeys(BackupStore store, TreeMap<Integer, Path> manifests) throws IOException {
-        for (int v : manifests.keySet()) {
-            if (!Boolean.TRUE.equals(Manifests.loadMain(store, v).get("keys_exact"))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     static void put(Map<String, Object> m, Collector.Stats s) {
         m.put("file_versions_deleted", s.fileVersionsDeleted);
         m.put("chunk_versions_deleted", s.chunkVersionsDeleted);

@@ -4,9 +4,8 @@ are in <store>/private/ with the logs, so a store can be shared or moved without
 still restores, linked environment included."""
 import json
 import shutil
-import sqlite3
 
-from conftest import cli, manifest
+from conftest import cli
 from test_end_to_end import write_world
 from conftest import corpus_versions
 
@@ -91,38 +90,6 @@ def test_a_moved_store_follows_its_links(tmp_path):
     assert cli('--store', str(moved / 'World'), 'note', '0', 'moved').returncode == 0
     private = json.loads(next((moved / 'World' / 'private' / 'snapshots').glob('*_0.json')).read_text())
     assert private['linked_environment_store'] == str(moved / '_environments' / 'game')
-
-
-def test_format_8_stores_are_upgraded(tmp_path):
-    """Their manifests' private metadata moves to private/, and logs/ (with the mods' status
-    files) to private/logs/, a log both have keeping the old lines first."""
-    root = game(tmp_path)
-    backups = tmp_path / 'dragon_backups'
-    mod_backup(root, backups)
-    store = backups / 'World'
-    # Make it a format 8 store again: private data back in the manifest, logs in logs/.
-    main_path = next((store / 'snapshots').glob('*_0.json'))
-    main = json.loads(main_path.read_text())
-    private_dir = store / 'private'
-    main['metadata'].update(json.loads(next((private_dir / 'snapshots').glob('*_0.json')).read_text()))
-    main_path.write_text(json.dumps(main))
-    month_log = next((private_dir / 'logs').glob('dragonbackup-*.log'))
-    (store / 'logs' / 'notify').mkdir(parents=True)
-    (store / 'logs' / month_log.name).write_text('old line\n')
-    (store / 'logs' / 'notify' / 'dragonbackup_notify_1.json').write_text('{"status": "success"}')
-    shutil.rmtree(private_dir)
-    with sqlite3.connect(store / 'store.db') as conn:
-        conn.execute("UPDATE store_meta SET value = '8' WHERE key = 'format_version'")
-    assert str(tmp_path) in manifest(store, 0)['metadata']['world_root']
-
-    mod_backup(root, backups)  # opens the store for writing
-    with sqlite3.connect(store / 'store.db') as conn:
-        assert conn.execute("SELECT value FROM store_meta WHERE key = 'format_version'").fetchone()[0] == '13'
-    assert str(tmp_path) not in shared_text(store) and 'Alex' not in shared_text(store)
-    assert not (store / 'logs').exists()
-    assert (private_dir / 'logs' / 'notify' / 'dragonbackup_notify_1.json').exists()
-    assert (private_dir / 'logs' / month_log.name).read_text().startswith('old line\n')
-    assert listing(store)[0]['initiated_by']['name'] == 'Alex'
 
 
 def test_validation_leaves_out_what_edits_changed(tmp_path):
