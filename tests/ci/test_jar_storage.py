@@ -733,3 +733,53 @@ def test_a_new_version_of_a_jar_with_a_name_twice_is_diffed(tmp_path):
     with db(store) as c:
         assert c.execute('SELECT count(*) FROM files WHERE encoding = 3').fetchone()[0] == 3
     check_all(tmp_path, store, expected)
+
+
+def test_the_store_total_a_mod_backup_reports_counts_jar_entries(tmp_path):
+    """The total a mod backup reports for the environment's store includes its jars' entries
+    (jar_groups), which are most of a pack's game folder."""
+    from test_end_to_end import write_world
+    from conftest import corpus_versions
+    root = tmp_path / 'game'
+    (root / 'mods').mkdir(parents=True)
+    many_jars(root / 'mods', 4)
+    write_world(root / 'saves' / 'World', corpus_versions()[0], 'a')
+    notify = tmp_path / 'notify.json'
+    backups = tmp_path / 'backups'
+    p = cli('mod-backup', '--world-path', root / 'saves' / 'World', '--store-path', backups / 'World',
+            '--environment-path', root, '--environment-store-path', backups / '_environments' / 'game',
+            '--environment-name', 'game', '--notify-failure-path', notify)
+    assert p.returncode == 0, p.stdout + p.stderr
+    n = json.loads(notify.read_text())
+    with db(backups / '_environments' / 'game') as c:
+        jar_bytes = c.execute('SELECT sum(length(data)) FROM jar_groups').fetchone()[0]
+    assert jar_bytes and n['environment_store_total_size'] >= jar_bytes, (n, jar_bytes)
+    assert n['environment_store_total_size'] <= jar_bytes + (4 << 20), n  # pages, manifests, logs: a few MB at most
+
+    # Each snapshot records it (info shows it), and recompression brings the latest one up to date.
+    env = backups / '_environments' / 'game'
+
+    def listed(store):
+        proc = cli('--store', store, 'list', '--json')
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return json.loads(proc.stdout)
+
+    def recorded(store):
+        return json.loads(next((store / 'snapshots').glob('*_0.json')).read_text())['stats']['store_total_size']
+
+    before = recorded(env)
+    assert jar_bytes <= before <= n['environment_store_total_size'] * 1.1, (before, n)
+    assert listed(env)[0]['store_total_size'] == before
+    world_listing = listed(backups / 'World')[0]
+    assert world_listing['store_total_size'] > 0 and world_listing['environment_store_total_size'] == before, world_listing
+    done = recompress(env)
+    assert done['groups'] > 0, done
+    after = recorded(env)  # (a store this small frees no whole page: it need not shrink)
+    files = sum(f.stat().st_size for f in env.rglob('*') if f.is_file() and not f.name.startswith('store.db'))
+    used = 0
+    for store in (env, env / 'private' / 'store'):  # the database's pages in use, the private part's too
+        if (store / 'store.db').exists():
+            with db(store) as c:
+                used += (c.execute('PRAGMA page_count').fetchone()[0] - c.execute('PRAGMA freelist_count').fetchone()[0]) \
+                    * c.execute('PRAGMA page_size').fetchone()[0]
+    assert abs(after - (used + files)) < 64 * 1024 + 4096, (after, used, files)

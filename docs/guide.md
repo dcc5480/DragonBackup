@@ -118,6 +118,11 @@ World source: 8.50 GiB. Added: 441.6 KiB. Store total: 6.91 GiB.
 Environment #17. Source: 571.3 MiB. Added: 5.0 MiB. Store total: 5.40 GiB.
 ```
 
+"Store total" is the room the world's (or the game folder's) backups take on disk now, all
+of them together; `/dragonbackup info` shows it for each backup as it was after that one.
+Jars in the game folder are compressed further in the background after a backup, which
+lowers it a little more (the latest backup's figure is updated then).
+
 The first backup of a world stores all of it and takes longest (seconds to a few minutes
 for a large world); later ones store only what changed. Each backup is checked against the
 world before it counts as done, so a backup that reports success restores exactly.

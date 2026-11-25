@@ -7,6 +7,7 @@ import io.github.dcc5480.dragonbackup.core.io.Compression;
 import io.github.dcc5480.dragonbackup.core.io.RegionFile;
 import io.github.dcc5480.dragonbackup.core.nbt.Nbt;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.StoreSize;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.FileEncoding;
 import io.github.dcc5480.dragonbackup.core.store.JarLayout;
@@ -759,11 +760,15 @@ public final class SnapshotCreator {
         // The manifest records its own size: settled in memory (a few tries, as the number's
         // own digits count), then written once. Each write waits for the disk, which on a hard
         // drive takes most of a small backup's time.
+        // The store's size with this snapshot in it (StoreSize): all but this main manifest
+        // now, which is added as it settles.
+        long storeBefore = StoreSize.total(store);
         long previous = -1;
         for (int i = 0; i < 6; i++) {
             long mainSize = Manifests.mainSize(store, manifest);
             statsMap.put("manifest_main_size", mainSize);
             statsMap.put("manifest_size", mainSize + payloadSize);
+            statsMap.put(StoreSize.KEY, storeBefore + mainSize);
             if (mainSize == previous) {
                 break;
             }

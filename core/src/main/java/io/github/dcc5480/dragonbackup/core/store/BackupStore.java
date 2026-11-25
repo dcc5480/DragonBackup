@@ -2183,6 +2183,22 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** The database's bytes in pages that hold something (its free pages, reused by later writes, left out). */
+    public long usedDatabaseBytes() {
+        try (Statement st = conn.createStatement()) {
+            long[] v = new long[3];
+            String[] pragmas = {"page_count", "freelist_count", "page_size"};
+            for (int i = 0; i < 3; i++) {
+                try (ResultSet rs = st.executeQuery("PRAGMA main." + pragmas[i])) {
+                    v[i] = rs.next() ? rs.getLong(1) : 0;
+                }
+            }
+            return (v[0] - v[1]) * v[2];
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the database's size", e);
+        }
+    }
+
     public int regionCount() {
         return regionIds.size();
     }

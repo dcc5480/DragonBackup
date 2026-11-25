@@ -857,7 +857,11 @@ public final class DragonBackupCommands {
         }
         Long added = entry.number("total_new_size");
         if (added != null) {
-            sizes.append("Added to the store: ").append(BackupProcess.formatBytes(added.longValue())).append(".");
+            sizes.append("Added to the store: ").append(BackupProcess.formatBytes(added.longValue())).append(". ");
+        }
+        Long total = entry.number("store_total_size");
+        if (total != null) {
+            sizes.append("Store total after it: ").append(BackupProcess.formatBytes(total.longValue())).append(".");
         }
         if (sizes.length() > 0) {
             lines.add("§a" + sizes.toString().trim());

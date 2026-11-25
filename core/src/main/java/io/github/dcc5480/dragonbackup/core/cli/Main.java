@@ -15,6 +15,7 @@ import io.github.dcc5480.dragonbackup.core.util.Json;
 import io.github.dcc5480.dragonbackup.core.store.MirrorSync;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 import io.github.dcc5480.dragonbackup.core.store.StoreRecovery;
+import io.github.dcc5480.dragonbackup.core.store.StoreSize;
 import io.github.dcc5480.dragonbackup.core.util.FileOps;
 import io.github.dcc5480.dragonbackup.core.util.Log;
 
@@ -836,6 +837,35 @@ public final class Main {
         return o;
     }
 
+    /**
+     * After recompression changed the store's size: the latest snapshot's recorded store size
+     * (StoreSize.KEY in its stats) is set to what the store takes now, under the store's write
+     * lock (left as it was if a backup or an edit holds it: the next backup records it anyway).
+     */
+    @SuppressWarnings("unchecked")
+    static void recordStoreSize(BackupStore store) throws IOException {
+        try (java.io.Closeable lock = store.writeLock(false)) {
+            if (lock == null) {
+                return;
+            }
+            java.util.TreeMap<Integer, Path> manifests = store.manifestFiles();
+            if (manifests.isEmpty()) {
+                return;
+            }
+            int version = manifests.lastKey();
+            Map<String, Object> manifest = Manifests.loadMain(store, version);
+            if (!(manifest.get("stats") instanceof Map)) {
+                return;
+            }
+            Map<String, Object> stats = (Map<String, Object>) manifest.get("stats");
+            long before = Files.size(manifests.get(version));
+            stats.put(StoreSize.KEY, StoreSize.total(store));
+            long main = Manifests.mainSize(store, manifest);
+            stats.put(StoreSize.KEY, ((Number) stats.get(StoreSize.KEY)).longValue() + main - before);
+            Manifests.writeMain(store, manifests.get(version), manifest);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     static void updateMetadata(BackupStore store, int version, Map<String, Object> updates) throws IOException {
         Path path = store.manifestPath(version);
@@ -1639,6 +1669,9 @@ public final class Main {
             boolean undo = a.flag("--undo");
             java.util.function.BooleanSupplier stop = () -> System.nanoTime() > deadline;
             JarGroups.Recompressed r = undo ? JarGroups.keepAsInJar(store, stop) : JarGroups.recompress(store, stop);
+            if (r.groups > 0) {
+                recordStoreSize(store);
+            }
             double seconds = (System.nanoTime() - start) / 1e9;
             if (a.flag("--json")) {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -1671,6 +1704,14 @@ public final class Main {
             out.println("Regions:        " + store.regionCount());
             out.println("Chunk versions: " + chunks[0] + " (" + human(chunks[1]) + ")");
             out.println("File versions:  " + files[0] + " (" + human(files[1]) + ")");
+            long[] parts = store.countAndSize("file_parts");
+            long[] jars = store.countAndSize("jar_groups");
+            if (parts[0] > 0) {
+                out.println("File parts:     " + parts[0] + " (" + human(parts[1]) + ", of files of 64 MiB or more)");
+            }
+            if (jars[0] > 0) {
+                out.println("Jar entries:    " + jars[0] + " group(s) (" + human(jars[1]) + ")");
+            }
             out.println("Database size:  " + human(dbSize));
             out.println("Logs:           " + human(Log.storeLogsSize(store.root)));
             // What the snapshots' diffs saved, from each one's record of its diffs stored whole.

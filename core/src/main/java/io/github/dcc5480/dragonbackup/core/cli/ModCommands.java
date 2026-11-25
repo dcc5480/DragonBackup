@@ -159,24 +159,7 @@ final class ModCommands {
 
     private static long storeTotalSize(BackupStore store) throws IOException {
         store.flush();
-        long total = store.countAndSize("chunks")[1] + store.countAndSize("files")[1] + Log.storeLogsSize(store.root);
-        for (int v : store.snapshotVersions()) {
-            try {
-                Object s = Manifests.loadMain(store, v).get("stats");
-                if (s instanceof Map && ((Map<?, ?>) s).get("manifest_size") instanceof Number) {
-                    total += ((Number) ((Map<?, ?>) s).get("manifest_size")).longValue();
-                }
-            } catch (IOException ignored) {
-                // skip unreadable manifests
-            }
-        }
-        Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
-        if (Files.isDirectory(privateStore)) {
-            try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.openReadOnly(store)) {
-                total += storeTotalSize(priv);
-            }
-        }
-        return total;
+        return io.github.dcc5480.dragonbackup.core.store.StoreSize.total(store);
     }
 
     private static long sourceSize(Path root, ScanPolicy policy) {
@@ -1447,8 +1430,10 @@ final class ModCommands {
                 info.put("diff_files_size", diffFiles);
                 info.put("manifest_size", manifestSize);
                 info.put("total_new_size", newChunks + diffChunks + newFiles + diffFiles + manifestSize);
+                info.put("store_total_size", s.get(io.github.dcc5480.dragonbackup.core.store.StoreSize.KEY));
                 info.put("environment_files", null);
                 info.put("environment_total_new_size", null);
+                info.put("environment_store_total_size", null);
                 Object meta = m.get("metadata");
                 Map<?, ?> md = meta instanceof Map ? (Map<?, ?>) meta : Collections.emptyMap();
                 for (String key : LISTED_METADATA) {
@@ -1466,6 +1451,7 @@ final class ModCommands {
                             info.put("environment_files", num(es, "total_files"));
                             info.put("environment_total_new_size", num(es, "added_files_size") + num(es, "updated_files_size")
                                     + num(es, "diff_files_size") + num(es, "manifest_size"));
+                            info.put("environment_store_total_size", es.get(io.github.dcc5480.dragonbackup.core.store.StoreSize.KEY));
                         } catch (IOException | RuntimeException ignored) {
                             // environment store unavailable
                         }
