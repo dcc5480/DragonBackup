@@ -722,10 +722,13 @@ entry none of the nine levels writes. Every rebuilt jar is checked against its r
 Chunks and NBT files recompressed by a restore keep Java's zlib, for speed, unless a check at
 first use shows it does not write standard zlib's bytes (zlib-ng), when they use this port too
 (`Compression.usesPortedDeflate`). On such a JVM a backup's sample check of changed zlib chunks
-tries the port and then the JVM's own zlib: if only the JVM's writes a chunk again (its game
-wrote them), the chunk diffs record `Compression.ZLIB_JVM` (like LZ4's compressor code) and
-restores compress them with that zlib, which is faster too. A re-saved chunk patched by a
-restore is checked the same way. Tests stand in for such a JVM with
+tries the JVM's own zlib first (the game on it most likely wrote them), then the port only
+where that misses (a world from another machine); whichever last matched is tried first after
+that and given to the chunks not checked, so a chunk is deflated twice only where the writer
+changes. Chunks the JVM's zlib writes again are recorded as `Compression.ZLIB_JVM` (like LZ4's
+compressor code) and restored with that zlib, which is faster too; a chunk neither writes
+again gets ZLIB_JVM as well, and ends the checks. A re-saved chunk patched by a restore is
+checked against the JVM's zlib first in the same way. Tests stand in for such a JVM with
 `-Ddragonbackup.zlib=other` (its Deflater with another strategy).
 
 ### Reads and time

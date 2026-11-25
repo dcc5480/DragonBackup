@@ -415,14 +415,14 @@ public final class Compression {
     /**
      * The compression code that rebuilds a zlib chunk blob (type 2) exactly: 2 (standard zlib,
      * which the port writes where Java's zlib is not standard), {@link #ZLIB_JVM} (this JVM's
-     * zlib, tried only where it is not standard; first if jvmFirst), or -1 for neither.
+     * zlib, tried only where it is not standard), or -1 for neither. Where Java's zlib is not
+     * standard, {@code first} (2 or ZLIB_JVM) is tried first and the other only if it misses.
      */
-    public static int zlibCompressor(byte[] raw, byte[] blob, boolean jvmFirst) {
+    public static int zlibCompressor(byte[] raw, byte[] blob, int first) {
         if (Standard.JVM) {
             return Arrays.equals(compressChunk(raw, 2), blob) ? 2 : -1;
         }
-        int first = jvmFirst ? ZLIB_JVM : 2;
-        int second = jvmFirst ? 2 : ZLIB_JVM;
+        int second = first == ZLIB_JVM ? 2 : ZLIB_JVM;
         return Arrays.equals(compressChunk(raw, first), blob) ? first : Arrays.equals(compressChunk(raw, second), blob) ? second : -1;
     }
 

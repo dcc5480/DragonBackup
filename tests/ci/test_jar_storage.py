@@ -478,6 +478,42 @@ def test_recompression_undone_keeps_entries_as_in_the_jar_again(tmp_path):
     with db(store) as c:
         assert c.execute('PRAGMA freelist_count').fetchone()[0] == 0
 
+def test_a_partly_recompressed_store_undoes_and_recompresses_whole(tmp_path):
+    """A store with some groups recompressed and some kept as in the jar (what a stopped run of
+    either direction leaves, or a backup after one) is undone or recompressed whole, each run
+    rewriting only the groups it has to; every version restores exactly throughout."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    store = tmp_path / 'store'
+    many_jars(world, 4)
+    backup(store, world)
+    expected = [hashes(world)]
+    first = recompress(store)
+    assert first['groups_left'] == 0, first
+
+    def add_jars(seed):
+        # Content like no other entry (random hex), so it is stored whole, not as diffs of
+        # the first jars' entries (diffs stay diffs either way).
+        more = world / f'more{seed}'
+        more.mkdir()
+        for j in range(3):
+            r = random.Random(seed + j)
+            (more / f'n{j}.jar').write_bytes(jar({f'q/{i}.class': r.randbytes(15000).hex().encode() for i in range(20)}))
+        backup(store, world)
+        expected.append(hashes(world))
+
+    add_jars(1_000_000)  # mixed: the first backup's groups recompressed, these (new content) as in the jar
+    undone = recompress(store, '--undo')
+    assert undone['groups_left'] == 0 and undone['groups'] == first['groups'], (undone, first)
+    assert recompress(store, '--undo')['groups'] == 0
+    check_all(tmp_path, store, expected, label='undone')
+
+    again = recompress(store)
+    assert again['groups_left'] == 0 and again['groups'] > first['groups'], (again, first)  # the added jars' too
+    assert recompress(store)['groups'] == 0
+    check_all(tmp_path, store, expected, label='recompressed')
+
+
 def many_jars(world: Path, count: int, seed: int = 0):
     for j in range(count):
         (world / f'm{j}.jar').write_bytes(jar({f'p/{i}.class': text(seed + 1000 * j + i, 30000) for i in range(60)}))
