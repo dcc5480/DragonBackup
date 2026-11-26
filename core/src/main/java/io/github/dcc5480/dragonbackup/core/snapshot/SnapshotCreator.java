@@ -130,6 +130,16 @@ public final class SnapshotCreator {
     static final long SKIP_MARGIN_MS = 3000;
     /** Files this large or larger have a sample (Manifests.SAMPLE_KEY), checked before not reading them. */
     static final long SAMPLE_MIN = 1 << 20;
+    /**
+     * On Windows, files from SAMPLE_MIN up to this size (jars aside) are read again whole
+     * instead of trusting their sample: a file written through a memory map, as Applied
+     * Energistics 2 writes its 1 MiB compass files, changes there without a new modification
+     * time, and its changes can fall outside the sample. macOS and Linux give such writes a new
+     * time. A file of any size seen changed without one is read always (Manifests.READ_ALWAYS_KEY).
+     */
+    static final long SAMPLE_ONLY_FROM = 16L << 20;
+    private static final boolean MAPPED_WRITES_KEEP_TIMES = System.getProperty("os.name", "").startsWith("Windows")
+            || Boolean.getBoolean("dragonbackup.testMappedWritesKeepTimes");
     private static final int SAMPLE_PIECE = 4096;
     /** store_meta: the next snapshot reads every file (a validation found a difference after one that did not). */
     public static final String READ_ALL_NEXT = "read_all_next";
@@ -665,7 +675,8 @@ public final class SnapshotCreator {
             runOrdered(pool, files, path -> processFile(src, path), result -> {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
-                otherFiles.put(fr.key, Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs, fr.sample));
+                Object entry = Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs, fr.sample);
+                otherFiles.put(fr.key, fr.readAlways ? Manifests.withReadAlways(entry) : entry);
                 if (fr.entry instanceof Map && ((Map<?, ?>) fr.entry).get(Manifests.ERROR_KEY) != null) {
                     unreadFiles.add(fr.key + " (" + ((Map<?, ?>) fr.entry).get(Manifests.ERROR_KEY) + ")");
                 }
@@ -1810,6 +1821,8 @@ public final class SnapshotCreator {
         Long mtime;
         Map<String, String> attrs;
         String sample;
+        /** To be read whole by every backup (Manifests.READ_ALWAYS_KEY). */
+        boolean readAlways;
         /** The file's bytes, while the writer may still find a stored version with the same content. */
         byte[] raw;
         /** A jar stored by entries, prepared; or its bytes, if it is for the writer to prepare (a large one). */
@@ -2115,6 +2128,22 @@ public final class SnapshotCreator {
     }
 
     private FileResult processFile(Path source, Path path) throws IOException {
+        FileResult fr = readFile(source, path);
+        Object prevInfo = prevFiles.get(fr.key);
+        if (prevInfo != null && fr.mtime != null) {
+            if (Manifests.readAlways(prevInfo)) {
+                fr.readAlways = true;
+            } else if (("updated".equals(fr.result) || "diff".equals(fr.result)) && fr.mtime.equals(Manifests.mtime(prevInfo, false))) {
+                // Changed, its time not: its times cannot tell it changed (a memory map on
+                // Windows writes so), so every backup reads it from now on.
+                fr.readAlways = true;
+                Log.info("Changed without a new modification time, so read by every backup from now on: " + fr.key);
+            }
+        }
+        return fr;
+    }
+
+    private FileResult readFile(Path source, Path path) throws IOException {
         long t0 = System.nanoTime();
         FileResult fr = new FileResult();
         fr.key = SourceScan.relative(source, path);
@@ -2130,10 +2159,12 @@ public final class SnapshotCreator {
                 prev = null;
             }
             BackupStore reader = reader();
-            if (prev != null && !prev.removed && skipBefore != null
+            if (prev != null && !prev.removed && skipBefore != null && !Manifests.readAlways(prevInfo)
                     && unchanged(fr.mtime, size, Manifests.mtime(prevInfo, false), reader.getFileSize(fr.key, prev.version))) {
                 String prevSample = Manifests.sample(prevInfo, false);
-                if (size < SAMPLE_MIN ? prevSample == null : sample(path, size).equals(prevSample)) {
+                if (size < SAMPLE_MIN ? prevSample == null
+                        : (size >= SAMPLE_ONLY_FROM || !MAPPED_WRITES_KEEP_TIMES || JarLayout.isJarName(fr.key))
+                                && sample(path, size).equals(prevSample)) {
                     // Not read again: as in the previous snapshot.
                     fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), mode);
                     fr.attrs = Manifests.attrs(prevInfo);

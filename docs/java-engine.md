@@ -848,7 +848,17 @@ read again: its entry is the previous one (`files_not_read_again` and
   can be as coarse as 2 s), as a file changed after it was read has a later time.
 - Files of 1 MiB or more must also have the same sample (`sample`, region files `_sample`):
   XXH3-64 of the first 8 KiB (a region file's header, which changes with any chunk saved),
-  4 KiB from the middle and the last 4 KiB.
+  4 KiB from the middle and the last 4 KiB. On Windows, files from 1 MiB to 16 MiB other
+  than jars are read again whole instead: a file written through a memory map changes there
+  without a new modification time (Applied Energistics 2's 1 MiB compass files do), and its
+  changes can fall outside the sample (macOS and Linux give such writes a new time). Region
+  files are written with ordinary writes, and any chunk saved changes the header the sample
+  reads.
+- A file of any size that a backup reading it finds changed while its modification time
+  stayed the same is marked (`read_always` in its entry, kept from snapshot to snapshot) and
+  read by every backup from then on. Small files are not read again otherwise, as reading
+  thousands of them takes a few milliseconds each on a hard disk or with Windows' scanning
+  of each opened file; such a file is found by the first backup that reads everything.
 - Every file is read once a day (`full_read_at`: the last snapshot that read everything),
   with `--read-all` (the mods' `readAllFiles`), for a chunk range backup, and for the first
   backup after a validation failed (`read_all_next` in `store_meta`).
@@ -1065,7 +1075,9 @@ may have a private part, so that older versions, which would restore without it,
 The oldest store format this engine reads: a store created before format 9 is refused
 (`BackupStore.OLDEST_FORMAT`, by its `created_format_version`), with a message saying to
 restore from it with the version that made it, or to rebuild it with
-`tools/rebuild_store.py --source-cli <an earlier CLI jar>`. Stores created at format 9 or
+`tools/rebuild_store.py --source-cli <an earlier CLI jar>`. A database with no format and
+no rows is not refused: it is one a command cut short had only begun to make (the tables
+are made one by one and the format last), read as the empty store it is. Stores created at format 9 or
 later are upgraded in place the first time a backup or an editing command writes to them.
 Commands that only read a store (`BackupStore.openReadOnly`) never upgrade it: they open it
 read-only, and temporary tables and views stand in for the tables and columns a store from
@@ -1166,7 +1178,9 @@ consistent store at every step, so an interrupted run is finished by running it 
    write-ahead log is truncated. Then the store is compacted unless `--no-compact`: `VACUUM
    INTO` a new file beside it, which replaces it (the old file stays intact until then);
    that needs free space about the size of what the store holds, and is skipped with a
-   warning without it.
+   warning without it. The old file's write-ahead log is deleted before the swap, and only
+   when empty (a log left beside the new file would be replayed onto it); one still in use
+   by another connection skips the compaction with a warning.
 
 `delete` records the next snapshot number in `store_meta` (`next_version`) when it
 deletes the latest snapshots, so numbers are not used again; a backup's previous snapshot

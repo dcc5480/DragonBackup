@@ -64,6 +64,10 @@ public final class Manifests {
      *  XXH3-64 of its first 8 KiB, 4 KiB from its middle and its last 4 KiB, in hex; a file
      *  not read again must still have it. */
     public static final String SAMPLE_KEY = "sample";
+    /** A file whose content changed while its modification time stayed the same (as a file
+     *  written through a memory map on Windows does): true, and it is read whole by every
+     *  backup from then on. Kept from snapshot to snapshot; readers that do not know it ignore it. */
+    public static final String READ_ALWAYS_KEY = "read_always";
     /** Store format 12. A region file's sample, as {@link #SAMPLE_KEY}. */
     public static final String REGION_SAMPLE_KEY = "_sample";
     /** Store format 12. A region file's modification time, as {@link #MTIME_KEY}. */
@@ -342,6 +346,22 @@ public final class Manifests {
             out.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
         }
         return out;
+    }
+
+    /** Whether a file entry is to be read whole by every backup ({@link #READ_ALWAYS_KEY}). */
+    public static boolean readAlways(Object entry) {
+        return entry instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) entry).get(READ_ALWAYS_KEY));
+    }
+
+    /** A file entry (with its meta, as withFileMeta made it) marked {@link #READ_ALWAYS_KEY}. */
+    @SuppressWarnings("unchecked")
+    public static Object withReadAlways(Object entry) {
+        if (!(entry instanceof Map) || ((Map<?, ?>) entry).containsKey(ERROR_KEY)) {
+            return entry;
+        }
+        Map<String, Object> m = new LinkedHashMap<>((Map<String, Object>) entry);
+        m.put(READ_ALWAYS_KEY, true);
+        return m;
     }
 
     /** A file or region file entry's sample, or null. */

@@ -355,16 +355,30 @@ public final class BackupStore implements AutoCloseable {
                     current = rs.getString(1);
                 }
             } catch (SQLException e) {
-                throw new SQLException(tooOld(1), e);  // no store_meta: from before formats were recorded
+                // no store_meta
             }
             if (current == null) {
-                throw new SQLException(tooOld(1));
+                // No format: a store from before formats were recorded if it holds anything, else
+                // one a command cut short had only begun to make (its tables are made one by one,
+                // the format last), which is read as the empty store it is.
+                if (holdsRows(st, "chunks") || holdsRows(st, "files")) {
+                    throw new SQLException(tooOld(1));
+                }
+                return;
             }
             if (parseFormat(current) > STORE_FORMAT_VERSION) {
                 throw new SQLException("The store was written by a newer version of Dragon Backup (store format " + current
                         + "; this version supports up to " + STORE_FORMAT_VERSION + "). Update Dragon Backup to use it.");
             }
             checkCreatedFormat(st);
+        }
+    }
+
+    private static boolean holdsRows(Statement st, String table) {
+        try (ResultSet rs = st.executeQuery("SELECT 1 FROM " + table + " LIMIT 1")) {
+            return rs.next();
+        } catch (SQLException e) {
+            return false;  // no such table yet
         }
     }
 
@@ -1547,6 +1561,15 @@ public final class BackupStore implements AutoCloseable {
                 if (Boolean.getBoolean("dragonbackup.testCompactSwapFails")) {
                     throw new IOException("the swap was refused (test)");
                 }
+                // The old file's write-ahead log goes first, and only empty: a log left beside the
+                // new file (a kill right after the swap) would be replayed onto it, pages of the
+                // old layout over the new one. Not empty, another connection still has it.
+                Path wal = root.resolve(DB_FILENAME + "-wal");
+                if (Files.exists(wal) && Files.size(wal) > 0) {
+                    throw new IOException("its write-ahead log is still in use");
+                }
+                Files.deleteIfExists(wal);
+                Files.deleteIfExists(root.resolve(DB_FILENAME + "-shm"));
                 FileOps.replaceDurably(tmp, db);
             } catch (IOException e) {
                 // Another process has the database open (Windows will not replace an open
@@ -1560,8 +1583,6 @@ public final class BackupStore implements AutoCloseable {
                 reopen(db);
                 return false;
             }
-            Files.deleteIfExists(root.resolve(DB_FILENAME + "-wal"));
-            Files.deleteIfExists(root.resolve(DB_FILENAME + "-shm"));
             reopen(db);
             return true;
         } catch (SQLException e) {

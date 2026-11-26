@@ -78,3 +78,24 @@ def test_a_store_created_before_format_9_is_refused_unchanged(tmp_path):
     assert after == before
     wal = store / 'store.db-wal'
     assert not wal.exists() or wal.stat().st_size == 0, 'nothing written to the database either'
+
+
+@pytest.mark.parametrize('made', ['nothing', 'store_meta'])
+def test_a_private_part_a_killed_command_only_began_is_read_as_empty(tmp_path, made):
+    """A command killed while it made the private part's database (its tables are made one by
+    one, the format last) leaves one with no format and no rows: it is read as the empty store
+    it is, not refused as one from before formats were recorded."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    (world / 'level.dat').write_bytes(b'level')
+    store = tmp_path / 'store'
+    assert cli('--store', str(store), 'backup', str(world), '--no-environment').returncode == 0
+    private = store / 'private' / 'store'
+    private.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(private / 'store.db') as db:
+        if made == 'store_meta':
+            db.execute('CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    db.close()
+    for args in (['verify', 'all', '--deep'], ['list'], ['backup', str(world), '--no-environment']):
+        proc = cli('--store', str(store), *args)
+        assert proc.returncode == 0, (args, proc.stdout + proc.stderr)
