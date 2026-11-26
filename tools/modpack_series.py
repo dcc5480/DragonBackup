@@ -272,6 +272,12 @@ def cli(*args):
 
 def clone_tree(source: Path, dest: Path) -> bool:
     """A copy of a folder, cloned where the filesystem can (instant), times kept."""
+    if sys.platform == 'win32':  # no cp; a plain copy (the engine may delete the folder meanwhile: then False)
+        try:
+            shutil.copytree(source, dest, symlinks=True)
+            return True
+        except (OSError, shutil.Error):
+            return False
     flags = ['-c', '-pPR'] if sys.platform == 'darwin' else ['-a', '--reflink=auto']
     return subprocess.run(['cp', *flags, str(source), str(dest)], capture_output=True).returncode == 0
 

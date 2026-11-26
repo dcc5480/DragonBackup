@@ -12,6 +12,9 @@ Windows, and keep a record of the results.
                                                     # or never reached (the in-game test
                                                     # steps: only their failed tests)
 
+A rerun or a chosen set of steps starts with the build steps (the CLI jar, the generated
+series) unless --skip build leaves them out, so it tests the engine of the current checkout.
+
 Steps run one at a time (never two test sessions at once) and the run goes on after a
 failure. A failed in-game test step (server, client) is rerun once at the end of the step
 with only its failed tests, and reported as "passed on rerun" if they pass then: those are
@@ -303,6 +306,11 @@ def main():
             steps = named
     elif not args.rerun_failed:
         steps = [s for s in steps if not s.get('optional')]
+    if (args.rerun_failed or args.only) and steps:
+        # The build steps go first in a rerun or a chosen set too: the CLI jar from an earlier checkout
+        # would otherwise test the old engine (a rerun once did, until a later step rebuilt it).
+        build = [s for s in ordered(builtin_steps(args)) if s['group'] == 'build' and s not in steps]
+        steps = build + steps
     if args.skip:
         unknown = set(args.skip) - {s['name'] for s in steps} - {s['group'] for s in steps}
         if unknown:

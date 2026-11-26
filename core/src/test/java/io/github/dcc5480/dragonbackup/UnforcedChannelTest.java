@@ -46,8 +46,10 @@ class UnforcedChannelTest {
             assertArrayEquals("XYZ".getBytes(), at.array());
             assertSame(ch, ch.truncate(11));
             assertEquals(11, ch.size());
-            MappedByteBuffer map = ch.map(FileChannel.MapMode.READ_ONLY, 0, 5);
-            assertEquals('h', map.get(0));
+            // An empty mapping still goes through the original, and keeps nothing open: on Windows a real one
+            // holds the file until the garbage collector frees it, so the test folder could not be deleted.
+            MappedByteBuffer map = ch.map(FileChannel.MapMode.READ_ONLY, 0, 0);
+            assertEquals(0, map.capacity());
             Path copy = dir.resolve("copy");
             try (FileChannel out = FileChannel.open(copy, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
                 assertEquals(11, ch.transferTo(0, 11, out));
