@@ -173,6 +173,12 @@ final class BukkitServerPlatform implements ServerPlatform {
      */
     @Override
     public void flushAndPauseSaving() throws Exception {
+        try (WatchdogKeepAlive keepAlive = WatchdogKeepAlive.start(); SaveKeepAlive delay = SaveKeepAlive.begin()) {
+            saveAndPause();
+        }
+    }
+
+    private void saveAndPause() throws Exception {
         Bukkit.savePlayers();
         Runnable storageWait = paperStorageWait();
         VanillaStorage vanilla = storageWait == null && UnforcedSave.deferring() ? VanillaStorage.find(Bukkit.getWorlds(), minorVersion()) : null;
@@ -203,6 +209,7 @@ final class BukkitServerPlatform implements ServerPlatform {
             boolean unforced = UnforcedSave.deferring() && (minor == 16 || minor == 17) && !UnforcedRegionFiles.paper()
                 && UnforcedRegionFiles.wrap(Bukkit.getWorlds()) > 0;
             long skippedBefore = UnforcedChannel.skipped();
+            long unsyncedBefore = UnforcedChannel.unsyncedWrites();
             if (unforced) {
                 UnforcedChannel.beginSave();
             }
@@ -213,11 +220,14 @@ final class BukkitServerPlatform implements ServerPlatform {
             } finally {
                 if (unforced) {
                     UnforcedChannel.endSave();
+                    UnforcedChannel.forceUnsyncedInBackground();
                 }
             }
             long skipped = UnforcedChannel.skipped() - skippedBefore;
-            if (skipped > 0) {
-                Log.info("The game's save waited for its writes, without the disk flush ({} region file force(s) left out)", skipped);
+            long unsynced = UnforcedChannel.unsyncedWrites() - unsyncedBefore;
+            if (skipped > 0 || unsynced > 0) {
+                Log.info("The game's save waited for its writes, without the disk flush ({} region file force(s) left out,"
+                    + " {} write(s) not waiting for the disk)", skipped, unsynced);
             }
         }
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-off");

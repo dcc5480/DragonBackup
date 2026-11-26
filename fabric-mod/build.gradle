@@ -43,6 +43,9 @@ def compatVariants = [
     // The save before a backup without the disk flush (mixins, with their own mixin config in
     // resources/): 1.14 has no storage threads, 1.16's wait always forces, 1.17.1 can leave it out.
     'unforced': mcAtLeast(17, 0) ? 'v117' : mcAtLeast(16, 0) ? 'v116' : 'none',
+    // Vanilla's watchdog shown the save before a backup as ticking (SaveKeepAlive): where the
+    // server thread waits for the writes (1.14-1.15, 1.17.0); Yarn renamed its call for 1.17.1.
+    'watchdog': mcAtLeast(18, 0) ? 'none' : mcAtLeast(17, 0) ? 'v117' : 'v114',
 ]
 if (unobfuscated) {
     // Version-specific calls in Mojang names, shared with the NeoForge mod (mojang-compat/).
@@ -51,6 +54,7 @@ if (unobfuscated) {
     sourceSets.main.java.srcDirs = ['src/unobf/java'] +
         ['chat-v26', 'permission-v12111', singleplayer, 'worldroot', 'screen-v26', 'unforced-v117'].collect { "../mojang-compat/${it}/java" }
     sourceSets.main.resources.srcDir '../mojang-compat/unforced-v117/resources'
+    sourceSets.main.resources.srcDir 'src/compat/watchdog-none/resources'
 } else {
     compatVariants.each { feature, variant ->
         sourceSets.main.java.srcDir "src/compat/${feature}-${variant}/java"

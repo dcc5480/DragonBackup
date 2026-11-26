@@ -97,10 +97,63 @@ class UnforcedChannelTest {
         }
     }
 
-    /** The original, counting the forces that reach it. */
+    @Test
+    void duringASaveWritesGoToTheFileWithoutWaitingForTheDisk() throws IOException {
+        Path file = dir.resolve("r.2.0.mca");
+        AtomicInteger forced = new AtomicInteger();
+        ForceCounting original = new ForceCounting(FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ,
+                StandardOpenOption.WRITE, StandardOpenOption.DSYNC), forced);
+        FileChannel ch = new UnforcedChannel(original, file);
+        ch.write(ByteBuffer.wrap("ab".getBytes()));
+        assertEquals(1, original.writes.get());
+        UnforcedChannel.beginSave();
+        try {
+            // A region file's writes: positional, relative (at the original's position), gathering.
+            assertEquals(3, ch.write(ByteBuffer.wrap("XYZ".getBytes()), 10));
+            assertEquals(2, ch.write(ByteBuffer.wrap("cd".getBytes())));
+            assertEquals(4, ch.position());
+            assertEquals(2, ch.write(new ByteBuffer[]{ByteBuffer.wrap("e".getBytes()), ByteBuffer.wrap("f".getBytes())}, 0, 2));
+            assertEquals(6, ch.position());
+            assertEquals(13, ch.size());
+        } finally {
+            UnforcedChannel.endSave();
+        }
+        assertEquals(1, original.writes.get(), "none reached the DSYNC channel during the save");
+        UnforcedChannel.forceUnsyncedInBackground();  // then on the disk soon after, off the server thread
+        long until = System.currentTimeMillis() + 10_000;
+        while (forced.get() == 0 && System.currentTimeMillis() < until) {
+            Thread.yield();
+        }
+        assertEquals(1, forced.get(), "the file written without DSYNC is forced after the save");
+        ch.write(ByteBuffer.wrap("g".getBytes()));  // after it, through the original again
+        assertEquals(2, original.writes.get());
+        byte[] all = Files.readAllBytes(file);
+        assertEquals("abcdefg", new String(all, 0, 7, StandardCharsets.US_ASCII));
+        assertEquals("XYZ", new String(all, 10, 3, StandardCharsets.US_ASCII));
+        ch.close();
+        assertFalse(original.isOpen());
+
+        // A path that cannot be opened: the save writes through the original, as before.
+        Path gone = dir.resolve("r.3.0.mca");
+        ForceCounting other = new ForceCounting(FileChannel.open(gone, StandardOpenOption.CREATE, StandardOpenOption.WRITE),
+                new AtomicInteger());
+        try (FileChannel wrong = new UnforcedChannel(other, dir.resolve("missing").resolve("r.3.0.mca"))) {
+            UnforcedChannel.beginSave();
+            try {
+                assertEquals(1, wrong.write(ByteBuffer.wrap("h".getBytes()), 0));
+            } finally {
+                UnforcedChannel.endSave();
+            }
+            assertEquals(1, other.writes.get());
+        }
+        assertEquals("h", new String(Files.readAllBytes(gone), StandardCharsets.US_ASCII));
+    }
+
+    /** The original, counting the forces and writes that reach it. */
     private static final class ForceCounting extends FileChannel {
         private final FileChannel d;
         private final AtomicInteger forced;
+        final AtomicInteger writes = new AtomicInteger();
 
         ForceCounting(FileChannel d, AtomicInteger forced) {
             this.d = d;
@@ -125,11 +178,13 @@ class UnforcedChannelTest {
 
         @Override
         public int write(ByteBuffer src) throws IOException {
+            writes.incrementAndGet();
             return d.write(src);
         }
 
         @Override
         public long write(ByteBuffer[] srcs, int offset, int length) throws IOException {
+            writes.incrementAndGet();
             return d.write(srcs, offset, length);
         }
 
@@ -172,6 +227,7 @@ class UnforcedChannelTest {
 
         @Override
         public int write(ByteBuffer src, long position) throws IOException {
+            writes.incrementAndGet();
             return d.write(src, position);
         }
 

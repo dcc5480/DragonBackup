@@ -8,6 +8,8 @@ The plugin takes every folder from the server, backs them up as one snapshot and
 them together; a custom level-name makes sure no folder name is assumed.
 """
 
+import re
+
 import pytest
 
 from harness.fetch import release
@@ -86,6 +88,11 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
         assert 'complete' in result, result
         unforced = server.lines_since(mark, r'without the disk flush')
         assert bool(unforced) == unforced_save(loader, mc_version), unforced
+        if loader == 'spigot' and mc_version.startswith(('1.16.', '1.17.')):
+            # Their region files are opened with DSYNC (sync-chunk-writes): the save's writes go
+            # through a channel without it, or a hard disk can keep the server past its watchdog.
+            unsynced = re.search(r'(\d+) write\(s\) not waiting for the disk', unforced[-1])
+            assert unsynced and int(unsynced.group(1)) > 0, unforced
 
         store = root / 'dragon_backups' / LEVEL
         restored = tmp_path / 'restored'

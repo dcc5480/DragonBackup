@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "io.github.dcc5480.dragonbackup.mixin.watchdog",
+  "compatibilityLevel": "JAVA_8",
+  "server": ["DedicatedServerWatchdogMixin"],
+  "injectors": { "defaultRequire": 0 }
+}

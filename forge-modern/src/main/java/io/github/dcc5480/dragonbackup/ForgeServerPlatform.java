@@ -124,7 +124,12 @@ final class ForgeServerPlatform implements ServerPlatform {
     public void flushAndPauseSaving() {
         // Equivalent to /save-all flush, then /save-off.
         server.getPlayerList().saveAll();
-        boolean saved = server.saveAllChunks(true, true, true);
+        boolean saved;
+        // Vanilla's watchdog reads the next tick time: its name at run time on Forge 1.14-1.16
+        // (SRG), then in Mojang's names (the development run). Later versions do not wait here.
+        try (SaveKeepAlive keepAlive = SaveKeepAlive.begin(server, "field_211151_aa", "nextTickTime")) {
+            saved = server.saveAllChunks(true, true, true);
+        }
         Log.info("Flushed player data and worlds (save returned {})", saved);
         for (ServerLevel world : server.getAllLevels()) {
             world.noSave = true;

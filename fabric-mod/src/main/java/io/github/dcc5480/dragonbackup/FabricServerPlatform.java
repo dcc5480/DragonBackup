@@ -125,7 +125,10 @@ final class FabricServerPlatform implements ServerPlatform {
     public void flushAndPauseSaving() throws Exception {
         // Equivalent to /save-all flush, then /save-off.
         server.getPlayerManager().saveAllPlayerData();
-        boolean saved = SaveCompat.saveAndFlush(server);
+        boolean saved;
+        try (SaveKeepAlive keepAlive = SaveKeepAlive.begin()) {  // vanilla's watchdog: DedicatedServerWatchdogMixin
+            saved = SaveCompat.saveAndFlush(server);
+        }
         Log.info("Flushed player data and worlds (save returned {})", saved);
         for (ServerWorld world : server.getWorlds()) {
             world.savingDisabled = true;

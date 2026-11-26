@@ -83,7 +83,7 @@ reflection, and does without them elsewhere: on 1.8, the wait for chunk writes a
 on Paper 1.19.4+ and Spigot 1.18+, the waits for the storage threads that let the save
 before a backup leave out the disk flush (Paper's own; Minecraft's, found by type, on
 Spigot), and on Spigot 1.16-1.17 the region files' channels, wrapped so their save forces
-none (see mod-architecture.md). Tested on Paper 1.8.8, 1.12.2, 1.21.1 and 26.3, Purpur 1.21.11 and
+none and does not wait for the disk (see mod-architecture.md). Tested on Paper 1.8.8, 1.12.2, 1.21.1 and 26.3, Purpur 1.21.11 and
 26.3, and Spigot 1.21.1. Folia is not supported yet ([future work](future-work.md)).
 
 ## Command line

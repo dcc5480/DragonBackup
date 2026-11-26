@@ -137,14 +137,31 @@ the server tests check the log line "without the disk flush").
 | Fabric and Forge 1.16 | full save; mixins defer the storage wait (`unforced-v116`) and skip `RegionFileStorage.flush()` meanwhile | queued chunks only | left out |
 | Fabric 1.17.0 | `save-v117`: the chunks' full save, then the entity loads its flush cannot finish completed by hand (a 1.17.0 bug) | the writes | yes (1.17.0's only wait forces) |
 | Fabric 1.17.1+, Forge 1.17+, NeoForge | full save; a mixin turns `IOWorker.synchronize(true)` into `synchronize(false)`, waited for off the thread (`unforced-v117`) | queued chunks only | left out |
-| Spigot 1.16-1.17 | `save-all flush`; open region files' channels wrapped to skip `force()` (`UnforcedRegionFiles`) | the writes | left out (files first opened by the save excepted) |
+| Spigot 1.16-1.17 | `save-all flush`; open region files' channels wrapped to skip `force()` and write without `DSYNC` (`UnforcedRegionFiles`) | the writes, not the disk | left out (files first opened by the save excepted) |
 | Spigot 1.18+ | save cooldowns cleared, `save-all`, each `IOWorker`'s `synchronize(false)` waited for off the thread (`VanillaStorage`) | queued chunks only | not asked |
 | Paper 1.16.5-1.19.3 | `save-all flush` | the writes | no, unless Paper's `flush-regions-on-save` |
 | Paper 1.19.4+, Purpur | `save-all`, Paper's storage thread waited for off the thread (`paperStorageWait`) | queued chunks only | not asked |
 
 Dedicated servers open region files for synchronous writes (`sync-chunk-writes`, on by
 default), so where the server thread waits for the writes, each write already waits for the
-disk.
+disk. On Spigot 1.16-1.17, where it waits for them, the save's writes go through a second
+channel on each region file opened without `DSYNC`: with it, a fresh server's save of about
+900 chunks on a hard disk (a Linux test machine) took longer than Spigot's 60 s watchdog,
+which stopped the server. Those region files are forced to the disk on a thread of their own
+right after the save (the server thread does not wait), so what the server's setting asks of
+them holds again within seconds: the same disk writes DSYNC made, done later.
+
+On Bukkit servers the save before a backup also tells Spigot's watchdog (Paper's is the same
+class) every 5 s that the server thread is working (`WatchdogKeepAlive`, through
+`WatchdogThread.tick()`), for at most 10 minutes, so a large save on a slow disk is not
+stopped halfway; a save that hangs still is. Vanilla's own watchdog (`max-tick-time`, on
+Fabric, Forge and NeoForge dedicated servers) is kept quiet the same way (`SaveKeepAlive`):
+it compares the time with the server's next tick time, and during the save it is shown the
+time now, through a mixin on its call on Fabric 1.14-1.17 (`watchdog-v114`, `watchdog-v117`:
+Yarn renamed the call), and on Forge 1.14-1.15 (no Mixin) by setting that field
+(`field_211151_aa`) every second. Later versions wait for the writes off the server thread.
+`tests/server/test_watchdog.py` gives the watchdog 3 s (Spigot 10 s) and makes the save 12 s
+(25 s) longer.
 
 Each jar declares the range of Minecraft versions it accepts (`minecraft_range` in the CI
 matrix) and the tests run it at both ends of the range (`tested_versions`); the NeoForge
@@ -290,7 +307,10 @@ every later version. Differences from the mods:
   them, so waiting for that thread is not enough; seen on 1.16.5-1.18.2). On Spigot 1.16-1.17
   `UnforcedRegionFiles` then replaces each open region file's `FileChannel` (RegionFile's one
   such field, found through the region file caches' maps) with an `UnforcedChannel`, which
-  passes every call on and skips `force()` while that save runs. Paper before 1.19.4 forces
+  passes every call on and skips `force()` while that save runs; given the region file's path
+  (its cache's folder and map key, checked against the open file's size), it also writes
+  through a channel without `DSYNC` meanwhile, opened when first needed and closed with the
+  region file (the log line counts both). Paper before 1.19.4 forces
   no region file on a save by default (its `flush-regions-on-save` option; seen on
   1.16.5-1.18.2: wrapped files, no force called), so it is left as it is.
 - **Restores.** Bukkit disables plugins before it saves the worlds, so a world restore

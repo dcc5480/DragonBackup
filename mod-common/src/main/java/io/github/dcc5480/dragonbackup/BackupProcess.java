@@ -1534,17 +1534,35 @@ public class BackupProcess {
         return TempCopyQueueSummary.fromJson(output);
     }
 
-    private static String runStructuredMaintenanceCommand(
+    /**
+     * Runs an engine command whose standard output is JSON (--json) and returns that output.
+     * Its standard error is read apart (a notice there, or a JVM warning, must not end up in
+     * the JSON) and only goes into the message when the command fails.
+     */
+    static String runStructuredMaintenanceCommand(
         List<String> command,
         long timeoutMinutes,
         String action
     ) throws IOException, InterruptedException {
-        ProcessBuilder pb = new ProcessBuilder(command);
-        pb.redirectErrorStream(true);
-
-        Process process = pb.start();
+        Process process = new ProcessBuilder(command).start();
+        final StringBuilder errors = new StringBuilder();
+        final java.io.InputStream errorStream = process.getErrorStream();
+        Thread errorReader = new Thread(() -> {
+            try (Scanner scanner = new Scanner(errorStream, "UTF-8")) {
+                while (scanner.hasNextLine()) {
+                    String line = scanner.nextLine();
+                    synchronized (errors) {
+                        if (errors.length() < 8192) {
+                            errors.append(line).append('\n');
+                        }
+                    }
+                }
+            }
+        }, "DragonBackup-EngineStderr");
+        errorReader.setDaemon(true);
+        errorReader.start();
         StringBuilder output = new StringBuilder();
-        try (Scanner scanner = new Scanner(process.getInputStream())) {
+        try (Scanner scanner = new Scanner(process.getInputStream(), "UTF-8")) {
             while (scanner.hasNextLine()) {
                 output.append(scanner.nextLine()).append('\n');
             }
@@ -1555,10 +1573,14 @@ public class BackupProcess {
             process.destroyForcibly();
             throw new IOException("Timed out while attempting to " + action);
         }
+        errorReader.join(5000);
 
         if (process.exitValue() != 0) {
-            String detail = output.length() == 0 ? "exit code " + process.exitValue() : output.toString().trim();
-            throw new IOException("Failed to " + action + ": " + detail);
+            String detail;
+            synchronized (errors) {
+                detail = (errors.toString().trim() + "\n" + output.toString().trim()).trim();
+            }
+            throw new IOException("Failed to " + action + ": " + (detail.isEmpty() ? "exit code " + process.exitValue() : detail));
         }
 
         return output.toString();
@@ -3566,30 +3588,15 @@ public class BackupProcess {
             command.add(String.valueOf(version));
             command.add("--json");
 
-            ProcessBuilder pb = new ProcessBuilder(command);
-            pb.redirectErrorStream(true);
-
-            Process process = pb.start();
-            StringBuilder output = new StringBuilder();
-            try (Scanner scanner = new Scanner(process.getInputStream(), "UTF-8")) {
-                while (scanner.hasNextLine()) {
-                    output.append(scanner.nextLine());
-                }
-            }
-
-            if (!process.waitFor(2, TimeUnit.MINUTES)) {
-                process.destroyForcibly();
-                throw new IOException("Timed out while reading snapshot counts for version " + version + ".");
-            }
-            if (process.exitValue() != 0) {
-                throw new IOException("Snapshot counts command failed for version " + version + ": " + output.toString());
-            }
+            String output = runStructuredMaintenanceCommand(command, 2L, "read the counts of snapshot " + version);
+            int start = output.startsWith("{") ? 0 : output.indexOf("\n{") + 1;  // past any line before the JSON
+            output = output.substring(Math.max(0, start));
 
             JsonObject counts;
             try {
-                counts = (JsonObject) JsonParser.class.getMethod("parseString", String.class).invoke(null, output.toString());
+                counts = (JsonObject) JsonParser.class.getMethod("parseString", String.class).invoke(null, output);
             } catch (Exception ignored) {
-                counts = new JsonParser().parse(output.toString()).getAsJsonObject();
+                counts = new JsonParser().parse(output).getAsJsonObject();
             }
             return new long[] {
                 helper.jsonLong(counts, "region_file_count"),
