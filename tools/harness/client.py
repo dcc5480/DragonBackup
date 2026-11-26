@@ -160,7 +160,7 @@ def stuck_game_clients() -> list:
     was killed). They ignore even kill -9, only a logout or restart clears them, and while one
     is there new LWJGL 2 clients can hang creating their window, with the screen unlocked too."""
     try:
-        out = subprocess.run(['ps', '-axo', 'pid=,stat=,command='], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(['ps', '-axwwo', 'pid=,stat=,command='], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     stuck = []
@@ -266,7 +266,9 @@ class TestClient:
             from .server import neoforge_runtime_versions
             version = f"neoforge:{self.loader_version or neoforge_runtime_versions()[self.mc_version][1]}"
         else:
-            version = f'fabric:{self.mc_version}' + (f':{self.loader_version}' if self.loader_version else '')
+            # The loader named, so portablemc needs no network to start a game it has (it
+            # otherwise asks Fabric for the newest loader each time, and fails offline).
+            version = f'fabric:{self.mc_version}:{self.loader_version or fetch.fabric_loader_version(self.mc_version)}'
         cmd = fetch.portablemc_command(self.mc_version) + ['--main-dir', str(fetch.CACHE / 'portablemc'),
                '--work-dir', str(self.root), 'start', version, '-u', self.username,
                '--jvm', str(java), '--resolution', '854x480']

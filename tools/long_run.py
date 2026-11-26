@@ -106,13 +106,13 @@ def builtin_steps(args) -> list:
                   '--work', '{out}/large-work', '--report', '{out}/large-report.txt']),
         # Mod jars of a pack's eight releases through the engine (no mod is run): store format 13 on
         # this OS. Downloads about 10 GB from CurseForge (needs its key), so only when named.
-        dict(name='jar-series', group='large', optional=True,
+        dict(name='jar-series', group='large', optional=True, curseforge=True,
              cmd=[py, 'tools/jar_series.py', '--out', '{out}/jar-series']),
         # Packs run as servers, updated to a newer version, both stores verified and each world
         # snapshot restored exactly: 10 of the 100 most popular (others skip themselves, saying
         # why). Their mods are other people's code, unsandboxed but on macOS, and the packs
         # download from CurseForge (its key), 1-4 GB each, removed as it goes: only when named.
-        dict(name='modpack-series', group='large', optional=True,
+        dict(name='modpack-series', group='large', optional=True, curseforge=True,
              cmd=[py, 'tools/modpack_series.py', '--top', '100', '--sample', '10', '--unsandboxed',
                   '--out', '{out}/modpack-series']),
         dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
@@ -257,6 +257,18 @@ def tail(path: Path, lines: int = 3) -> list:
         return []
 
 
+def has_curseforge_key() -> bool:
+    """Whether the CurseForge steps have their key (as jar_series.py and modpack_series.py read it), never printing it."""
+    if os.environ.get('CURSEFORGE_API_KEY'):
+        return True
+    env = REPO / 'tmp' / '.env'
+    try:
+        return any(line.startswith('CURSEFORGE_ORGANIZATION_KEY=') and line.split('=', 1)[1].strip()
+                   for line in env.read_text().splitlines())
+    except OSError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('only', nargs='*', help='groups or step names to run (default: all)')
@@ -346,6 +358,8 @@ def main():
             missing = [str(p) for p in step.get('inputs', []) if not Path(p).exists()]
             if step.get('platforms') and sys.platform not in step['platforms']:
                 missing = [f'a {" or ".join(step["platforms"])} machine']
+            if step.get('curseforge') and not has_curseforge_key():
+                missing = ['a CurseForge key (CURSEFORGE_API_KEY, or CURSEFORGE_ORGANIZATION_KEY in tmp/.env)']
             note(f'== {time.strftime("%H:%M:%S")} {name}')
             if missing:
                 results.append({'name': name, 'group': step['group'], 'status': 'skipped', 'minutes': 0,

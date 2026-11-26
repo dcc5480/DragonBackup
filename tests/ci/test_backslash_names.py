@@ -154,6 +154,7 @@ def _restores(store, tmp_path, index, world, gone=lambda rel: False):
     assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
 
 
+@posix_only
 def test_removing_a_folder_keeps_a_name_with_a_backslash(tmp_path):
     world, store = tmp_path / 'world', tmp_path / 'store'
     _world_with_backslash_names(world)

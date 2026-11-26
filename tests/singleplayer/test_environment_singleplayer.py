@@ -122,7 +122,8 @@ def filler_jar(path, entries=400):
 
 def recompressing(store) -> bool:
     """Whether a recompress-jars process is running on this store."""
-    out = subprocess.run(['ps', '-ax', '-o', 'command'], capture_output=True, text=True).stdout
+    # ww: into a pipe, Linux's ps cuts each line to 80 columns.
+    out = subprocess.run(['ps', '-axww', '-o', 'command'], capture_output=True, text=True).stdout
     return any('recompress-jars' in line and str(store) in line for line in out.splitlines())
 
 

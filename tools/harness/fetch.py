@@ -132,14 +132,20 @@ def modrinth_file(project: str, version_number: str) -> Path:
                     primary['hashes'].get('sha1'))
 
 
+def fabric_loader_version(mc_version: str) -> str:
+    """The newest stable Fabric loader for mc_version, from Fabric's metadata (cached a day,
+    and the cached answer reused when the network is down, so offline runs start too)."""
+    loaders = _get_json(f'{FABRIC_META}/versions/loader/{mc_version}')
+    return next(l['loader']['version'] for l in loaders if l['loader'].get('stable', True))
+
+
 def fabric_server_dir(mc_version: str, loader_version: Optional[str] = None) -> Path:
     """A Fabric server installed once with the official installer (cached per version).
 
     Contains fabric-server-launch.jar, server.jar and libraries/, so starting it needs no
     network (the bare launcher downloads the game on every fresh directory)."""
     if loader_version is None:
-        loaders = _get_json(f'{FABRIC_META}/versions/loader/{mc_version}')
-        loader_version = next(l['loader']['version'] for l in loaders if l['loader'].get('stable', True))
+        loader_version = fabric_loader_version(mc_version)
     target = CACHE / 'fabric-servers' / f'{mc_version}-{loader_version}'
     if (target / '.installed').exists():
         return target
