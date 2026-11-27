@@ -486,8 +486,9 @@ def main():
     (out / 'report.txt').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
     ran = [r for r in rows if 'steps' in r]
-    print(f'{len(ran)} packs ran, {sum(1 for r in ran if r.get("ok"))} ok; {out / "report.txt"}')
-    return 0 if all(r.get('ok') for r in ran) else 1
+    errors = [r for r in rows if 'error' in r]  # the tool's or the harness's own failures, unlike a skip
+    print(f'{len(ran)} packs ran, {sum(1 for r in ran if r.get("ok"))} ok, {len(errors)} errors; {out / "report.txt"}')
+    return 0 if all(r.get('ok') for r in ran) and not errors else 1
 
 
 if __name__ == '__main__':

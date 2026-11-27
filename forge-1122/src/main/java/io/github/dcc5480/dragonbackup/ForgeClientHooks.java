@@ -13,6 +13,7 @@ import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.server.integrated.IntegratedServer;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}); registered on clients only. */
 public class ForgeClientHooks {
@@ -20,12 +21,14 @@ public class ForgeClientHooks {
     static volatile boolean pauseForLeave;
     /** Ticks the leave waits at most for the integrated server to pause (0: not waiting). */
     private int pauseWaitTicks;
-    private static final int PAUSE_TICKS = 100;  // a lagging server first ends the tick under way
+    private static final int PAUSE_TICKS = 200;  // a lagging server first ends the tick under way, then saves
     /** Ticks the leave waits at most for the game to go on again (0: not waiting). */
     private int resumeWaitTicks;
     /** IntegratedServer.isGamePaused, by its name at run time then in development; null: not found. */
     private static Field serverPaused;
     private static boolean serverPausedLooked;
+    /** A task the paused server ran: its first paused tick (which saves first) is over. */
+    private AtomicBoolean pausedTaskRan;
     /** Ticks until the world is left, once the connection stopped reading (0: not leaving). */
     private int leaveInTicks;
 
@@ -67,6 +70,7 @@ public class ForgeClientHooks {
                 // paused server, 1.10.2 sent a chunk packet after the world was left.
                 pauseForLeave = true;
                 pauseWaitTicks = PAUSE_TICKS;
+                pausedTaskRan = null;
                 if (!(mc.currentScreen instanceof RestoreScreen)) {
                     mc.displayGuiScreen(new RestoreScreen());
                 }
@@ -74,7 +78,20 @@ public class ForgeClientHooks {
             return;
         }
         if (pauseWaitTicks > 0) {
-            if (--pauseWaitTicks > 0 && !(mc.isGamePaused() && serverPaused(mc))) {
+            // The server sets its pause flag as its tick begins, then saves ("Saving and pausing
+            // game"), then runs its queued tasks: a task queued once the flag is set runs after
+            // that save, and the ticks it still owes then pass at once.
+            if (pausedTaskRan == null && mc.isGamePaused() && serverPaused(mc)) {
+                final AtomicBoolean ran = new AtomicBoolean();
+                IntegratedServer server = mc.getIntegratedServer();
+                if (server != null) {
+                    server.addScheduledTask(() -> ran.set(true));
+                } else {
+                    ran.set(true);
+                }
+                pausedTaskRan = ran;
+            }
+            if (--pauseWaitTicks > 0 && (pausedTaskRan == null || !pausedTaskRan.get())) {
                 return;
             }
             pauseWaitTicks = 0;

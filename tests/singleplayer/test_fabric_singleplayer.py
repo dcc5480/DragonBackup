@@ -189,6 +189,9 @@ def test_the_restore_screen_covers_the_world_from_the_start_and_cancels(tmp_path
         client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         assert block_at(world, X, Y, Z) == 'minecraft:gold_block', 'the restore asked for again did not run through'
+        # The reopened world loads its chunks first: leaving 1.19.0 while chunks generate can trip
+        # vanilla's "Accessing PalettedContainer from multiple threads" and hang its own leave.
+        time.sleep(10)
         client.leave_world()
     finally:
         client.quit()

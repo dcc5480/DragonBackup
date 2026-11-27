@@ -112,7 +112,8 @@ The adapter also:
    on Forge 1.7.10-1.12.2 the restore screen pauses the game once the leave is asked for
    (`doesGuiPauseGame`), and the paused integrated server skips its ticks, ending that run at
    once. On 1.7.10 the leave then follows (up to a second later); on 1.8.9-1.12.2 the game
-   goes on again once the server's own pause flag is set (up to 5 s), and the leave is made
+   goes on again once the paused server has run a task queued after its pause flag was set
+   (it sets the flag, saves, then runs its tasks; up to 10 s), and the leave is made
    from a running server as before (from a paused one, 1.10.2 sent a chunk packet after the
    world was left). While
    `coversWorld` says so, it keeps the restore screen over the world, and takes it away once
