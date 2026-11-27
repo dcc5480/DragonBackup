@@ -45,6 +45,9 @@ def test_legacy_forge_singleplayer_backup_and_restore(tmp_path, mc_version):
         mark = client.command('dragonbackup restore confirm')
         client.wait_log(r'\[Autopilot\] event left', timeout=900, start=mark)
         client.wait_log(r'Deferred restore swap completed', timeout=300, start=mark)
+        # The swap ran on its own thread once the world had saved and closed, the restore screen drawn meanwhile.
+        client.wait_log(r'The world saved and closed \d+ ms after the restore asked to leave it', timeout=60, start=mark)
+        client.wait_log(r'The restore swap after the world closed took \d+ ms', timeout=60, start=mark)
         client.wait_log(r'\[Autopilot\] event joined', timeout=300, start=mark)
         assert client.process.poll() is None, 'the game closed during the restore'
         # A screen saying the world is being restored, never the title screen, until the world

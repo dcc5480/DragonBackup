@@ -583,12 +583,40 @@ public class BackupProcess {
 
     /**
      * End of {@code ServerPlatform.shutdown()} (see ServerPlatformMixin): the worlds are
-     * saved and closed, so a prepared world restore can be swapped into place. In
-     * singleplayer this runs while the client shows the saving screen, and the client
+     * saved and closed, so a prepared world restore can be swapped into place, and the client
      * then reopens the restored world (SingleplayerRestoreFlow).
+     *
+     * <p>When a singleplayer restore closed the world, the swap runs on a thread of its own and
+     * this returns at once: the game draws nothing until the integrated server's thread has
+     * ended, so on the server thread the swap would leave the game's frozen saving screen up
+     * for its whole length. Nothing opens the world before {@link SingleplayerRestoreFlow#swapFinished}
+     * (the restore screen stays up, without buttons), the worlds are already saved and closed,
+     * and the engine records each step of the swap in the restore state, so a game closed
+     * meanwhile has the swap finished at its next start, as one closed during it on the server
+     * thread would.
      */
     public static void onServerShutdownComplete(ServerPlatform server) {
         boolean client = DragonBackupWorldSettings.isSingleplayerServer(server) && server.isClient();
+        if (client && SingleplayerRestoreFlow.waiting()) {
+            final long stopped = System.currentTimeMillis();
+            SingleplayerRestoreFlow.swapping();  // before the game, no longer waiting, draws the restore screen
+            Thread swap = new Thread(() -> {
+                try {
+                    finishAfterShutdown(server, true);
+                } catch (RuntimeException | Error e) {
+                    Log.error("The restore swap failed", e);
+                    SingleplayerRestoreFlow.swapFinished(false);  // else the restore screen would stay up
+                }
+                Log.info("The restore swap after the world closed took {} ms", System.currentTimeMillis() - stopped);
+            }, "DragonBackup-RestoreSwap");
+            swap.setDaemon(true);
+            swap.start();
+            return;
+        }
+        finishAfterShutdown(server, client);
+    }
+
+    private static void finishAfterShutdown(ServerPlatform server, boolean client) {
         cancelRestoreNotReady(server, client);
         boolean swapped = false;
         boolean later = false;

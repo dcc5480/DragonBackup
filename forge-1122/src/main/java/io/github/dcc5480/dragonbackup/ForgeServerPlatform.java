@@ -124,14 +124,19 @@ final class ForgeServerPlatform implements ServerPlatform {
         }
         // saveAllChunks only queues chunk writes for Minecraft's file IO thread, so also
         // write the queue out (flushToDisk, as /save-all flush does) and wait for that thread;
-        // otherwise the copy can miss recent changes.
-        for (WorldServer world : server.worlds) {
-            if (world != null) {
-                world.saveAllChunks(true, null);
-                VersionCalls.flushToDisk(world);
+        // otherwise the copy can miss recent changes. All of it on the server thread, so a
+        // dedicated server's watchdog (max-tick-time, from 1.8) is shown the save as ticking:
+        // it reads the time of the tick under way (currentTime, at run time field_175591_ab).
+        try (SaveKeepAlive keepAlive = server.isDedicatedServer()
+                ? SaveKeepAlive.begin(server, "field_175591_ab", "currentTime") : SaveKeepAlive.begin()) {
+            for (WorldServer world : server.worlds) {
+                if (world != null) {
+                    world.saveAllChunks(true, null);
+                    VersionCalls.flushToDisk(world);
+                }
             }
+            net.minecraft.world.storage.ThreadedFileIOBase.getThreadedIOInstance().waitForFinish();
         }
-        net.minecraft.world.storage.ThreadedFileIOBase.getThreadedIOInstance().waitForFinish();
         for (WorldServer world : server.worlds) {
             if (world != null) {
                 setSavingDisabled(world, true);

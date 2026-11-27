@@ -126,8 +126,10 @@ final class ForgeServerPlatform implements ServerPlatform {
         server.getPlayerList().saveAll();
         boolean saved;
         // Vanilla's watchdog reads the next tick time: its name at run time on Forge 1.14-1.16
-        // (SRG), then in Mojang's names (the development run). Later versions do not wait here.
-        try (SaveKeepAlive keepAlive = SaveKeepAlive.begin(server, "field_211151_aa", "nextTickTime")) {
+        // (SRG), then in Mojang's names (the development run). Later versions do not wait here,
+        // and the integrated server has no watchdog.
+        try (SaveKeepAlive keepAlive = server.isDedicatedServer()
+                ? SaveKeepAlive.begin(server, "field_211151_aa", "nextTickTime") : SaveKeepAlive.begin()) {
             saved = server.saveAllChunks(true, true, true);
         }
         Log.info("Flushed player data and worlds (save returned {})", saved);

@@ -73,9 +73,16 @@ class RestoreScreen extends GuiScreen {
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
 
+    /**
+     * Not while a restore is prepared: the world goes on (the pre-restore backup's save runs on
+     * the server thread). Once the world is to close, the game pauses: the integrated server
+     * then skips its ticks, and a server behind (a large pack) ends its run of ticks to catch up
+     * at once; it looks for the request to stop only between those runs, which in a lagging
+     * pack can take tens of seconds of ticks.
+     */
     @Override
     public boolean doesGuiPauseGame() {
-        return false;
+        return SingleplayerRestoreFlow.waiting();
     }
 
     @Override

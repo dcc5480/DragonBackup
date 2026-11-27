@@ -3,15 +3,29 @@ package io.github.dcc5480.dragonbackup;
 import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import net.minecraft.client.LoadingScreenRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiDisconnected;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.server.integrated.IntegratedServer;
+
+import java.lang.reflect.Field;
 
 /** Client side of singleplayer restores (see {@link SingleplayerRestoreFlow}); registered on clients only. */
 public class ForgeClientHooks {
+    /** While set, the restore screen pauses the game (RestoreScreen.doesGuiPauseGame). */
+    static volatile boolean pauseForLeave;
+    /** Ticks the leave waits at most for the integrated server to pause (0: not waiting). */
+    private int pauseWaitTicks;
+    private static final int PAUSE_TICKS = 100;  // a lagging server first ends the tick under way
+    /** Ticks the leave waits at most for the game to go on again (0: not waiting). */
+    private int resumeWaitTicks;
+    /** IntegratedServer.isGamePaused, by its name at run time then in development; null: not found. */
+    private static Field serverPaused;
+    private static boolean serverPausedLooked;
     /** Ticks until the world is left, once the connection stopped reading (0: not leaving). */
     private int leaveInTicks;
 
@@ -45,7 +59,36 @@ public class ForgeClientHooks {
         Minecraft mc = Minecraft.getMinecraft();
         if (SingleplayerRestoreFlow.takeLeaveRequest()) {
             if (mc.world != null) {
-                // First the connection stops reading: what it already passed on (a read under way
+                // First the game pauses for a moment. Before 1.13 the server's thread runs every
+                // tick it is behind in one go and looks for the request to stop only between
+                // those runs: a server lagging in a large pack ran on for tens of seconds after
+                // the leave. Paused, the integrated server skips its ticks, so it ends that run
+                // at once. The leave itself is then made with the game going on again: from a
+                // paused server, 1.10.2 sent a chunk packet after the world was left.
+                pauseForLeave = true;
+                pauseWaitTicks = PAUSE_TICKS;
+                if (!(mc.currentScreen instanceof RestoreScreen)) {
+                    mc.displayGuiScreen(new RestoreScreen());
+                }
+            }
+            return;
+        }
+        if (pauseWaitTicks > 0) {
+            if (--pauseWaitTicks > 0 && !(mc.isGamePaused() && serverPaused(mc))) {
+                return;
+            }
+            pauseWaitTicks = 0;
+            pauseForLeave = false;
+            resumeWaitTicks = 20;
+            return;
+        }
+        if (resumeWaitTicks > 0) {
+            if (--resumeWaitTicks > 0 && mc.isGamePaused()) {
+                return;
+            }
+            resumeWaitTicks = 0;
+            if (mc.world != null) {
+                // Then the connection stops reading: what it already passed on (a read under way
                 // can still add a packet) runs in the next few ticks, while the world is still
                 // there (after loadWorld(null) each packet would fail, a FATAL log line each).
                 NetHandlerPlayClient connection = mc.getConnection();
@@ -67,7 +110,17 @@ public class ForgeClientHooks {
                 // (the restore swap keeps it in its stopped event). The server still saves the
                 // player and the worlds as it stops.
                 Log.info("Leaving the singleplayer world to swap in the restored world");
-                mc.loadWorld((WorldClient) null);
+                LoadingScreenRenderer gameLoading = mc.loadingScreen;  // the frame drawn while the server saves: the restore's
+                if (gameLoading != null) {
+                    mc.loadingScreen = RestoreLoadingScreen.of(mc);
+                }
+                try {
+                    mc.loadWorld((WorldClient) null);
+                } finally {
+                    if (mc.loadingScreen instanceof RestoreLoadingScreen) {
+                        mc.loadingScreen = gameLoading;
+                    }
+                }
                 mc.displayGuiScreen(new RestoreScreen());
             }
             return;
@@ -94,6 +147,34 @@ public class ForgeClientHooks {
             } else if (!SingleplayerRestoreFlow.waiting()) {
                 mc.displayGuiScreen(new GuiMainMenu());
             }
+        }
+    }
+
+    /** Whether the integrated server has paused (its own flag, set as its tick begins); true if it cannot be read. */
+    private static boolean serverPaused(Minecraft mc) {
+        IntegratedServer server = mc.getIntegratedServer();
+        if (server == null) {
+            return true;
+        }
+        if (!serverPausedLooked) {
+            serverPausedLooked = true;
+            for (String name : new String[] {"field_71348_o", "isGamePaused"}) {
+                try {
+                    Field f = IntegratedServer.class.getDeclaredField(name);
+                    if (f.getType() == boolean.class) {
+                        f.setAccessible(true);
+                        serverPaused = f;
+                        break;
+                    }
+                } catch (NoSuchFieldException | RuntimeException e) {
+                    // not this name
+                }
+            }
+        }
+        try {
+            return serverPaused == null || serverPaused.getBoolean(server);
+        } catch (IllegalAccessException | RuntimeException e) {
+            return true;
         }
     }
 }

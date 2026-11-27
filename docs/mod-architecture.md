@@ -93,10 +93,28 @@ The adapter also:
    `BackupProcess.onServerShutdownComplete` once it has saved and closed its worlds.
    Deferred restore swaps run there, and a restore still being prepared is cancelled there
    (`cancelRestoreNotReady`; Bukkit's `onDisable` does the same), as it could no longer
-   close the world. The hook must fire after the worlds are closed: Fabric
+   close the world. When a singleplayer restore closed the world, both run on a thread of
+   their own (`DragonBackup-RestoreSwap`) and the hook returns at once: the game draws
+   nothing until the integrated server's thread has ended, so the restore screen, with its
+   line ("Putting the restored world in place", "(please wait)" after 10 s), shows during
+   the swap instead of the game's frozen saving screen. Nothing opens the world before the
+   swap has finished (`SingleplayerRestoreFlow.swapFinished`), and the engine records each
+   step of the swap, so a game closed meanwhile has it finished at the next start. The hook must fire after the worlds are closed: Fabric
    uses a mixin at the end of `MinecraftServer.shutdown()`, Forge `FMLServerStoppedEvent`;
 5. on clients, calls `SingleplayerRestoreFlow.takeLeaveRequest` and `takeWorldToReopen`
-   every client tick, and performs "Save and Quit to Title" and "open world"; while
+   every client tick, and performs "Save and Quit to Title" and "open world" (while the game waits for the integrated server to save and stop, it draws one frame and
+   nothing else: a restore's leave passes the game's own saving screen saying "Restoring the
+   world: saving it first (please wait)", from 1.14 on; Forge 1.7.10-1.12.2 draw that frame
+   through the game's loading screen, so a `RestoreLoadingScreen` takes its place meanwhile,
+   showing the restore's title and line; Forge 1.5.2-1.6.4 keep the game's). Before 1.13 the
+   server's thread runs every tick it is behind in one go and looks for the request to stop
+   only between those runs, so a server lagging in a large pack ran on for tens of seconds:
+   on Forge 1.7.10-1.12.2 the restore screen pauses the game once the leave is asked for
+   (`doesGuiPauseGame`), and the paused integrated server skips its ticks, ending that run at
+   once. On 1.7.10 the leave then follows (up to a second later); on 1.8.9-1.12.2 the game
+   goes on again once the server's own pause flag is set (up to 5 s), and the leave is made
+   from a running server as before (from a paused one, 1.10.2 sent a chunk packet after the
+   world was left). While
    `coversWorld` says so, it keeps the restore screen over the world, and takes it away once
    the restore ends there. The restore screen (`RestoreScreen`, per family of Minecraft
    versions) shows `title`, `detail`, a bar from `progress` and a Cancel button
@@ -154,14 +172,22 @@ them holds again within seconds: the same disk writes DSYNC made, done later.
 On Bukkit servers the save before a backup also tells Spigot's watchdog (Paper's is the same
 class) every 5 s that the server thread is working (`WatchdogKeepAlive`, through
 `WatchdogThread.tick()`), for at most 10 minutes, so a large save on a slow disk is not
-stopped halfway; a save that hangs still is. Vanilla's own watchdog (`max-tick-time`, on
-Fabric, Forge and NeoForge dedicated servers) is kept quiet the same way (`SaveKeepAlive`):
-it compares the time with the server's next tick time, and during the save it is shown the
-time now, through a mixin on its call on Fabric 1.14-1.17 (`watchdog-v114`, `watchdog-v117`:
-Yarn renamed the call), and on Forge 1.14-1.15 (no Mixin) by setting that field
-(`field_211151_aa`) every second. Later versions wait for the writes off the server thread.
-`tests/server/test_watchdog.py` gives the watchdog 3 s (Spigot 10 s) and makes the save 12 s
-(25 s) longer.
+stopped halfway; a save that hangs still is. Vanilla's own watchdog (`max-tick-time`, from
+1.8, on Fabric, Forge and NeoForge dedicated servers; Spigot starts its own instead) is kept
+quiet the same way (`SaveKeepAlive`): it compares the time with a time the server thread sets
+as it ticks, and during the save it is shown that time as the save began plus the time the
+save has taken, through a mixin on its call on Fabric 1.14-1.17 (`watchdog-v114`,
+`watchdog-v117`: Yarn renamed the call), and on Forge dedicated servers (no Mixin) by setting
+that field every second: the next tick time on 1.14-1.15 (`field_211151_aa`), the time of the
+tick under way on 1.8.9-1.12.2 (`currentTime`, `field_175591_ab`), whose save writes every
+chunk and waits for the file IO thread on the server thread. Forge 1.7.10 and older have no
+such watchdog. Only elapsed time is added, never a clock read by the mod: the game's clock is
+`System.nanoTime()` on a dedicated server but GLFW's timer, from zero, on a 1.15 client, and a
+next tick time from the wrong clock left the integrated server waiting days for its next tick.
+The integrated server has no watchdog, so its field is left alone. Later versions wait for the
+writes off the server thread. `tests/server/test_watchdog.py` gives the watchdog 3 s (Spigot
+10 s) and makes the save 12 s (25 s) longer; `SaveKeepAliveTest` checks the field on a clock
+of its own.
 
 Each jar declares the range of Minecraft versions it accepts (`minecraft_range` in the CI
 matrix) and the tests run it at both ends of the range (`tested_versions`); the NeoForge

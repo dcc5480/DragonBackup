@@ -13,13 +13,18 @@ package io.github.dcc5480.dragonbackup;
  *   <li>The restore task prepares the restored world, then the platform calls
  *       {@link #requestLeave}.</li>
  *   <li>On the next client tick the client leaves the world, as the pause menu's "Save and
- *       Quit to Title" does, but to a screen saying the world is being restored (no buttons:
- *       nothing on the title screen may open a world or quit meanwhile).</li>
- *   <li>When the integrated server has finished shutting down, while the client still
- *       shows the saving screen, {@link BackupProcess#onServerShutdownComplete} swaps the
- *       restored world into place and calls {@link #swapFinished}. If Windows still finds
- *       the world in use, the swap is tried again for a few seconds, and then the game
- *       closes ({@link #closing}) so that a helper swaps it in once the game has exited.</li>
+ *       Quit to Title" does, but to the restore screen (no buttons: nothing on the title
+ *       screen may open a world or quit meanwhile). Until the integrated server has saved and
+ *       stopped, the game draws one frame and nothing else: its own saving screen saying
+ *       {@link #LEAVING} (Forge 1.7.10-1.12.2: their loading screen, with the restore's title
+ *       and {@link #SAVING_FIRST}).</li>
+ *   <li>When the integrated server has finished shutting down,
+ *       {@link BackupProcess#onServerShutdownComplete} swaps the restored world into place on
+ *       a thread of its own, the game drawing the restore screen meanwhile
+ *       ({@link #SWAPPING}, "(please wait)" after {@link #PLEASE_WAIT_AFTER_MS}), and calls
+ *       {@link #swapFinished}. If Windows still finds the world in use, the swap is tried
+ *       again for a few seconds, and then the game closes ({@link #closing}) so that a helper
+ *       swaps it in once the game has exited.</li>
  *   <li>The restored world is opened again (config {@code reopenWorldAfterRestore}), or the
  *       title screen comes back; after a failed swap, the screen first says so for a while.</li>
  *   <li>If the reopened world is disconnected within a minute (where a loader reports it,
@@ -31,6 +36,17 @@ public final class SingleplayerRestoreFlow {
     // Short: the game's message screen shows one line, cut off at the window's edges.
     static final String RESTORING = "Restoring the world...";
     static final String FAILED = "Restore failed, world unchanged: see the game log";
+    /** Forge 1.7.10-1.12.2: the line under the title while the game waits for the integrated server to save and stop (drawn once: the game is waiting). */
+    static final String SAVING_FIRST = "Saving the world first (please wait)";
+    /**
+     * From 1.14 on, the one line of the game's own saving screen while a restore leaves the world:
+     * the game draws it, unchanged, until the integrated server has saved and stopped.
+     */
+    public static final String LEAVING = "Restoring the world: saving it first (please wait)";
+    /** The line under the title while the restored world is swapped in. */
+    static final String SWAPPING = "Putting the restored world in place";
+    /** When a stage the screen keeps drawing adds "(please wait)". */
+    static final long PLEASE_WAIT_AFTER_MS = 10_000L;
     /** How long a failure stays on the screen before the title screen comes back. */
     private static final long FAILURE_SHOWN_MS = 8000L;
 
@@ -42,6 +58,11 @@ public final class SingleplayerRestoreFlow {
     private static volatile String text = RESTORING;
     private static volatile boolean textChanged;
     private static volatile long failedAt;
+    /** What the restore does while the world is closed for it (the line under the title), or null; and since when. */
+    private static volatile String stage;
+    private static volatile long stageSince;
+    /** Whether the stage's screen keeps being drawn, so that "(please wait)" can be added later. */
+    private static volatile boolean stageLive;
     /** A restore is being prepared in the open world: its screen covers the world. */
     private static volatile boolean preparing;
     /** Cancels the restore being prepared (null: nothing to cancel). */
@@ -109,6 +130,13 @@ public final class SingleplayerRestoreFlow {
 
     /** The line under the title: "Backing up the world first: 42%, about 1 min left", or "" when there is none. */
     public static String detail() {
+        if (waiting) {
+            String current = stage;
+            if (current == null) {
+                return "";
+            }
+            return stageLive && System.currentTimeMillis() - stageSince >= PLEASE_WAIT_AFTER_MS ? current + " (please wait)" : current;
+        }
         ProgressTracker tracker = ProgressTracker.current();
         if (!preparing || waiting || cancelling || tracker == null || !tracker.isRestore()) {
             return "";
@@ -125,13 +153,27 @@ public final class SingleplayerRestoreFlow {
         swapPending = true;
         failedAt = 0L;
         setText(RESTORING);
+        setStage(SAVING_FIRST, false);
         waiting = true;
         leaveRequested = true;
+    }
+
+    /** The integrated server stopped and the restored world is being swapped in (BackupProcess, on the swap's thread). */
+    static void swapping() {
+        Log.info("The world saved and closed {} ms after the restore asked to leave it", System.currentTimeMillis() - stageSince);
+        setStage(SWAPPING, true);
+    }
+
+    private static void setStage(String text, boolean live) {
+        stageSince = System.currentTimeMillis();
+        stageLive = live;
+        stage = text;
     }
 
     /** Called after the integrated server stopped, whether or not a swap ran. */
     static void swapFinished(boolean succeeded) {
         preparing = false;
+        stage = null;
         if (reopeningAgain) {
             return;
         }
@@ -145,6 +187,7 @@ public final class SingleplayerRestoreFlow {
 
     /** The world is still in use and the game closes to finish the restore: the screen says so until it does. */
     static void closing(String message) {
+        stage = null;
         setText(message);
     }
 
@@ -239,6 +282,7 @@ public final class SingleplayerRestoreFlow {
         swapSucceeded = true;
         swapPending = false;
         failedAt = 0L;
+        stage = null;
         setText("Opening the restored world again...");
         waiting = true;
         return true;

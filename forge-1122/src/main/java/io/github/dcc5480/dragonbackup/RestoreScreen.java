@@ -73,9 +73,13 @@ class RestoreScreen extends GuiScreen {
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
 
+    /**
+     * Not while a restore is prepared: the world goes on (the pre-restore backup's save runs on
+     * the server thread). Only for a moment as the world is to close (ForgeClientHooks).
+     */
     @Override
     public boolean doesGuiPauseGame() {
-        return false;
+        return ForgeClientHooks.pauseForLeave;
     }
 
     @Override

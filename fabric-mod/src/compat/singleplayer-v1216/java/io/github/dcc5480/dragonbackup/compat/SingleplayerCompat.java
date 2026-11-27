@@ -1,5 +1,7 @@
 package io.github.dcc5480.dragonbackup.compat;
 
+import net.minecraft.client.gui.screen.MessageScreen;
+import io.github.dcc5480.dragonbackup.SingleplayerRestoreFlow;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.world.ClientWorld;
@@ -21,13 +23,20 @@ public final class SingleplayerCompat {
 
     /** As leaveToTitle, but to a screen saying {@code text} (see showMessage). */
     public static void leaveToMessage(MinecraftClient client, String text) {
-        leaveWorld(client);
+        leaveWorldForRestore(client);
         showMessage(client, text);
     }
 
     private static void leaveWorld(MinecraftClient client) {
         client.world.disconnect(ClientWorld.QUITTING_MULTIPLAYER_TEXT);
         client.disconnectWithSavingScreen();
+    }
+
+    /** As leaveWorld, but the game's saving screen says the world is being restored (SingleplayerRestoreFlow.LEAVING):
+     * the game draws it, unchanged, until the integrated server has saved and stopped. */
+    private static void leaveWorldForRestore(MinecraftClient client) {
+        client.world.disconnect(ClientWorld.QUITTING_MULTIPLAYER_TEXT);
+        client.disconnect(new MessageScreen(ChatCompat.literal(SingleplayerRestoreFlow.LEAVING)), false);
     }
 
     /** The restore screen saying {@code text} (SingleplayerRestoreFlow's), as the game's "Saving world" does. */

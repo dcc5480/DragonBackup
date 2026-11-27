@@ -202,7 +202,8 @@ A restore never replaces files the running game has open:
    are not the live folder's.
 3. The world is closed: singleplayer leaves to a screen saying it is being restored (no
    buttons; `SingleplayerRestoreFlow`), a dedicated server stops. The mod swaps the folders once the server has saved and closed its worlds
-   (`BackupProcess.onServerShutdownComplete`), and keeps the old folder until the restored
+   (`BackupProcess.onServerShutdownComplete`; in singleplayer on a thread of its own, the
+   restore screen showing meanwhile), and keeps the old folder until the restored
    world has started. It passes `--defer-if-busy`: on Windows, a swap refused because
    something still holds a file in the world (NeoForge and Forge 1.16+ watch
    `<world>/serverconfig/` until after that point) is put back with nothing moved, the
