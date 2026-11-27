@@ -142,6 +142,11 @@ def install_world(source: Path, saves: Path, name: str, cheats: bool = True) -> 
 
 
 
+# portablemc's default JVM arguments but its heap (-Xmx2G), kept when a client sets its own.
+PORTABLEMC_GC_ARGS = ['-XX:+UnlockExperimentalVMOptions', '-XX:+UseG1GC', '-XX:G1NewSizePercent=20',
+                      '-XX:G1ReservePercent=20', '-XX:MaxGCPauseMillis=50', '-XX:G1HeapRegionSize=32M']
+
+
 class ScreenLockedError(RuntimeError):
     """A client that cannot start while the screen is locked (see TestClient.start)."""
 
@@ -177,8 +182,9 @@ class TestClient:
 
     def __init__(self, root: Path, mc_version: str, mods: Sequence[Path],
                  dragonbackup_config: Optional[dict] = None, loader_version: Optional[str] = None,
-                 username: str = 'Tester', loader: str = 'fabric'):
+                 username: str = 'Tester', loader: str = 'fabric', memory: Optional[str] = None):
         self.root = Path(root)
+        self.memory = memory  # the game's heap (-Xmx, say '6G'); None: portablemc's default (2G)
         self.mc_version = mc_version
         self.mods = [Path(m) for m in mods]
         self.dragonbackup_config = dragonbackup_config
@@ -273,11 +279,17 @@ class TestClient:
                '--work-dir', str(self.root), 'start', version, '-u', self.username,
                '--jvm', str(java), '--resolution', '854x480']
         cmd += fetch.portablemc_start_options(self.mc_version, self.loader)
+        jvm_args = []  # --jvm-args replaces portablemc's own (its heap among them)
+        if self.memory:
+            jvm_args += [f'-Xmx{self.memory}', *PORTABLEMC_GC_ARGS]
         if self.loader == 'forge' and self.mc_version in ('1.5.2', '1.6.4'):
             # portablemc's copy of the client jar has no Mojang signature, which FML's
             # tamper check for these versions rejects; FML's own flag skips that check.
-            cmd += ['--jvm-args=-Dfml.ignoreInvalidMinecraftCertificates=true'
-                    + (f' -Duser.home={self.home}' if self.home and platform.system() != 'Windows' else '')]
+            jvm_args.append('-Dfml.ignoreInvalidMinecraftCertificates=true')
+            if self.home and platform.system() != 'Windows':
+                jvm_args.append(f'-Duser.home={self.home}')
+        if jvm_args:
+            cmd += ['--jvm-args=' + ' '.join(jvm_args)]
         # A 1.14 client given --server joins while it still loads its block models, and
         # crashes rendering blocks without one (every time on slower machines): it joins
         # from the title screen instead, once loading is done.

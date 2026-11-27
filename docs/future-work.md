@@ -115,6 +115,23 @@ rebuilds them, would save that space; to be collected as cases turn up.
   mods that write so (by folder), or reading the volume's change journal (NTFS's USN
   journal, which should record such writes, to be checked, but needs administrator rights).
 
+- **Chunk formats of mods that store chunks their own way.** Cubic Chunks (Minecraft
+  1.10-1.12.2) keeps worlds in `region2d/*.2dr` (32x32 columns) and `region3d/*.3dr`
+  (16x16x16 cubes of 16x16x16 blocks): a header of 4-byte entries (sector offset and count,
+  512-byte sectors, no timestamps), then per entry a 4-byte length and a gzip-compressed NBT
+  compound. The engine knows only `.mca`/`.mcr`, so these are plain files: restored exactly,
+  but each one changed is stored whole again, up to a few MiB for one changed cube (a few
+  blocks changed added about 19 MB where a vanilla world adds tens of KB). Handling them as
+  regions would touch every place that assumes 32x32 chunks, 4 KiB sectors, a timestamp
+  table and zlib (scanning, rebuilding, chunk-range restores, search, the store's keys).
+  Smaller: a file diff encoding for such containers, beside the append and shared-content
+  diffs, storing the header, each changed entry as an NBT diff against the same key in the
+  previous version, and any bytes between entries, and rebuilding the file byte for byte
+  (the gzip NBT files' exact reproduction already does the entries). That needs a store
+  format of its own. Other mods and plugins that change how chunks are stored (some in
+  formats of their own, some compressing region files differently) are to be looked at
+  in the survey of other backup mods, so their worlds back up well.
+
 ## File metadata
 
 Backups keep each file's bytes, permission bits and modification time, a Finder alias's
@@ -399,3 +416,8 @@ brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyon
   `tools/harness/client.py` and `fetch.py` need checking against it. Move over when 4.4
   stops handling new versions or loaders, or once 5.x has settled: first a few client
   tests on each platform through the 5.x binary.
+- **World-edit rounds in the soak.** The soak's extreme rounds change worlds with vanilla
+  commands (huge `/fill` and `/clone`, structures, TNT, fast random ticks, new areas). A
+  world-edit mod's commands (setting, copying and pasting regions far larger than `/fill`
+  allows, smoothing terrain, regenerating chunks) would add changes of a size and shape the
+  game's commands cannot make, on a soak server that runs that mod.
