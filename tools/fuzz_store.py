@@ -310,6 +310,10 @@ def listing(root: Path, skip=()) -> set:
     return out
 
 
+# The store and the restores' output folders (a failed restore's set aside as <folder>.incomplete).
+OWN_FOLDERS = ('inner/store', 'inner/out', 'inner/out-files', 'inner/out.incomplete', 'inner/out-files.incomplete')
+
+
 def run_case(n, args, base, originals, work):
     rng = random.Random(f'{args.seed}-{n}')
     case = work / f'case-{n}'
@@ -320,7 +324,7 @@ def run_case(n, args, base, originals, work):
     shutil.copytree(base, store)
     change = mutate(store, rng, outside)
     data_change = 'row' in change.split(':')[0] or 'store.db' in change.split(':')[0]
-    before = listing(case, skip=('inner/store', 'inner/out', 'inner/out-files'))
+    before = listing(case, skip=OWN_FOLDERS)
     java = java_command([f'-Xmx{args.heap}'])
     v = str(rng.randrange(VERSIONS))
     edit = [a.replace('{v}', v) for a in rng.choice(EDITS)]
@@ -336,7 +340,7 @@ def run_case(n, args, base, originals, work):
             bad = unclean(err)
             if bad:
                 flags.append(('crash', f'{" ".join(step)}: {bad}'))
-    after = listing(case, skip=('inner/store', 'inner/out', 'inner/out-files'))
+    after = listing(case, skip=OWN_FOLDERS)
     escaped = sorted(after - before) + sorted(f'outside/{p}' for p in listing(outside))
     if escaped:
         flags.append(('escape', ', '.join(escaped[:5])))

@@ -1107,6 +1107,10 @@ final class ModCommands {
         }
         int version = snapshotNumber(a.positional().get(0), storePath);
         Path output = path(a.positional().get(1));
+        // From the command line, a restore that fails sets aside what it wrote into a new folder (the mods,
+        // with --swap-into, clean up after their own); writing: the folder being written, while it is new.
+        boolean commandLine = a.one("--swap-into") == null;
+        Path writing = commandLine && emptyOrMissing(output) ? output : null;
         Path progressFile = path(a.one("--progress-file"));
         boolean restoreEnvironment = a.flag("--restore-environment");
         Path environmentSource = path(a.one("--environment-source"));
@@ -1191,8 +1195,10 @@ final class ModCommands {
                         + (r.leftOut.get() > 0 ? "; " + r.leftOut.get() + " region(s) and file(s) left for the swap to keep as they are" : ""));
             }
             if (!r.ok()) {
+                setAsideIncomplete(writing);
                 return 1;
             }
+            writing = null;  // complete
             if (a.one("--swap-into") != null) {
                 // Restored for a swap (the mods restore while the game goes on): on the disk for
                 // good before the swap renames it into place, so that after a power cut the world
@@ -1215,6 +1221,7 @@ final class ModCommands {
                     }
                     envOutput = output.getParent().resolve(FileOps.sanitizeStoreName(envName));
                 }
+                writing = commandLine && emptyOrMissing(envOutput) ? envOutput : null;
                 try (BackupStore env = BackupStore.openReadOnly((Path) linked.get("store_path"))) {
                     Restorer envRestorer = new Restorer(env, threads, quiet ? null : err::println);
                     envRestorer.onRegionProcessed = restoreProgress(progress, meter, true);
@@ -1226,8 +1233,10 @@ final class ModCommands {
                         meter.finish();
                     }
                     if (!er.ok()) {
+                        setAsideIncomplete(writing);
                         return 1;
                     }
+                    writing = null;
                 }
             }
             if (progress != null) {
@@ -1241,6 +1250,7 @@ final class ModCommands {
                 meter.finish();
             }
             err.println("Error: " + e.getMessage() + " " + RESTORE_ANYWAY);
+            setAsideIncomplete(writing);  // the disk filled up while it wrote (before: nothing written)
             return 1;
         } catch (IOException | RuntimeException e) {
             Log.exception("Restore failed: " + e.getMessage(), e);
@@ -1249,6 +1259,7 @@ final class ModCommands {
             }
             // Errors are shown even with -q, which only silences progress.
             err.println("Error: " + DiskFull.message(e, output, storePath));
+            setAsideIncomplete(writing);
             return 1;
         }
     }
@@ -1480,6 +1491,7 @@ final class ModCommands {
         }
         int version = snapshotNumber(a.positional().get(0), storePath);
         Path output = path(a.positional().get(1));
+        Path writing = emptyOrMissing(output) ? output : null;  // set aside if the restore fails (restore)
         List<String> patterns = a.all("--path");
         if (patterns.isEmpty()) {
             throw new Main.UsageException("--path is required");
@@ -1529,10 +1541,58 @@ final class ModCommands {
             if (!quiet) {
                 err.println("Restored selected files: " + (regions.size() + files.size() - failed) + " restored, " + failed + " failed");
             }
-            return r.ok() ? 0 : 1;
+            if (!r.ok()) {
+                setAsideIncomplete(writing);
+                return 1;
+            }
+            return 0;
         } catch (SpaceGuard.LowSpace e) {
             err.println("Error: " + e.getMessage() + " " + RESTORE_ANYWAY);
+            setAsideIncomplete(writing);
             return 1;
+        } catch (IOException | RuntimeException e) {
+            setAsideIncomplete(writing);
+            throw e;
+        }
+    }
+
+    /** Whether a restore's output folder is new: missing, or an empty folder. */
+    private static boolean emptyOrMissing(Path dir) {
+        if (dir == null || !Files.exists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return true;
+        }
+        if (!Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        try (java.util.stream.Stream<Path> entries = Files.list(dir)) {
+            return !entries.findAny().isPresent();
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * A command-line restore into a new folder failed: what it wrote is only part of the
+     * snapshot, so the folder is renamed {@code <name>.incomplete} (then -2, -3, ...), and
+     * nobody takes it for the restored world. A folder that held files before is left as it
+     * is (they and the restore's are mixed). Null, or nothing written: nothing to do.
+     */
+    private void setAsideIncomplete(Path dir) {
+        if (dir == null || emptyOrMissing(dir)) {
+            return;
+        }
+        Path target = dir.resolveSibling(dir.getFileName() + ".incomplete");
+        for (int i = 2; Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS); i++) {
+            target = dir.resolveSibling(dir.getFileName() + ".incomplete-" + i);
+        }
+        try {
+            Files.move(dir, target);
+            Log.warning("The failed restore's output was moved to " + target);
+            err.println("The restore is incomplete: what it could restore was moved to " + target
+                    + " (only part of the snapshot: not for use as it is; delete it when you no longer need it).");
+        } catch (IOException | RuntimeException e) {
+            err.println("The restore is incomplete: " + dir + " holds only part of the snapshot, not for use as it is"
+                    + " (it could not be renamed: " + e.getMessage() + ").");
         }
     }
 

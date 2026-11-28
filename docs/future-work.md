@@ -407,6 +407,38 @@ brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyon
   scripts, panels and services that would lose track of it, and a game started by a
   launcher has a login token and files the launcher sets up and removes for each start.
 
+## Stores in synced folders
+
+guide.md advises against a store in a cloud-synced folder. A simulation
+(tests/ci/test_synced_store.py; no real sync tool) shows what a second computer sees: a
+sync tool copies each file on its own, so the database can be from one moment and the
+snapshot files from another. That much is safe: a snapshot whose rows have not arrived
+fails `verify` and its restore, and one whose files have not arrived is not listed. Beyond
+that:
+
+- **Snapshot files from another copy of the store.** When two computers both back up into
+  their copies of one store and the sync tool merges them, it keeps one computer's
+  `store.db` (the other's becomes a conflict copy, which the engine ignores) and every
+  snapshot file of both, since the time in their names differs: two `<time>_N.json` files
+  for the same snapshot N. `BackupStore.manifestFiles` keeps whichever the folder lists
+  last, which depends on the filesystem, and the payload names versions, not hashes, so
+  nothing ties a snapshot file to the database that wrote it. With the other computer's
+  database, `verify --deep` passes and the restore mixes the two worlds without a word.
+  The computer whose database was lost cannot have its snapshot back anyway, but the one
+  kept can be read through the other's file too, so even the surviving backup restores
+  wrong. The test keeps this as an expected failure (it passes only when the folder order happens to suit both of its merges). The fix: the database records each
+  snapshot's file name when it is written (a `store_meta` key per snapshot, or a table: a
+  format change), the engine reads only the file its database wrote and names the others
+  ("from another copy of this store: a sync conflict?"), and a snapshot two files claim
+  with no record (made before the fix) is refused rather than guessed. Every writer of
+  snapshot files needs it: backups, cut-off partials, the private part, part moves,
+  edits, mirrors, `recover`, imports. A cheaper first step: refuse any snapshot number two
+  files claim, which turns the silent mix into a refusal.
+- **A run with real sync tools on two computers** (OneDrive, iCloud Drive, Google Drive,
+  Dropbox): what each names its conflict copies (the simulation uses Dropbox's style), in
+  what order it uploads a backup's files, and whether one renames or locks a file while
+  the other computer reads the store.
+
 ## Testing
 
 - **portablemc 5.** The client tests launch games with portablemc 4.4 (pinned below 5).

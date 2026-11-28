@@ -92,7 +92,8 @@ def test_snapshot_files_synced_before_the_database_are_refused(tmp_path):
     assert code != 0 and 'missing' in out, out
     restored = tmp_path / 'restored-1'
     code, out = run(view, 'restore', '1', str(restored))
-    assert code != 0 and 'missing' in out, out  # (what it could restore stays in the folder)
+    assert code != 0 and 'missing' in out, out
+    assert not restored.exists() and (tmp_path / 'restored-1.incomplete').is_dir(), 'the failed restore was not set aside'
     code, out = run(view, 'restore', '0', str(tmp_path / 'restored-0'))
     assert code == 0 and same(a, tmp_path / 'restored-0'), out
 
@@ -112,10 +113,10 @@ def test_a_database_synced_before_the_snapshot_files_lists_only_what_it_can_rest
     assert code == 0 and same(a, tmp_path / 'restored-0'), out
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'Snapshot files from another copy of the store: the two computers\' snapshot 1 files '
-    'sit side by side and the one read is chosen by directory order, the same in both merges, so with the '
-    'other computer\'s database the restore mixes the two worlds'))
+@pytest.mark.xfail(strict=False, reason=(
+    'future-work.md "Stores in synced folders", snapshot files from another copy of the store: the two computers\' snapshot 1 files '
+    'sit side by side and the one read is chosen by directory order, so with the other computer\'s database '
+    'the restore mixes the two worlds (passes only when the order happens to suit both merges)'))
 def test_both_computers_backing_up_into_one_synced_store(tmp_path):
     """Both computers back up into their copies of the same store, then the sync tool merges
     them, keeping one computer's database (the other's becomes a conflict copy, which the

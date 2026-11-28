@@ -94,7 +94,7 @@ Snapshot 0: 297 of 300 chunks and 1 of 1 files present, 0 damaged: INCOMPLETE
 ```
 
 The complete snapshots restore as before. An incomplete one fails its restore where it
-reaches what is lost, but `restore-files` still restores chosen files and folders from it,
+reaches what is lost (what it wrote is set aside as `<folder>.incomplete`), but `restore-files` still restores chosen files and folders from it,
 and an earlier snapshot may hold the lost chunks. Damage SQLite cannot see (a changed byte
 inside the stored data) is found by the hashes recorded at backup time, but cannot be
 repaired from the store; keeping a copy of the store on another drive is the remedy. A
@@ -334,6 +334,10 @@ dragonbackup --store dragon_backups/world restore 42 restored-world
 
 restores snapshot 42 into the new folder `restored-world`. To use it, stop the server (or
 close the world), move the old world folder away and put the restored one in its place.
+If the restore fails (an incomplete snapshot, a full disk), what it wrote into a new or
+empty folder is moved to `restored-world.incomplete` (then `.incomplete-2`, ...), so it is
+not taken for the restored world; a folder that held files before is left as it is. The
+same goes for `restore-files`.
 `--restore-environment` also restores the environment snapshot made with it, into a
 folder next to the restored world. An environment holds mods and scripts, which run when
 the game starts, so restoring one (this way, or from an environment store) needs

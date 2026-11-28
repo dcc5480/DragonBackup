@@ -124,13 +124,17 @@ def test_names_differing_only_in_case_are_never_written_over_each_other(tmp_path
     APFS image: tests/fixtures/case-names-store.tar.gz) holds config/Mod.cfg and
     config/mod.cfg, and files in Data/ and data/. Restored to a disk that does not (Windows,
     macOS by default), the second of the two files would replace the first without a word:
-    it is refused by name instead and the restore fails, with everything else restored
-    (Data/ and data/ become one folder, which loses nothing). Elsewhere both are restored."""
+    it is refused by name instead and the restore fails, with everything else restored (and
+    set aside as restored.incomplete; Data/ and data/ become one folder, which loses
+    nothing). Elsewhere both are restored."""
     with tarfile.open(REPO / 'tests' / 'fixtures' / 'case-names-store.tar.gz') as t:
         t.extractall(tmp_path)
     store, out = tmp_path / 'store', tmp_path / 'restored'
     proc = cli('--store', str(store), 'restore', '0', str(out))
     folds = os.path.exists(str(tmp_path).swapcase()) and os.path.samefile(tmp_path, str(tmp_path).swapcase())
+    if folds:
+        assert not out.exists(), 'a failed restore is set aside'
+        out = tmp_path / 'restored.incomplete'
     assert (out / 'config' / 'Mod.cfg').read_text() == 'upper'
     assert (out / 'Data' / 'one.txt').read_text() == 'one' and (out / 'data' / 'two.txt').read_text() == 'two'
     assert (out / 'keep.txt').read_text() == 'keep'
