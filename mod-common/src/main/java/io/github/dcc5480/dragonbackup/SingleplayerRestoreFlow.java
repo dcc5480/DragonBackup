@@ -8,8 +8,9 @@ package io.github.dcc5480.dragonbackup;
  * <ol>
  *   <li>From the moment the restore starts, its screen covers the world ({@link #coversWorld}),
  *       with the progress and a Cancel button: nothing done in the world meanwhile would be
- *       kept. From 1.14 on the screen pauses the game (the server still runs the mod's
- *       tasks); before, pausing would stop those too, so it does not.</li>
+ *       kept. The screen pauses the game: from 1.14 on, the paused server still runs the
+ *       mod's tasks; before, it would not, so there the server thread runs those tasks and
+ *       nothing else until the restore ends or leaves the world ({@link ServerHold}).</li>
  *   <li>The restore task prepares the restored world, then the platform calls
  *       {@link #requestLeave}.</li>
  *   <li>On the next client tick the client leaves the world, as the pause menu's "Save and

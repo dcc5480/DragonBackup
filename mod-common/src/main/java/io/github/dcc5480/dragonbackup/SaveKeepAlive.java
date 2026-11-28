@@ -69,23 +69,7 @@ public final class SaveKeepAlive implements AutoCloseable {
      */
     public static SaveKeepAlive begin(final Object server, String... fieldNames) {
         since = Math.max(1, millis());
-        Field found = null;
-        if (server != null && fieldNames != null) {
-            for (Class<?> c = server.getClass(); c != null && found == null; c = c.getSuperclass()) {
-                for (String name : fieldNames) {
-                    try {
-                        Field f = c.getDeclaredField(name);
-                        if (f.getType() == long.class) {
-                            f.setAccessible(true);
-                            found = f;
-                            break;
-                        }
-                    } catch (NoSuchFieldException | RuntimeException e) {
-                        // not this name, or not this class
-                    }
-                }
-            }
-        }
+        Field found = longField(server, fieldNames);
         long at = 0;
         if (found != null) {
             try {
@@ -120,6 +104,27 @@ public final class SaveKeepAlive implements AutoCloseable {
         }
         testDelay();
         return keepAlive;
+    }
+
+    /** A long field of the server's class or its superclasses, by the first of its names found (made accessible), or null. */
+    static Field longField(Object server, String... names) {
+        if (server == null || names == null) {
+            return null;
+        }
+        for (Class<?> c = server.getClass(); c != null; c = c.getSuperclass()) {
+            for (String name : names) {
+                try {
+                    Field f = c.getDeclaredField(name);
+                    if (f.getType() == long.class) {
+                        f.setAccessible(true);
+                        return f;
+                    }
+                } catch (NoSuchFieldException | RuntimeException e) {
+                    // not this name, or not this class
+                }
+            }
+        }
+        return null;
     }
 
     /**

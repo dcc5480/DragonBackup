@@ -126,8 +126,23 @@ The adapter also:
    crosses an API change (Fabric 1.19-1.19.4 and Forge 1.19-1.19.4 buttons, Fabric 1.20.2's
    background) the screen tries the newer call and falls back to the older.
 
-Minecraft versions without a server-thread executor (1.7.10 and older) queue tasks in a
-`ServerTaskQueue` and run them from the server tick.
+Minecraft versions without a server-thread executor (1.7.10 and older), and Forge
+1.8.9-1.12.2, queue tasks in a `ServerTaskQueue` and run them from the server tick.
+
+While a singleplayer restore is prepared, its screen pauses the game so that the world
+stands still under it (nothing done there meanwhile would be kept, and a player who cannot
+act could be hurt). From 1.14 on the paused integrated server still runs the mod's tasks.
+Before, it runs none of them (1.8.9-1.12.2's own task queue runs while paused, but 1.7.10
+and older have none), so on Forge 1.5.2-1.12.2 `ServerHold` holds the server thread as a
+server tick ends, once the screen is up: it runs the restore's tasks as they come and
+nothing else (`ServerTaskQueue.runWhile`) until the restore ends, leaves the world, or the
+game asks the server to stop; the screen pauses the game while it does
+(`ServerHold.held`), so the player's own game stands still too. Only when nobody else has
+joined the world (open to LAN, the game does not pause either). Held, the server's loop
+falls behind and before 1.13 would run every tick it missed in one go: on 1.8.9-1.12.2 the
+time of its last pass (`currentTime`) moves on with the hold, so none are missed; 1.7.10 and
+older keep that time in a local variable, so the time of its last "Can't keep up" warning is
+moved back instead, and the loop runs 2 s of them at most.
 
 ### Version differences within a loader
 

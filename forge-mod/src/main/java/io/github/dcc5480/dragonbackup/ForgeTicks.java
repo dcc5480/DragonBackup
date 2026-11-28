@@ -11,11 +11,13 @@ public class ForgeTicks {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
-        ForgeServerPlatform platform = ForgeServerPlatform.of(MinecraftServer.getServer());
+        final MinecraftServer server = MinecraftServer.getServer();
+        ForgeServerPlatform platform = ForgeServerPlatform.of(server);
         if (platform == null) {
             return;
         }
         platform.tasks.runPending();
+        ServerHold.atTickEnd(platform, server, platform.tasks, server::isServerRunning);  // while a restore's screen covers the world
         BackupScheduler.onServerTick(platform);
     }
 }

@@ -74,6 +74,14 @@ public class AutopilotTicks implements ITickHandler {
                 mc.theWorld.sendQuittingDisconnectingPacket();
                 mc.loadWorld((WorldClient) null);
                 mc.displayGuiScreen(new GuiMainMenu());
+            } else if ("screen".equals(op)) {
+                log("ack " + id + " ok screen " + (mc.currentScreen == null ? "none" : mc.currentScreen.getClass().getSimpleName()));
+                return;
+            } else if ("press".equals(op)) {
+                if (!press(mc.currentScreen, argument)) {
+                    log("ack " + id + " error no active button " + argument);
+                    return;
+                }
             } else if ("quit".equals(op)) {
                 mc.shutdown();
             } else {
@@ -94,6 +102,42 @@ public class AutopilotTicks implements ITickHandler {
     @Override
     public String getLabel() {
         return "dragonbackup-autopilot";
+    }
+
+    /** Presses the screen's enabled button with this text, as a click would (buttonList and actionPerformed: by their run time names, then their development ones). */
+    private static boolean press(net.minecraft.client.gui.GuiScreen screen, String text) throws Exception {
+        if (screen == null) {
+            return false;
+        }
+        java.lang.reflect.Field list = null;
+        for (String name : new String[] {"field_73887_h", "buttonList"}) {
+            try {
+                list = net.minecraft.client.gui.GuiScreen.class.getDeclaredField(name);
+                list.setAccessible(true);
+                break;
+            } catch (NoSuchFieldException e) {
+                // not this name
+            }
+        }
+        if (list == null) {
+            return false;
+        }
+        for (Object o : (java.util.List<?>) list.get(screen)) {
+            net.minecraft.client.gui.GuiButton button = (net.minecraft.client.gui.GuiButton) o;
+            if (button.enabled && text.equals(button.displayString)) {
+                for (String name : new String[] {"func_73875_a", "actionPerformed"}) {
+                    try {
+                        java.lang.reflect.Method m = net.minecraft.client.gui.GuiScreen.class.getDeclaredMethod(name, net.minecraft.client.gui.GuiButton.class);
+                        m.setAccessible(true);
+                        m.invoke(screen, button);
+                        return true;
+                    } catch (NoSuchMethodException e) {
+                        // not this name
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static String readRequest() {

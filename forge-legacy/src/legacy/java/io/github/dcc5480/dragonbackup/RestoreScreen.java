@@ -9,8 +9,8 @@ import java.util.List;
 /**
  * The restore screen (see {@link SingleplayerRestoreFlow}): what the restore is doing, a
  * progress bar and Cancel while it is prepared over the world, then the message alone while
- * it is swapped in. It does not pause the game: before 1.13 a paused integrated server runs
- * no tasks, and the restore needs the server to pause saving.
+ * it is swapped in. While a restore is prepared it pauses the game once the integrated server
+ * runs only the restore's tasks (ServerHold): before 1.14 a paused server runs none of them.
  */
 class RestoreScreen extends GuiScreen {
     private GuiButton cancel;
@@ -73,9 +73,10 @@ class RestoreScreen extends GuiScreen {
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
 
+    /** While a restore is prepared, once the server runs only its tasks (ServerHold): the world stands still. */
     @Override
     public boolean doesGuiPauseGame() {
-        return false;
+        return ServerHold.held();
     }
 
     @Override
