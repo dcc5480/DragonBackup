@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -123,9 +124,11 @@ def minecraft_of(f: dict) -> str | None:
     return max(versions, key=lambda v: tuple(map(int, v.split('.')))) if versions else None
 
 
-def pick_pair(files: list, gap: int):
-    """An older and the newest version of a pack with server packs, of one Minecraft version."""
-    usable = [f for f in files if f.get('serverPackFileId') and f.get('releaseType') in (1, 2) and minecraft_of(f)]
+def pick_pair(files: list, gap: int, minecraft: str | None = None):
+    """An older and the newest version of a pack with server packs, of one Minecraft version
+    (minecraft: of that one, where the pack has moved on since)."""
+    usable = [f for f in files if f.get('serverPackFileId') and f.get('releaseType') in (1, 2) and minecraft_of(f)
+              and minecraft in (None, minecraft_of(f))]
     usable.sort(key=lambda f: f['fileDate'])
     if len(usable) < 2:
         return None, 'fewer than two versions with a server pack'
@@ -191,7 +194,9 @@ def loader_of(manifest_json: dict):
         for candidate in candidates:
             url = f'{fetch.FORGE_MAVEN}/{candidate}/forge-{candidate}-installer.jar'
             try:
-                urllib.request.urlopen(urllib.request.Request(url, method='HEAD'), timeout=30)
+                # (Forge's Maven refuses Python's own User-Agent: every name would seem missing)
+                urllib.request.urlopen(urllib.request.Request(url, method='HEAD', headers={'User-Agent': fetch.USER_AGENT}),
+                                       timeout=30)
                 return 'forge', candidate, mc
             except Exception:
                 continue
@@ -323,7 +328,7 @@ def run_pack(pack: dict, args, out: Path) -> dict:
     row = {'id': pack['id'], 'name': pack['name'], 'downloads': pack.get('downloadCount')}
     if pack.get('allowModDistribution') is False:  # its files have no download link; asking for one is refused (403)
         return {**row, 'skipped': 'its author allows no downloads through the API'}
-    pair, why = pick_pair(files_of(pack['id']), args.gap)
+    pair, why = pick_pair(files_of(pack['id']), args.gap, args.minecraft)
     if not pair:
         return {**row, 'skipped': why}
     work = out / f'pack-{pack["id"]}'
@@ -375,7 +380,9 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             except (RuntimeError, TimeoutError) as e:
                 # The pack's own server does not start (a dead download site, a mod's crash): not
                 # Dragon Backup's; the server's log is kept (OUT/logs/).
-                return {**row, 'skipped': f'the server of {v["file"]} does not start: {e}'[:400]}
+                why = str(e).replace(str(work / 'server' / 'harness-server.log'),
+                                     str(out / 'logs' / str(pack['id']) / 'harness-server.log'))  # (the kept copy)
+                return {**row, 'skipped': f'the server of {v["file"]} does not start: {why}'[:400]}
             start_s = round(time.monotonic() - started, 1)
             if tuple(map(int, mc.split('.')[:2])) >= (1, 14):
                 server.command('forceload add -96 -96 95 95')
@@ -412,7 +419,9 @@ def run_pack(pack: dict, args, out: Path) -> dict:
         row['ok'] = all(s['backup_ok'] for s in steps) and all(v in ('ok', 'exact') for v in checks.values())
         return row
     except Exception as e:
-        return {**row, 'error': f'{type(e).__name__}: {e}'[:500]}
+        frames = [f for f in traceback.extract_tb(e.__traceback__) if Path(f.filename).resolve().is_relative_to(REPO)]
+        where = '; '.join(f'{Path(f.filename).name}:{f.lineno} {f.name}' for f in frames[-3:])  # in our code
+        return {**row, 'error': f'{type(e).__name__}: {e} (at {where})'[:500]}
     finally:
         # A server that did not start, or a step that failed, may still run: stopped (killed if it
         # does not stop) before its folder goes.
@@ -465,7 +474,7 @@ def main():
         packs = random.Random(args.seed).sample(packs, args.sample)
     if args.list:
         for pack in packs:
-            pair, why = pick_pair(files_of(pack['id']), args.gap)
+            pair, why = pick_pair(files_of(pack['id']), args.gap, args.minecraft)
             print(f'{pack["id"]}  {pack["name"][:40]:40}  ' + (why if not pair else
                   f'{minecraft_of(pair[1])}: {pair[0]["displayName"][:30]} -> {pair[1]["displayName"][:30]}'))
         return 0

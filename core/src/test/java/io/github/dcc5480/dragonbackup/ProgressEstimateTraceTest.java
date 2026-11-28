@@ -25,11 +25,15 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * (tools/progress_check.py records them and runs this with DRAGONBACKUP_PROGRESS_TRACES set
  * to their folder; skipped otherwise). From the first minute on (or a quarter of the
  * operation, if it is shorter), while more than 5 s remain, each estimate must be within a
- * factor of 2 of the time that really remained, as the mods meet these operations: a first
- * backup with nothing measured before, the next one, a first restore after it, and the next.
+ * factor of 2 of the time that really remained (2.5 for an operation under 30 s, whose early
+ * estimates rest on a few seconds of progress and whose time left barely shows), as the mods
+ * meet these operations: a first backup with nothing measured before, the next one, a first
+ * restore after it, and the next.
  */
 class ProgressEstimateTraceTest {
     private static final double FACTOR = 2;
+    private static final double SHORT_FACTOR = 2.5;
+    private static final long SHORT_MS = 30_000;
 
     @Test
     void estimatesStayWithinAFactorOfTwoOnRecordedOperations() throws IOException {
@@ -101,7 +105,8 @@ class ProgressEstimateTraceTest {
                 : String.format("%.2f (at %.0f s) to %.2f (at %.0f s)", worstLow, lowAt / 1000.0, worstHigh, highAt / 1000.0),
             unknown);
         report.add(line);
-        if (unknown > 0 || (checked > 0 && (worstLow < 1 / FACTOR || worstHigh > FACTOR))) {
+        double factor = end < SHORT_MS ? SHORT_FACTOR : FACTOR;
+        if (unknown > 0 || (checked > 0 && (worstLow < 1 / factor || worstHigh > factor))) {
             failures.add(line);
         }
         return e;

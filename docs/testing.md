@@ -200,7 +200,7 @@ python3 tools/kill_loop.py engine --rounds 150
 python3 tools/kill_loop.py engine --power --rounds 150
 python3 tools/kill_loop.py server --rounds 30
 python3 tools/kill_loop.py singleplayer --rounds 12      # a game window opens
-# The mods' time-left estimate on a large first backup and its restore: within a factor of 2
+# The mods' time-left estimate on a large first backup and its restore: within a factor of 2 (2.5 under 30 s)
 python3 tools/progress_check.py WORLD [--environment GAME_FOLDER]
 # macOS: the store, then the world, on case-sensitive APFS, HFS+, exFAT and FAT32 disk images,
 # and the world copied there as the mods copy it before a backup (cloned where the filesystem

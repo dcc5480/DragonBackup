@@ -5,8 +5,8 @@ Runs a first backup of WORLD (with its check, as the mods do) and a restore of i
 engine's progress file, as the mods run them, reads that file four times a second, and saves
 what it read as traces. Then core's ProgressEstimateTraceTest replays them through the mods'
 estimate (ProgressEstimate): from the first minute on (or a quarter of an operation that is
-shorter), each estimate must be within a factor of 2 of the time that really remained, on a
-first operation and with the rates measured on it. Default WORLD: the first LOTR snapshot
+shorter), each estimate must be within a factor of 2 of the time that really remained (2.5
+for an operation under 30 s), on a first operation and with the rates measured on it. Default WORLD: the first LOTR snapshot
 if this machine has it, else the ATM10 sample's Test1 with its environment. Only reads WORLD.
 """
 import argparse
@@ -96,7 +96,7 @@ def main():
     print(report.read_text() if report.exists() else proc.stdout[-3000:] + proc.stderr[-3000:])
     if proc.returncode == 0:
         shutil.rmtree(work, ignore_errors=True)
-        print('OK: every estimate within a factor of 2')
+        print('OK: every estimate within a factor of 2 (2.5 under 30 s)')
     else:
         print(f'FAILED (traces kept in {traces})')
     sys.exit(proc.returncode)

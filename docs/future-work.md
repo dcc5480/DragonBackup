@@ -434,6 +434,19 @@ that:
   snapshot files needs it: backups, cut-off partials, the private part, part moves,
   edits, mirrors, `recover`, imports. A cheaper first step: refuse any snapshot number two
   files claim, which turns the silent mix into a refusal.
+- **A database and a journal from different moments.** While a store is open, SQLite keeps
+  its latest commits in `store.db-wal`, and SQLite does not check that a WAL belongs to the
+  database beside it: a reader replays any WAL whose own checksums hold. A copy that brings
+  a newer `store.db` but leaves an older `store.db-wal` in place (a sync tool, or `rsync`
+  without `--delete`, after the source's WAL was removed) hands the new database the old
+  pages: on a 4.7 GB store (2026-11-28, an APFS clone) `quick_check` then failed and the
+  closing checkpoint cut the database back to the WAL's older size, losing every page
+  written since. A store is only safe to copy closed (no WAL), or with `store.db` and its
+  WAL taken at the same moment; a mirror (`mirrorFolders`) copies it safely while open.
+  (SQLite removes the WAL when the last connection closes, so only a copy taken while the
+  store was open carries one.) A possible guard: the engine records in a file beside the
+  database which WAL (its salts) goes with it, and a store opened with any other is
+  refused and the WAL set aside, rather than replayed.
 - **A run with real sync tools on two computers** (OneDrive, iCloud Drive, Google Drive,
   Dropbox): what each names its conflict copies (the simulation uses Dropbox's style), in
   what order it uploads a backup's files, and whether one renames or locks a file while

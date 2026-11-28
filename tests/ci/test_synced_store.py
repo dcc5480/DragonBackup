@@ -6,8 +6,10 @@ file both changed (the database). The guide advises against a store in a synced 
 check that what the second computer then sees never restores a wrong world without saying so.
 
 A database copied without the journal (store.db-wal) it was written with is the database as
-it was before that journal's changes (SQLite ignores a journal that is not its own), so the
-mixes below also stand for a copy made while a backup was writing.
+it was before that journal's changes, so the mixes below also stand for a copy made while a
+backup was writing. (A journal from another moment left beside it is another matter: SQLite
+replays any WAL whose own checksums hold, and old pages over a newer database damage it;
+future-work.md "Stores in synced folders".)
 """
 import shutil
 
