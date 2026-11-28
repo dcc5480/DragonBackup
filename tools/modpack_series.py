@@ -231,10 +231,12 @@ def install_pack(content: Path, server_root: Path, ours: Path) -> int:
     if mods.exists():
         shutil.rmtree(mods)
     mods.mkdir()
-    count = 0
-    for jar in (content / 'mods').glob('*.jar') if (content / 'mods').is_dir() else []:
-        shutil.copy2(jar, mods / jar.name)
-        count += 1
+    if (content / 'mods').is_dir():
+        # All of it: Forge 1.7.10-1.12 also loads mods/<Minecraft version>/ (where old packs keep
+        # libraries such as CodeChickenLib, which would otherwise be fetched from a dead site),
+        # and mods keep data in folders of their own there.
+        shutil.copytree(content / 'mods', mods, dirs_exist_ok=True)
+    count = sum(1 for jar in mods.glob('*.jar')) + sum(1 for jar in mods.glob('[0-9]*.[0-9]*/*.jar'))
     shutil.copy2(ours, mods / ours.name)
     for folder in content.iterdir():
         if folder.is_dir() and folder.name == 'libraries':
@@ -342,6 +344,11 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             content = extract(server_zip, work / 'downloads' / f'server-{step}' / 'content')
             versions.append({'file': f['displayName'], 'date': f['fileDate'], 'manifest': pack_manifest(client_zip),
                              'content': content})
+        for v in versions:
+            if any(v['content'].glob('mods/lwjgl3ify*.jar')):
+                # 1.7.10 on Java 17+: started through lwjgl3ify's own launcher (its forgePatches
+                # jar and argument file), not Forge's, which the harness runs.
+                return {**row, 'skipped': f'{v["file"]} runs on Java 17+ through lwjgl3ify, which the harness does not start'}
         loader, loader_version, mc = loader_of(versions[0]['manifest'])
         new_loader = loader_of(versions[1]['manifest'])
         if new_loader[0] != loader or new_loader[2] != mc:
