@@ -1567,6 +1567,8 @@ public class BackupProcess {
      * Its standard error is read apart (a notice there, or a JVM warning, must not end up in
      * the JSON) and only goes into the message when the command fails.
      */
+    private static final String HELPER_PREFIX = "[restore-helper] ";
+
     static String runStructuredMaintenanceCommand(
         List<String> command,
         long timeoutMinutes,
@@ -1609,6 +1611,14 @@ public class BackupProcess {
                 detail = (errors.toString().trim() + "\n" + output.toString().trim()).trim();
             }
             throw new IOException("Failed to " + action + ": " + (detail.isEmpty() ? "exit code " + process.exitValue() : detail));
+        }
+        // A swap's steps (what it moved, the chunks a chunk restore put back) go to the game log.
+        synchronized (errors) {
+            for (String line : errors.toString().split("\n")) {
+                if (line.startsWith(HELPER_PREFIX)) {
+                    Log.info("{}", line.substring(HELPER_PREFIX.length()));
+                }
+            }
         }
 
         return output.toString();

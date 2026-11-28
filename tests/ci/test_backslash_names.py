@@ -87,12 +87,15 @@ def test_store_from_linux_keeps_working_on_this_system(tmp_path):
     """A store made on Linux or macOS (tests/fixtures/posix-names-store.tar.gz), carried to
     this system. On Windows a backslash name becomes folders, as the mod that wrote it
     meant, and 'data/minecraft:overworld.dat' (which Windows cannot hold) is refused by
-    name while the rest is restored; elsewhere every name is kept and the restore
-    validates. Backups continue in the same store."""
+    name while the rest is restored (and set aside as restored.incomplete); elsewhere every
+    name is kept and the restore validates. Backups continue in the same store."""
     with tarfile.open(REPO / 'tests' / 'fixtures' / 'posix-names-store.tar.gz') as t:
         t.extractall(tmp_path)
     store, out = tmp_path / 'store', tmp_path / 'restored'
     proc = cli('--store', str(store), 'restore', '0', str(out))
+    if WINDOWS:  # the failed restore is set aside: what it restored is there
+        assert not out.exists()
+        out = tmp_path / 'restored.incomplete'
     stats = out / 'Mod statistics' if WINDOWS else out / 'Mod statistics\\'
     notes = out / 'notes' / 'today.txt' if WINDOWS else out / 'notes\\today.txt'
     assert (stats / 'player 1234.dat').read_bytes() == b'stats'

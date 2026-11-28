@@ -357,6 +357,11 @@ class ServerGame:
     def stop(self):
         self.game.stop()
 
+    def save(self):
+        """Everything the world holds, on the disk."""
+        mark = self.command('save-all flush')
+        self.wait_log(r'Saved the game', 120, mark)
+
     def jvm_pid(self):
         return self.game.process.pid
 
@@ -406,6 +411,12 @@ class ClientGame:
 
     def command(self, text: str) -> int:
         return self.game.command(text)
+
+    def save(self):
+        """Everything the world holds, on the disk: singleplayer has no save-all, and the save of
+        leaving the world waits for its chunks' writes."""
+        self.game.leave_world()
+        self.game.open_world(self.WORLD)
 
     def wait_log(self, pattern: str, timeout: float, start: int) -> str:
         return self.game.wait_log(pattern, timeout=timeout, start=start)
@@ -475,8 +486,7 @@ class GameLoop:
         (self.root / 'config' / 'killmark.txt').write_text(str(self.token))
         (self.root / 'killdata').mkdir(exist_ok=True)
         (self.root / 'killdata' / 'killmark.txt').write_text(str(self.token))
-        self.game.command('save-all flush')
-        time.sleep(1)
+        self.game.save()  # the block on the disk with the file before anything can be killed
 
     def world_token(self):
         from harness.world import block_at
@@ -559,9 +569,7 @@ class GameLoop:
         if not wait_until_gone(str(self.root)):
             raise AssertionError(f'{label}: an engine or helper of this game was still running after 10 minutes')
         self.game.start()
-        self.game.command('save-all flush')
-        time.sleep(1)
-        self.game.stop()
+        self.game.stop()  # (stopping saves)
         file_token, block_token = self.world_token()
         allowed = {self.before} | ({self.world_tokens[self.target[1]]} if self.target and self.target[0] == 'world' else set())
         if file_token not in allowed:

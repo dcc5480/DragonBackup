@@ -6,7 +6,8 @@ The first world opened says once that backups inside the game folder go with it 
 launcher deletes the pack; a world without backups says so (list, info, restore); help comes a page at a time, and
 help <command> (or <command> help) explains one; /dragonbackup cancel stops a running
 backup (no snapshot), and drops a start all waiting for confirmation; restore cancel stops
-a restore waiting for confirmation or being prepared (the world stays open); a restore
+a restore waiting for confirmation or being prepared (the world stays open; on Forge 1.12.2
+and older, where the restore screen covers the chat, its Cancel button does); a restore
 waiting for confirmation is forgotten when the world closes; /dragonbackup mark takes a
 chunk range's corners from where the player stands (tp moves the player between them);
 and the world a restore replaced is kept until the second backup after it. On Fabric the
@@ -22,7 +23,7 @@ import pytest
 from harness.client import (TestClient, built_autopilot_jar, built_forge_1122_autopilot_jar, built_forge_1710_autopilot_jar,
                             install_world)
 from harness.server import (REPO, TestServer, built_fabric_mod_jar, built_forge_1122_mod_jar, built_forge_1710_mod_jar,
-                            fabric_api_jar_for, fabric_runtime_versions)
+                            fabric_api_jar_for, fabric_runtime_versions, held_lock)
 
 FABRIC = sorted(fabric_runtime_versions(), key=lambda v: [int(p) for p in v.split('.')])
 FABRIC_TARGETS = sorted({FABRIC[0], '1.20.1' if '1.20.1' in FABRIC else FABRIC[len(FABRIC) // 2], FABRIC[-1]},
@@ -48,6 +49,11 @@ def wait_chat(client, mark, pattern, timeout=60):
             return found[0]
         time.sleep(0.2)
     raise AssertionError(f'no chat line matching {pattern!r}')
+
+
+def holds_server(loader, mc_version):
+    """Forge 1.5.2-1.12.2: the server thread runs only the restore's work while it is prepared (ServerHold)."""
+    return loader == 'forge' and [int(p) for p in mc_version.split('.')] < [1, 13]
 
 
 def make_client(tmp_path, loader, mc_version):
@@ -124,11 +130,21 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         mark = client.command('dragonbackup restore confirm')
         wait_chat(client, mark, r'No pending restore')
 
-        # A restore being prepared, cancelled: the world stays open.
+        # A restore being prepared, cancelled: the world stays open. On Forge 1.12.2 and older
+        # the server runs only the restore's work meanwhile (it would run a typed command only
+        # after), and the restore screen covers the chat: its Cancel button, pressed while the
+        # store is held (as by another program) so the restore is still waiting then.
         mark = client.command('dragonbackup restore 0')
         wait_chat(client, mark, r'restore confirm within 10m')
-        mark = client.command('dragonbackup restore confirm')
-        client.command('dragonbackup restore cancel')
+        if holds_server(loader, mc_version):
+            with held_lock(next(client.root.glob('dragon_backups/**/write.lock'))):
+                mark = client.command('dragonbackup restore confirm')
+                client.wait_log(r'The world stands still while the restore is prepared', timeout=120, start=mark)
+                client.request('press', 'Cancel')
+                client.wait_log(r'Restore cancelled by|event left', timeout=300, start=mark)
+        else:
+            mark = client.command('dragonbackup restore confirm')
+            client.command('dragonbackup restore cancel')
         client.wait_log(r'Restore cancelled by|event left', timeout=300, start=mark)
         time.sleep(3)
         with client._lock:

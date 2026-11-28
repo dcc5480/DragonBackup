@@ -17,8 +17,8 @@ tmp/.env), only those whose versions have a server pack (the files the pack's au
 for servers); the loader version comes from the pack's manifest, the server is installed by
 the test harness, and the mod built for that loader and Minecraft version is added. Nothing
 from a pack is run but its mods and their configs, in the server the harness starts. A pack
-whose two versions differ in Minecraft version, or for which no mod jar exists, is skipped,
-saying why.
+whose two versions differ in Minecraft version, for which no mod jar exists, or whose author
+allows no downloads through the API, is skipped, saying why.
 
 Downloads, servers and stores go under OUT (default tmp/modpacks/<time>), removed after each
 pack unless --keep; results in OUT/report.json and OUT/report.txt (they name the packs). Large packs take 5 to 30 minutes each and 1 to 4 GB while they run.
@@ -321,6 +321,8 @@ def stats(store: Path, version: int) -> dict:
 
 def run_pack(pack: dict, args, out: Path) -> dict:
     row = {'id': pack['id'], 'name': pack['name'], 'downloads': pack.get('downloadCount')}
+    if pack.get('allowModDistribution') is False:  # its files have no download link; asking for one is refused (403)
+        return {**row, 'skipped': 'its author allows no downloads through the API'}
     pair, why = pick_pair(files_of(pack['id']), args.gap)
     if not pair:
         return {**row, 'skipped': why}

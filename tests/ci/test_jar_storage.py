@@ -462,10 +462,13 @@ def test_recompression_undone_keeps_entries_as_in_the_jar_again(tmp_path):
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
+    left = recompress(store, '--undo', '--seconds', '0')['groups_left']  # (the killed run may have finished)
     undone = recompress(store, '--undo')
     assert undone['groups_left'] == 0 and undone['stopped_by'] is None, undone
+    assert undone['groups'] == left, (undone, left)
+    if STANDARD_ZLIB and left:
+        assert undone['entries'] > 0, undone
     if STANDARD_ZLIB:
-        assert undone['groups'] >= 1 and undone['entries'] > 0, undone
         assert edited not in held_bytes(store), 'its first version is kept compressed again'
         assert abs(stored() - kept) < kept * 0.02, (stored(), kept)  # the diffs of its later versions stay
     assert recompress(store, '--undo')['groups'] == 0
@@ -473,7 +476,7 @@ def test_recompression_undone_keeps_entries_as_in_the_jar_again(tmp_path):
     again = recompress(store)
     assert again['groups_left'] == 0, again
     if STANDARD_ZLIB:
-        assert again["groups"] >= undone["groups"] and stored() < kept, again  # (the killed run did some)
+        assert again["groups"] >= undone["groups"] and stored() < kept, again  # (the killed run did some or all)
     check_all(tmp_path, store, expected, label='again')
     with db(store) as c:
         assert c.execute('PRAGMA freelist_count').fetchone()[0] == 0
@@ -504,12 +507,16 @@ def test_a_partly_recompressed_store_undoes_and_recompresses_whole(tmp_path):
 
     add_jars(1_000_000)  # mixed: the first backup's groups recompressed, these (new content) as in the jar
     undone = recompress(store, '--undo')
-    assert undone['groups_left'] == 0 and undone['groups'] == first['groups'], (undone, first)
+    assert undone['groups_left'] == 0, undone
+    if STANDARD_ZLIB:  # (elsewhere the entries stay as in the jar: nothing to undo)
+        assert undone['groups'] == first['groups'], (undone, first)
     assert recompress(store, '--undo')['groups'] == 0
     check_all(tmp_path, store, expected, label='undone')
 
     again = recompress(store)
-    assert again['groups_left'] == 0 and again['groups'] > first['groups'], (again, first)  # the added jars' too
+    assert again['groups_left'] == 0, again
+    if STANDARD_ZLIB:
+        assert again['groups'] > first['groups'], (again, first)  # the added jars' too
     assert recompress(store)['groups'] == 0
     check_all(tmp_path, store, expected, label='recompressed')
 
