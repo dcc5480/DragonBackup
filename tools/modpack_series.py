@@ -21,7 +21,8 @@ whose two versions differ in Minecraft version, for which no mod jar exists, or 
 allows no downloads through the API, is skipped, saying why.
 
 Downloads, servers and stores go under OUT (default tmp/modpacks/<time>), removed after each
-pack unless --keep; results in OUT/report.json and OUT/report.txt (they name the packs). Large packs take 5 to 30 minutes each and 1 to 4 GB while they run.
+pack unless --keep; results in OUT/report.json and OUT/report.txt (they name the packs). Large packs take 5 to 30 minutes each and up to about 6 GB while they
+run (a 2 GB server, the two versions unpacked, and the stores).
 
 A pack's mods are other people's code. On macOS each server runs in a sandbox (--no-sandbox: not):
 no outgoing connections but to localhost, nothing written outside its pack's folder and the
@@ -344,6 +345,9 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             content = extract(server_zip, work / 'downloads' / f'server-{step}' / 'content')
             versions.append({'file': f['displayName'], 'date': f['fileDate'], 'manifest': pack_manifest(client_zip),
                              'content': content})
+            if not args.keep:  # unpacked and read: a large pack's zips are gigabytes of the disk it needs
+                server_zip.unlink()
+                client_zip.unlink()
         for v in versions:
             if any(v['content'].glob('mods/lwjgl3ify*.jar')):
                 # 1.7.10 on Java 17+: started through lwjgl3ify's own launcher (its forgePatches

@@ -117,19 +117,20 @@ def builtin_steps(args) -> list:
                   '--work', '{out}/large-work', '--report', '{out}/large-report.txt']),
         # Mod jars of a pack's eight releases through the engine (no mod is run): store format 13 on
         # this OS. Downloads about 10 GB from CurseForge (needs its key), so only when named.
-        dict(name='jar-series', group='large', optional=True, curseforge=True, disk_gb=6,
+        # 4.1 GB at most (measured): one release's download and jars, the store and one restore.
+        dict(name='jar-series', group='large', optional=True, curseforge=True, disk_gb=5,
              cmd=[py, 'tools/jar_series.py', '--out', '{out}/jar-series']),
         # Packs run as servers, updated to a newer version, both stores verified and each world
         # snapshot restored exactly: 20 of the 100 most popular (others skip themselves, saying
         # why). Their mods are other people's code, unsandboxed but on macOS, and the packs
         # download from CurseForge (its key), 1-4 GB each, removed as it goes: only when named.
-        dict(name='modpack-series', group='large', optional=True, curseforge=True, disk_gb=8,
+        dict(name='modpack-series', group='large', optional=True, curseforge=True, disk_gb=6,
              cmd=[py, 'tools/modpack_series.py', '--top', '100', '--sample', '20', '--unsandboxed',
                   '--out', '{out}/modpack-series']),
         dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
              cmd=[py, 'tools/full_disk.py', '--out', '{out}/full-disk']),
-        # --big: a 4 GB file and its restore onto a FAT32 disk image.
-        dict(name='filesystems', group='disk', platforms=['darwin'], disk_gb=10,
+        # --big: a FAT32 disk image a 4 GB file is restored onto (4.1 GB at most, measured).
+        dict(name='filesystems', group='disk', platforms=['darwin'], disk_gb=5,
              cmd=[py, 'tools/filesystems.py', '--big', '--work', '{out}/filesystems']),
         dict(name='progress-check', group='large', inputs=[lotr[0]],
              cmd=[py, 'tools/progress_check.py', lotr[0], '--work', '{out}/progress-check']),
