@@ -532,20 +532,33 @@ def _local_jdks():
     return [c for c in candidates if c.exists()]
 
 
+# Temurin 8 from 8u482 on is built for macOS 11 and later: its AWT links JavaNativeFoundation
+# where macOS 10.15 does not have it, so a game that touches AWT (ImageIO for a world's icon)
+# crashes. 8u472 is the last one built for 10.9 and later.
+OLD_MACOS_JDK8 = 'jdk8u472-b08'
+
+
+def _old_macos() -> bool:
+    return platform.system() == 'Darwin' and int(platform.mac_ver()[0].split('.')[0] or 11) < 11
+
+
 def _download_jdk(major: int) -> Path:
     system = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'windows'}[platform.system()]
     machine = platform.machine().lower()
     archs = ['aarch64', 'x64'] if machine in ('arm64', 'aarch64') else ['x64']
+    pinned = OLD_MACOS_JDK8 if major == 8 and _old_macos() else None
+    name = f'temurin-{pinned}' if pinned else f'temurin-{major}'
     last_error = None
     for arch in archs:  # Java 8 has no macOS aarch64 build; fall back to x64 (Rosetta)
-        url = f'https://api.adoptium.net/v3/binary/latest/{major}/ga/{system}/{arch}/jdk/hotspot/normal/eclipse'
-        archive = CACHE / 'jdks' / (f'temurin-{major}-{system}-{arch}' + ('.zip' if system == 'windows' else '.tar.gz'))
+        url = (f'https://api.adoptium.net/v3/binary/version/{pinned}/{system}/{arch}/jdk/hotspot/normal/eclipse' if pinned
+               else f'https://api.adoptium.net/v3/binary/latest/{major}/ga/{system}/{arch}/jdk/hotspot/normal/eclipse')
+        archive = CACHE / 'jdks' / (f'{name}-{system}-{arch}' + ('.zip' if system == 'windows' else '.tar.gz'))
         try:
             download(url, archive)
         except Exception as e:  # noqa: BLE001 - try the next architecture
             last_error = e
             continue
-        target = CACHE / 'jdks' / f'temurin-{major}-{arch}'
+        target = CACHE / 'jdks' / f'{name}-{arch}'
         existing = _javas_in(target)
         if existing:
             # Already installed (its version check failed, e.g. timed out on a busy machine):
@@ -576,7 +589,10 @@ def java_for(major: int, exact: bool = True) -> Path:
     Temurin download), because old Minecraft versions and loaders break on newer Java.
     With exact=False the closest newer local JDK is accepted.
     """
-    found = [(v, j) for j in _local_jdks() if (v := _java_major(j)) is not None]
+    local = _local_jdks()
+    if major == 8 and _old_macos():  # a newer Temurin 8 an earlier harness downloaded does not run here
+        local = [j for j in local if (CACHE / 'jdks' / 'temurin-8-x64') not in j.parents]
+    found = [(v, j) for j in local if (v := _java_major(j)) is not None]
     exact_matches = [j for v, j in found if v == major]
     if exact_matches:
         return exact_matches[0]

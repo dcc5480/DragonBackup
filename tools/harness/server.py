@@ -22,6 +22,16 @@ sys.path.insert(0, str(REPO / 'tools'))
 MOD_VERSION = re.search(r'^mod_version\s*=\s*(\S+)', (REPO / 'fabric-mod' / 'gradle.properties').read_text(), re.M).group(1)
 
 
+def exit_text(code: int) -> str:
+    """How a game process ended, for errors: a native crash on Windows shows as its NTSTATUS
+    (0xC0000005 is an access violation), a kill elsewhere as the signal."""
+    if code < 0 and os.name != 'nt':
+        return f'killed by signal {-code}'
+    if os.name == 'nt' and not 0 <= code < 256:
+        return f'exit code 0x{code & 0xFFFFFFFF:08X}'
+    return f'exit code {code}'
+
+
 def project_jar(project: Path, base: str) -> Path:
     """The jar `gradle build` just made in project: build/libs/<base>-<its version>.jar, by exact
     name. Builds of older versions (and of the mod's earlier name) stay beside it, and a copied
@@ -554,7 +564,8 @@ class TestServer:
                 if failed and failed.search(line):
                     raise RuntimeError(f'{line.strip()[:200]}; see {self.root / "harness-server.log"}')
             if self.process is not None and self.process.poll() is not None:
-                raise RuntimeError(f'Server exited while waiting for {pattern!r}; see {self.root / "harness-server.log"}')
+                raise RuntimeError(f'Server exited ({exit_text(self.process.returncode)}) while waiting for {pattern!r}; '
+                                   f'see {self.root / "harness-server.log"}')
             time.sleep(0.25)
         raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-server.log"}')
 

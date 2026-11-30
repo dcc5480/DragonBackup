@@ -23,6 +23,13 @@ inputs are missing (a sample world not copied to this machine, say) is skipped a
 which. The machine and display are kept awake while it runs (caffeinate on macOS,
 SetThreadExecutionState on Windows, systemd-inhibit on Linux where present).
 
+The run keeps 2 GB free (--keep-free-gb) on each disk the steps write to: the checkout, the
+temporary folder, the harness's cache ($DRAGONBACKUP_HARNESS_CACHE) and Gradle's
+($GRADLE_USER_HOME). A step that writes several GB of its own at once is skipped when they
+would not fit, and a step that brings free space below that (downloads, game and loader
+caches, which the first run on a machine fills: about 30 GB for every step) is stopped, so
+the disk never fills. Moving those caches to another disk takes the two variables.
+
 Each run writes one log per step, summary.txt and summary.json into OUT (default
 tmp/overnight/<date>-<time>) and appends the summary and the steps' reports to --record
 (default docs/test-results.md, gitignored). Ctrl-C stops the running step and still writes
@@ -32,7 +39,8 @@ More steps for one machine only (for worlds of your own, say) can be
 added in a Python file you create: --steps-file FILE, or tmp/overnight/local_steps.py (tmp/ is
 gitignored) if it exists. It defines STEPS, a list of dicts with "name", "group", "cmd" (a list; "{python}",
 "{out}" and "{repo}" are filled in), and optionally "inputs" (paths that must exist) and
-"env", "platforms" (sys.platform values it runs on) and "optional" (run only when named:
+"env", "platforms" (sys.platform values it runs on), "disk_gb" (GB it writes of its own at
+once, beyond the free space kept; skipped without them) and "optional" (run only when named:
 naming only such steps or their groups runs them after all the others, while naming any
 other step or group runs just what is named).
 The groups "rebuild" and "ingest" have their places in the order for such steps.
@@ -109,18 +117,19 @@ def builtin_steps(args) -> list:
                   '--work', '{out}/large-work', '--report', '{out}/large-report.txt']),
         # Mod jars of a pack's eight releases through the engine (no mod is run): store format 13 on
         # this OS. Downloads about 10 GB from CurseForge (needs its key), so only when named.
-        dict(name='jar-series', group='large', optional=True, curseforge=True,
+        dict(name='jar-series', group='large', optional=True, curseforge=True, disk_gb=6,
              cmd=[py, 'tools/jar_series.py', '--out', '{out}/jar-series']),
         # Packs run as servers, updated to a newer version, both stores verified and each world
         # snapshot restored exactly: 20 of the 100 most popular (others skip themselves, saying
         # why). Their mods are other people's code, unsandboxed but on macOS, and the packs
         # download from CurseForge (its key), 1-4 GB each, removed as it goes: only when named.
-        dict(name='modpack-series', group='large', optional=True, curseforge=True,
+        dict(name='modpack-series', group='large', optional=True, curseforge=True, disk_gb=8,
              cmd=[py, 'tools/modpack_series.py', '--top', '100', '--sample', '20', '--unsandboxed',
                   '--out', '{out}/modpack-series']),
         dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
              cmd=[py, 'tools/full_disk.py', '--out', '{out}/full-disk']),
-        dict(name='filesystems', group='disk', platforms=['darwin'],
+        # --big: a 4 GB file and its restore onto a FAT32 disk image.
+        dict(name='filesystems', group='disk', platforms=['darwin'], disk_gb=10,
              cmd=[py, 'tools/filesystems.py', '--big', '--work', '{out}/filesystems']),
         dict(name='progress-check', group='large', inputs=[lotr[0]],
              cmd=[py, 'tools/progress_check.py', lotr[0], '--work', '{out}/progress-check']),
@@ -210,8 +219,46 @@ class KeepAwake:
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
 
 
-def run_command(cmd: list, log: Path, cwd: Path, env: dict) -> int:
-    """Runs cmd with its output in log; Ctrl-C stops it (and what it started) and is raised again."""
+GB = 1 << 30
+DISK_STOP = -1000  # run_command's code for a step stopped because a disk was nearly full
+DISK_POLL_S = 10
+
+
+def watched_folders() -> list:
+    """The folders the steps write to, each on the disk it is on."""
+    cache = os.environ.get('DRAGONBACKUP_HARNESS_CACHE') or Path.home() / '.cache' / 'dragonbackup-harness'
+    gradle = os.environ.get('GRADLE_USER_HOME') or Path.home() / '.gradle'
+    return [REPO, Path(tempfile.gettempdir()), Path(cache), Path(gradle)]
+
+
+def least_free() -> tuple:
+    """(bytes free, folder) for the fullest disk of watched_folders()."""
+    disks = {}
+    for folder in watched_folders():
+        existing = folder
+        while not existing.exists() and existing.parent != existing:
+            existing = existing.parent
+        free = shutil.disk_usage(existing).free
+        disks.setdefault(existing.stat().st_dev, (free, folder))
+    return min(disks.values(), key=lambda d: d[0])
+
+
+def stop(proc: subprocess.Popen) -> None:
+    """Stops proc and what it started, as Ctrl-C would (the harness cleans up on SIGTERM)."""
+    if WINDOWS:
+        proc.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def run_command(cmd: list, log: Path, cwd: Path, env: dict, keep_free: float = 0) -> int:
+    """Runs cmd with its output in log; Ctrl-C stops it (and what it started) and is raised again.
+    With keep_free (bytes), it is stopped once a watched disk has less free, returning DISK_STOP."""
     kwargs = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session': True}
     with open(log, 'a', encoding='utf-8', errors='replace') as out:
         out.write(f'$ {" ".join(map(str, cmd))}\n')
@@ -219,16 +266,19 @@ def run_command(cmd: list, log: Path, cwd: Path, env: dict) -> int:
         proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **kwargs)
         try:
-            return proc.wait()
+            while True:
+                try:
+                    return proc.wait(timeout=DISK_POLL_S)
+                except subprocess.TimeoutExpired:
+                    pass
+                free, folder = least_free()
+                if free < keep_free:
+                    stop(proc)
+                    out.write(f'\n==== stopped: only {free / GB:.1f} GB left on the disk holding {folder} '
+                              f'(the long run keeps {keep_free / GB:.0f} GB free) ====\n')
+                    return DISK_STOP
         except KeyboardInterrupt:
-            if WINDOWS:
-                proc.send_signal(signal.CTRL_BREAK_EVENT)
-            else:
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            stop(proc)
             raise
 
 
@@ -282,6 +332,8 @@ def main():
     parser.add_argument('--soak-players', type=int, default=3, help='fake players in the soak (0: none)')
     parser.add_argument('--pytest-args', default='', help='extra arguments for the test steps, e.g. "-k forge"')
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--keep-free-gb', type=float, default=2, metavar='GB',
+                        help='free space to keep on each disk the steps write to (see above)')
     parser.add_argument('--record', type=Path, default=REPO / 'docs' / 'test-results.md')
     parser.add_argument('--steps-file', type=Path, default=LOCAL_STEPS, help='extra steps for this machine (see above)')
     args = parser.parse_args()
@@ -347,6 +399,9 @@ def main():
             f.write(line + '\n')
 
     note(f'Long run {time.strftime("%Y-%m-%d %H:%M")} on {sys.platform}, steps: {" ".join(s["name"] for s in steps)}')
+    keep_free = args.keep_free_gb * GB
+    free, folder = least_free()
+    note(f'{free / GB:.1f} GB free on the fullest disk the steps write to ({folder}); the run keeps {args.keep_free_gb:g} GB free')
     switched = java_for_builds()
     if switched:
         note(switched)
@@ -368,6 +423,10 @@ def main():
                 missing = [f'a {" or ".join(step["platforms"])} machine']
             if step.get('curseforge') and not has_curseforge_key():
                 missing = ['a CurseForge key (CURSEFORGE_API_KEY, or CURSEFORGE_ORGANIZATION_KEY in tmp/.env)']
+            free, folder = least_free()
+            if not missing and free < keep_free + step.get('disk_gb', 0) * GB:
+                missing = [f'{keep_free / GB + step.get("disk_gb", 0):.0f} GB free on the disk holding {folder} '
+                           f'(it has {free / GB:.1f} GB)']
             note(f'== {time.strftime("%H:%M:%S")} {name}')
             if missing:
                 results.append({'name': name, 'group': step['group'], 'status': 'skipped', 'minutes': 0,
@@ -393,7 +452,7 @@ def main():
                         cmd += ['--last-failed', '--last-failed-no-failures', 'none']
                     cmd += ['-o', f'cache_dir={cache}', f'--basetemp={basetemp}', *args.pytest_args.split()]
                     env['DRAGONBACKUP_FAILURE_LOGS'] = str(out / 'failure-logs' / name)
-                    code = run_command(cmd, log, step.get('cwd', REPO), env)
+                    code = run_command(cmd, log, step.get('cwd', REPO), env, keep_free)
                     if code == 0:
                         status = 'ok'
                     elif code == 1:
@@ -404,9 +463,13 @@ def main():
                                  and not c.startswith('--basetemp=')]
                         retry += ['--last-failed', '--last-failed-no-failures', 'none', f'--basetemp={basetemp}-rerun']
                         env['DRAGONBACKUP_FAILURE_LOGS'] = str(out / 'failure-logs' / f'{name}-rerun')
-                        status = 'passed on rerun' if run_command(retry, log, step.get('cwd', REPO), env) == 0 else 'failed'
+                        code = run_command(retry, log, step.get('cwd', REPO), env, keep_free)
+                        status = 'passed on rerun' if code == 0 else 'failed'
                 else:
-                    status = 'ok' if run_command(cmd, log, step.get('cwd', REPO), env) == 0 else 'failed'
+                    code = run_command(cmd, log, step.get('cwd', REPO), env, keep_free)
+                    status = 'ok' if code == 0 else 'failed'
+                if code == DISK_STOP:  # its log ends saying so; --rerun-failed runs it whole, as one Ctrl-C stopped
+                    status = 'interrupted'
             except KeyboardInterrupt:
                 status, interrupted = 'interrupted', True
             if step.get('pytest'):

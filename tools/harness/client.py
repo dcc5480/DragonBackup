@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import fetch
-from .server import REPO, project_jar
+from .server import REPO, exit_text, project_jar
 
 from mcdata.nbt import Byte, decompress_nbt_container, compress_nbt_container, parse_nbt, serialize_nbt
 
@@ -405,7 +405,8 @@ class TestClient:
                         return line
                 with self._lock:
                     last = '\n'.join(self.lines[-25:])
-                raise RuntimeError(f'Client exited while waiting for {pattern!r}; see {self.root / "harness-client.log"}. '
+                raise RuntimeError(f'Client exited ({exit_text(self.process.returncode)}) while waiting for {pattern!r}; '
+                                   f'see {self.root / "harness-client.log"}. '
                                    f'Its last lines:\n{last}')
             time.sleep(0.25)
         dump = self._thread_dump()

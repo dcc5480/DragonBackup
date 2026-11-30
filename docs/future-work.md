@@ -269,6 +269,11 @@ restores need the merge.
   3 s (saving is paused only for that), the game folder copy and its snapshot 5 s, the
   world snapshot 6 s and validation 3 s, with 93% of chunks and 99% of game files
   unchanged. So it might save a third of a background backup and shorten the pause.
+  A month later the same world had twice the chunks (834,000) and the game folder 1.36
+  GiB (3,531 files, from 0.72): the world copy took 14-67 s and the game folder copy 16-22
+  s of each backup (5 s at the start of the month), while the engine skipped nearly all of
+  what they copied. The game folder is the simpler half: its jars do not change while the
+  game runs, and today's copy writes 1.36 GiB per backup to the temporary folder.
 
 - **Files written during the world copy**: the game's own saves are paused and flushed
   before the copy, but a mod that writes on its own thread is not, and nothing detects a

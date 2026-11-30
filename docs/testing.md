@@ -269,6 +269,16 @@ python3 tools/long_run.py client --pytest-args "-k forge-1.19"
 python3 tools/long_run.py --rerun-failed tmp/overnight/2026-10-27-2200   # only what failed there
 ```
 
+Disk space: the run keeps 2 GB free (`--keep-free-gb`) on each disk its steps write to (the
+checkout, the temporary folder, the harness's cache and Gradle's). A step that writes several
+GB of its own at once (`filesystems`, `jar-series`, `modpack-series`) is skipped when they
+would not fit, and any step that brings free space below what is kept is stopped (reported
+as interrupted, so `--rerun-failed` runs it whole). The first run on a machine fills the
+caches: about 30 GB of game versions, loaders and server jars in
+`~/.cache/dragonbackup-harness` and 20 GB in `~/.gradle` for every step (the client step
+alone, about 15 GB). On a small disk, put them elsewhere with `DRAGONBACKUP_HARNESS_CACHE`
+and `GRADLE_USER_HOME`, or keep to fewer versions (`--pytest-args "-k ..."`).
+
 `--rerun-failed` reruns only steps that failed, stopped or never started in that run (also
 one killed before it wrote summary.json, by closing its window); a step added since then
 needs its own run (name it).
@@ -306,7 +316,8 @@ naming only opt-in steps (or their groups) runs them after everything else.
    Java 25 or newer (Temurin; the Minecraft 26 builds need it). If the Java found first is
    older, the runner uses a newer one it finds installed, or downloads Java 25. The legacy
    Forge builds also need Java 8 and 17; the harness downloads the Java each Minecraft
-   version needs for its own runs.
+   version needs for its own runs (on macOS 10.15 and older, Temurin 8u472: later Java 8
+   builds need macOS 11).
    On Linux, 7-Zip and bsdtar come as packages (Debian or Ubuntu: `sudo apt install 7zip
    libarchive-tools`; older releases call 7-Zip `p7zip-full`): GNU tar reads none of the
    source archives, and bsdtar is what reads `.rar` (zips work without either; the runner
