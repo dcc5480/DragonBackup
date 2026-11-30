@@ -19,14 +19,14 @@ import java.util.function.Consumer;
 /**
  * Work after a backup, apart from it, in one background thread per store pair: first the jar
  * entries the backup kept as they are in the jar are recompressed (the engine's
- * recompress-jars, at low priority with one thread; it steps aside while a backup or edit
+ * recompress-jars, at the lowest priority with one thread; it steps aside while a backup or edit
  * uses the store and goes on next time where it stopped), then the mirrors.
  *
  * <p>Mirrors (mirrorFolders) are brought up to date after a backup, apart from it: the engine's
- * mod-mirror in a process of its own, in the background and at low priority (nice, where
- * there is one), so a backup or restore never waits for a slow drive or share. One sync per
- * store at a time: a backup that ends while its store's mirrors are still syncing asks for one
- * more sync after. The engine reads the store without its write lock (MirrorSync), so the
+ * mod-mirror in a process of its own, in the background and at the lowest priority (nice 19,
+ * where there is one; on Windows the lowest thread priority), so a backup or restore never
+ * waits for a slow drive or share. One sync per store at a time: a backup that ends while its
+ * store's mirrors are still syncing asks for one more sync after. The engine reads the store without its write lock (MirrorSync), so the
  * next backup goes on meanwhile. A mirror that cannot be updated is reported (problems); one
  * cut short (the game closed) is caught up by the next sync. Once a day (mirrorVerifyHours)
  * the same process then checks each mirror whole (mod-mirror --verify-every-hours), and a
@@ -101,17 +101,12 @@ final class MirrorSyncs {
         }
     }
 
-    /** The engine at low priority (nice, where there is one) with one thread. */
+    /**
+     * The engine with one thread at the lowest priority (nice 19, where there is one; the
+     * lowest thread priority on Windows), below backups as well as the game.
+     */
     private static List<String> lowPriorityEngine(DragonBackupConfig cfg) throws java.io.IOException {
-        List<String> command = new ArrayList<String>();
-        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-        if (!windows && new File("/usr/bin/nice").canExecute()) {
-            command.add("/usr/bin/nice");
-            command.add("-n");
-            command.add("10");
-        }
-        command.addAll(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), 1, cfg.engineMemoryMB));
-        return command;
+        return EmbeddedEngine.lowered(EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), 1, cfg.engineMemoryMB), 19, "lowest");
     }
 
     /**

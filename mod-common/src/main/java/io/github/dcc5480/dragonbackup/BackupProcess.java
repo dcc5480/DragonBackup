@@ -5324,7 +5324,8 @@ public class BackupProcess {
                 File worldStoreDir = new File(DragonBackupConfig.getBackupStore(), worldName);
                 Path environmentStoreDir = defaultEnvironmentStorePath(worldStoreDir.toPath(), environmentName);
                 List<String> command = new ArrayList<String>();
-                command.addAll(enginePrefix);
+                // Below the game: nice 5 where there is one, a below-normal thread priority on Windows.
+                command.addAll(EmbeddedEngine.lowered(enginePrefix, 5, "below-normal"));
                 command.add("mod-backup-environment");
                 command.add("--environment-path");
                 command.add(gameRoot.toAbsolutePath().toString());
@@ -5429,7 +5430,8 @@ public class BackupProcess {
                 }
 
                 List<String> command = new ArrayList<>();
-                command.addAll(enginePrefix);
+                // Below the game: nice 5 where there is one, a below-normal thread priority on Windows.
+                command.addAll(EmbeddedEngine.lowered(enginePrefix, 5, "below-normal"));
                 command.add("mod-backup");
                 command.add("--world-path");
                 command.add(worldRoot.toAbsolutePath().toString());

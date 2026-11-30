@@ -15,6 +15,15 @@ On first use `EmbeddedEngine` extracts it to `config/dragonbackup/cli/dragonback
 `backupThreads` setting for backups (0: a quarter of the cores, from 1 to 4) and
 `restoreThreads` for restores (0: half the cores, at most 8).
 
+Backups (`mod-backup`, `mod-backup-environment`) run below the game's priority:
+`nice -n 5 java ... --priority below-normal` (`nice` where there is one; `--priority` sets the
+engine's thread priority, which Windows honors and Linux and macOS ignore). They give way
+only when the game wants the CPU, so on a computer with cores to spare a backup takes as
+long as before. Work in the background after a backup (`recompress-jars`, `mod-mirror`)
+runs lower still, under backups too: `nice -n 19` and `--priority lowest`, one thread.
+Restores keep the normal priority (the backup before a restore is a backup: behind the
+restore screen the game leaves it the CPU anyway).
+
 Running the engine as its own process keeps its classes and SQLite's native library out
 of the game, and a failing backup cannot take the server down. The command lines the mod
 runs are logged (`Spawning backup process: ...`) when `verbose` is on.
@@ -155,7 +164,7 @@ operators after the backup.
 ### `mod-mirror`
 
 After a backup succeeds, a mod with `mirrorFolders` set starts the engine again, in the
-background and at low priority (`nice -n 10` where there is one), to bring the mirrors up to
+background and at the lowest priority (Starting the engine), to bring the mirrors up to
 date (java-engine.md "Mirrors"): `mod-mirror --store-path STORE [--environment-store-path
 STORE] --mirror DIR [--mirror DIR ...] --verify-every-hours H --notify-failure-path FILE` (an
 environment backup alone: `--environment-store-path` only). It reads the stores without their

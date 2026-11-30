@@ -5,7 +5,7 @@
 Dragon Backup command-line tool: look at, check and restore backup stores without
 running Minecraft, back up world folders, and import existing backups.
 
-Usage: PROG [--store STORE] [-q] [--threads N] COMMAND [ARGUMENTS]
+Usage: PROG [--store STORE] [-q] [--threads N] [--priority P] COMMAND [ARGUMENTS]
        PROG help [COMMAND]
        PROG --version
 
@@ -47,6 +47,10 @@ Options for every command:
   -q, --quiet      Print only results, warnings and errors (no progress line while
                    backup, restore or validate runs in a terminal)
   --threads N      Worker threads (default: the number of CPU cores, at most 8)
+  --priority P     normal, below-normal or lowest: the priority of the engine's threads,
+                   where the system honors Java thread priorities (Windows; elsewhere,
+                   start the engine under nice). The mods run backups below normal and
+                   their background work (jar recompression, mirrors) lowest
 
 Run "PROG help COMMAND" or "PROG COMMAND --help" for a command's options and examples.
 The commands the mods run themselves (mod-backup and others) are described in

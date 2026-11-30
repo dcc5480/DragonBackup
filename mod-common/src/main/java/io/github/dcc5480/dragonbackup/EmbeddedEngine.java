@@ -69,6 +69,27 @@ public final class EmbeddedEngine {
     }
 
     /**
+     * The engine command prefix run below the game's priority: under nice (niceness) where
+     * there is one, and with the engine's --priority (below-normal or lowest), which lowers
+     * its threads where Java thread priorities count (Windows). Below the game's priority the
+     * engine only gives way when the game wants the CPU: on a machine with cores to spare,
+     * backups take as long as before.
+     */
+    static List<String> lowered(List<String> prefix, int niceness, String priority) {
+        List<String> cmd = new ArrayList<String>();
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        if (!windows && new java.io.File("/usr/bin/nice").canExecute()) {
+            cmd.add("/usr/bin/nice");
+            cmd.add("-n");
+            cmd.add(Integer.toString(niceness));
+        }
+        cmd.addAll(prefix);
+        cmd.add("--priority");
+        cmd.add(priority);
+        return cmd;
+    }
+
+    /**
      * A quarter of the CPU cores, rounded, from 1 to 4 (1 below 6 cores, 2 on 6-9, 3 on 10-13,
      * 4 from 14). Measured: on a tester's 16-core Windows machine, playing, 6 threads left the
      * game's ticks as they were with 2 (p95 55-60 ms) and backed up in about half the time;

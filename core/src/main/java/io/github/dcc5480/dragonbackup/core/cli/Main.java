@@ -58,6 +58,7 @@ public final class Main {
 
     public static int run(String[] args, PrintStream out, PrintStream err) {
         Main m = new Main(out, err);
+        int priority = Thread.currentThread().getPriority();  // --priority lowers it for this run only
         try {
             return m.dispatch(args);
         } catch (UsageException e) {
@@ -83,7 +84,26 @@ public final class Main {
                 e.printStackTrace(err);
             }
             return 1;
+        } finally {
+            Thread.currentThread().setPriority(priority);
         }
+    }
+
+    /**
+     * The Java thread priority --priority names. The engine's threads are all started from
+     * the thread that runs the command, so they take its priority. Windows honors these
+     * (below-normal: THREAD_PRIORITY_BELOW_NORMAL, lowest: THREAD_PRIORITY_LOWEST); Linux and
+     * macOS ignore them, where the mods start the engine under nice instead.
+     */
+    static int threadPriority(String name) {
+        if (name.equals("normal")) {
+            return Thread.NORM_PRIORITY;
+        } else if (name.equals("below-normal")) {
+            return Thread.NORM_PRIORITY - 1;
+        } else if (name.equals("lowest")) {
+            return Thread.MIN_PRIORITY;
+        }
+        throw new UsageException("--priority is normal, below-normal or lowest, not " + name);
     }
 
     static final class UsageException extends RuntimeException {
@@ -140,7 +160,7 @@ public final class Main {
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
             "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
-            "--mirror", "--verify-every-hours");
+            "--mirror", "--verify-every-hours", "--priority");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
             "--environment-exclude", "--environment-include", "--environment-private");
@@ -254,6 +274,9 @@ public final class Main {
         quiet = a.flag("-q") || a.flag("--quiet");
         if (a.one("--threads") != null) {
             threads = Math.max(1, Integer.parseInt(a.one("--threads")));
+        }
+        if (a.one("--priority") != null) {
+            Thread.currentThread().setPriority(threadPriority(a.one("--priority")));
         }
         storePath = Paths.get(a.one("--store") != null ? a.one("--store") : "dragon_backups").toAbsolutePath().normalize();
         if (READ_COMMANDS.contains(command)) {

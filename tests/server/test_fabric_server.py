@@ -212,7 +212,10 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
             rules = root / 'config' / 'dragonbackup' / 'rules' / 'world-backup.txt'
             rules.write_text(rules.read_text() + '\n>linked\n')
             assert 'succeeded' in start_backup(server)
-            server.wait_for_log(r'Spawning backup process: \S+ (--enable-native-access=ALL-UNNAMED )?-Xmx768m -jar ', timeout=1)
+            # Below the game's priority: nice where there is one, the engine's --priority for Windows.
+            nice = '' if os.name == 'nt' else '/usr/bin/nice -n 5 '
+            server.wait_for_log(rf'Spawning backup process: {nice}\S+ (--enable-native-access=ALL-UNNAMED )?-Xmx768m -jar '
+                                r'\S+ --threads \d+ --priority below-normal mod-backup ', timeout=1)
             server.wait_for_log(r'The world copy leaves out 2 path\(s\) its backup leaves out: backups/, keys_DO_NOT_SEND/', timeout=1)
             server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
             (root / 'config' / 'marker_a.txt').write_text('v2\n')

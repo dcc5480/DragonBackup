@@ -21,6 +21,10 @@ core/dragonbackup --store ./store list   # runs it
 The commands the mods run (`mod-backup` and others) are in [mod-interface.md](mod-interface.md).
 `--threads N` sets the worker threads; the default is the core count, up to 8, and the
 mods pass their `backupThreads` setting to backups and `restoreThreads` to restores.
+`--priority below-normal` or `lowest` lowers the priority of the engine's threads (all of
+them are started from the one that runs the command, and take its priority) where Java
+thread priorities count, which is Windows; on Linux and macOS, start it under `nice`. The
+mods run backups below normal and their background work lowest (mod-interface.md).
 
 ## How the mods run it
 
@@ -667,7 +671,8 @@ included, and the next run goes on with the groups still waiting. It takes the s
 lock only to put a group in place, after checking that the row is still the one it read, and
 stops if a backup or an edit holds the lock. The space the old groups took goes back to the
 disk. The mods run it after each backup, in the same background thread as mirror syncs and
-before them, with one thread at low priority (`nice`; on Windows a low thread priority);
+before them, with one thread at the lowest priority (`nice -n 19`; on Windows the lowest
+thread priority, `--priority lowest`);
 the game or server closing stops it, and the next backup's run goes on with what is left.
 `recompressJars` false leaves entries as they are.
 
