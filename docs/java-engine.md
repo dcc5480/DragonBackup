@@ -134,9 +134,12 @@ text and keeps identical files once.
 - **Incremental backups** are 2.5× faster than the retired Python engine on one thread. Only chunks in
   changed region files whose bytes changed are decompressed and diffed. Beyond about 4
   threads the fixed per-backup work dominates: reading and hashing every region file, and
-  the single writer. The mods default to 2 threads for backups: more made the game's longest
-  ticks longer (2 threads: 62-94 ms; 6: 145-187 ms, on a 6 GB world) without making the
-  backup faster there; restores, during which nobody plays, get half the cores, at most 8.
+  the single writer. The mods default to a quarter of the cores for backups, from 1 to 4:
+  in singleplayer on a 12-core Mac, 6 threads made the game's longest ticks longer (62-94
+  ms with 2; 145-187 ms, on a 6 GB world), while on a server there (a 5.6 GB world
+  compressed whole: 21.8 s with 2, 18.9 s with 3, 16.3 s with 6) and on a 16-core Windows
+  machine in play (6 threads: about half the time) ticks stayed as they were; restores,
+  during which nobody plays, get half the cores, at most 8.
 - **Restores** spend most of their time recompressing chunks rebuilt from diffs. That
   uses zlib level 6, as Minecraft does, so restored chunks get their original bytes back.
 - **Deep verification** hashes full chunk versions as stored and rebuilds only diffs.
@@ -874,6 +877,35 @@ apart (8.5-8.9 GB not read). A tester's 26.3 world of 1.4-2.1 GB, five snapshots
 three hours apart: 4.6 against 4.7 s, 14.0 against 15.7, 6.5 against 7.0, 15.1 against
 15.7 (70-85% not read: a world in active play spends its time on changed chunks). Disks
 slower than this one, or Windows' scanning of each opened file, gain more.
+
+### Copies of what did not change
+
+The mods copy the world (with saving paused) and the game folder to a temporary folder
+before each backup, and the copy, not the backup, read and wrote every file. Files a backup
+would not read again now stay out of those copies too (`CopyIndex`):
+
+- After each validated backup the mods run, `mod-backup` writes the store's copy index,
+  `private/copy-index.json` (replaced each time): each file and region file the next
+  backup may skip, with the size, modification time, sample and mode its snapshot
+  recorded, the next backup's `skipBefore`, and when the daily read of everything is due.
+  A chunk range backup, a failed one or a failed validation leaves none (`mod-backup`
+  deletes it as it starts, and writes it again only at the end).
+- The copy applies the rules above to the live file: same size and time, modified before
+  `skipBefore`, the same sample where one is needed (read from the file), the same mode.
+  A file that matches stays out. The world's copy (in the game) writes those files to a
+  carried file passed as `--carried`; the game folder's copy, made by the engine, keeps
+  them in memory. Nothing stays out with `readAllFiles`, when the index is for another
+  snapshot than the newest (a command-line backup since, a snapshot deleted), or within
+  10 minutes of the daily read of everything.
+- The backup lists the files left out with the rest (`SourceScan.addCarried`) and takes
+  their entries from the snapshot before, checking each against it as it checks a file
+  it does not read again. One that does not match, or a snapshot before that is not the
+  one the carried file names, fails the backup; the next copy then takes every file.
+  The validation after counts them as not read again (`Validator.copySkipped`).
+
+No store format changes: snapshots are as they would be from a full copy. Files under
+links a rule backs up through, `.mcc` files and region files with chunks stored outside them
+are always copied.
 
 ### Stores on network drives
 

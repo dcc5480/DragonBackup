@@ -1,0 +1,147 @@
+"""A backup's temporary copies leave out what did not change (CopyIndex): after each backup
+the mods run, the store's copy index lists the files the next one would not read again; the
+world's copy leaves those out and names them (--carried), the game folder's copy (the
+engine's own) leaves them out itself, and the snapshot takes their entries from the one
+before, checked against it. A file named that does not match fails the backup and deletes
+the index, so the next copy takes everything."""
+import json
+import os
+import shutil
+import time
+import zipfile
+
+from conftest import cli, corpus_versions, manifest
+from test_end_to_end import write_world
+
+
+def age(root, seconds=3600):
+    t = time.time() - seconds
+    for p in root.rglob('*'):
+        if p.is_file():
+            os.utime(p, (t, t))
+
+
+def files(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob('*')) if p.is_file()}
+
+
+def make(tmp_path):
+    world, game, store = tmp_path / 'world', tmp_path / 'game', tmp_path / 'stores' / 'w'
+    write_world(world, corpus_versions()[-1], 'a')
+    (world / 'data').mkdir()
+    (world / 'data' / 'scores.dat').write_bytes(b'scores' * 50)
+    (game / 'mods').mkdir(parents=True)
+    with zipfile.ZipFile(game / 'mods' / 'a.jar', 'w') as z:
+        z.writestr('a/A.class', b'\xca\xfe\xba\xbe' + os.urandom(3000))
+    (game / 'config').mkdir()
+    (game / 'config' / 'a.cfg').write_text('setting=1')
+    (game / 'options.txt').write_text('fov:70')
+    age(world)
+    age(game)
+    return world, game, store
+
+
+def log(store):
+    return ''.join(p.read_text(errors='replace') for p in sorted((store / 'private' / 'logs').glob('*.log')))
+
+
+def index(store):
+    path = store / 'private' / 'copy-index.json'
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def copy_world(world, dest, idx):
+    """The world copied as the mod copies it: files the index has as they are now left out
+    (the mod also compares samples and modes; the engine checks each against its snapshot)."""
+    carried = {}
+    for p in sorted(world.rglob('*')):
+        if not p.is_file():
+            continue
+        key = p.relative_to(world).as_posix()
+        entry = (idx or {}).get('files', {}).get(key)
+        if entry and entry[0] == p.stat().st_size and entry[1] == p.stat().st_mtime_ns // 1_000_000:
+            carried[key] = entry
+            continue
+        (dest / key).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dest / key)
+    dest.mkdir(parents=True, exist_ok=True)
+    return carried
+
+
+def backup(tmp_path, world, game, store, n, carried=None, version=None):
+    copy = tmp_path / f'copy-{n}'
+    started = int(time.time() * 1000)
+    if carried is None:
+        carried = copy_world(world, copy, index(store))
+    else:
+        copy_world(world, copy, None)
+        for key in carried:
+            (copy / key).unlink()
+    args = ['mod-backup', '--world-path', str(world), '--store-path', str(store), '--restore-path', str(copy),
+            '--copied-at', str(started), '--environment-path', str(game), '--environment-name', 'game', '--validate']
+    if carried:
+        listed = tmp_path / f'carried-{n}.json'
+        listed.write_text(json.dumps({'format': 1, 'version': version if version is not None else index(store)['version'],
+                                      'files': carried}))
+        args += ['--carried', str(listed)]
+    return cli(*args), carried
+
+
+def test_unchanged_files_stay_out_of_both_copies(tmp_path):
+    world, game, store = make(tmp_path)
+    environment = store.parent / '_environments' / 'game'
+    proc, carried = backup(tmp_path, world, game, store, 0)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not carried
+    first = index(store)
+    assert first['version'] == 0
+    assert 'region/r.1.0.mca' in first['files'] and first['files']['region/r.1.0.mca'][4] == 1
+    assert 'data/scores.dat' in first['files']
+    assert index(environment)['version'] == 0
+
+    (world / 'icon.png').write_bytes(b'\x89PNG changed')
+    (world / 'data' / 'new.dat').write_bytes(b'new')
+    (game / 'config' / 'a.cfg').write_text('setting=2')
+    proc, carried = backup(tmp_path, world, game, store, 1)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'region/r.1.0.mca' in carried and 'data/scores.dat' in carried
+    assert 'icon.png' not in carried and 'data/new.dat' not in carried
+    assert manifest(store, 1)['stats']['files_not_read_again'] >= len(carried)
+    assert '2 unchanged' in log(store) and 'left out of the world copy' in log(store)  # the game folder's copy left its own out
+    assert index(store)['version'] == 1 and index(environment)['version'] == 1
+
+    for store_path, live, name in ((store, world, 'world'), (environment, game, 'game')):
+        out = tmp_path / f'restored-{name}'
+        restore = cli('--store', str(store_path), 'restore', '1', str(out), *(['--confirm'] if name == 'game' else []))
+        assert restore.returncode == 0, restore.stdout + restore.stderr
+        assert files(out) == files(live), name
+
+
+def test_a_file_named_that_did_change_fails_the_backup(tmp_path):
+    world, game, store = make(tmp_path)
+    proc, _ = backup(tmp_path, world, game, store, 0)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    idx = index(store)
+    entry = list(idx['files']['data/scores.dat'])
+    entry[1] += 5000  # a time the snapshot does not have
+    proc, _ = backup(tmp_path, world, game, store, 1, carried={'data/scores.dat': entry}, version=idx['version'])
+    assert proc.returncode != 0
+    assert 'left out of the copy as unchanged' in log(store)
+    assert index(store) is None  # the next copy takes everything
+    proc, carried = backup(tmp_path, world, game, store, 2)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not carried
+
+
+def test_files_from_an_older_snapshot_are_refused(tmp_path):
+    world, game, store = make(tmp_path)
+    proc, _ = backup(tmp_path, world, game, store, 0)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    stale = index(store)
+    proc, _ = backup(tmp_path, world, game, store, 1)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Named as unchanged since snapshot 0, while 1 is the one before.
+    proc, _ = backup(tmp_path, world, game, store, 2, carried={'data/scores.dat': stale['files']['data/scores.dat']},
+                     version=stale['version'])
+    assert proc.returncode != 0
+    assert 'not the snapshot before this one' in log(store)

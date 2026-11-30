@@ -139,7 +139,7 @@ public final class Main {
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
-            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at",
+            "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
             "--mirror", "--verify-every-hours");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",

@@ -12,7 +12,7 @@ The engine's CLI jar is embedded in every mod jar as `dragonbackup/dragonbackup-
 On first use `EmbeddedEngine` extracts it to `config/dragonbackup/cli/dragonbackup-cli-<crc>.jar`
 (a mod update extracts its own copy next to the old one) and runs it with the game's Java:
 `java -jar dragonbackup-cli-<crc>.jar --threads N <command> ...`, where `N` is the
-`backupThreads` setting for backups (0: 2, or 1 with fewer than 4 cores) and
+`backupThreads` setting for backups (0: a quarter of the cores, from 1 to 4) and
 `restoreThreads` for restores (0: half the cores, at most 8).
 
 Running the engine as its own process keeps its classes and SQLite's native library out

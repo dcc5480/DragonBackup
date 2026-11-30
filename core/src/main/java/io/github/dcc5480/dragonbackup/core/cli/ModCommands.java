@@ -1,6 +1,7 @@
 package io.github.dcc5480.dragonbackup.core.cli;
 
 import io.github.dcc5480.dragonbackup.core.snapshot.ChunkRestorer;
+import io.github.dcc5480.dragonbackup.core.snapshot.CopyIndex;
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.snapshot.Preserve;
 import io.github.dcc5480.dragonbackup.core.snapshot.Restorer;
@@ -336,6 +337,8 @@ final class ModCommands {
         long startedAt = System.currentTimeMillis();
         // When the mod's temporary copy began: what the copy holds was read from the world then.
         Long copiedAt = a.one("--copied-at") != null ? Long.valueOf(a.one("--copied-at")) : null;
+        // Files the mod's copy left out as unchanged (CopyIndex), taken from the previous snapshot.
+        Path carriedPath = path(a.one("--carried"));
         Path worldPath = path(require(a, "--world-path"));
         Path storePath = path(require(a, "--store-path"));
         Path restorePath = path(a.one("--restore-path"));
@@ -427,6 +430,9 @@ final class ModCommands {
         String displayName = worldName != null ? worldName : worldPath.getFileName().toString();
 
         Log.setup(storePath, "mod-backup");
+        // Written again once this backup is validated: one that fails leaves none, so the next
+        // copy takes every file (CopyIndex).
+        CopyIndex.delete(storePath);
         Map<String, Object> startArgs = new LinkedHashMap<>();
         startArgs.put("world_path", worldPath);
         startArgs.put("world_roots", rootNames);
@@ -457,6 +463,7 @@ final class ModCommands {
         ScanPolicy environmentPolicy = null;
         Map<String, Object> environmentManifest = null;
         Long environmentSourceSize = null;
+        CopyIndex.Carried environmentCarried = null;
         try (BackupStore store = BackupStore.open(storePath)) {
             if (environmentPath != null) {
                 environmentStorePath = environmentStoreArg != null ? environmentStoreArg
@@ -491,8 +498,15 @@ final class ModCommands {
                         FileOps.deleteWithRetries(staged);
                     }
                     verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
-                    long[] copied = FileOps.copyFiltered(environmentPath, staged, environmentPolicy, false);
-                    Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged);
+                    // What the last backup recorded and is still so stays out of the copy (CopyIndex).
+                    CopyIndex.Skips skips = readAll ? null : CopyIndex.open(environmentStorePath, null, false);
+                    CopyIndex.delete(environmentStorePath);  // written again once this backup is validated
+                    Path live = environmentPath;
+                    long[] copied = FileOps.copyFiltered(environmentPath, staged, environmentPolicy, false,
+                            skips == null ? null : rel -> skips.test(live, rel));
+                    environmentCarried = skips == null ? null : skips.carried();
+                    Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
+                            + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
                     environmentBackupSource = staged;
                     environmentCleanupRoot = staged.getParent();
                     Orphans.updateTempCopy(orphanManifest, tempCopyRoot, "in-progress", null, displayName, storePath,
@@ -500,7 +514,7 @@ final class ModCommands {
                 }
                 SourceScan environmentScan = SourceScan.scan(environmentBackupSource, true, environmentPolicy);
                 environmentStore = BackupStore.open(environmentStorePath);
-                environmentSourceSize = sourceSize(environmentBackupSource, environmentPolicy);
+                environmentSourceSize = sourceSize(environmentBackupSource, environmentPolicy) + carriedBytes(environmentCarried);
                 emitWarnings(spaceWarnings(environmentBackupSource, environmentStorePath, environmentStore.snapshotVersions().isEmpty(),
                         environmentSourceSize), verbose);
                 if (progress != null) {
@@ -535,6 +549,7 @@ final class ModCommands {
                     env.policy = environmentPolicy;
                     env.metadata = meta;
                     env.scan = environmentScan;
+                    env.carried = environmentCarried;
                     if (progress != null) {
                         env.onRegionProcessed = bytes -> progress.advance("backup", true, bytes);
                         env.onFileProcessed = bytes -> progress.advance("backup", false, bytes);
@@ -576,7 +591,10 @@ final class ModCommands {
                 addTotals(progress, "backup", worldScan);
             }
 
-            long worldSourceSize = worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy);
+            CopyIndex.Carried worldCarried = carriedPath != null && !chunkRange && Files.isRegularFile(carriedPath)
+                    ? CopyIndex.readCarried(carriedPath) : null;
+            long worldSourceSize = (worldPolicy == null ? FileOps.treeSize(backupSource) : sourceSize(backupSource, worldPolicy))
+                    + carriedBytes(worldCarried);
             emitWarnings(spaceWarnings(backupSource, storePath, store.snapshotVersions().isEmpty(), worldSourceSize), verbose);
 
             int version;
@@ -609,6 +627,11 @@ final class ModCommands {
                 opt.scan = worldScan;
                 opt.minecraftInfoPath = worldPath;
                 opt.range = Main.chunkRangeArgs(a, store, backupSource);
+                if (worldCarried != null) {
+                    opt.carried = worldCarried;
+                    Log.info(worldCarried.files.size() + " unchanged file(s) left out of the world copy, taken from snapshot "
+                            + worldCarried.version);
+                }
                 if (rootNames.size() > 1) {
                     opt.privately = bundlePrivacy(backupSource, rootNames, storePath, policyFile);
                     meta.put(Manifests.POLICY_RULES_KEY, bundleRules(backupSource, rootNames, storePath, policyFile));
@@ -732,6 +755,10 @@ final class ModCommands {
                 }
                 verbose(verbose, "[mod-backup] Validation PASSED");
             }
+            writeCopyIndex(storePath, version, chunkRange ? null : worldCreator);
+            if (environmentStorePath != null && environmentVersion != null) {
+                writeCopyIndex(environmentStorePath, environmentVersion, environmentCreator);
+            }
             if (progress != null) {
                 progress.flush(true);
             }
@@ -801,8 +828,37 @@ final class ModCommands {
         try {
             store.setMeta(SnapshotCreator.READ_ALL_NEXT, "1");
             store.flush();
+            CopyIndex.delete(store.root);
         } catch (RuntimeException e) {
             Log.warning("Could not ask the next backup to read every file: " + e.getMessage());
+        }
+    }
+
+    /** The length of the files a copy left out as unchanged (they count toward what is backed up). */
+    private static long carriedBytes(CopyIndex.Carried carried) {
+        long total = 0;
+        if (carried != null) {
+            for (CopyIndex.Entry e : carried.files.values()) {
+                total += e.size;
+            }
+        }
+        return total;
+    }
+
+    /**
+     * The store's copy index for its next backup (CopyIndex), from the snapshot this backup
+     * took; none for a chunk range backup (creator null), whose copy is of chunks only.
+     */
+    private static void writeCopyIndex(Path store, int version, SnapshotCreator creator) {
+        if (creator == null || creator.nextSkipBefore <= 0) {
+            CopyIndex.delete(store);
+            return;
+        }
+        try {
+            CopyIndex.write(store, version, creator.nextSkipBefore, creator.fullReadDue, creator.copyIndex);
+        } catch (IOException e) {
+            CopyIndex.delete(store);
+            Log.warning("Could not write the copy index (the next backup copies every file): " + e.getMessage());
         }
     }
 
@@ -811,6 +867,7 @@ final class ModCommands {
         if (backup != null) {
             v.notReadAgain = backup.notReadAgain;
             v.privateNotReadAgain = backup.privateNotReadAgain;
+            v.copySkipped = backup.carriedKeys();
         }
         if (progress != null) {
             v.onRegionProcessed = bytes -> progress.advance("validation", true, bytes);
@@ -920,6 +977,7 @@ final class ModCommands {
         storePath = real(storePath);
         Path source = environmentRestorePath != null ? environmentRestorePath : environmentPath;
         Path cleanupRoot = null;
+        CopyIndex.Carried carried = null;
         Log.setup(storePath, "mod-backup-environment");
         Map<String, Object> startArgs = new LinkedHashMap<>();
         startArgs.put("environment_path", environmentPath);
@@ -938,12 +996,17 @@ final class ModCommands {
                 Files.createDirectories(tempParent);
                 Path staged = tempParent.resolve("__environment__").resolve(FileOps.sanitizeStoreName(environmentName));
                 verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
-                long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false);
-                Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged);
+                CopyIndex.Skips skips = a.flag("--read-all") ? null : CopyIndex.open(storePath, null, false);
+                CopyIndex.delete(storePath);  // written again once this backup is validated
+                Path live = environmentPath;
+                long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false, skips == null ? null : rel -> skips.test(live, rel));
+                carried = skips == null ? null : skips.carried();
+                Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
+                        + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
                 source = staged;
                 cleanupRoot = staged.getParent();
             }
-            long environmentSize = sourceSize(source, policy);
+            long environmentSize = sourceSize(source, policy) + carriedBytes(carried);
             emitWarnings(spaceWarnings(source, storePath, store.snapshotVersions().isEmpty(), environmentSize), verbose);
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("environment_root", environmentPath.toString());
@@ -962,6 +1025,7 @@ final class ModCommands {
             opt.worldName = environmentName;
             opt.policy = policy;
             opt.metadata = meta;
+            opt.carried = carried;
             if (progress != null) {
                 opt.scan = SourceScan.scan(source, true, policy);
                 progress.setPhase("backup");
@@ -997,6 +1061,7 @@ final class ModCommands {
                     return 2;
                 }
             }
+            writeCopyIndex(storePath, version, creator);
             Map<String, Object> n = new LinkedHashMap<>();
             n.put("status", "success");
             n.put("timestamp", Orphans.now());

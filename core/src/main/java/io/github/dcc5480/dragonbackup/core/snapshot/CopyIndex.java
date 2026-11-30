@@ -1,0 +1,282 @@
+package io.github.dcc5480.dragonbackup.core.snapshot;
+
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
+import io.github.dcc5480.dragonbackup.core.util.FileOps;
+import io.github.dcc5480.dragonbackup.core.util.Json;
+
+import java.io.Closeable;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * What a backup's temporary copy need not copy: the files the next backup would not read
+ * again anyway (SnapshotCreator.skipBefore, java-engine.md "Files not read again").
+ *
+ * <p>After each backup the mods run, the engine writes the store's copy index
+ * ({@code private/copy-index.json}, replaced each time): every file and region file it may
+ * skip next time, with the size, modification time, sample and mode the snapshot recorded,
+ * and until when that holds (the daily read of everything). Before the next copy, a file
+ * still matching it by the same rules SnapshotCreator applies (sample read from the file
+ * itself) is left out of the copy and listed in a carried file instead; the engine takes
+ * those files' entries from the previous snapshot, checking each against it, and fails the
+ * backup (deleting the index, so the next copy takes everything) if one does not match. A
+ * stale index (another snapshot since, none, or the daily full read due) leaves nothing out.
+ */
+public final class CopyIndex {
+    static final String FILE = "copy-index.json";
+    private static final long FORMAT = 1;
+    /** The index is not used this close to the daily read of everything (the engine's clock decides it later). */
+    private static final long DUE_MARGIN_MS = 10L * 60 * 1000;
+    private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
+
+    private CopyIndex() {
+    }
+
+    /** One file as the snapshot recorded it. */
+    public static final class Entry {
+        public final long size;
+        public final long mtime;
+        public final String sample;
+        public final Integer mode;
+        public final boolean region;
+
+        public Entry(long size, long mtime, String sample, Integer mode, boolean region) {
+            this.size = size;
+            this.mtime = mtime;
+            this.sample = sample;
+            this.mode = mode;
+            this.region = region;
+        }
+
+        List<Object> toJson() {
+            List<Object> out = new ArrayList<>();
+            out.add(size);
+            out.add(mtime);
+            out.add(sample);
+            out.add(mode == null ? null : (long) mode);
+            out.add(region ? 1L : 0L);
+            return out;
+        }
+
+        static Entry fromJson(Object value) {
+            List<?> v = (List<?>) value;
+            return new Entry(((Number) v.get(0)).longValue(), ((Number) v.get(1)).longValue(), (String) v.get(2),
+                    v.get(3) == null ? null : ((Number) v.get(3)).intValue(), ((Number) v.get(4)).longValue() == 1);
+        }
+    }
+
+    public static Path path(Path store) {
+        return store.resolve(PrivateData.DIR).resolve(FILE);
+    }
+
+    /** Deletes a store's index, so its next backup's copy takes everything. */
+    public static void delete(Path store) {
+        try {
+            Files.deleteIfExists(path(store));
+        } catch (IOException ignored) {
+            // a stale index is caught by its version anyway
+        }
+    }
+
+    /**
+     * Writes the index of the snapshot {@code version}: entries, files it may skip next time;
+     * skipBefore and fullReadDue, as SnapshotCreator.skipBefore will work them out then.
+     */
+    public static void write(Path store, int version, long skipBefore, long fullReadDue, Map<String, Entry> entries) throws IOException {
+        Map<String, Object> files = new TreeMap<>();
+        for (Map.Entry<String, Entry> e : entries.entrySet()) {
+            files.put(e.getKey(), e.getValue().toJson());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("format", FORMAT);
+        out.put("version", (long) version);
+        out.put("skip_before", skipBefore);
+        out.put("full_read_due", fullReadDue);
+        out.put("files", files);
+        Path target = path(store);
+        Files.createDirectories(target.getParent());
+        Path tmp = target.resolveSibling(FILE + ".tmp");
+        Files.write(tmp, Json.write(out, false).getBytes(StandardCharsets.UTF_8));
+        FileOps.replaceWithRetries(tmp, target);
+    }
+
+    /** The newest snapshot's number by the store's manifest files (no database opened), null if none. */
+    static Integer latestVersion(Path store) {
+        Integer latest = null;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(store.resolve("snapshots"), "*_*.json")) {
+            for (Path p : ds) {
+                Matcher m = MANIFEST_NAME.matcher(p.getFileName().toString());
+                if (m.matches()) {
+                    int v = Integer.parseInt(m.group(2));
+                    latest = latest == null ? v : Math.max(latest, v);
+                }
+            }
+        } catch (IOException | NumberFormatException e) {
+            return null;
+        }
+        return latest;
+    }
+
+    /**
+     * What a copy of the store's next backup may leave out, or null if nothing (no index, a
+     * stale one, or the daily read of everything about due). The returned object's test
+     * (the folder copied, a path relative to it as the copy filters take it: '/'-separated,
+     * folders ending in '/') leaves out a file the next backup would not read again, and
+     * close() writes those it left out to carriedOut, for mod-backup's --carried. bundle: the
+     * world is several folders backed up together, each under its folder's name.
+     */
+    public static Skips open(Path store, Path carriedOut, boolean bundle) {
+        Path index = path(store);
+        if (!Files.isRegularFile(index)) {
+            return null;
+        }
+        try {
+            Map<String, Object> m = Json.parseObject(Files.readAllBytes(index));
+            if (!Long.valueOf(FORMAT).equals(m.get("format"))) {
+                return null;
+            }
+            int version = ((Number) m.get("version")).intValue();
+            if (!Integer.valueOf(version).equals(latestVersion(store))
+                    || System.currentTimeMillis() > ((Number) m.get("full_read_due")).longValue() - DUE_MARGIN_MS) {
+                return null;
+            }
+            Map<String, Entry> entries = new java.util.HashMap<>();
+            for (Map.Entry<String, Object> e : ((Map<String, Object>) m.get("files")).entrySet()) {
+                entries.put(e.getKey(), Entry.fromJson(e.getValue()));
+            }
+            return new Skips(version, ((Number) m.get("skip_before")).longValue(), entries, carriedOut, bundle);
+        } catch (IOException | RuntimeException e) {
+            return null;  // unreadable: the copy takes everything
+        }
+    }
+
+    /** Files a copy leaves out (see open). */
+    public static final class Skips implements java.util.function.BiPredicate<Path, String>, Closeable {
+        private final int version;
+        private final long skipBefore;
+        private final Map<String, Entry> index;
+        private final Path carriedOut;
+        private final boolean bundle;
+        private final Map<String, Entry> carried = new ConcurrentHashMap<>();
+
+        Skips(int version, long skipBefore, Map<String, Entry> index, Path carriedOut, boolean bundle) {
+            this.version = version;
+            this.skipBefore = skipBefore;
+            this.index = index;
+            this.carriedOut = carriedOut;
+            this.bundle = bundle;
+        }
+
+        /** Whether the file at rel under root (the folder being copied) is left out. */
+        @Override
+        public boolean test(Path root, String rel) {
+            if (rel.isEmpty() || rel.endsWith("/")) {
+                return false;
+            }
+            String key = bundle ? root.getFileName() + "/" + rel : rel;
+            Entry e = index.get(key);
+            if (e == null) {
+                return false;
+            }
+            Path file = root.resolve(rel);
+            try {
+                BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                long mtime = a.lastModifiedTime().toMillis();
+                if (!a.isRegularFile() || a.size() != e.size || mtime != e.mtime || mtime >= skipBefore) {
+                    return false;
+                }
+                if (e.region ? !SnapshotCreator.sample(file, a.size()).equals(e.sample) : !SnapshotCreator.fileSkippable(key, file, a.size(), e.sample)) {
+                    return false;
+                }
+                if (!e.region && !java.util.Objects.equals(SnapshotCreator.fileMode(file), e.mode)) {
+                    return false;
+                }
+            } catch (IOException | RuntimeException ex) {
+                return false;  // copied, and the backup reads it
+            }
+            carried.put(key, e);
+            return true;
+        }
+
+        public int count() {
+            return carried.size();
+        }
+
+        public long bytes() {
+            long total = 0;
+            for (Entry e : carried.values()) {
+                total += e.size;
+            }
+            return total;
+        }
+
+        /** The files left out so far, as mod-backup's --carried names them. */
+        public Carried carried() {
+            return new Carried(version, Collections.unmodifiableMap(new TreeMap<>(carried)));
+        }
+
+        /** Writes the files left out to carriedOut (nothing if none, or no carriedOut). */
+        @Override
+        public void close() throws IOException {
+            if (carriedOut == null) {
+                return;
+            }
+            if (carried.isEmpty()) {
+                Files.deleteIfExists(carriedOut);
+                return;
+            }
+            writeCarried(carriedOut, version, carried);
+        }
+    }
+
+    static void writeCarried(Path out, int version, Map<String, Entry> carried) throws IOException {
+        Map<String, Object> files = new TreeMap<>();
+        for (Map.Entry<String, Entry> e : carried.entrySet()) {
+            files.put(e.getKey(), e.getValue().toJson());
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("format", FORMAT);
+        m.put("version", (long) version);
+        m.put("files", files);
+        Files.createDirectories(out.toAbsolutePath().getParent());
+        Files.write(out, Json.write(m, false).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** A carried file's contents: the snapshot they were checked against, and the files. */
+    public static final class Carried {
+        public final int version;
+        public final Map<String, Entry> files;
+
+        Carried(int version, Map<String, Entry> files) {
+            this.version = version;
+            this.files = files;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Carried readCarried(Path file) throws IOException {
+        Map<String, Object> m = Json.parseObject(Files.readAllBytes(file));
+        if (!Long.valueOf(FORMAT).equals(m.get("format"))) {
+            throw new IOException(file + ": not a carried file of format " + FORMAT);
+        }
+        Map<String, Entry> files = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : ((Map<String, Object>) m.get("files")).entrySet()) {
+            files.put(e.getKey(), Entry.fromJson(e.getValue()));
+        }
+        return new Carried(((Number) m.get("version")).intValue(), Collections.unmodifiableMap(files));
+    }
+}

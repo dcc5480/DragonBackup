@@ -538,6 +538,12 @@ public final class FileOps {
      * SourceScan does), whose folder or file is copied in their place.
      */
     public static long[] copyFiltered(Path source, Path dest, ScanPolicy policy, boolean link) throws IOException {
+        return copyFiltered(source, dest, policy, link, null);
+    }
+
+    /** As above, leaving out the files skip names (paths relative to source, as backups key them). */
+    public static long[] copyFiltered(Path source, Path dest, ScanPolicy policy, boolean link,
+                                      java.util.function.Predicate<String> skip) throws IOException {
         ScanPolicy.Compiled compiled = policy.compile(source);
         boolean canPrune = compiled.canPrune();
         long[] stats = {0, 0};
@@ -609,7 +615,7 @@ public final class FileOps {
                 }
                 continue;
             }
-            if (!isFile(attrs)) {
+            if (!isFile(attrs) || skip != null && !followed.contains(p) && attrs.isRegularFile() && skip.test(rel)) {
                 continue;
             }
             Files.createDirectories(target.getParent());

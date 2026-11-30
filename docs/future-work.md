@@ -101,9 +101,10 @@ rebuilds them, would save that space; to be collected as cases turn up.
   Google Drive for desktop, which reads only what is asked: 3). Such files could be told apart
   (macOS: the dataless flag, which `find -flags dataless` lists in one call; Windows: the
   recall-on-data-access attribute, in Java's raw `dos:attributes`) and trusted by size and
-  time alone. The mods' world copy before a backup reads every file anyway, so this would
-  pay off only with the copy limited to changed files (above). A world being played is
-  local; what goes online-only is what the game has not opened for a long time.
+  time alone. The mods' copies before a backup now leave unchanged files out, but read the
+  same sample to tell (java-engine.md "Copies of what did not change"), so this would apply
+  to them too. A world being played is local; what goes online-only is what the game has
+  not opened for a long time.
 
 - **Files changed without a new modification time.** A file written through a memory map
   keeps its time on Windows (Applied Energistics 2's compass files on Minecraft 1.7.10-1.12.2
@@ -258,22 +259,6 @@ restores need the merge.
   and several times faster, but the pure-Java library uses sun.misc.Unsafe and adds a
   dependency). `recompress-jars --undo` and `recompressJars` false give the restore speed
   back now, at the cost of the space.
-
-- **Temporary copies of what did not change**: each backup copies the world (and the game
-  folder) to a temporary folder first, which reads and writes every file. Where the copy
-  cannot be a clone (NTFS, ext4), that is a full copy every time. Since store format 12 the
-  backup itself does not read again files unchanged in size and time (java-engine.md,
-  "Files not read again"), and the validation after it still reads everything; copying
-  only the changed files, and validating only them, would save the rest. Measured on a tester's hourly backups on Windows (a
-  0.07-2 GiB world, 57 backups): a median backup took 21 s, of which the world copy took
-  3 s (saving is paused only for that), the game folder copy and its snapshot 5 s, the
-  world snapshot 6 s and validation 3 s, with 93% of chunks and 99% of game files
-  unchanged. So it might save a third of a background backup and shorten the pause.
-  A month later the same world had twice the chunks (834,000) and the game folder 1.36
-  GiB (3,531 files, from 0.72): the world copy took 14-67 s and the game folder copy 16-22
-  s of each backup (5 s at the start of the month), while the engine skipped nearly all of
-  what they copied. The game folder is the simpler half: its jars do not change while the
-  game runs, and today's copy writes 1.36 GiB per backup to the temporary folder.
 
 - **Files written during the world copy**: the game's own saves are paused and flushed
   before the copy, but a mod that writes on its own thread is not, and nothing detects a

@@ -4568,6 +4568,10 @@ public class BackupProcess {
         /** Shared with the helpers of the operation this task is part of (a restore's backups). */
         Canceller canceller = new Canceller();
         private String tempCopyPath = null;
+        /** While the world is copied: what it leaves out as unchanged since the last backup (null: nothing). */
+        private EmbeddedEngine.CopySkips copySkips;
+        /** The files the world's copy left out (EmbeddedEngine.copySkips), for --carried; null if none. */
+        private String carriedPath;
         /** When the world's temporary copy began (System.currentTimeMillis), 0 if none: passed as --copied-at. */
         private long copyStartedAtMs = 0;
         private String tempCopySessionPath = null;
@@ -4916,7 +4920,10 @@ public class BackupProcess {
                 sourceDir, DragonBackupConfig.getWorldPolicyFile(), store);
             java.util.function.Predicate<String> follows = EmbeddedEngine.worldCopyFollows(DragonBackupConfig.getModDirectory(),
                 sourceDir, DragonBackupConfig.getWorldPolicyFile(), store);
-            boolean copied = copyTree(sourceDir, dest, leaveOut, follows, TreeCopy.seenFrom(sourceDir));
+            final EmbeddedEngine.CopySkips skips = copySkips;
+            final Path root = sourceDir;
+            java.util.function.Predicate<String> unchanged = skips == null ? null : rel -> skips.test(root, rel);
+            boolean copied = copyTree(sourceDir, dest, leaveOut, follows, TreeCopy.seenFrom(sourceDir), unchanged);
             if (copied) {
                 // sshfs (Linux, and FUSE-T's on macOS with cp -c): cp sets a file's time, then the
                 // data still being written sets it again; the backup would record the copy's time.
@@ -4929,17 +4936,18 @@ public class BackupProcess {
         }
 
         private boolean copyTree(Path sourceDir, Path dest, java.util.function.Predicate<String> leaveOut,
-                                 java.util.function.Predicate<String> follows, Set<Path> seen) throws IOException, InterruptedException {
+                                 java.util.function.Predicate<String> follows, Set<Path> seen,
+                                 java.util.function.Predicate<String> unchanged) throws IOException, InterruptedException {
             String os = System.getProperty("os.name").toLowerCase();
             if (os.contains("win")) {
                 try {
-                    return TreeCopy.copy(sourceDir, dest, canceller, leaveOut, follows);
+                    return TreeCopy.copy(sourceDir, dest, canceller, leaveOut, follows, unchanged);
                 } catch (IOException e) {
                     Log.error("World copy failed: {}", e.getMessage());
                     return false;
                 }
             }
-            Map<String, List<Path>> plan = leaveOut == null ? null : TreeCopy.plan(sourceDir, leaveOut);
+            Map<String, List<Path>> plan = leaveOut == null && unchanged == null ? null : TreeCopy.plan(sourceDir, leaveOut, unchanged);
             List<List<String>> attempts = new ArrayList<>();
             if (os.contains("mac")) {
                 attempts.add(Arrays.asList("cp", "-c", "-a"));
@@ -4983,7 +4991,7 @@ public class BackupProcess {
                     Files.createDirectories(into);
                     final String prefix = rel + "/";
                     java.util.function.Predicate<String> inLeaveOut = leaveOut == null ? null : r -> leaveOut.test(prefix + r);
-                    if (!copyTree(link.toRealPath(), into, inLeaveOut, r -> follows.test(prefix + r), seen)) {
+                    if (!copyTree(link.toRealPath(), into, inLeaveOut, r -> follows.test(prefix + r), seen, null)) {
                         return false;
                     }
                 } else {
@@ -5238,23 +5246,44 @@ public class BackupProcess {
                 long copyStart = System.nanoTime();
                 copyStartedAtMs = System.currentTimeMillis();
                 awaitLevelDat(worldRoot);
-                if (extraWorldRoots.isEmpty()) {
-                    Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
-                    if (!copyTree(worldRoot, tempCopyDir.toPath())) {
-                        return false;
-                    }
-                } else {
-                    List<Path> roots = new ArrayList<Path>();
-                    roots.add(worldRoot);
-                    roots.addAll(extraWorldRoots);
-                    for (Path root : roots) {
-                        Path dest = tempCopyDir.toPath().resolve(root.getFileName().toString());
-                        Log.info("Preparing temp world copy from {} to {}", root.toAbsolutePath(), dest);
-                        Files.createDirectories(dest);
-                        if (!copyTree(root, dest)) {
+                // Files unchanged since the store's last backup stay out of the copy; the backup
+                // takes them from that snapshot (the engine's CopyIndex). Not when it reads
+                // every file anyway.
+                carriedPath = null;
+                File carriedFile = new File(tempSessionDir, "carried.json");
+                copySkips = DragonBackupConfig.load().readAllFiles || request != null && request.engineArguments().contains("--read-all")
+                        ? null : EmbeddedEngine.copySkips(DragonBackupConfig.getModDirectory(),
+                            new File(DragonBackupConfig.getBackupStore(), backupWorldName).toPath(), carriedFile.toPath(),
+                            !extraWorldRoots.isEmpty());
+                try {
+                    if (extraWorldRoots.isEmpty()) {
+                        Log.info("Preparing temp world copy from {} to {}", worldRoot.toAbsolutePath(), tempCopyPath);
+                        if (!copyTree(worldRoot, tempCopyDir.toPath())) {
                             return false;
                         }
+                    } else {
+                        List<Path> roots = new ArrayList<Path>();
+                        roots.add(worldRoot);
+                        roots.addAll(extraWorldRoots);
+                        for (Path root : roots) {
+                            Path dest = tempCopyDir.toPath().resolve(root.getFileName().toString());
+                            Log.info("Preparing temp world copy from {} to {}", root.toAbsolutePath(), dest);
+                            Files.createDirectories(dest);
+                            if (!copyTree(root, dest)) {
+                                return false;
+                            }
+                        }
                     }
+                    if (copySkips != null) {
+                        copySkips.close();
+                        if (copySkips.count() > 0) {
+                            carriedPath = carriedFile.getAbsolutePath();
+                            Log.info("Left {} file(s) ({}) unchanged since the last backup out of the world copy", copySkips.count(),
+                                formatBytes(copySkips.bytes()));
+                        }
+                    }
+                } finally {
+                    copySkips = null;
                 }
                 Log.info("World copy took {} ms", (System.nanoTime() - copyStart) / 1_000_000);
 
@@ -5417,6 +5446,10 @@ public class BackupProcess {
                 if (copyStartedAtMs > 0) {
                     command.add("--copied-at");
                     command.add(Long.toString(copyStartedAtMs));
+                }
+                if (carriedPath != null && chunkRange == null) {
+                    command.add("--carried");
+                    command.add(carriedPath);
                 }
                 if (cfg.readAllFiles) {
                     command.add("--read-all");

@@ -169,6 +169,11 @@ public final class Validator {
 
     /** Paths (regions and files) the backup did not read again, and those of its private part: not read (see above). */
     public java.util.Set<String> notReadAgain = Collections.emptySet();
+    /**
+     * Files the backup's copy left out as unchanged (CopyIndex), so absent from the source:
+     * as the backup took them from the snapshot before, they count as not read again.
+     */
+    public java.util.Set<String> copySkipped = Collections.emptySet();
     public java.util.Set<String> privateNotReadAgain = Collections.emptySet();
 
     public Validator(BackupStore store, int threads, boolean full) {
@@ -355,10 +360,11 @@ public final class Validator {
             return;
         }
         Path regionPath = source.resolve(key);
+        boolean leftOut = copySkipped.contains(key) && notReadAgain.contains(key) && !Files.exists(regionPath);
         // A region file too short to hold a chunk is backed up as an ordinary file; a
         // region entry for it (kept from before it shrank) only lists removed chunks.
-        if (!Files.exists(regionPath) || (!Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY))
-                && Files.size(regionPath) < 2 * RegionFile.SECTOR)) {
+        if (!leftOut && (!Files.exists(regionPath) || (!Boolean.TRUE.equals(entry.get(Manifests.EMPTY_KEY))
+                && Files.size(regionPath) < 2 * RegionFile.SECTOR))) {
             int live = 0;
             for (Map.Entry<String, Object> c : entry.entrySet()) {
                 if (!c.getKey().startsWith("_") && !Manifests.parseChunkRef(c.getValue()).removed) {
@@ -371,9 +377,9 @@ public final class Validator {
             }
             return;
         }
-        boolean carried = !full && edited.isEmpty() && !createdHere(entry, snapshotVersion)
+        boolean carried = leftOut || !full && edited.isEmpty() && !createdHere(entry, snapshotVersion)
                 && !entry.containsKey(Manifests.EXTERNAL_KEY);  // .mcc files are not in the region file's hash
-        byte[] bytes = carried && notReadAgain.contains(key) ? null : FileOps.readAllBytes(regionPath);
+        byte[] bytes = leftOut || carried && notReadAgain.contains(key) ? null : FileOps.readAllBytes(regionPath);
         Object recordedHash = entry.get(Manifests.FILE_XXH3_KEY);
         Object recordedSize = entry.get(Manifests.FILE_SIZE_KEY);
         if (carried && (bytes == null || recordedHash instanceof String && recordedSize instanceof Long && (Long) recordedSize == bytes.length
@@ -569,7 +575,8 @@ public final class Validator {
             return;
         }
         Path orig = source.resolve(key);
-        if (!Files.exists(orig)) {
+        boolean leftOut = copySkipped.contains(key) && notReadAgain.contains(key) && !Files.exists(orig);
+        if (!leftOut && !Files.exists(orig)) {
             if (!partial) {
                 result.filesMissingInOriginal.add(key);
             }
@@ -585,7 +592,7 @@ public final class Validator {
         }
         result.filesTotal.incrementAndGet();
         boolean nbtExt = ChunkDiffs.isNbtFile(key);
-        if (!full && ref.version != snapshotVersion && notReadAgain.contains(key)) {
+        if (leftOut || !full && ref.version != snapshotVersion && notReadAgain.contains(key)) {
             countFile(result, nbtExt, true, key);
             return;
         }

@@ -92,7 +92,7 @@ final class TreeCopy {
      * file, if one cannot be copied.
      */
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller) throws IOException {
-        return copy(source, dest, canceller, true, null, null);
+        return copy(source, dest, canceller, true, null, null, null);
     }
 
     /**
@@ -100,7 +100,7 @@ final class TreeCopy {
      * '/'-separated, folders ending in '/'; see EmbeddedEngine.worldCopyFilter), when not null.
      */
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut) throws IOException {
-        return copy(source, dest, canceller, true, leaveOut, null);
+        return copy(source, dest, canceller, true, leaveOut, null, null);
     }
 
     /**
@@ -108,14 +108,23 @@ final class TreeCopy {
      * (paths relative to source, no trailing '/'; see EmbeddedEngine.worldCopyFollows), as the
      * backup goes through them.
      */
+    /**
+     * As above, also leaving out the files {@code unchanged} names (since the last backup,
+     * which takes them from its snapshot: EmbeddedEngine.copySkips), not logged as left out.
+     */
+    static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut,
+                        Predicate<String> follows, Predicate<String> unchanged) throws IOException {
+        return copy(source, dest, canceller, true, leaveOut, follows, unchanged);
+    }
+
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut,
                         Predicate<String> follows) throws IOException {
-        return copy(source, dest, canceller, true, leaveOut, follows);
+        return copy(source, dest, canceller, true, leaveOut, follows, null);
     }
 
     /** Copies everything in {@code source} into {@code dest}, session.lock included (a closed world). */
     static void copyAll(Path source, Path dest) throws IOException {
-        copy(source, dest, null, false, null, null);
+        copy(source, dest, null, false, null, null, null);
     }
 
     /**
@@ -275,7 +284,8 @@ final class TreeCopy {
     }
 
     private static boolean copy(final Path source, final Path dest, final BackupProcess.Canceller canceller,
-                                final boolean skipLock, final Predicate<String> leaveOut, final Predicate<String> follows)
+                                final boolean skipLock, final Predicate<String> leaveOut, final Predicate<String> follows,
+                                final Predicate<String> unchanged)
             throws IOException {
         final boolean[] stopped = {false};
         final Set<String> leftOut = new HashSet<String>();
@@ -318,6 +328,9 @@ final class TreeCopy {
                 }
                 if (leaveOut != null && leaveOut.test(relative(source, file, false))) {
                     leftOut.add(relative(source, file, false));
+                    return FileVisitResult.CONTINUE;
+                }
+                if (unchanged != null && attrs.isRegularFile() && unchanged.test(relative(source, file, false))) {
                     return FileVisitResult.CONTINUE;
                 }
                 if (attrs.isSymbolicLink() && follow(file)) {
@@ -398,13 +411,20 @@ final class TreeCopy {
      * (and can clone it). Null when nothing is left out: copy the whole folder at once.
      */
     static Map<String, List<Path>> plan(final Path source, final Predicate<String> leaveOut) throws IOException {
+        return plan(source, leaveOut, null);
+    }
+
+    /** As above, also leaving out the files {@code unchanged} names (not logged as left out). leaveOut may be null. */
+    static Map<String, List<Path>> plan(final Path source, final Predicate<String> leaveOut, final Predicate<String> unchanged)
+            throws IOException {
         final Set<String> leftOut = new HashSet<String>();
+        final Set<String> kept = new HashSet<String>();
         Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 if (!dir.equals(source)) {
                     String rel = relative(source, dir, true);
-                    if (leaveOut.test(rel)) {
+                    if (leaveOut != null && leaveOut.test(rel)) {
                         leftOut.add(rel);
                         return FileVisitResult.SKIP_SUBTREE;
                     }
@@ -415,8 +435,10 @@ final class TreeCopy {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                 String rel = relative(source, file, false);
-                if (leaveOut.test(rel)) {
+                if (leaveOut != null && leaveOut.test(rel)) {
                     leftOut.add(rel);
+                } else if (unchanged != null && attrs.isRegularFile() && unchanged.test(rel)) {
+                    kept.add(rel);
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -426,10 +448,13 @@ final class TreeCopy {
                 return FileVisitResult.CONTINUE;
             }
         });
-        if (leftOut.isEmpty()) {
+        if (leftOut.isEmpty() && kept.isEmpty()) {
             return null;
         }
-        logLeftOut(leftOut);
+        if (!leftOut.isEmpty()) {
+            logLeftOut(leftOut);
+        }
+        leftOut.addAll(kept);
         // Folders holding something left out ("" for the top), parents first.
         Set<String> split = new HashSet<String>();
         for (String rel : leftOut) {

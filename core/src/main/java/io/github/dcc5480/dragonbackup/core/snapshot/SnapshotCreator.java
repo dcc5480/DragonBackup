@@ -121,6 +121,12 @@ public final class SnapshotCreator {
         public Set<Integer> lostChunks;
         /** A backup cut off before its snapshot was written: kept as a partial snapshot, not deleted (CutOffBackups). */
         public boolean keepCutOff;
+        /**
+         * Files the mods' copy of the source left out as unchanged since the previous snapshot
+         * (CopyIndex): listed with the rest, their entries that snapshot's, each checked
+         * against it (a mismatch fails the backup).
+         */
+        public CopyIndex.Carried carried;
     }
 
     /** Store format 12: every file is read again when the last snapshot that did so is this old. */
@@ -171,6 +177,11 @@ public final class SnapshotCreator {
     /** The previous snapshot as backUpPrivateFiles loaded it, for createLocked. */
     private Map<String, Object> loadedPrev;
     private Integer loadedPrevVersion;
+    /** The files and region files the next backup may leave out of its copy (CopyIndex), as this one recorded them. */
+    public final Map<String, CopyIndex.Entry> copyIndex = new java.util.concurrent.ConcurrentHashMap<>();
+    /** For CopyIndex.write: the next backup's skipBefore (0: it reads everything), and when it reads everything. */
+    public long nextSkipBefore;
+    public long fullReadDue;
     private final java.util.concurrent.atomic.AtomicLong skippedFiles = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong skippedBytes = new java.util.concurrent.atomic.AtomicLong();
     /** The paths not read again (regions and files), for the validation after (Validator.notReadAgain). */
@@ -230,6 +241,12 @@ public final class SnapshotCreator {
     /** Takes a snapshot of source (waiting while the store is being edited); returns its version. */
     public int create(Path source) throws IOException {
         try (java.io.Closeable lock = store.writeLock(true)) {
+            if (opt.carried != null && !opt.carried.files.isEmpty()) {
+                if (opt.scan == null) {
+                    opt.scan = SourceScan.scan(source.toAbsolutePath().normalize(), true, opt.policy);
+                }
+                opt.scan.addCarried(opt.carried.files);
+            }
             if (store.meta(io.github.dcc5480.dragonbackup.core.store.MirrorSync.OF_KEY) != null) {
                 // Backed up into, a mirror becomes a store of its own: its store's syncs refuse it from now on.
                 io.github.dcc5480.dragonbackup.core.store.MirrorSync.release(store);
@@ -291,6 +308,16 @@ public final class SnapshotCreator {
         }
         java.util.function.Predicate<String> privately = rules == null ? aliases::contains : p -> rules.test(p) || aliases.contains(p);
         SourceScan[] split = scan.split(privately);
+        if (opt.carried != null) {
+            for (List<Path> list : java.util.Arrays.asList(split[1].regionFiles, split[1].otherFiles)) {
+                for (Path p : list) {
+                    if (opt.carried.files.containsKey(SourceScan.relative(source, p))) {
+                        throw new IOException(SourceScan.relative(source, p) + " was left out of the copy as unchanged, but the rules"
+                                + " now keep it in the private part, which needs it read");
+                    }
+                }
+            }
+        }
         opt.scan = split[0];
         if (!split[1].isEmpty()) {
             createPrivatePart(source, split[1], null);
@@ -543,6 +570,11 @@ public final class SnapshotCreator {
             }
         }
         skipBefore = skipBefore(prev);
+        if (opt.carried != null && !opt.carried.files.isEmpty() && (skipBefore == null || opt.range != null || opt.partial
+                || !Integer.valueOf(opt.carried.version).equals(prevVersion))) {
+            throw new CarriedMismatch(opt.carried.files.size() + " file(s) the copy left out as unchanged cannot be taken from snapshot "
+                    + opt.carried.version + (skipBefore == null ? ": this backup reads every file" : ": it is not the snapshot before this one"));
+        }
 
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("version", (long) version);
@@ -556,6 +588,11 @@ public final class SnapshotCreator {
         manifest.put("enable_diffs", opt.enableDiffs);
         manifest.put(Manifests.READ_AT_KEY, iso(opt.readAt));
         manifest.put(Manifests.FULL_READ_AT_KEY, skipBefore != null ? prev.get(Manifests.FULL_READ_AT_KEY) : manifest.get("created_at"));
+        // As skipBefore will work them out from this snapshot's manifest (its times as written there).
+        Long readAtWritten = isoMillis(manifest.get(Manifests.READ_AT_KEY));
+        Long fullAtWritten = isoMillis(manifest.get(Manifests.FULL_READ_AT_KEY));
+        nextSkipBefore = readAtWritten == null ? 0 : readAtWritten - SKIP_MARGIN_MS;
+        fullReadDue = fullAtWritten == null ? 0 : fullAtWritten + FULL_READ_EVERY_MS;
         manifest.put("keys_exact", true);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
         manifest.put("engine", "java");
@@ -637,6 +674,9 @@ public final class SnapshotCreator {
                         rr.entry.put(Manifests.REGION_MTIME_KEY, rr.mtime);
                         if (rr.sample != null) {
                             rr.entry.put(Manifests.REGION_SAMPLE_KEY, rr.sample);
+                            if (!opt.partial && !rr.entry.containsKey(Manifests.ERROR_KEY) && !rr.entry.containsKey(Manifests.EXTERNAL_KEY)) {
+                                copyIndex.put(rr.key, new CopyIndex.Entry(rr.sourceBytes, rr.mtime, rr.sample, null, true));
+                            }
                         }
                     }
                     regions.put(rr.key, rr.entry instanceof ChunkMap ? ((ChunkMap) rr.entry).trim() : rr.entry);
@@ -677,6 +717,13 @@ public final class SnapshotCreator {
                 writeFile(fr);
                 Object entry = Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs, fr.sample);
                 otherFiles.put(fr.key, fr.readAlways ? Manifests.withReadAlways(entry) : entry);
+                if (range == null && !opt.partial && fr.mtime != null && !fr.readAlways && !fr.key.endsWith(".mcc")) {
+                    // (.mcc files: a region file that changed reads its chunks' from the source)
+                    Manifests.Ref ref = Manifests.parseFileRef(fr.entry);
+                    if (ref.version != null && !ref.removed) {
+                        copyIndex.put(fr.key, new CopyIndex.Entry(fr.sourceBytes, fr.mtime, fr.sample, ref.mode, false));
+                    }
+                }
                 if (fr.entry instanceof Map && ((Map<?, ?>) fr.entry).get(Manifests.ERROR_KEY) != null) {
                     unreadFiles.add(fr.key + " (" + ((Map<?, ?>) fr.entry).get(Manifests.ERROR_KEY) + ")");
                 }
@@ -1047,20 +1094,28 @@ public final class SnapshotCreator {
         rr.key = SourceScan.relative(source, path);
         rr.storedAs = regionRows.getOrDefault(rr.key, rr.key);
         try {
-            BasicFileAttributes basic = Files.readAttributes(path, BasicFileAttributes.class);
-            rr.mtime = basic.lastModifiedTime().toMillis();
+            CopyIndex.Entry carried = carried(rr.key);
+            long regionSize;
+            if (carried != null) {
+                rr.mtime = carried.mtime;
+                regionSize = carried.size;
+            } else {
+                BasicFileAttributes basic = Files.readAttributes(path, BasicFileAttributes.class);
+                rr.mtime = basic.lastModifiedTime().toMillis();
+                regionSize = basic.size();
+            }
             // A region file Minecraft moved goes on from its old path's entry.
             Object prevEntryObj = freshRows.contains(rr.key) ? null : prevRegions.get(moved.getOrDefault(rr.key, rr.key));
             Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
             boolean reusable = prevEntry != null && !prevEntry.containsKey(Manifests.ERROR_KEY)
                     && !prevEntry.containsKey(Manifests.EXTERNAL_KEY);  // its .mcc files may have changed
-            if (reusable && opt.range == null && unchanged(rr.mtime, basic.size(), Manifests.mtime(prevEntry, true), prevEntry.get(Manifests.FILE_SIZE_KEY))
-                    && sample(path, basic.size()).equals(Manifests.sample(prevEntry, true))) {
+            if (reusable && opt.range == null && unchanged(rr.mtime, regionSize, Manifests.mtime(prevEntry, true), prevEntry.get(Manifests.FILE_SIZE_KEY))
+                    && (carried != null ? carried.sample : sample(path, regionSize)).equals(Manifests.sample(prevEntry, true))) {
                 // Not read again: as in the previous snapshot.
                 rr.entry = new ChunkMap(prevEntry);
                 rr.sample = Manifests.sample(prevEntry, true);
-                rr.sourceBytes = basic.size();
-                skipped(rr.key, basic.size());
+                rr.sourceBytes = regionSize;
+                skipped(rr.key, regionSize);
                 int n = countChunkRefs(prevEntry);
                 double t = (System.nanoTime() - regionStart) / 1e9;
                 rr.total = n;
@@ -1068,6 +1123,9 @@ public final class SnapshotCreator {
                 rr.time = t;
                 rr.unchangedTime = t;
                 return rr;
+            }
+            if (carried != null) {
+                throw new CarriedMismatch(carriedMismatch(rr.key));
             }
             byte[] bytes = FileOps.readAllBytes(path);
             long size = bytes.length;
@@ -1155,6 +1213,8 @@ public final class SnapshotCreator {
             return rr;
         } catch (FileOps.Unavailable e) {
             throw unavailable(rr.key, e);
+        } catch (CarriedMismatch e) {
+            throw e;
         } catch (Exception | StackOverflowError e) {
             RegionResult failed = new RegionResult();
             failed.key = rr.key;
@@ -2021,6 +2081,46 @@ public final class SnapshotCreator {
                 && prevSize instanceof Long && (Long) prevSize == size;
     }
 
+    /** The files the copy left out as unchanged (Options.carried), for the validation after. */
+    public Set<String> carriedKeys() {
+        return opt.carried == null ? Collections.<String>emptySet() : opt.carried.files.keySet();
+    }
+
+    /** A file the copy left out as unchanged (Options.carried), or null. */
+    private CopyIndex.Entry carried(String key) {
+        return opt.carried == null ? null : opt.carried.files.get(key);
+    }
+
+    private String carriedMismatch(String key) {
+        return key + " was left out of the copy as unchanged since snapshot " + opt.carried.version
+                + ", but that snapshot does not list it so; the next backup copies every file";
+    }
+
+    /** A file the copy left out cannot be taken from the previous snapshot: the backup fails (CopyIndex). */
+    public static final class CarriedMismatch extends RuntimeException {
+        CarriedMismatch(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Whether a file unchanged in size and time is not read again, by its sample (java-engine.md
+     * "Files not read again"): files under SAMPLE_MIN have none; on Windows those under
+     * SAMPLE_ONLY_FROM (jars aside) are always read; the rest must have the previous sample.
+     */
+    static boolean sampleRuleHolds(String key, long size, String prevSample, String sample) {
+        return size < SAMPLE_MIN ? prevSample == null
+                : (size >= SAMPLE_ONLY_FROM || !MAPPED_WRITES_KEEP_TIMES || JarLayout.isJarName(key)) && sample != null && sample.equals(prevSample);
+    }
+
+    /** sampleRuleHolds, reading the sample from the file only when it is needed. */
+    static boolean fileSkippable(String key, Path path, long size, String prevSample) throws IOException {
+        if (size < SAMPLE_MIN) {
+            return prevSample == null;
+        }
+        return (size >= SAMPLE_ONLY_FROM || !MAPPED_WRITES_KEEP_TIMES || JarLayout.isJarName(key)) && sample(path, size).equals(prevSample);
+    }
+
     private void skipped(String key, long size) {
         notReadAgain.add(key);
         skippedFiles.incrementAndGet();
@@ -2148,10 +2248,19 @@ public final class SnapshotCreator {
         FileResult fr = new FileResult();
         fr.key = SourceScan.relative(source, path);
         try {
-            Integer mode = fileMode(path);
-            BasicFileAttributes basic = Files.readAttributes(path, BasicFileAttributes.class);
-            long size = basic.size();
-            fr.mtime = basic.lastModifiedTime().toMillis();
+            CopyIndex.Entry carried = carried(fr.key);
+            Integer mode;
+            long size;
+            if (carried != null) {
+                mode = carried.mode;
+                size = carried.size;
+                fr.mtime = carried.mtime;
+            } else {
+                mode = fileMode(path);
+                BasicFileAttributes basic = Files.readAttributes(path, BasicFileAttributes.class);
+                size = basic.size();
+                fr.mtime = basic.lastModifiedTime().toMillis();
+            }
             fr.sourceBytes = size;
             Object prevInfo = prevFiles.get(fr.key);
             Manifests.Ref prev = prevInfo == null ? null : Manifests.parseFileRef(prevInfo);
@@ -2162,9 +2271,9 @@ public final class SnapshotCreator {
             if (prev != null && !prev.removed && skipBefore != null && !Manifests.readAlways(prevInfo)
                     && unchanged(fr.mtime, size, Manifests.mtime(prevInfo, false), reader.getFileSize(fr.key, prev.version))) {
                 String prevSample = Manifests.sample(prevInfo, false);
-                if (size < SAMPLE_MIN ? prevSample == null
-                        : (size >= SAMPLE_ONLY_FROM || !MAPPED_WRITES_KEEP_TIMES || JarLayout.isJarName(fr.key))
-                                && sample(path, size).equals(prevSample)) {
+                if (carried != null ? sampleRuleHolds(fr.key, size, prevSample, carried.sample)
+                        && java.util.Objects.equals(mode, Manifests.parseFileRef(prevInfo).mode)
+                        : fileSkippable(fr.key, path, size, prevSample)) {
                     // Not read again: as in the previous snapshot.
                     fr.entry = Manifests.fileEntry(Manifests.sameVersionRef(prev), mode);
                     fr.attrs = Manifests.attrs(prevInfo);
@@ -2175,6 +2284,9 @@ public final class SnapshotCreator {
                     fr.time = (System.nanoTime() - t0) / 1e9;
                     return fr;
                 }
+            }
+            if (carried != null) {
+                throw new CarriedMismatch(carriedMismatch(fr.key));
             }
             if (jars != null && JarLayout.isJarName(fr.key) && size >= JarWriter.PARALLEL_LIMIT
                     && (size <= JarWriter.MAX_JAR || LargeFiles.isLarge(size) && size <= Integer.MAX_VALUE)) {
@@ -2284,6 +2396,8 @@ public final class SnapshotCreator {
             }
         } catch (FileOps.Unavailable e) {
             throw unavailable(fr.key, e);
+        } catch (CarriedMismatch e) {
+            throw e;
         } catch (Exception | StackOverflowError e) {
             fr.data = null;
             fr.result = "";

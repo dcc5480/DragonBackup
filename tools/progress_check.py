@@ -76,7 +76,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     traces = work / 'traces'
     traces.mkdir()
-    count = args.threads or max(1, min(8, (os.cpu_count() or 2) // 2))  # as EmbeddedEngine.defaultThreads
+    count = args.threads or max(1, min(4, ((os.cpu_count() or 2) + 2) // 4))  # as EmbeddedEngine.defaultThreads
     threads = ['--threads', str(count)]
     store, progress = work / 'store', work / 'progress.json'
     backup = [*threads, 'mod-backup', '--world-path', world, '--store-path', store, '--world-name', world.name, '--validate']

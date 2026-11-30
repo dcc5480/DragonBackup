@@ -164,6 +164,8 @@ def main():
     parser.add_argument('--restores', type=int, default=5, help='snapshots restored at the end besides the newest')
     parser.add_argument('--seed', type=int, default=20261026)
     parser.add_argument('--players', type=int, default=0, help='fake players (Carpet) roaming and building')
+    parser.add_argument('--backup-threads', type=int, default=0,
+                        help="the mod's backupThreads (0: its default); each backup's lag is in the store's private/logs/lag.log")
     parser.add_argument('--roam', type=int, default=1500,
                         help='how far from spawn the players travel, and large changes go (blocks)')
     parser.add_argument('--out', type=Path)
@@ -176,7 +178,8 @@ def main():
     if args.players:
         mods.append(fetch.modrinth_file('carpet', fetch.modrinth_newest('carpet', args.version)))
     server = TestServer(out / 'server', args.version, mods=mods,
-                        dragonbackup_config=TestServer.engine_config(), memory='4G' if args.players else '3G',
+                        dragonbackup_config=TestServer.engine_config(**({'backupThreads': args.backup_threads} if args.backup_threads else {})),
+                        memory='4G' if args.players else '3G',
                         # From 1.21.2 an empty server pauses after a minute: no ticks, so
                         # no play time for the schedule and no TNT going off.
                         properties={'pause-when-empty-seconds': '0', 'view-distance': '8', 'simulation-distance': '6'})

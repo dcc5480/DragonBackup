@@ -115,6 +115,34 @@ public final class SourceScan {
         return regionFiles.isEmpty() && otherFiles.isEmpty() && emptyDirs.isEmpty();
     }
 
+    /**
+     * Files a copy of the source left out as unchanged (CopyIndex): listed as if the source
+     * held them, at the sizes the previous snapshot recorded, and the folders holding them no
+     * longer counted empty. SnapshotCreator takes their entries from that snapshot.
+     */
+    public void addCarried(Map<String, CopyIndex.Entry> carried) {
+        Set<Path> present = new HashSet<>(regionFiles);
+        present.addAll(otherFiles);
+        Set<String> holding = new HashSet<>();
+        for (Map.Entry<String, CopyIndex.Entry> e : carried.entrySet()) {
+            Path p = root.resolve(e.getKey());
+            if (!present.add(p)) {
+                continue;
+            }
+            (e.getValue().region ? regionFiles : otherFiles).add(p);
+            sizes.put(p, e.getValue().size);
+            String folder = e.getKey();
+            int slash;
+            while ((slash = folder.lastIndexOf('/')) > 0) {
+                folder = folder.substring(0, slash);
+                holding.add(folder);
+            }
+        }
+        emptyDirs.removeIf(holding::contains);
+        regionFiles.sort(SourceScan::compareParts);
+        otherFiles.sort(SourceScan::compareParts);
+    }
+
     /** {what goes to the main store, what goes to the private store}, by path (as the rules' "?" marks). */
     public SourceScan[] split(java.util.function.Predicate<String> privately) {
         SourceScan main = new SourceScan(root, sizes);

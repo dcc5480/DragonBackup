@@ -69,13 +69,16 @@ public final class EmbeddedEngine {
     }
 
     /**
-     * Two (one below 4 cores). On a 6 GB 26.3 world the game's ticks during a backup were
-     * p95 55 ms, longest 62-94 ms with 2 threads and the backup took 8 s; with 6, p95 57-67 ms,
-     * longest 145-187 ms and no faster; 1 thread spared little (longest 61-81 ms) for about
-     * 40% more time.
+     * A quarter of the CPU cores, rounded, from 1 to 4 (1 below 6 cores, 2 on 6-9, 3 on 10-13,
+     * 4 from 14). Measured: on a tester's 16-core Windows machine, playing, 6 threads left the
+     * game's ticks as they were with 2 (p95 55-60 ms) and backed up in about half the time;
+     * on a 12-core Mac (6 performance cores), a 5.6 GB 26.3 world on a server compressed whole
+     * in 21.8 s with 2 threads, 18.9 s with 3 and 16.3 s with 6, its ticks the same (p95 54-59
+     * ms, longest 55-60 ms). An earlier singleplayer measurement there had 6 threads make the
+     * longest ticks 145-187 ms (62-94 ms with 2): a quarter stays clear of that.
      */
     static int defaultThreads() {
-        return Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() / 2));
+        return Math.max(1, Math.min(4, (Runtime.getRuntime().availableProcessors() + 2) / 4));
     }
 
     /**
@@ -185,6 +188,69 @@ public final class EmbeddedEngine {
      */
     static synchronized java.util.function.Predicate<String> worldCopyFollows(Path configDir, Path root, Path policyFile, Path store) {
         return worldCopyRule("worldCopyFollows", configDir, root, policyFile, store);
+    }
+
+    /**
+     * What the world's copy leaves out as unchanged since the store's last backup (the
+     * engine's CopyIndex): null if nothing (no usable index, or the engine cannot be loaded
+     * here), and then the copy takes everything. close() writes what it left out to
+     * carriedOut, for mod-backup's --carried.
+     */
+    static synchronized CopySkips copySkips(Path configDir, Path store, Path carriedOut, boolean bundle) {
+        if (engineClassesFailed) {
+            return null;
+        }
+        try {
+            if (engineClasses == null) {
+                Path jar = extract(configDir);
+                engineClasses = new java.net.URLClassLoader(new java.net.URL[]{jar.toUri().toURL()},
+                    ClassLoader.getSystemClassLoader().getParent());
+            }
+            Class<?> index = Class.forName("io.github.dcc5480.dragonbackup.core.snapshot.CopyIndex", true, engineClasses);
+            Object skips = index.getMethod("open", Path.class, Path.class, boolean.class).invoke(null, store, carriedOut, bundle);
+            return skips == null ? null : new CopySkips(skips);
+        } catch (Throwable t) {
+            Log.warn("The world copy takes every file (what is unchanged since the last backup could not be read: {})", String.valueOf(t));
+            return null;
+        }
+    }
+
+    /** The engine's CopyIndex.Skips, seen through the platform's interfaces and reflection (its own class loader). */
+    static final class CopySkips implements java.io.Closeable {
+        private final Object skips;
+        private final java.util.function.BiPredicate<Path, String> test;
+
+        @SuppressWarnings("unchecked")
+        CopySkips(Object skips) {
+            this.skips = skips;
+            this.test = (java.util.function.BiPredicate<Path, String>) skips;
+        }
+
+        /** Whether the file at rel (relative to root, the folder copied; '/'-separated) is left out. */
+        boolean test(Path root, String rel) {
+            return test.test(root, rel);
+        }
+
+        int count() {
+            return ((Number) call("count")).intValue();
+        }
+
+        long bytes() {
+            return ((Number) call("bytes")).longValue();
+        }
+
+        private Object call(String method) {
+            try {
+                return skips.getClass().getMethod(method).invoke(skips);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        public void close() throws java.io.IOException {
+            ((java.io.Closeable) skips).close();
+        }
     }
 
     @SuppressWarnings("unchecked")
