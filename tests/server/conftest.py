@@ -8,6 +8,12 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools'))
 
 
+def pytest_runtest_setup(item):
+    """Lean caches (long_run.py --lean): room made before each test, while no game runs."""
+    from harness import lean
+    lean.make_room()
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     report = (yield).get_result()

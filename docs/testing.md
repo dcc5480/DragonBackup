@@ -278,7 +278,12 @@ as interrupted, so `--rerun-failed` runs it whole). The first run on a machine f
 caches: about 30 GB of game versions, loaders and server jars in
 `~/.cache/dragonbackup-harness` and 20 GB in `~/.gradle` for every step (the client step
 alone, about 15 GB). On a small disk, put them elsewhere with `DRAGONBACKUP_HARNESS_CACHE`
-and `GRADLE_USER_HOME`, or keep to fewer versions (`--pytest-args "-k ..."`).
+and `GRADLE_USER_HOME`, keep to fewer versions (`--pytest-args "-k ..."`), or run with
+`--lean`: before each in-game test and each step, cached games, servers and loaders go,
+oldest first, while less than 6 GB (`DRAGONBACKUP_LEAN_FREE_GB`) is free, whichever run
+downloaded them; Gradle's Minecraft caches go last (the next loader build makes them
+again, in minutes). `python3 tools/harness/lean.py --list` shows what the caches hold, and
+`--free-gb N` deletes until N GB is free.
 
 `--rerun-failed` reruns only steps that failed, stopped or never started in that run (also
 one killed before it wrote summary.json, by closing its window); a step added since then

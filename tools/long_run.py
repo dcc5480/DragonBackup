@@ -27,8 +27,10 @@ The run keeps 2 GB free (--keep-free-gb) on each disk the steps write to: the ch
 temporary folder, the harness's cache ($DRAGONBACKUP_HARNESS_CACHE) and Gradle's
 ($GRADLE_USER_HOME). A step that writes several GB of its own at once is skipped when they
 would not fit, and a step that brings free space below that (downloads, game and loader
-caches, which the first run on a machine fills: about 30 GB for every step) is stopped, so
-the disk never fills. Moving those caches to another disk takes the two variables.
+caches, which the first run on a machine fills: about 50 GB for every step) is stopped, so
+the disk never fills. Moving those caches to another disk takes the two variables; --lean
+deletes cached games, servers and loaders, oldest first, whenever less than 6 GB is free
+(tools/harness/lean.py), at the cost of downloading and building them again.
 
 Each run writes one log per step, summary.txt and summary.json into OUT (default
 tmp/overnight/<date>-<time>) and appends the summary and the steps' reports to --record
@@ -61,6 +63,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'tools'))
+from harness import lean  # noqa: E402
+
 TESTS = REPO / 'Sample Worlds' / 'Tests'
 GENERATED = REPO / 'Sample Worlds' / 'Generated'
 LOCAL_STEPS = REPO / 'tmp' / 'overnight' / 'local_steps.py'
@@ -276,7 +281,7 @@ def run_command(cmd: list, log: Path, cwd: Path, env: dict, keep_free: float = 0
                 if free < keep_free:
                     stop(proc)
                     out.write(f'\n==== stopped: only {free / GB:.1f} GB left on the disk holding {folder} '
-                              f'(the long run keeps {keep_free / GB:.0f} GB free) ====\n')
+                              f'(the long run keeps {keep_free / GB:.0f} GB free; --lean deletes cached games as it goes) ====\n')
                     return DISK_STOP
         except KeyboardInterrupt:
             stop(proc)
@@ -335,6 +340,9 @@ def main():
     parser.add_argument('--out', type=Path)
     parser.add_argument('--keep-free-gb', type=float, default=2, metavar='GB',
                         help='free space to keep on each disk the steps write to (see above)')
+    parser.add_argument('--lean', action='store_true',
+                        help='delete cached games, servers and loaders, oldest first, when less than 6 GB is free '
+                             '(tools/harness/lean.py), before each in-game test and each step')
     parser.add_argument('--record', type=Path, default=REPO / 'docs' / 'test-results.md')
     parser.add_argument('--steps-file', type=Path, default=LOCAL_STEPS, help='extra steps for this machine (see above)')
     args = parser.parse_args()
@@ -402,7 +410,8 @@ def main():
     note(f'Long run {time.strftime("%Y-%m-%d %H:%M")} on {sys.platform}, steps: {" ".join(s["name"] for s in steps)}')
     keep_free = args.keep_free_gb * GB
     free, folder = least_free()
-    note(f'{free / GB:.1f} GB free on the fullest disk the steps write to ({folder}); the run keeps {args.keep_free_gb:g} GB free')
+    note(f'{free / GB:.1f} GB free on the fullest disk the steps write to ({folder}); the run keeps {args.keep_free_gb:g} GB free'
+         + ('; lean caches' if args.lean else '; --lean deletes cached games as it goes' if free < 40 * GB else ''))
     switched = java_for_builds()
     if switched:
         note(switched)
@@ -424,6 +433,8 @@ def main():
                 missing = [f'a {" or ".join(step["platforms"])} machine']
             if step.get('curseforge') and not has_curseforge_key():
                 missing = ['a CurseForge key (CURSEFORGE_API_KEY, or CURSEFORGE_ORGANIZATION_KEY in tmp/.env)']
+            if args.lean and not missing:
+                lean.make_room(log=lambda line: note(f'   {line}'))
             free, folder = least_free()
             if not missing and free < keep_free + step.get('disk_gb', 0) * GB:
                 missing = [f'{keep_free / GB + step.get("disk_gb", 0):.0f} GB free on the disk holding {folder} '
@@ -436,7 +447,7 @@ def main():
                 continue
             fill = {'python': sys.executable, 'out': str(out), 'repo': str(REPO)}
             cmd = [str(c).format(**fill) if isinstance(c, str) else c for c in step['cmd']]
-            env = {**os.environ, **step.get('env', {})}
+            env = {**os.environ, **step.get('env', {}), **({'DRAGONBACKUP_LEAN_CACHE': '1'} if args.lean else {})}
             started = time.monotonic()
             status = 'failed'
             # Test steps get their own temporary folders (deleted after the step; failed tests' logs
