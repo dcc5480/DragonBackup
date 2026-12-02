@@ -263,6 +263,13 @@ def stop(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
+def work_folders(cmd: list, out: Path) -> list:
+    """The folders inside the run's folder a step was given to work in (--work FOLDER): what a
+    step stopped for disk space leaves there is half made, and the steps after it need the room."""
+    return [Path(cmd[i + 1]) for i, c in enumerate(cmd[:-1])
+            if c == '--work' and Path(cmd[i + 1]).resolve().is_relative_to(out.resolve()) and Path(cmd[i + 1]).resolve() != out.resolve()]
+
+
 def run_command(cmd: list, log: Path, cwd: Path, env: dict, keep_free: float = 0) -> int:
     """Runs cmd with its output in log; Ctrl-C stops it (and what it started) and is raised again.
     With keep_free (bytes), it is stopped once a watched disk has less free, returning DISK_STOP."""
@@ -483,6 +490,9 @@ def main():
                     status = 'ok' if code == 0 else 'failed'
                 if code == DISK_STOP:  # its log ends saying so; --rerun-failed runs it whole, as one Ctrl-C stopped
                     status = 'interrupted'
+                    for folder in work_folders(cmd, out):  # half-made downloads and copies the next steps need room for
+                        shutil.rmtree(folder, ignore_errors=True)
+                        note(f'   removed its work folder {folder}')
             except KeyboardInterrupt:
                 status, interrupted = 'interrupted', True
             if step.get('pytest'):

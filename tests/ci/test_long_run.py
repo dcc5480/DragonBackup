@@ -39,3 +39,12 @@ def test_a_step_that_fills_the_disk_is_stopped(tmp_path, monkeypatch):
     assert code == long_run.DISK_STOP
     assert time.monotonic() - started < 60
     assert '==== stopped: only' in log.read_text()
+
+
+def test_a_step_stopped_for_space_names_its_work_folder_in_the_run(tmp_path):
+    out = tmp_path / 'run'
+    cmd = ['python', 'tools/ingest_series.py', '--name', 'x', '--work', str(out / 'ingest' / 'x'), '--report', str(out / 'r.txt')]
+    assert long_run.work_folders(cmd, out) == [out / 'ingest' / 'x']
+    assert long_run.work_folders(['tool', '--work', str(tmp_path / 'elsewhere')], out) == []  # never outside the run
+    assert long_run.work_folders(['tool', '--work', str(out)], out) == []  # nor the run's folder itself
+    assert long_run.work_folders(['tool', '--work'], out) == []

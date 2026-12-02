@@ -277,7 +277,10 @@ checkout, the temporary folder, the harness's cache and Gradle's). A step that w
 GB of its own at once (`filesystems` and `jar-series` about 4 GB at most, measured;
 `modpack-series` up to about 6 GB for the largest packs) is skipped when they
 would not fit, and any step that brings free space below what is kept is stopped (reported
-as interrupted, so `--rerun-failed` runs it whole). The first run on a machine fills the
+as interrupted, so `--rerun-failed` runs it whole) and the folder it was given to work in
+(`--work`) deleted. The game tests delete each test's temporary folder once it has passed
+(with `--lean`, failed ones too: their logs are in `failure-logs/`), and the harness each
+JDK archive once unpacked. The first run on a machine fills the
 caches: about 30 GB of game versions, loaders and server jars in
 `~/.cache/dragonbackup-harness` and 20 GB in `~/.gradle` for every step (the client step
 alone, about 15 GB). On a small disk, put them elsewhere with `DRAGONBACKUP_HARNESS_CACHE`
