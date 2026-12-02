@@ -147,6 +147,38 @@ PORTABLEMC_GC_ARGS = ['-XX:+UnlockExperimentalVMOptions', '-XX:+UseG1GC', '-XX:G
                       '-XX:G1ReservePercent=20', '-XX:MaxGCPauseMillis=50', '-XX:G1HeapRegionSize=32M']
 
 
+def jar_states(folders) -> dict:
+    """Size and modification time (ns) of every jar under folders, by path."""
+    states = {}
+    for folder in folders:
+        for root, _, names in os.walk(folder):
+            for name in names:
+                if name.endswith('.jar'):
+                    path = os.path.join(root, name)
+                    try:
+                        st = os.stat(path)
+                    except OSError:
+                        continue
+                    states[path] = (st.st_size, st.st_mtime_ns)
+    return states
+
+
+def jar_changes(before: dict, after: dict, launched: float) -> list:
+    """The jars that changed between two jar_states, each with when (seconds after launch)."""
+    changes = []
+    for path in sorted(set(before) | set(after)):
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        if new is None:
+            changes.append(f'deleted: {path}')
+        else:
+            when = new[1] / 1e9 - launched
+            changes.append(f'{"added" if old is None else "changed"} {when:+.0f} s after launch: {path}'
+                           + (f' ({old[0]} -> {new[0]} bytes)' if old else f' ({new[0]} bytes)'))
+    return changes
+
+
 class ScreenLockedError(RuntimeError):
     """A client that cannot start while the screen is locked (see TestClient.start)."""
 
@@ -305,6 +337,9 @@ class TestClient:
         # Own process group: portablemc starts the game as a child process, and cleanup
         # must kill that too (killing only portablemc leaves an orphaned game window).
         env = dict(os.environ, APPDATA=str(self.home)) if self.home and platform.system() == 'Windows' else None
+        # The jars a client may load, as they are now: a game that later cannot find classes of
+        # its own (seen on Linux) is then checked for a jar changed under it (_note_jar_changes).
+        self._jars_at_launch, self._launched_at = jar_states(self._jar_folders()), time.time()
         self.process = subprocess.Popen(cmd, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=True)
         if platform.system() == 'Darwin':
@@ -406,12 +441,29 @@ class TestClient:
                 with self._lock:
                     last = '\n'.join(self.lines[-25:])
                 raise RuntimeError(f'Client exited ({exit_text(self.process.returncode)}) while waiting for {pattern!r}; '
-                                   f'see {self.root / "harness-client.log"}. '
+                                   f'see {self.root / "harness-client.log"}{self._note_jar_changes()}. '
                                    f'Its last lines:\n{last}')
             time.sleep(0.25)
         dump = self._thread_dump()
         raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-client.log"}'
-                           + (f' and the thread dump in {dump}' if dump else ''))
+                           + (f' and the thread dump in {dump}' if dump else '') + self._note_jar_changes())
+
+    def _jar_folders(self) -> list:
+        return [fetch.CACHE / 'portablemc' / 'libraries', fetch.CACHE / 'portablemc' / 'versions', self.root / 'mods']
+
+    def _note_jar_changes(self) -> str:
+        """After a failure: the jars that changed since the client was launched, written to
+        harness-jars.txt (failure_logs keeps it), as a note for the error; '' if none did.
+        Changes in the first seconds are portablemc installing what the game needs."""
+        before = getattr(self, '_jars_at_launch', None)
+        if before is None:
+            return ''
+        changes = jar_changes(before, jar_states(self._jar_folders()), self._launched_at)
+        if not changes:
+            return '; no jar changed since launch'
+        out = self.root / 'harness-jars.txt'
+        out.write_text('\n'.join(changes) + '\n', encoding='utf-8', errors='replace')
+        return f'; {len(changes)} jar(s) changed since launch, listed in {out}'
 
     def _thread_dump(self) -> Optional[Path]:
         """A stuck client's threads (jstack beside its java), for what it was waiting on; None if none could be taken."""
