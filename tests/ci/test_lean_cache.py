@@ -62,3 +62,20 @@ def test_nothing_goes_unless_lean_or_asked(tmp_path, monkeypatch):
     lean.make_room(log=lambda line: None)
     assert not client.exists() and not loom.exists()
     assert all(str(p).startswith(str(tmp_path)) for p in lean.candidates()) or not lean.candidates()
+
+
+def test_a_game_tests_folder_goes_once_it_is_over(tmp_path, monkeypatch):
+    class Item:
+        def __init__(self, folder):
+            folder.mkdir()
+            (folder / 'world.dat').write_bytes(b'x')
+            self.funcargs = {'tmp_path': folder}
+    monkeypatch.delenv('DRAGONBACKUP_LEAN_CACHE', raising=False)
+    passed, failed = Item(tmp_path / 'passed'), Item(tmp_path / 'failed')
+    lean.drop_test_folder(passed, failed=False)
+    lean.drop_test_folder(failed, failed=True)
+    assert not (tmp_path / 'passed').exists() and (tmp_path / 'failed').exists()  # kept to look into
+    monkeypatch.setenv('DRAGONBACKUP_LEAN_CACHE', '1')
+    lean.drop_test_folder(failed, failed=True)  # its logs are in failure-logs
+    assert not (tmp_path / 'failed').exists()
+    lean.drop_test_folder(type('NoFolder', (), {'funcargs': {}})(), failed=False)

@@ -103,6 +103,16 @@ def remove(entry: Path) -> bool:
     return True
 
 
+def drop_test_folder(item, failed: bool) -> None:
+    """A game test's temporary folder once the test is over: its servers, clients, worlds and
+    stores (hundreds of MB to a few GB), which pytest otherwise keeps until the session ends,
+    so a suite's add up. Deleted if the test passed, and with lean caches whatever happened
+    (failure_logs has kept a failed test's logs)."""
+    folder = getattr(item, 'funcargs', {}).get('tmp_path')
+    if folder is not None and (not failed or enabled()):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def make_room(target: float = None, log=print) -> int:
     """Deletes entries until target bytes (default target_free()) are free on the cache's
     disk, or none is left; returns the bytes freed. Only when enabled() unless target is given."""

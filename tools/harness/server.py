@@ -92,21 +92,21 @@ def free_port() -> int:
 def built_forge_1710_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.7.10 mod jar."""
     project = REPO / 'forge-mod'
-    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
     return project_jar(project, 'dragonbackup-forge-1710')
 
 
 def built_forge_1122_mod_jar() -> Path:
     """Build (if needed) and return the Forge 1.12.2 mod jar."""
     project = REPO / 'forge-1122'
-    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
     return project_jar(project, 'dragonbackup-forge-1122')
 
 
 def built_forge_1102_mod_jar(mc_version: str = '1.10.2') -> Path:
     """Build (if needed) and return the Forge 1.10.2 or 1.8.9 mod jar (Unimined on Gradle 8, so Java 21)."""
     project = REPO / 'forge-1102'
-    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL, env=gradle_env({'gradle_java': '21'}))
     tag = mc_version.replace('.', '')
     return project_jar(project, f'dragonbackup-forge-{tag}')
@@ -169,7 +169,7 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     mc_version = neoforge_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = neoforge_targets()[mc_version]
     jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-neoforge.jar'
-    subprocess.run([fetch.gradlew(REPO / 'neoforge-mod'), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(REPO / 'neoforge-mod'), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=REPO / 'neoforge-mod', check=True)
     return jar
@@ -272,7 +272,7 @@ def built_forge_modern_mod_jar(mc_version: str) -> Path:
     entry = forge_modern_targets()[mc_version]
     project = REPO / entry.get('project', 'forge-modern')
     jar = project / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-forge.jar'
-    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=project, env=gradle_env(entry), check=True)
     return jar
@@ -281,7 +281,7 @@ def built_forge_modern_mod_jar(mc_version: str) -> Path:
 def built_forge_legacy_mod_jar(mc_version: str) -> Path:
     """Build (if needed) and return the Forge 1.5.2 or 1.6.4 mod jar."""
     project = REPO / 'forge-legacy'
-    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pmc_version={mc_version}'], cwd=project, check=True,
                    stdout=subprocess.DEVNULL)
     tag = mc_version.replace('.', '')
     return project_jar(project, f'dragonbackup-forge-{tag}')
@@ -290,7 +290,7 @@ def built_forge_legacy_mod_jar(mc_version: str) -> Path:
 def built_bukkit_plugin_jar() -> Path:
     """Build (if needed) and return the Bukkit plugin jar."""
     project = REPO / 'bukkit-plugin'
-    subprocess.run([fetch.gradlew(project), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q'], cwd=project, check=True, stdout=subprocess.DEVNULL)
     return project_jar(project, 'dragonbackup-bukkit')
 
 
@@ -567,7 +567,26 @@ class TestServer:
                 raise RuntimeError(f'Server exited ({exit_text(self.process.returncode)}) while waiting for {pattern!r}; '
                                    f'see {self.root / "harness-server.log"}')
             time.sleep(0.25)
-        raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-server.log"}')
+        dump = self.thread_dump()
+        raise TimeoutError(f'Timed out waiting for {pattern!r}; see {self.root / "harness-server.log"}'
+                           + (f' and the thread dump in {dump}' if dump else ''))
+
+    def thread_dump(self) -> Optional[Path]:
+        """A stuck server's threads, for what it was waiting on (jstack beside its java, into
+        harness-threads.txt, which failure_logs keeps); None if none could be taken."""
+        if self.process is None or self.process.poll() is not None:
+            return None
+        try:
+            java = Path(self.java())
+            jstack = next((j for j in (java.parent / name for name in ('jstack', 'jstack.exe')) if j.exists()), None)
+            if jstack is None:
+                return None
+            out = self.root / 'harness-threads.txt'
+            p = subprocess.run([str(jstack), str(self.process.pid)], capture_output=True, text=True, timeout=60)
+            out.write_text(p.stdout + p.stderr, encoding='utf-8', errors='replace')
+            return out
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            return None
 
     def line_count(self) -> int:
         with self._lock:

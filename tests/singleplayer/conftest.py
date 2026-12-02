@@ -9,8 +9,12 @@ sys.path.insert(0, str(REPO / 'tools'))
 
 
 def pytest_runtest_setup(item):
-    """Lean caches (long_run.py --lean): room made before each test, while no game runs."""
-    from harness import lean
+    """Lean caches (long_run.py --lean): room made before each test, while no game runs. Before
+    macOS 11, a client that needs Java 25 is skipped (fetch.old_macos_limit)."""
+    from harness import fetch, lean
+    mc_version = getattr(getattr(item, 'callspec', None), 'params', {}).get('mc_version')
+    if mc_version and (why := fetch.old_macos_limit(mc_version)):
+        pytest.skip(why)
     lean.make_room()
 
 
@@ -20,6 +24,10 @@ def pytest_runtest_makereport(item, call):
     if report.failed:
         from harness import failure_logs
         failure_logs.keep(item, report)
+        item.dragonbackup_failed = True
+    if report.when == 'teardown':  # its games stopped: its folder can go (lean.drop_test_folder)
+        from harness import lean
+        lean.drop_test_folder(item, getattr(item, 'dragonbackup_failed', False))
 
 
 def pytest_collection_modifyitems(config, items):

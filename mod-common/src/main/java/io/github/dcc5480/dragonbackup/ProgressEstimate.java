@@ -228,11 +228,13 @@ final class ProgressEstimate {
 
     /**
      * How much faster than the backup before it a check runs, by the engine's threads: the
-     * check gains from them, the backup barely. Measured on a 5.5 GB world (2026-11-04/05):
+     * check gains from them more than the backup. Measured on a 5.5 GB world (2026-11-04/05):
      * 0.4 times as fast with one thread; with eight, 1.5 on a Mac and 2.5 on a Windows PC.
+     * Faster since (2026-11-30, a 6 GB 1.7.10 world): 1.75 with 3 threads on a 12-core Mac; on
+     * a 16-core Windows PC with 4, 0.25 a thread overestimated the time left 2.2 times.
      */
     static double checkSpeedup(int threads) {
-        return Math.max(0.4, Math.min(2.5, 0.25 * threads));
+        return Math.max(0.4, Math.min(2.5, 0.5 * threads));
     }
 
     synchronized void finish() {

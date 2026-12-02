@@ -82,7 +82,8 @@ def builtin_steps(args) -> list:
     gen12111 = [GENERATED / '1.21.11' / 'series' / f'gen-{i}' for i in range(8)]
     gen1710 = [GENERATED / '1.7.10' / 'series' / f'gen-{i}' for i in range(8)]
     atm10 = REPO / 'Sample Environments' / 'all-the-mods-10-updated'
-    soak = [py, 'tools/soak.py', '--hours', str(args.soak_hours), '--players', str(args.soak_players), '--out', '{out}/soak']
+    soak = [py, 'tools/soak.py', '--hours', str(args.soak_hours), '--players', str(args.soak_players), '--out', '{out}/soak',
+            '--lag-log', '{out}/soak-lag.log']  # beside summary.txt: soak/ is large
     return [
         dict(name='build-cli', group='build', cmd=[GRADLE, '--no-daemon', '-q', 'cliJar'], cwd=REPO / 'core'),
         # The generated series later steps use, on a machine that has not made them yet.

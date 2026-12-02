@@ -4,7 +4,8 @@ mod at an older version, backed up, moved to a newer version of the pack (mods a
 and updated, configs rewritten; Forge 1.7.10-1.12 remaps block and item ids, which rewrites
 chunks), and backed up again. Both stores (world and game folder) are deep-verified and each
 world snapshot restored and compared exactly with the temp copy that backup read (cloned as
-the mod finishes it, saving still paused or just resumed: the frozen world a plain copy would be).
+the mod finishes it, saving still paused or just resumed: the frozen world a plain copy would be;
+the files it left out as unchanged since the last backup taken from the world that one read).
 
     python3 tools/modpack_series.py --top 10                     # the 10 most popular packs
     python3 tools/modpack_series.py --top 50 --sample 5 --seed 1 # 5 of the top 50, at random
@@ -290,17 +291,38 @@ def clone_tree(source: Path, dest: Path) -> bool:
     return subprocess.run(['cp', *flags, str(source), str(dest)], capture_output=True).returncode == 0
 
 
-def backup(server: TestServer, timeout: float, frozen: Path) -> tuple:
+def backup(server: TestServer, timeout: float, frozen: Path, previous: Path | None) -> tuple:
     """Runs a backup; keeps the mod's temp copy at frozen, taken once the mod has finished it and
-    before the engine, which only reads it, deletes it. The last value is None if it could not."""
+    before the engine, which only reads it, deletes it. The last value is None if it could not.
+    The copy leaves out files unchanged since the last backup (it names them in carried.json,
+    beside it): those are filled in from previous, the world the last backup read."""
     mark = server.line_count()
     started = time.monotonic()
     server.command('dragonbackup start')
     server.wait_for_log(f'{SAVING_RESUMED}|{BACKUP_DONE}', timeout=timeout, start=mark)
     named = server.lines_since(mark, TEMP_COPY)
-    kept = bool(named) and clone_tree(Path(re.search(TEMP_COPY, named[-1]).group(1)), frozen)
+    copy = Path(re.search(TEMP_COPY, named[-1]).group(1)) if named else None
+    carried = copy.parent / 'carried.json' if copy else None
+    try:
+        left_out = json.loads(carried.read_text())['files'] if carried and carried.exists() else {}
+    except (OSError, ValueError, KeyError):
+        left_out = None
+    kept = copy is not None and left_out is not None and clone_tree(copy, frozen)
+    if kept and left_out:
+        kept = previous is not None and fill_in(previous, frozen, left_out)
     line = server.wait_for_log(BACKUP_DONE, timeout=timeout, start=mark)
     return 'complete' in line, round(time.monotonic() - started, 1), line[-300:], frozen if kept else None
+
+
+def fill_in(previous: Path, frozen: Path, keys) -> bool:
+    """Copies the files a temp copy left out as unchanged from the world the last backup read."""
+    try:
+        for key in keys:
+            (frozen / key).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(previous / key, frozen / key)
+        return True
+    except OSError:
+        return False
 
 
 def sandbox_profile(work: Path, java: Path) -> str:
@@ -398,7 +420,7 @@ def run_pack(pack: dict, args, out: Path) -> dict:
             if tuple(map(int, mc.split('.')[:2])) >= (1, 14):
                 server.command('forceload add -96 -96 95 95')
             time.sleep(args.settle)
-            ok, seconds, line, frozen = backup(server, args.backup_timeout, work / f'world-{step}')
+            ok, seconds, line, frozen = backup(server, args.backup_timeout, work / f'world-{step}', worlds[-1] if worlds else None)
             server.stop()
             worlds.append(frozen)
             steps.append({'version': v['file'], 'mods': mods, 'start_s': start_s, 'backup_ok': ok, 'backup_s': seconds,

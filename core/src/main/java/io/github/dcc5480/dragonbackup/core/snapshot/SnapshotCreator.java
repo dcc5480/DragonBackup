@@ -182,6 +182,9 @@ public final class SnapshotCreator {
     /** For CopyIndex.write: the next backup's skipBefore (0: it reads everything), and when it reads everything. */
     public long nextSkipBefore;
     public long fullReadDue;
+    /** The snapshot this one was made against (null: none), and for a chunk range backup the region files it merged. */
+    public Integer previousVersion;
+    public final Set<String> rangeRegions = new java.util.TreeSet<>();
     private final java.util.concurrent.atomic.AtomicLong skippedFiles = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong skippedBytes = new java.util.concurrent.atomic.AtomicLong();
     /** The paths not read again (regions and files), for the validation after (Validator.notReadAgain). */
@@ -491,6 +494,7 @@ public final class SnapshotCreator {
         version = opt.version != null ? opt.version : store.nextVersion();
         // The snapshot before it (deleted snapshots leave gaps in the numbers).
         Integer prevVersion = opt.previous == null ? store.manifestFiles().lowerKey(version) : opt.previous < 0 ? null : opt.previous;
+        previousVersion = prevVersion;
         String mcVersion = null;
         Long dataVersion = null;
         if (world) {
@@ -586,8 +590,15 @@ public final class SnapshotCreator {
         manifest.put("created_at", (opt.createdAt != null ? opt.createdAt : ZonedDateTime.now(ZoneOffset.UTC))
                 .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         manifest.put("enable_diffs", opt.enableDiffs);
-        manifest.put(Manifests.READ_AT_KEY, iso(opt.readAt));
-        manifest.put(Manifests.FULL_READ_AT_KEY, skipBefore != null ? prev.get(Manifests.FULL_READ_AT_KEY) : manifest.get("created_at"));
+        if (opt.range != null && prev != null) {
+            // Outside its range a chunk range backup is the snapshot before it, read when that
+            // one was: its region files in the range keep no _mtime, so the next backup reads them.
+            manifest.put(Manifests.READ_AT_KEY, prev.get(Manifests.READ_AT_KEY));
+            manifest.put(Manifests.FULL_READ_AT_KEY, prev.get(Manifests.FULL_READ_AT_KEY));
+        } else {
+            manifest.put(Manifests.READ_AT_KEY, iso(opt.readAt));
+            manifest.put(Manifests.FULL_READ_AT_KEY, skipBefore != null ? prev.get(Manifests.FULL_READ_AT_KEY) : manifest.get("created_at"));
+        }
         // As skipBefore will work them out from this snapshot's manifest (its times as written there).
         Long readAtWritten = isoMillis(manifest.get(Manifests.READ_AT_KEY));
         Long fullAtWritten = isoMillis(manifest.get(Manifests.FULL_READ_AT_KEY));
@@ -642,6 +653,10 @@ public final class SnapshotCreator {
             List<String> regionKeys = new ArrayList<>();
             for (Path path : regionFiles) {
                 regionKeys.add(SourceScan.relative(src, path));
+            }
+            if (range != null) {
+                rangeRegions.addAll(regionKeys);
+                rangeRegions.addAll(rangeKeys);
             }
             planRows(regionKeys, rangeKeys);
             runOrdered(pool, regionFiles, path -> processRegion(src, path), result -> {

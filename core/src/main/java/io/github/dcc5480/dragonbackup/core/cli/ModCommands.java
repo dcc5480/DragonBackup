@@ -431,7 +431,8 @@ final class ModCommands {
 
         Log.setup(storePath, "mod-backup");
         // Written again once this backup is validated: one that fails leaves none, so the next
-        // copy takes every file (CopyIndex).
+        // copy takes every file (CopyIndex). A chunk range backup keeps it, but for its range.
+        CopyIndex.Index indexBeforeRange = chunkRange ? CopyIndex.read(storePath) : null;
         CopyIndex.delete(storePath);
         Map<String, Object> startArgs = new LinkedHashMap<>();
         startArgs.put("world_path", worldPath);
@@ -755,7 +756,17 @@ final class ModCommands {
                 }
                 verbose(verbose, "[mod-backup] Validation PASSED");
             }
-            writeCopyIndex(storePath, version, chunkRange ? null : worldCreator);
+            if (chunkRange) {
+                try {
+                    CopyIndex.writePastRange(storePath, version, worldCreator == null ? null : indexBeforeRange,
+                        worldCreator == null ? null : worldCreator.previousVersion, worldCreator == null ? java.util.Collections.<String>emptySet() : worldCreator.rangeRegions);
+                } catch (IOException e) {
+                    CopyIndex.delete(storePath);
+                    Log.warning("Could not write the copy index (the next backup copies every file): " + e.getMessage());
+                }
+            } else {
+                writeCopyIndex(storePath, version, worldCreator);
+            }
             if (environmentStorePath != null && environmentVersion != null) {
                 writeCopyIndex(environmentStorePath, environmentVersion, environmentCreator);
             }

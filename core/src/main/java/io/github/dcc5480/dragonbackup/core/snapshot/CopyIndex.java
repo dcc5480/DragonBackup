@@ -140,6 +140,30 @@ public final class CopyIndex {
      * world is several folders backed up together, each under its folder's name.
      */
     public static Skips open(Path store, Path carriedOut, boolean bundle) {
+        Index index = read(store);
+        if (index == null || System.currentTimeMillis() > index.fullReadDue - DUE_MARGIN_MS) {
+            return null;
+        }
+        return new Skips(index.version, index.skipBefore, index.files, carriedOut, bundle);
+    }
+
+    /** An index as written. */
+    public static final class Index {
+        public final int version;
+        public final long skipBefore;
+        public final long fullReadDue;
+        public final Map<String, Entry> files;
+
+        Index(int version, long skipBefore, long fullReadDue, Map<String, Entry> files) {
+            this.version = version;
+            this.skipBefore = skipBefore;
+            this.fullReadDue = fullReadDue;
+            this.files = files;
+        }
+    }
+
+    /** The store's index, or null: none, unreadable, of another format, or not of its newest snapshot. */
+    public static Index read(Path store) {
         Path index = path(store);
         if (!Files.isRegularFile(index)) {
             return null;
@@ -150,18 +174,33 @@ public final class CopyIndex {
                 return null;
             }
             int version = ((Number) m.get("version")).intValue();
-            if (!Integer.valueOf(version).equals(latestVersion(store))
-                    || System.currentTimeMillis() > ((Number) m.get("full_read_due")).longValue() - DUE_MARGIN_MS) {
+            if (!Integer.valueOf(version).equals(latestVersion(store))) {
                 return null;
             }
             Map<String, Entry> entries = new java.util.HashMap<>();
             for (Map.Entry<String, Object> e : ((Map<String, Object>) m.get("files")).entrySet()) {
                 entries.put(e.getKey(), Entry.fromJson(e.getValue()));
             }
-            return new Skips(version, ((Number) m.get("skip_before")).longValue(), entries, carriedOut, bundle);
+            return new Index(version, ((Number) m.get("skip_before")).longValue(), ((Number) m.get("full_read_due")).longValue(), entries);
         } catch (IOException | RuntimeException e) {
             return null;  // unreadable: the copy takes everything
         }
+    }
+
+    /**
+     * After a chunk range backup (snapshot version, made against before's snapshot): outside
+     * its range it is that snapshot, read when that one was (SnapshotCreator keeps its read
+     * times), so the index holds on for everything but the region files it merged.
+     */
+    public static void writePastRange(Path store, int version, Index before, Integer previousVersion, java.util.Set<String> rangeRegions)
+            throws IOException {
+        if (before == null || previousVersion == null || before.version != previousVersion) {
+            delete(store);
+            return;
+        }
+        Map<String, Entry> kept = new java.util.HashMap<>(before.files);
+        kept.keySet().removeAll(rangeRegions);
+        write(store, version, before.skipBefore, before.fullReadDue, kept);
     }
 
     /** Files a copy leaves out (see open). */

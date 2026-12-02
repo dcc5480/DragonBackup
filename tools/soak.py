@@ -169,6 +169,7 @@ def main():
     parser.add_argument('--roam', type=int, default=1500,
                         help='how far from spawn the players travel, and large changes go (blocks)')
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--lag-log', type=Path, help="also copy the store's lag.log (each backup's ticks) here")
     args = parser.parse_args()
     out = (args.out or REPO / 'tmp' / 'soak' / time.strftime('%Y-%m-%d-%H%M')).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -265,6 +266,9 @@ def main():
                'longest_wait_s': max((r['waited_s'] for r in rounds), default=0),
                **diff_savings(store)}
     (out / 'report.json').write_text(json.dumps({'summary': summary, 'rounds': rounds}, indent=1))
+    lag = store / 'private' / 'logs' / 'lag.log'
+    if args.lag_log and lag.exists():
+        shutil.copy2(lag, args.lag_log)
     (out / 'report.txt').write_text(json.dumps(summary, indent=1) + '\n')
     print(json.dumps(summary, indent=1))
     shutil.rmtree(out / 'server-again', ignore_errors=True)

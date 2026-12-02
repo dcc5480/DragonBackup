@@ -893,8 +893,10 @@ would not read again now stay out of those copies too (`CopyIndex`):
   `private/copy-index.json` (replaced each time): each file and region file the next
   backup may skip, with the size, modification time, sample and mode its snapshot
   recorded, the next backup's `skipBefore`, and when the daily read of everything is due.
-  A chunk range backup, a failed one or a failed validation leaves none (`mod-backup`
-  deletes it as it starts, and writes it again only at the end).
+  A failed backup or a failed validation leaves none (`mod-backup` deletes it as it starts,
+  and writes it again only at the end). A chunk range backup keeps the one before, but for
+  the region files it merged: outside its range it is the snapshot before it, and it keeps
+  that one's `read_at` and `full_read_at`, so the next backup applies the same rules.
 - The copy applies the rules above to the live file: same size and time, modified before
   `skipBefore`, the same sample where one is needed (read from the file), the same mode.
   A file that matches stays out. The world's copy (in the game) writes those files to a

@@ -19,10 +19,11 @@ import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 CACHE = Path(os.environ.get('DRAGONBACKUP_HARNESS_CACHE', Path.home() / '.cache' / 'dragonbackup-harness'))
 VERSION_MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
@@ -154,7 +155,8 @@ def fabric_server_dir(mc_version: str, loader_version: Optional[str] = None) -> 
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
-    java = java_for(max(required_java(mc_version), 8), exact=False)
+    # The installer only needs Java 8; before macOS 11 it must have an AWT that loads there.
+    java = java_for(8) if _old_macos() else java_for(max(required_java(mc_version), 8), exact=False)
     result = subprocess.run([str(java), '-jar', str(installer), 'server', '-dir', str(target), '-mcversion', mc_version,
                              '-loader', loader_version], capture_output=True, text=True, timeout=1800)
     if result.returncode != 0 or not (target / 'fabric-server-launch.jar').exists():
@@ -532,38 +534,59 @@ def _local_jdks():
     return [c for c in candidates if c.exists()]
 
 
-# Temurin 8 from 8u482 on is built for macOS 11 and later: its AWT links JavaNativeFoundation
-# where macOS 10.15 does not have it, so a game that touches AWT (ImageIO for a world's icon)
-# crashes. 8u472 is the last one built for 10.9 and later.
-OLD_MACOS_JDK8 = 'jdk8u472-b08'
+# Temurin from its January 2026 builds on (8u482, 17.0.18, 21.0.10; every 25) is built for
+# macOS 11 and later: its AWT links frameworks macOS 10.15 has only inside JavaVM.framework, so
+# whatever touches AWT there fails to load it (a world's icon, a 1.20.5+ client, the Fabric
+# installer, NeoForm's source transformer). These are the last ones built for 10.9 or 10.12.
+OLD_MACOS_JDKS = {8: 'jdk8u472-b08', 17: 'jdk-17.0.17+10', 21: 'jdk-21.0.9+10'}
 
 
 def _old_macos() -> bool:
     return platform.system() == 'Darwin' and int(platform.mac_ver()[0].split('.')[0] or 11) < 11
 
 
+def old_macos_limit(mc_version: str, what: str = 'its client') -> Optional[str]:
+    """Why what (something of mc_version's that loads AWT: its client, a Forge or NeoForge mod
+    build, Paper's server) cannot run on this Mac, or None: before macOS 11, Java 25's AWT
+    does not load, and mc_version may need Java 25."""
+    if _old_macos() and required_java(mc_version) >= 25:
+        return f'{mc_version} needs Java 25, whose AWT ({what} loads it) needs macOS 11 or later'
+    return None
+
+
+def gradle_args() -> List[str]:
+    """Gradle options for the harness's mod builds: before macOS 11, the JDKs whose AWT loads
+    there (OLD_MACOS_JDKS, and Java 25 for builds that do not need it) and none Gradle would
+    download itself, whose AWT does not. Elsewhere none."""
+    if not _old_macos():
+        return []
+    homes = [str(java_for(major).resolve().parents[1]) for major in (*sorted(OLD_MACOS_JDKS), 25)]
+    return ['-Porg.gradle.java.installations.auto-download=false', '-Porg.gradle.java.installations.auto-detect=false',
+            '-Porg.gradle.java.installations.paths=' + ','.join(homes)]
+
+
 def _download_jdk(major: int) -> Path:
     system = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'windows'}[platform.system()]
     machine = platform.machine().lower()
     archs = ['aarch64', 'x64'] if machine in ('arm64', 'aarch64') else ['x64']
-    pinned = OLD_MACOS_JDK8 if major == 8 and _old_macos() else None
+    pinned = OLD_MACOS_JDKS.get(major) if _old_macos() else None
     name = f'temurin-{pinned}' if pinned else f'temurin-{major}'
     last_error = None
     for arch in archs:  # Java 8 has no macOS aarch64 build; fall back to x64 (Rosetta)
-        url = (f'https://api.adoptium.net/v3/binary/version/{pinned}/{system}/{arch}/jdk/hotspot/normal/eclipse' if pinned
-               else f'https://api.adoptium.net/v3/binary/latest/{major}/ga/{system}/{arch}/jdk/hotspot/normal/eclipse')
+        url = (f'https://api.adoptium.net/v3/binary/version/{urllib.parse.quote(pinned)}/{system}/{arch}/jdk/hotspot/normal/eclipse'
+               if pinned else f'https://api.adoptium.net/v3/binary/latest/{major}/ga/{system}/{arch}/jdk/hotspot/normal/eclipse')
         archive = CACHE / 'jdks' / (f'{name}-{system}-{arch}' + ('.zip' if system == 'windows' else '.tar.gz'))
-        try:
-            download(url, archive)
-        except Exception as e:  # noqa: BLE001 - try the next architecture
-            last_error = e
-            continue
         target = CACHE / 'jdks' / f'{name}-{arch}'
         existing = _javas_in(target)
         if existing:
             # Already installed (its version check failed, e.g. timed out on a busy machine):
             # never delete a JDK another process may be running.
             return existing[0]
+        try:
+            download(url, archive)
+        except Exception as e:  # noqa: BLE001 - try the next architecture
+            last_error = e
+            continue
         # Extract next to it and rename into place, so no process sees a half-written JDK.
         staging = target.with_name(f'{target.name}.{os.getpid()}.tmp')
         if staging.exists():
@@ -576,6 +599,7 @@ def _download_jdk(major: int) -> Path:
             staging.rename(target)
         except OSError:  # another process installed it meanwhile
             shutil.rmtree(staging, ignore_errors=True)
+        archive.unlink(missing_ok=True)  # 100-200 MB the unpacked JDK makes needless
         java = _javas_in(target)[0]
         java.chmod(0o755)
         return java
@@ -590,8 +614,9 @@ def java_for(major: int, exact: bool = True) -> Path:
     With exact=False the closest newer local JDK is accepted.
     """
     local = _local_jdks()
-    if major == 8 and _old_macos():  # a newer Temurin 8 an earlier harness downloaded does not run here
-        local = [j for j in local if (CACHE / 'jdks' / 'temurin-8-x64') not in j.parents]
+    if major in OLD_MACOS_JDKS and _old_macos():  # only the pinned one: newer builds' AWT does not load here
+        pinned = CACHE / 'jdks' / f'temurin-{OLD_MACOS_JDKS[major]}-x64'
+        local = [j for j in local if pinned in j.parents or _java_major(j) != major]
     found = [(v, j) for j in local if (v := _java_major(j)) is not None]
     exact_matches = [j for v, j in found if v == major]
     if exact_matches:

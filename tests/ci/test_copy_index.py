@@ -145,3 +145,35 @@ def test_files_from_an_older_snapshot_are_refused(tmp_path):
                      version=stale['version'])
     assert proc.returncode != 0
     assert 'not the snapshot before this one' in log(store)
+
+
+def test_a_chunk_range_backup_keeps_the_index_but_for_its_range(tmp_path):
+    from test_chunk_range_backup import copy_range
+    world, game, store = make(tmp_path)
+    proc, _ = backup(tmp_path, world, game, store, 0)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    before = index(store)
+    assert 'region/r.0.0.mca' in before['files'] and 'region/r.1.0.mca' in before['files']
+
+    chunks = tmp_path / 'chunks'
+    chunks.mkdir()
+    copy_range(world, chunks, 0, 0, 1, 1)
+    proc = cli('mod-backup', '--world-path', str(world), '--store-path', str(store), '--restore-path', str(chunks),
+               '--from=0,0', '--to=1,1', '--dimension', 'region', '--validate')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Outside its range it is snapshot 0, read when that one was: the index holds on but for
+    # the region file it merged.
+    after = index(store)
+    assert after['version'] == 1 and after['skip_before'] == before['skip_before']
+    assert after['full_read_due'] == before['full_read_due']
+    assert set(after['files']) == set(before['files']) - {'region/r.0.0.mca'}
+    for key in ('read_at', 'full_read_at'):
+        assert manifest(store, 0)[key] and manifest(store, 1)[key] == manifest(store, 0)[key], key
+
+    proc, carried = backup(tmp_path, world, game, store, 2)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'region/r.1.0.mca' in carried and 'data/scores.dat' in carried and 'region/r.0.0.mca' not in carried
+    out = tmp_path / 'restored'
+    restore = cli('--store', str(store), 'restore', '2', str(out))
+    assert restore.returncode == 0, restore.stdout + restore.stderr
+    assert files(out) == files(world)

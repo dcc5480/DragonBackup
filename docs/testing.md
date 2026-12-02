@@ -257,7 +257,10 @@ threshold sweeps, the large series, the soak, and the server and client matrices
 the machine awake, goes on after a failure, reruns a failed in-game test once by itself
 (reported as "passed on rerun"), skips a step whose sample worlds are not on this machine,
 and writes a log per step and a summary into `tmp/overnight/<date>-<time>/`, appending it
-to `docs/test-results.md` (gitignored).
+to `docs/test-results.md` (gitignored). What matters from a step's own folder is on the top
+level too (the soak's per-backup ticks in `soak-lag.log`, the update chains' tables at the
+end of their logs), so the large folders (`soak/`, `upgrade-*/`, `modpack-series/`) can be
+left behind when moving results between machines.
 
 ```bash
 python3 tools/long_run.py                     # everything
