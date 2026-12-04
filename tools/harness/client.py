@@ -77,7 +77,7 @@ def built_neoforge_autopilot_jar(mc_version: str) -> Path:
     mc_version = neoforge_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = neoforge_targets()[mc_version]
     project = REPO / 'test-mods' / 'autopilot-neoforge'
-    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(entry['java_release']), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=project, check=True, stdout=subprocess.DEVNULL)
     return project / 'build' / 'libs' / f'dragonbackup-autopilot-neoforge-{mc_version}-0.1.0.jar'
@@ -93,12 +93,12 @@ def built_forge_modern_autopilot_jar(mc_version: str) -> Path:
     entry = forge_modern_targets()[target]
     if 'project' in entry:
         project = REPO / entry['project']
-        subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'autopilotJar', '--no-daemon', '-q', f'-Pminecraft_version={target}',
+        subprocess.run([fetch.gradlew(project), *fetch.gradle_args(entry['java_release']), 'autopilotJar', '--no-daemon', '-q', f'-Pminecraft_version={target}',
                         f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
                        cwd=project, env=gradle_env(entry), check=True, stdout=subprocess.DEVNULL)
         return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{target}-0.1.0.jar'
     project = REPO / 'test-mods' / 'autopilot-forge-modern'
-    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(entry['java_release']), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={build or entry['forge_version']}", f"-Pjava_release={entry['java_release']}"],
                    cwd=project, check=True, stdout=subprocess.DEVNULL)
     return project / 'build' / 'libs' / f'dragonbackup-autopilot-forge-{mc_version}-0.1.0.jar'
@@ -292,7 +292,8 @@ class TestClient:
                 time.sleep(5)
 
     def _start_once(self, timeout: float, server: Optional[tuple], until: Optional[str] = None) -> None:
-        java = fetch.java_for(fetch.required_java(self.mc_version))
+        major = fetch.required_java(self.mc_version)
+        java = (major == 8 and fetch.legacy_client_java()) or fetch.java_for(major)
         self._java = java
         if platform.system() == 'Darwin' and not (6, 0) <= fetch.release(self.mc_version) < (8, 0) \
                 and fetch.release(self.mc_version) < (13, 0):
@@ -356,6 +357,7 @@ class TestClient:
                 with self._lock:
                     self.lines.append(line.rstrip('\n'))
             log.close()
+            process.stdout.close()  # not left to garbage collection (a session's open files)
 
         threading.Thread(target=pump, daemon=True).start()
         if self.loader == 'neoforge' or (self.loader == 'forge' and fetch.release(self.mc_version) >= (17, 0)):

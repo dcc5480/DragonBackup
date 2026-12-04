@@ -286,9 +286,11 @@ caches: about 30 GB of game versions, loaders and server jars in
 alone, about 15 GB). On a small disk, put them elsewhere with `DRAGONBACKUP_HARNESS_CACHE`
 and `GRADLE_USER_HOME`, keep to fewer versions (`--pytest-args "-k ..."`), or run with
 `--lean`: before each in-game test and each step, cached games, servers and loaders go,
-oldest first, while less than 6 GB (`DRAGONBACKUP_LEAN_FREE_GB`) is free, whichever run
-downloaded them; Gradle's Minecraft caches go last (the next loader build makes them
-again, in minutes). `python3 tools/harness/lean.py --list` shows what the caches hold, and
+oldest first, while less than 6 GB (`DRAGONBACKUP_LEAN_FREE_GB`) is free, or than a step
+says it writes (`disk_gb`) and the 2 GB kept, whichever run downloaded them; then the mod
+projects' Gradle outputs (`build/` and `.gradle/` of each but `core`: each version's
+decompiled game, hundreds of MB a project), and Gradle's Minecraft caches last (the next
+loader build makes both again, in minutes). `python3 tools/harness/lean.py --list` shows what the caches hold, and
 `--free-gb N` deletes until N GB is free.
 
 `--rerun-failed` reruns only steps that failed, stopped or never started in that run (also
@@ -328,12 +330,15 @@ naming only opt-in steps (or their groups) runs them after everything else.
    Java 25 or newer (Temurin; the Minecraft 26 builds need it). If the Java found first is
    older, the runner uses a newer one it finds installed, or downloads Java 25. The legacy
    Forge builds also need Java 8 and 17; the harness downloads the Java each Minecraft
-   version needs for its own runs (on macOS 10.15 and older, Temurin 8u472: later Java 8
-   builds need macOS 11).
+   version needs for its own runs (on macOS 10.15 and older, Temurin 8u472, 17.0.17 and
+   21.0.9, as later builds need macOS 11, and for clients of Java 8 versions Mojang's own
+   Java 8: under a Java 8 built for 10.15, LWJGL 2 setting up its window off the main thread
+   stops the game).
    On Linux, 7-Zip and bsdtar come as packages (Debian or Ubuntu: `sudo apt install 7zip
    libarchive-tools`; older releases call 7-Zip `p7zip-full`): GNU tar reads none of the
    source archives, and bsdtar is what reads `.rar` (zips work without either; the runner
-   says when both are missing).
+   says when both are missing). macOS 10.15's bsdtar is too old for RAR 5: there, install
+   7-Zip from 7-zip.org (its `7zz` reads RAR; Homebrew's does not).
    On Windows, also turn on long paths once, as administrator (mods can nest a world's
    files deep enough for paths over 260 characters, which Python cannot read otherwise; the
    runner says so when they are off): `reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f`.

@@ -1,6 +1,6 @@
 """Lean caches (tools/harness/lean.py): cached games, servers and loaders go oldest first
-while too little is free, the shared libraries and assets after them, Gradle's Minecraft
-caches last; JDKs stay, and so does an entry changed in the last minutes."""
+while too little is free, the shared libraries and assets after them, then the mod projects'
+Gradle outputs (never core's), Gradle's Minecraft caches last; JDKs stay, and so does an entry changed in the last minutes."""
 import os
 import time
 
@@ -24,6 +24,7 @@ def fake_caches(tmp_path, monkeypatch):
     """Every test's caches in tmp_path: the real ones are never candidates."""
     monkeypatch.setattr(lean, 'CACHE', tmp_path / 'cache')
     monkeypatch.setattr(lean, 'gradle_caches', lambda: tmp_path / 'gradle' / 'caches')
+    monkeypatch.setattr(lean, 'REPO', tmp_path / 'repo')  # nor the checkout's own builds
 
 
 def test_entries_go_oldest_first_until_there_is_room(tmp_path, monkeypatch):
@@ -79,3 +80,18 @@ def test_a_game_tests_folder_goes_once_it_is_over(tmp_path, monkeypatch):
     lean.drop_test_folder(failed, failed=True)  # its logs are in failure-logs
     assert not (tmp_path / 'failed').exists()
     lean.drop_test_folder(type('NoFolder', (), {'funcargs': {}})(), failed=False)
+
+
+def test_mod_projects_gradle_outputs_go_before_gradles_caches_but_never_cores(tmp_path):
+    repo, gradle = tmp_path / 'repo', tmp_path / 'gradle' / 'caches'
+    for project in ('core', 'fabric-mod', 'test-mods/autopilot-fabric'):
+        (repo / project).mkdir(parents=True)
+        (repo / project / 'gradlew').write_text('')
+    core_build = entry(repo / 'core' / 'build', 1, 9)
+    fabric_build = entry(repo / 'fabric-mod' / 'build', 1, 3)
+    loom = entry(repo / 'fabric-mod' / '.gradle', 1, 2)
+    autopilot = entry(repo / 'test-mods' / 'autopilot-fabric' / 'build', 1, 1)
+    loom_cache = entry(gradle / 'fabric-loom', 1, 5)
+    game = entry(tmp_path / 'cache' / 'servers' / '1.21.11', 1, 1)
+    assert lean.candidates() == [game, fabric_build, loom, autopilot, loom_cache]
+    assert core_build.exists()

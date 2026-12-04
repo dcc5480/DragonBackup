@@ -441,8 +441,9 @@ def main():
                 missing = [f'a {" or ".join(step["platforms"])} machine']
             if step.get('curseforge') and not has_curseforge_key():
                 missing = ['a CurseForge key (CURSEFORGE_API_KEY, or CURSEFORGE_ORGANIZATION_KEY in tmp/.env)']
-            if args.lean and not missing:
-                lean.make_room(log=lambda line: note(f'   {line}'))
+            if args.lean and not missing:  # room for what the step says it writes, if more than lean's own
+                lean.make_room(max(lean.target_free(), keep_free + step.get('disk_gb', 0) * GB + GB),
+                               log=lambda line: note(f'   {line}'))
             free, folder = least_free()
             if not missing and free < keep_free + step.get('disk_gb', 0) * GB:
                 missing = [f'{keep_free / GB + step.get("disk_gb", 0):.0f} GB free on the disk holding {folder} '

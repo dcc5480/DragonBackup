@@ -76,6 +76,22 @@ def _kill_group(process: subprocess.Popen) -> None:
         pass
 
 
+def _close_pipes(process: subprocess.Popen) -> None:
+    """Once a server's output ends (it exited): its pipes closed and it no longer tracked.
+    Left to garbage collection, a session of servers ran out of open files (macOS's 256)."""
+    try:
+        process.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        return  # closed its output but still runs: stop() or the exit hook ends it
+    _live_servers.discard(process)
+    for pipe in (process.stdout, process.stdin):
+        try:
+            if pipe:
+                pipe.close()
+        except OSError:
+            pass
+
+
 @atexit.register
 def _kill_leftover_servers() -> None:
     for process in list(_live_servers):
@@ -169,7 +185,7 @@ def built_neoforge_mod_jar(mc_version: str) -> Path:
     mc_version = neoforge_runtime_versions().get(mc_version, (mc_version,))[0]
     entry = neoforge_targets()[mc_version]
     jar = REPO / 'neoforge-mod' / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-neoforge.jar'
-    subprocess.run([fetch.gradlew(REPO / 'neoforge-mod'), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(REPO / 'neoforge-mod'), *fetch.gradle_args(entry['java_release']), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pneo_version={entry['neo_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=REPO / 'neoforge-mod', check=True)
     return jar
@@ -272,7 +288,7 @@ def built_forge_modern_mod_jar(mc_version: str) -> Path:
     entry = forge_modern_targets()[mc_version]
     project = REPO / entry.get('project', 'forge-modern')
     jar = project / 'build' / 'dist' / f'dragonbackup-{MOD_VERSION}-mc.{mc_version}-forge.jar'
-    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
+    subprocess.run([fetch.gradlew(project), *fetch.gradle_args(entry['java_release']), 'build', '--no-daemon', '-q', f'-Pminecraft_version={mc_version}',
                     f"-Pforge_version={entry['forge_version']}", f"-Pjava_release={entry['java_release']}",
                     *range_args(entry)], cwd=project, env=gradle_env(entry), check=True)
     return jar
@@ -425,6 +441,14 @@ class TestServer:
             copy_into(install, self.root)
             if not (self.root / fetch.forge_args_file(self.forge_version)).exists():
                 self._launch_jar = fetch.forge_server_jar(install)
+            forge_cfg = self.root / 'config' / 'forge.cfg'
+            if fetch.release(self.mc_version) < (13, 0) and not forge_cfg.exists():
+                # Forge's update check (HTTPS on its own thread) can deadlock with Netty loading
+                # its Linux epoll library: each holds a lock the other waits for (seen on 1.12.2,
+                # hanging at "Starting Minecraft server on"). Tests need no update check.
+                forge_cfg.parent.mkdir(parents=True, exist_ok=True)
+                forge_cfg.write_text('general {\n    B:versionCheck=false\n}\n\n'
+                                     'version_checking {\n    B:Global=false\n}\n')
         if self.loader == 'neoforge':
             install = fetch.neoforge_server_dir(self.neoforge_version, self.mc_version)
             copy_into(install, self.root)
@@ -500,6 +524,7 @@ class TestServer:
                 with self._lock:
                     self.lines.append(line)
             log.close()
+            _close_pipes(process)
 
         threading.Thread(target=pump, daemon=True).start()
         if self.uses_console:
@@ -544,6 +569,7 @@ class TestServer:
             return self._rcon.command(cmd)
         except (ConnectionResetError, BrokenPipeError):
             # Some old servers drop RCON connections occasionally; reconnect once.
+            self._rcon.disconnect()
             self._rcon = RconClient('127.0.0.1', int(self.properties['rcon.port']), RCON_PASSWORD, timeout=600)
             self._rcon.connect()
             return self._rcon.command(cmd)
@@ -620,8 +646,11 @@ class TestServer:
             elif self._rcon is not None:
                 self._rcon.command('stop')
         except Exception:
-            self.process.stdin.write(b'stop\n')
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write(b'stop\n')
+                self.process.stdin.flush()
+            except (OSError, ValueError):  # exited meanwhile: its pipes are closed (_close_pipes)
+                pass
         finally:
             if self._rcon is not None:
                 try:

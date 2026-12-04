@@ -7,9 +7,11 @@ On (DRAGONBACKUP_LEAN_CACHE=1, which long_run.py --lean sets), it runs before ea
 test and between long-run steps, when no game runs. What goes, in this order until there is
 room: each Minecraft version's client, server and loader install in the harness's cache
 ($DRAGONBACKUP_HARNESS_CACHE, default ~/.cache/dragonbackup-harness; JDKs and small API
-caches stay), then the clients' shared libraries and assets, then Gradle's Minecraft caches
-(fabric-loom, forge_gradle, minecraftforge, neoformruntime in $GRADLE_USER_HOME or ~/.gradle;
-rebuilt by the next build of a loader's mod, which takes minutes). Everything there counts,
+caches stay), then the clients' shared libraries and assets, then the mod projects' Gradle
+outputs (build/ and .gradle/ of each but core, whose build/ holds the CLI the tools run: each
+version's decompiled and remapped game, hundreds of MB a project), then Gradle's Minecraft
+caches (fabric-loom, forge_gradle, minecraftforge, neoformruntime in $GRADLE_USER_HOME or
+~/.gradle). The last two are rebuilt by the next build of a loader's mod, which takes minutes. Everything there counts,
 whichever run downloaded it. An entry is renamed away before it is deleted, so one a running
 process holds (Windows refuses the rename) is left whole.
 
@@ -27,6 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.fetch import CACHE  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
 
 GB = 1 << 30
 # Per-version entries: each child of these folders of the harness's cache.
@@ -50,8 +54,15 @@ def gradle_caches() -> Path:
     return Path(os.environ.get('GRADLE_USER_HOME') or Path.home() / '.gradle') / 'caches'
 
 
+def project_outputs() -> list:
+    """The mod projects' Gradle outputs (build/, .gradle/), oldest first; never core's."""
+    projects = [g.parent for g in (*REPO.glob('*/gradlew'), *REPO.glob('test-mods/*/gradlew')) if g.parent.name != 'core']
+    return sorted((p / d for p in projects for d in ('build', '.gradle') if (p / d).is_dir()), key=mtime)
+
+
 def candidates() -> list:
-    """Entries that may go, in the order they go: per-version ones oldest first, then the shared ones, then Gradle's."""
+    """Entries that may go, in the order they go: per-version ones oldest first, then the
+    shared ones, then the mod projects' Gradle outputs, then Gradle's own caches."""
     def children(folder: Path) -> list:
         try:
             return sorted((p for p in folder.iterdir() if not p.name.startswith('.')), key=mtime)
@@ -60,7 +71,7 @@ def candidates() -> list:
     per_version = sorted((p for f in PER_VERSION for p in children(CACHE / f)), key=mtime)
     shared = [CACHE / f for f in SHARED if (CACHE / f).exists()]
     gradle = [gradle_caches() / f for f in GRADLE_MINECRAFT if (gradle_caches() / f).exists()]
-    return per_version + shared + gradle
+    return per_version + shared + project_outputs() + gradle
 
 
 def mtime(p: Path) -> float:

@@ -131,7 +131,25 @@ def extract(archive: Path, dest: Path, accept_damaged: bool = False) -> list:
     proc = subprocess.run(command, capture_output=True, text=True, errors='replace')
     damaged = re.findall(r'(?:CRC Failed|Data Error)[^:]*: (.+)', proc.stdout + proc.stderr)
     if proc.returncode != 0 and not (accept_damaged and damaged and seven_zip and command[0] == seven_zip):
-        raise RuntimeError(f'extracting {archive.name} failed:\n{(proc.stdout + proc.stderr)[-3000:]}')
+        # An older bsdtar (macOS 10.15's libarchive 3.3) reads no RAR 5, and failed a zip that
+        # newer ones read: a zip goes on in Python, a RAR in a 7-Zip with the RAR codec.
+        fallback = None
+        if command[0] != seven_zip and zipfile.is_zipfile(archive):
+            fallback = 'zipfile'
+        elif command[0] != seven_zip and seven_zip and archive.name.endswith('.rar'):
+            fallback = [seven_zip, 'x', '-y', '-bso0', '-bsp0', f'-o{dest}', str(archive)]
+        if fallback:
+            shutil.rmtree(dest)
+            dest.mkdir(parents=True)
+            if fallback == 'zipfile':
+                return extract_zip(archive, dest, accept_damaged)
+            retry = subprocess.run(fallback, capture_output=True, text=True, errors='replace')
+            if retry.returncode == 0:
+                return fix_backslashes(dest, [])
+            proc = retry
+        hint = ('\n(this bsdtar may be too old for RAR 5, as macOS 10.15\'s is: install 7-Zip from 7-zip.org, '
+                'whose 7zz reads RAR, unlike Homebrew\'s)' if archive.name.endswith('.rar') else '')
+        raise RuntimeError(f'extracting {archive.name} failed:\n{(proc.stdout + proc.stderr)[-3000:]}{hint}')
     return fix_backslashes(dest, damaged)
 
 

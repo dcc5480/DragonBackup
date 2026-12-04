@@ -79,6 +79,18 @@ def fill_to(volume: Path, free: int) -> None:
             f.flush()
         except OSError:
             pass
+    settle(volume)
+
+
+def settle(volume: Path, limit: float = 30) -> None:
+    """Waits for the volume's free space to stop changing: on macOS 10.15, an APFS disk image
+    went on freeing (or taking) tens of MB after the filler was rewritten, under the backup."""
+    os.sync()
+    deadline, last, steady = time.monotonic() + limit, free_bytes(volume), 0
+    while steady < 3 and time.monotonic() < deadline:
+        time.sleep(0.5)
+        now = free_bytes(volume)
+        steady, last = (steady + 1 if now == last else 0), now
 
 
 def snapshots(store: Path) -> list:
@@ -132,9 +144,11 @@ def main():
             for free_mb in args.free:
                 fill_to(volume, int(free_mb * 1e6))
                 before = snapshots(store)
+                free_before = free_bytes(volume)
                 started = time.monotonic()
                 proc = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
-                row = {'free_mb': free_mb, 'free_at_start': free_bytes(volume), 'backup_exit': proc.returncode,
+                row = {'free_mb': free_mb, 'free_at_start': free_before, 'free_at_end': free_bytes(volume),
+                       'backup_exit': proc.returncode,
                        'seconds': round(time.monotonic() - started, 1),
                        'message': (proc.stdout + proc.stderr).strip().splitlines()[-1:] if proc.returncode else []}
                 (volume / 'filler.bin').unlink()  # room for the checks (verify may write its log)
@@ -157,15 +171,17 @@ def main():
             for keep_mb, fill_mb in ((None, 60), (30, 70)):
                 fill_to(volume, int(fill_mb * 1e6))
                 before = snapshots(store)
+                free_before = free_bytes(volume)
                 proc = cli('--store', store, '-q', 'backup', world, '--no-environment',
                            *(['--keep-free', f'{keep_mb}MB'] if keep_mb else []))
                 left = free_bytes(volume)
                 (volume / 'filler.bin').unlink()
                 message = (proc.stdout + proc.stderr).strip().splitlines()[-1:]
-                guarded.append({'keep_free_mb': keep_mb, 'free_mb': fill_mb, 'backup_exit': proc.returncode,
+                guarded.append({'keep_free_mb': keep_mb, 'free_mb': fill_mb, 'free_mb_before': round(free_before / 1e6, 1),
+                                'backup_exit': proc.returncode,
                                 'free_mb_after': round(left / 1e6, 1), 'message': message,
                                 'stopped_in_time': proc.returncode != 0 and 'backups keep at least' in ' '.join(message)
-                                and snapshots(store) == before and left >= ((keep_mb or 0) - 8) * 1e6,
+                                and snapshots(store) == before and left >= min((keep_mb or 0) * 1e6, free_before) - 8e6,
                                 'verify_deep_ok': cli('--store', store, '-q', 'verify', 'all', '--deep').returncode == 0})
                 print(json.dumps(guarded[-1]), flush=True)
             final = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')

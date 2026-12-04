@@ -554,13 +554,50 @@ def old_macos_limit(mc_version: str, what: str = 'its client') -> Optional[str]:
     return None
 
 
-def gradle_args() -> List[str]:
+MOJANG_RUNTIMES = 'https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json'
+
+
+def legacy_client_java() -> Optional[Path]:
+    """Before macOS 11, the java of Mojang's own Java 8 runtime (jre-legacy, what its launcher
+    runs these clients with), for clients that need Java 8; elsewhere None. Built against the
+    macOS 10.8 SDK, it keeps AppKit's older rules: a current Java 8 (built against 10.15's)
+    gets 10.15's, under which LWJGL 2 setting up its window off the main thread (Forge's splash
+    screen, or a game started without -XstartOnFirstThread) stops the game with SIGILL."""
+    if not _old_macos():
+        return None
+    target = CACHE / 'jdks' / 'mojang-jre-legacy-mac-os'
+    java = target / 'jre.bundle' / 'Contents' / 'Home' / 'bin' / 'java'
+    if java.exists():
+        return java
+    entry = _get_json(MOJANG_RUNTIMES)['mac-os']['jre-legacy'][0]
+    files = _get_json(entry['manifest']['url'])['files']
+    staging = target.with_name(target.name + '.partial')
+    for path, info in files.items():
+        dest = staging / path
+        if info['type'] == 'directory':
+            dest.mkdir(parents=True, exist_ok=True)
+        elif info['type'] == 'link':
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.unlink(missing_ok=True)
+            dest.symlink_to(info['target'])
+        else:
+            raw = info['downloads']['raw']
+            download(raw['url'], dest, raw['sha1'])
+            if info.get('executable'):
+                dest.chmod(0o755)
+    staging.rename(target)
+    return java
+
+
+def gradle_args(java_release=None) -> List[str]:
     """Gradle options for the harness's mod builds: before macOS 11, the JDKs whose AWT loads
     there (OLD_MACOS_JDKS, and Java 25 for builds that do not need it) and none Gradle would
-    download itself, whose AWT does not. Elsewhere none."""
+    download itself, whose AWT does not. A build whose toolchain is another release (Java 16
+    for 1.17.1) names it, and gets that JDK too. Elsewhere none."""
     if not _old_macos():
         return []
-    homes = [str(java_for(major).resolve().parents[1]) for major in (*sorted(OLD_MACOS_JDKS), 25)]
+    majors = {*OLD_MACOS_JDKS, 25} | ({int(java_release)} if java_release else set())
+    homes = [str(java_for(major).resolve().parents[1]) for major in sorted(majors)]
     return ['-Porg.gradle.java.installations.auto-download=false', '-Porg.gradle.java.installations.auto-detect=false',
             '-Porg.gradle.java.installations.paths=' + ','.join(homes)]
 

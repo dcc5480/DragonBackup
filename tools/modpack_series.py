@@ -90,8 +90,17 @@ def api(path: str, **params):
     url = f'{API}{path}' + (f'?{urllib.parse.urlencode(params)}' if params else '')
     request = urllib.request.Request(url, headers={'x-api-key': api_key(), 'Accept': 'application/json',
                                                    'User-Agent': 'dragonbackup-tests'})
-    with urllib.request.urlopen(request, timeout=60) as r:
-        return json.load(r)['data']
+    for attempt in range(6):  # a network outage (a DNS failure ended a night's series) or a rate limit
+        try:
+            with urllib.request.urlopen(request, timeout=60) as r:
+                return json.load(r)['data']
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code != 429 or attempt == 5:
+                raise
+        except (OSError, urllib.error.URLError):
+            if attempt == 5:
+                raise
+        time.sleep(5 * 2 ** attempt)  # about 5 minutes in all
 
 
 def search(top: int, loader: str | None, minecraft: str | None) -> list:
@@ -353,7 +362,11 @@ def run_pack(pack: dict, args, out: Path) -> dict:
     row = {'id': pack['id'], 'name': pack['name'], 'downloads': pack.get('downloadCount')}
     if pack.get('allowModDistribution') is False:  # its files have no download link; asking for one is refused (403)
         return {**row, 'skipped': 'its author allows no downloads through the API'}
-    pair, why = pick_pair(files_of(pack['id']), args.gap, args.minecraft)
+    try:
+        files = files_of(pack['id'])
+    except OSError as e:  # the network still down after api()'s retries: the next pack may fare better
+        return {**row, 'error': f'listing its files: {type(e).__name__}: {e}'[:500]}
+    pair, why = pick_pair(files, args.gap, args.minecraft)
     if not pair:
         return {**row, 'skipped': why}
     work = out / f'pack-{pack["id"]}'
