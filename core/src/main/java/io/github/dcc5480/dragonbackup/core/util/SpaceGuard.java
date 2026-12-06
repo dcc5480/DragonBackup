@@ -13,7 +13,10 @@ import java.util.Locale;
  */
 public final class SpaceGuard {
     public static final long MIN_RESERVE = 1_000_000_000L;
-    private static final long CHECK_NANOS = 20_000_000L;  // a few MB written at most between looks
+    // A few MB written at most between looks; but the system counts data in its write cache as
+    // written only later, so on a fast disk the reserve can be undershot by some tens of MB
+    // (21 MB on an SSD): nothing with the 1 GB default, tools/full_disk.py allows 40 MB.
+    private static final long CHECK_NANOS = 20_000_000L;
 
     private final Path place;
     private final long reserve;

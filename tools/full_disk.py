@@ -7,9 +7,10 @@ filled up to with a filler file). However each of those backups ends, the store 
 deep-verify and its newest complete snapshot restore exactly, and a failed one must say the
 disk is full; finally, with the filler gone,
 the large backup must succeed and restore exactly. Those backups keep no space free
-(--keep-free 0); then the space guard: by default a backup there is refused at once (less
-than 1 GB free), and one keeping some space free stops before it uses that, with the store
-as before. The worlds are only read.
+(--keep-free 0); then the space guard, in a second store holding only the first world: by
+default a backup there is refused at once (less than 1 GB free), and one keeping some space
+free, given half the room it needs above that, stops about when it reaches that space
+(within the 40 MB a fast disk's write cache hides), with the store as before. The worlds are only read.
 
     python3 tools/full_disk.py
     python3 tools/full_disk.py --small WORLD --large WORLD --free 1 5 20 50 --size-mb 400
@@ -93,6 +94,10 @@ def settle(volume: Path, limit: float = 30) -> None:
         steady, last = (steady + 1 if now == last else 0), now
 
 
+def dir_size(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob('*') if p.is_file())
+
+
 def snapshots(store: Path) -> list:
     return sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) if store.exists() else []
 
@@ -164,25 +169,47 @@ def main():
                             'newest_restores_exactly': not restores_exactly(store, newest, good[newest], work)})
                 rows.append(row)
                 print(json.dumps(row), flush=True)
-            # The space guard: refused at once by default (1 GB is never free here); keeping
-            # --keep-free free, stopped before less is left (allowing for what is written
-            # between its looks), the store as before.
+            # The space guard, in a store of its own holding only the small world, so that the
+            # large world is new to it however the backups above ended (on macOS 10.15 the one
+            # with 40 MB free went through, leaving a guarded backup into the store nothing to
+            # write). What the large world adds is measured in a store off the disk image.
+            guard, measure, large = volume / 'guard-store', work / 'measure-store', work / 'large'
+            world.rename(large)
+            sensitive.copy_tree(good[0], world)
+            for seeded_store in (guard, measure):
+                seeded = cli('--store', seeded_store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
+                if seeded.returncode != 0:
+                    sys.exit(f'seeding {seeded_store.name} failed: {seeded.stdout}{seeded.stderr}')
+            shutil.rmtree(world)
+            large.rename(world)
+            seeded_size = dir_size(measure)
+            measured = cli('--store', measure, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
+            if measured.returncode != 0:
+                sys.exit(f'measuring the large backup failed: {measured.stdout}{measured.stderr}')
+            large_adds_mb = (dir_size(measure) - seeded_size) / 1e6
+            shutil.rmtree(measure)
+            # Refused at once by default (1 GB is never free here); keeping --keep-free free with
+            # half of what the backup needs above that, stopped about when less is left, the store
+            # as before. About: the guard looks every 20 ms, and the system counts data in its
+            # write cache as written only later, tens of MB on a fast disk (21 MB past a 30 MB
+            # reserve here), hence a reserve of 100 MB, of which 40 may go.
             guarded = []
-            for keep_mb, fill_mb in ((None, 60), (30, 70)):
+            for keep_mb, fill_mb in ((None, 60), (100, round(100 + large_adds_mb / 2, 1))):
                 fill_to(volume, int(fill_mb * 1e6))
-                before = snapshots(store)
+                before = snapshots(guard)
                 free_before = free_bytes(volume)
-                proc = cli('--store', store, '-q', 'backup', world, '--no-environment',
+                proc = cli('--store', guard, '-q', 'backup', world, '--no-environment',
                            *(['--keep-free', f'{keep_mb}MB'] if keep_mb else []))
+                settle(volume)
                 left = free_bytes(volume)
                 (volume / 'filler.bin').unlink()
                 message = (proc.stdout + proc.stderr).strip().splitlines()[-1:]
                 guarded.append({'keep_free_mb': keep_mb, 'free_mb': fill_mb, 'free_mb_before': round(free_before / 1e6, 1),
-                                'backup_exit': proc.returncode,
+                                'large_adds_mb': round(large_adds_mb, 1), 'backup_exit': proc.returncode,
                                 'free_mb_after': round(left / 1e6, 1), 'message': message,
                                 'stopped_in_time': proc.returncode != 0 and 'backups keep at least' in ' '.join(message)
-                                and snapshots(store) == before and left >= min((keep_mb or 0) * 1e6, free_before) - 8e6,
-                                'verify_deep_ok': cli('--store', store, '-q', 'verify', 'all', '--deep').returncode == 0})
+                                and snapshots(guard) == before and left >= min((keep_mb or 0) * 1e6, free_before) - 40e6,
+                                'verify_deep_ok': cli('--store', guard, '-q', 'verify', 'all', '--deep').returncode == 0})
                 print(json.dumps(guarded[-1]), flush=True)
             final = cli('--store', store, '-q', 'backup', world, '--no-environment', '--keep-free', '0')
             newest = snapshots(store)[-1]

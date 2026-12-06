@@ -250,6 +250,23 @@ def least_free() -> tuple:
     return min(disks.values(), key=lambda d: d[0])
 
 
+def time_machine_note() -> str:
+    """On macOS, '' unless Time Machine's local snapshots are there: they keep the space of files
+    deleted after they were taken (each step's downloads and copies) counted as used."""
+    if sys.platform != 'darwin':
+        return ''
+    try:
+        out = subprocess.run(['tmutil', 'listlocalsnapshots', '/'], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    count = len(re.findall(r'com\.apple\.TimeMachine\.', out))
+    if not count:
+        return ''
+    return (f'Note: {count} Time Machine local snapshot(s) on this Mac keep the space of files deleted since they '
+            'were taken, as the steps\' downloads and copies are, counted as used. To free it: '
+            'sudo tmutil thinlocalsnapshots / 999999999999 4 (tmutil listlocalsnapshots / lists them)')
+
+
 def stop(proc: subprocess.Popen) -> None:
     """Stops proc and what it started, as Ctrl-C would (the harness cleans up on SIGTERM)."""
     if WINDOWS:
@@ -432,6 +449,16 @@ def main():
         note('Note: neither 7-Zip nor bsdtar is installed, so sources in .7z or .rar archives cannot be extracted (zip '
              'archives still can). To install them: sudo apt install libarchive-tools 7zip (or your system\'s packages)')
     interrupted = False
+    space_noted = False
+
+    def note_space():  # once, the first time a step lacks room
+        nonlocal space_noted
+        if not space_noted:
+            space_noted = True
+            line = time_machine_note()
+            if line:
+                note(f'   {line}')
+
     with KeepAwake():
         for step in steps:
             name = step['name']
@@ -453,6 +480,8 @@ def main():
                 results.append({'name': name, 'group': step['group'], 'status': 'skipped', 'minutes': 0,
                                 'reason': 'missing ' + ', '.join(missing[:3])})
                 note(f'   skipped: missing {", ".join(missing[:3])}')
+                if 'GB free on the disk' in missing[0]:
+                    note_space()
                 continue
             fill = {'python': sys.executable, 'out': str(out), 'repo': str(REPO)}
             cmd = [str(c).format(**fill) if isinstance(c, str) else c for c in step['cmd']]
@@ -494,6 +523,7 @@ def main():
                     for folder in work_folders(cmd, out):  # half-made downloads and copies the next steps need room for
                         shutil.rmtree(folder, ignore_errors=True)
                         note(f'   removed its work folder {folder}')
+                    note_space()
             except KeyboardInterrupt:
                 status, interrupted = 'interrupted', True
             if step.get('pytest'):

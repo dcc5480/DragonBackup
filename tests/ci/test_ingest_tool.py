@@ -2,6 +2,7 @@
 one too old for an archive."""
 import sys
 import zipfile
+import zlib
 
 import pytest
 
@@ -72,3 +73,33 @@ def test_a_rar_an_old_bsdtar_fails_says_what_reads_it(tmp_path, failing_bsdtar):
     archive.write_bytes(b'Rar!\x1a\x07\x01\x00')
     with pytest.raises(RuntimeError, match='7-zip.org'):
         ingest_series.extract(archive, tmp_path / 'out')
+
+
+def test_a_zip_member_whose_data_breaks_off_keeps_what_decompresses(tmp_path, no_archivers):
+    """As 7-Zip's "Data Error": the deflate stream itself is broken (zlib's error -3), not
+    just the checksum: with accept_damaged the member keeps what came before the break."""
+    archive = tmp_path / 'world.zip'
+    payload = b''.join(b'block %d of the region; ' % i for i in range(20000))
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('world/level.dat', b'level')
+        z.writestr('world/region/r.0.0.mca', payload)
+    with zipfile.ZipFile(archive) as z:
+        info = z.getinfo('world/region/r.0.0.mca')
+    # The first half deflated and flushed to a byte boundary, then a block of the reserved
+    # type 3 ("invalid block type"), padded to the member's compressed size.
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+    broken = deflate.compress(payload[:len(payload) // 2]) + deflate.flush(zlib.Z_FULL_FLUSH) + b'\x07'
+    assert len(broken) < info.compress_size
+    broken += bytes(info.compress_size - len(broken))
+    data = bytearray(archive.read_bytes())
+    start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+    data[start:start + info.compress_size] = broken
+    archive.write_bytes(bytes(data))
+    with zipfile.ZipFile(archive) as z, pytest.raises(zlib.error):
+        z.read('world/region/r.0.0.mca')
+    with pytest.raises(RuntimeError, match='failed'):
+        ingest_series.extract(archive, tmp_path / 'out')
+    assert ingest_series.extract(archive, tmp_path / 'out', accept_damaged=True) == ['world/region/r.0.0.mca']
+    assert (tmp_path / 'out' / 'world' / 'level.dat').read_bytes() == b'level'
+    kept = (tmp_path / 'out' / 'world' / 'region' / 'r.0.0.mca').read_bytes()
+    assert len(kept) > 0 and payload.startswith(kept)

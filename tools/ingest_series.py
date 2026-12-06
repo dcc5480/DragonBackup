@@ -28,6 +28,7 @@ import threading
 import time
 import urllib.parse
 import zipfile
+import zlib
 from typing import Optional
 from pathlib import Path
 
@@ -154,21 +155,25 @@ def extract(archive: Path, dest: Path, accept_damaged: bool = False) -> list:
 
 
 def extract_zip(archive: Path, dest: Path, accept_damaged: bool) -> list:
-    """A zip extracted by Python (no 7-Zip or bsdtar here): a member failing its checksum is
-    kept as stored with accept_damaged, as 7-Zip does, and otherwise fails the extraction."""
+    """A zip extracted by Python (no 7-Zip or bsdtar here): a member failing its checksum, or
+    whose compressed data breaks off, is kept as far as it decompresses with accept_damaged, as
+    7-Zip does ("CRC Failed", "Data Error"), and otherwise fails the extraction."""
     damaged = []
     with zipfile.ZipFile(archive) as z:
         for info in z.infolist():
             try:
                 z.extract(info, dest)
-            except zipfile.BadZipFile as e:
-                if not accept_damaged or 'CRC' not in str(e):
+            except (zipfile.BadZipFile, zlib.error) as e:
+                if not accept_damaged or (isinstance(e, zipfile.BadZipFile) and 'CRC' not in str(e)):
                     raise RuntimeError(f'extracting {archive.name} failed: {e}') from e
-                with z.open(info) as member:
-                    member._expected_crc = None  # read as stored (CPython's zipfile then skips the check)
-                    data = member.read()
                 target = dest.joinpath(*[part for part in info.filename.split('/') if part not in ('', '.', '..')])
-                target.write_bytes(data)
+                with z.open(info) as member, open(target, 'wb') as out:
+                    member._expected_crc = None  # read as stored (CPython's zipfile then skips the check)
+                    try:
+                        while block := member.read(1 << 16):
+                            out.write(block)
+                    except zlib.error:
+                        pass  # what came before the break stays
                 damaged.append(info.filename)
     return fix_backslashes(dest, damaged)
 

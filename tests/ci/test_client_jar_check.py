@@ -3,6 +3,7 @@ a game that suddenly cannot find its own classes is then checked for a rewritten
 import os
 import time
 
+from harness import client
 from harness.client import jar_changes, jar_states
 
 
@@ -26,3 +27,14 @@ def test_changed_added_and_deleted_jars_are_listed(tmp_path):
     assert any(c.startswith('changed +') and c.endswith('forge-client.jar (100 -> 50 bytes)') for c in changes)
     assert any(c.startswith('deleted: ') and c.endswith('gone.jar') for c in changes)
     assert any(c.startswith('added +') and c.endswith('new.jar (7 bytes)') for c in changes)
+
+
+def test_portablemc_lines_are_told_from_the_game_s_first_line():
+    """The jars are noted again at the game's first line: what portablemc installs before it
+    (after long_run --lean cleared its cache) is no change under the game."""
+    for line in ('[  OK  ] Loaded version 1.12.2 (fetched)', '[  ..  ] Download: 0/2  65.5 kB @ 0 B/s',
+                 '[ WARN ] Unused library filter org.lwjgl.lwjgl:lwjgl-platform', '[FAILED] Something'):
+        assert client.PORTABLEMC_STATUS.match(line), line
+    for line in ('[21:57:11] [main] [INFO] Calling tweak class x', 'Dec 04, 2026 10:35:08 PM net.minecraft.launchwrapper.LogWrapper log',
+                 '[Autopilot] event title_screen'):
+        assert not client.PORTABLEMC_STATUS.match(line), line

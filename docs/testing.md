@@ -291,7 +291,10 @@ says it writes (`disk_gb`) and the 2 GB kept, whichever run downloaded them; the
 projects' Gradle outputs (`build/` and `.gradle/` of each but `core`: each version's
 decompiled game, hundreds of MB a project), and Gradle's Minecraft caches last (the next
 loader build makes both again, in minutes). `python3 tools/harness/lean.py --list` shows what the caches hold, and
-`--free-gb N` deletes until N GB is free.
+`--free-gb N` deletes until N GB is free. On a Mac with Time Machine, its local snapshots keep
+the space of every file deleted after they were taken, the steps' downloads and copies too,
+counted as used: when a step lacks room, the run says how many there are (`sudo tmutil
+thinlocalsnapshots / 999999999999 4` frees that space).
 
 `--rerun-failed` reruns only steps that failed, stopped or never started in that run (also
 one killed before it wrote summary.json, by closing its window); a step added since then

@@ -147,6 +147,10 @@ PORTABLEMC_GC_ARGS = ['-XX:+UnlockExperimentalVMOptions', '-XX:+UseG1GC', '-XX:G
                       '-XX:G1ReservePercent=20', '-XX:MaxGCPauseMillis=50', '-XX:G1HeapRegionSize=32M']
 
 
+# portablemc's own lines ("[  OK  ] Loaded version ...", "[  ..  ] Download: ..."), before the game's.
+PORTABLEMC_STATUS = re.compile(r'\[ *(\.\.|OK|WARN|FAILED|INFO) *\] ')
+
+
 def jar_states(folders) -> dict:
     """Size and modification time (ns) of every jar under folders, by path."""
     states = {}
@@ -340,6 +344,7 @@ class TestClient:
         env = dict(os.environ, APPDATA=str(self.home)) if self.home and platform.system() == 'Windows' else None
         # The jars a client may load, as they are now: a game that later cannot find classes of
         # its own (seen on Linux) is then checked for a jar changed under it (_note_jar_changes).
+        # Taken again at the game's first line, past what portablemc installs (after --lean).
         self._jars_at_launch, self._launched_at = jar_states(self._jar_folders()), time.time()
         self.process = subprocess.Popen(cmd, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=True)
@@ -351,9 +356,13 @@ class TestClient:
         _live_process_groups.add(self.process.pid)
 
         def pump(process=self.process):
+            game_started = False
             for line in process.stdout:
                 log.write(line)
                 log.flush()
+                if not game_started and line.strip() and not PORTABLEMC_STATUS.match(line):
+                    game_started = True
+                    self._jars_at_launch, self._launched_at = jar_states(self._jar_folders()), time.time()
                 with self._lock:
                     self.lines.append(line.rstrip('\n'))
             log.close()
@@ -456,7 +465,7 @@ class TestClient:
     def _note_jar_changes(self) -> str:
         """After a failure: the jars that changed since the client was launched, written to
         harness-jars.txt (failure_logs keeps it), as a note for the error; '' if none did.
-        Changes in the first seconds are portablemc installing what the game needs."""
+        Counted from the game's first line, after portablemc installed what it needs."""
         before = getattr(self, '_jars_at_launch', None)
         if before is None:
             return ''
@@ -475,8 +484,15 @@ class TestClient:
         jstack = Path(java).parent / ('jstack.exe' if platform.system() == 'Windows' else 'jstack')
         if not jstack.exists():
             jstack = Path(java).parent.parent.parent / 'bin' / jstack.name  # a JDK 8's jre/bin/java
-        if not jstack.exists():
-            return None
+        if not jstack.exists():  # a bare runtime (Mojang's Java 8): the JDK of its major version attaches to it
+            try:
+                jdk_java = fetch.java_for(fetch.required_java(self.mc_version))
+            except Exception:  # noqa: BLE001 - no dump then, the error stands
+                return None
+            jstack = next((j for j in (jdk_java.parent / jstack.name, jdk_java.parent.parent.parent / 'bin' / jstack.name)
+                           if j.exists()), None)
+            if jstack is None:
+                return None
         out = self.root / f'jstack-{int(time.time())}.txt'
         try:
             p = subprocess.run([str(jstack), str(self.process.pid)], capture_output=True, text=True, timeout=60)
