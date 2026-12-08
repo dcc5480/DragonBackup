@@ -17,7 +17,8 @@ import java.util.zip.CRC32;
  * need nothing installed and never load the engine's classes into the game.
  *
  * <p>The embedded jar is extracted once to {@code config/dragonbackup/cli/}; its file name
- * includes a checksum, so mod updates extract the new engine alongside the old one.
+ * includes a checksum, so a mod update extracts the new engine beside the old one, which it
+ * then deletes. Backups leave cli/ out.
  *
  * <p>The mod jar is also the command-line tool: {@code java -jar <mod jar> --store STORE
  * list} runs the engine CLI without Minecraft ({@link #main}).
@@ -184,8 +185,33 @@ public final class EmbeddedEngine {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
             }
         }
+        if (underCli) {
+            removeOlderEngines(dir, target);
+        }
         extracted = target;
         return target;
+    }
+
+    /**
+     * Deletes engines earlier versions of the mod unpacked into cli/ (one per version, 8 MB
+     * each, never used again). Helpers that outlive the game run from a copy of their own
+     * (BackupProcess.runFromCopy); a file still open is left for the next start.
+     */
+    private static void removeOlderEngines(Path dir, Path current) {
+        try (java.nio.file.DirectoryStream<Path> files = Files.newDirectoryStream(dir, "dragonbackup-cli-*.jar")) {
+            for (Path old : files) {
+                if (!old.getFileName().equals(current.getFileName())
+                        && old.getFileName().toString().matches("dragonbackup-cli-[0-9a-f]{8}-[0-9]+\\.jar")) {
+                    try {
+                        Files.deleteIfExists(old);
+                    } catch (IOException e) {
+                        // in use (Windows): next time
+                    }
+                }
+            }
+        } catch (IOException e) {
+            // the folder cannot be listed: nothing to tidy
+        }
     }
 
     private static ClassLoader engineClasses;

@@ -194,10 +194,18 @@ public final class BackupStore implements AutoCloseable {
                 if (isNew) {
                     throw new IOException("No store database at " + db);
                 }
+                // On read-only media SQLite cannot create the write-ahead log's shared memory
+                // file: the database is read as it is. Elsewhere the connection could write but
+                // is held to reading (query_only): a connection opened read-only creates the
+                // log's files but cannot remove them as it closes (that takes a write lock), so
+                // a store read last that way (a verification of a private part, which no writer
+                // keeps open) was left with an empty store.db-wal and a store.db-shm.
+                boolean writable = Files.isWritable(this.root);
                 java.util.Properties props = new java.util.Properties();
-                props.setProperty("open_mode", "1");  // SQLITE_OPEN_READONLY
-                // On read-only media SQLite cannot create the write-ahead log's shared memory file.
-                String url = "jdbc:sqlite:file:" + db.toUri().getRawPath() + (Files.isWritable(this.root) ? "" : "?immutable=1");
+                if (!writable) {
+                    props.setProperty("open_mode", "1");  // SQLITE_OPEN_READONLY
+                }
+                String url = "jdbc:sqlite:file:" + db.toUri().getRawPath() + (writable ? "" : "?immutable=1");
                 conn = DriverManager.getConnection(url, props);
                 try (Statement st = conn.createStatement()) {
                     st.execute("PRAGMA busy_timeout=60000");
@@ -205,6 +213,9 @@ public final class BackupStore implements AutoCloseable {
                 checkReadableFormat();
                 shadowMissingSchema();
                 loadRegions();
+                try (Statement st = conn.createStatement()) {
+                    st.execute("PRAGMA query_only=1");
+                }
                 conn.setAutoCommit(true);
                 return;
             }
@@ -570,7 +581,18 @@ public final class BackupStore implements AutoCloseable {
             conn.setAutoCommit(true);
         }
         try (Statement st = conn.createStatement()) {
-            st.execute("VACUUM INTO '" + target.toString().replace("'", "''") + "'");
+            // query_only (a store opened only to read it) refuses VACUUM INTO, though it
+            // writes only the copy: lifted for this statement alone.
+            if (strictlyReadOnly) {
+                st.execute("PRAGMA query_only=0");
+            }
+            try {
+                st.execute("VACUUM INTO '" + target.toString().replace("'", "''") + "'");
+            } finally {
+                if (strictlyReadOnly) {
+                    st.execute("PRAGMA query_only=1");
+                }
+            }
         } finally {
             if (!auto) {
                 conn.setAutoCommit(false);

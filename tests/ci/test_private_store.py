@@ -366,3 +366,16 @@ def test_a_private_part_belongs_to_its_store(tmp_path):
     proc = cli('--store', str(env), 'move-private', '--path', 'keep/a.txt')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert store_id(env / 'private' / 'store' / 'store.db') == ids[0]
+
+
+def test_reading_a_store_leaves_no_database_log_files(tmp_path):
+    """Verify, find and restore open the private part only to read it, and no writer keeps it
+    open meanwhile: closing must still remove SQLite's store.db-wal and store.db-shm, as a
+    copy of the store would otherwise carry them (empty, but looking like unsaved changes)."""
+    env, copies = backed_up(tmp_path)
+    for args in (['verify', 'all'], ['find', NAME], ['list']):
+        proc = cli('--store', str(env), *args)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    restored(env, tmp_path, 1, 'out')
+    left = sorted(p.relative_to(env).as_posix() for p in env.rglob('store.db-*'))
+    assert left == [], left

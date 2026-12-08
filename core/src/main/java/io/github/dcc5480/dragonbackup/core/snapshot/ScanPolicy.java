@@ -76,7 +76,8 @@ public final class ScanPolicy {
         // custom level-name, Bukkit's <level>_nether and plugin worlds or modded dimension
         // folders. The mods pass them as exclude paths (environment_preserve_exclude_relpaths).
         // Then a launcher's download cache at the top (copies of the pack's mods and of the
-        // game, which a restore never needs) and CoreTweaks' class caches (rebuilt at start);
+        // game, which a restore never needs), CoreTweaks' class caches (rebuilt at start) and
+        // the engine the mods and the plugin unpack from their jar (cli/, unpacked again);
         // other folders named cache are backed up, as some hold what cannot be rebuilt, such
         // as map mods' explored maps. Then the official launcher's files (its accounts and tokens; old launchers kept
         // access tokens in launcher_profiles.json; the rest is the launcher's own state,
@@ -84,7 +85,7 @@ public final class ScanPolicy {
         // config/oauth.cfg). Last, where the mods prepare a world restore beside a server's
         // world when the backups are on another drive (a copy of the world while it lasts).
         env.addAll(Arrays.asList("/saves/", "/world/", "/world_nether/", "/world_the_end/", "/cache/", "/coretweaks/cache/",
-                "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg", "/.dragonbackup-restore-sessions/"));
+                "/config/dragonbackup/cli/", "/plugins/DragonBackup/cli/", "/launcher_*", ".ReAuth.cfg", "/config/oauth.cfg", "/.dragonbackup-restore-sessions/"));
         DEFAULT_ENVIRONMENT_PATTERNS = Collections.unmodifiableList(env);
     }
 

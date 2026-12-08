@@ -134,13 +134,17 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
     """Restoring a world together with its environment: the world is the restored one alone
     (a region file written since does not leak into it), the environment comes back, and
     Dragon Backup's own settings stay as they are. Backups run the engine with backupThreads,
-    the restore with restoreThreads."""
+    the restore with restoreThreads. The engine an earlier version of the mod unpacked is
+    deleted, and the one in use is left out of backups."""
     server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
                         properties={'level-name': 'survival'},
                         dragonbackup_config=TestServer.engine_config(backupThreads=1, restoreThreads=3))
     server.prepare()
     root = server.root
     (root / 'config' / 'marker_a.txt').write_text('v1\n')
+    older_engine = root / 'config' / 'dragonbackup' / 'cli' / 'dragonbackup-cli-00c0ffee-1234.jar'
+    older_engine.parent.mkdir(parents=True, exist_ok=True)
+    older_engine.write_bytes(b'an engine an earlier version unpacked')
     x, y, z = MARKER
     explored = server.world / 'region' / 'r.2.2.mca'
     server.start()
@@ -148,6 +152,8 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
         server.command('forceload add 0 0')
         server.command(f'setblock {x} {y} {z} minecraft:gold_block')
         assert 'succeeded' in start_backup(server)
+        assert not older_engine.exists(), "an earlier version's engine is deleted"
+        assert any(older_engine.parent.glob('dragonbackup-cli-*.jar')), 'the engine in use stays'
         server.command(f'setblock {x} {y} {z} minecraft:diamond_block')
         server.command('forceload add 1100 1100')
         server.command('setblock 1100 100 1100 minecraft:emerald_block')

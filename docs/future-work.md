@@ -109,7 +109,7 @@ rebuilds them, would save that space; to be collected as cases turn up.
 - **Files changed without a new modification time.** A file written through a memory map
   keeps its time on Windows (Applied Energistics 2's compass files on Minecraft 1.7.10-1.12.2
   are written so), and a backup trusts an unchanged size and time. Today: on Windows, files
-  of 1-16 MiB are read whole each time; a file of any size found changed with the same time
+  of 1-16 MiB are read whole each time, but for archives, images and native libraries; a file of any size found changed with the same time
   is read by every backup after (`read_always`); everything is read once a day. A small file
   written so is still missed until the first full read, and one changed that way and then
   again with a new time before a full read is never marked. Ways to close it: knowing the

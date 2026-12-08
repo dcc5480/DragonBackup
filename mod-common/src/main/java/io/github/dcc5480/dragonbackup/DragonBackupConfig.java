@@ -100,6 +100,8 @@ public class DragonBackupConfig {
         "/world_the_end/",
         "/cache/",
         "/coretweaks/cache/",
+        "/config/dragonbackup/cli/",
+        "/plugins/DragonBackup/cli/",
         "/launcher_*",
         ".ReAuth.cfg",
         "/config/oauth.cfg",

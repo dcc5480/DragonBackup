@@ -77,6 +77,8 @@ def test_cache_folders_are_backed_up_except_a_launchers_and_class_caches(tmp_pat
         'cache/somepack-1.0.zip': 'a copy of the pack',              # a launcher's download cache
         'coretweaks/cache/classTransformerLite.cache': 'rebuilt',
         'config/somemod/cache/settings.bin': 'kept',
+        'config/dragonbackup/cli/dragonbackup-cli-0123abcd-42.jar': 'the engine, unpacked from the mod again',
+        'config/dragonbackup/dragonbackup.json': '{}',
         'mods/VoxelMods/voxelMap/cache/10.0.0.1~colon~25565/Overworld/0,0.zip': 'explored map',
         'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip': 'explored map',
     })
@@ -87,6 +89,7 @@ def test_cache_folders_are_backed_up_except_a_launchers_and_class_caches(tmp_pat
     assert backed_up_files(stores / '_environments' / 'game') == {'config/somemod/cache/settings.bin'}
     # VoxelMap's explored map names servers by address: all of it in the private part.
     assert backed_up_files(stores / '_environments' / 'game' / 'private' / 'store') == {
+        'config/dragonbackup/dragonbackup.json',
         'mods/VoxelMods/voxelMap/cache/10.0.0.1~colon~25565/Overworld/0,0.zip',
         'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip'}
 

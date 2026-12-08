@@ -856,10 +856,13 @@ read again: its entry is the previous one (`files_not_read_again` and
   can be as coarse as 2 s), as a file changed after it was read has a later time.
 - Files of 1 MiB or more must also have the same sample (`sample`, region files `_sample`):
   XXH3-64 of the first 8 KiB (a region file's header, which changes with any chunk saved),
-  4 KiB from the middle and the last 4 KiB. On Windows, files from 1 MiB to 16 MiB other
-  than jars are read again whole instead: a file written through a memory map changes there
-  without a new modification time (Applied Energistics 2's 1 MiB compass files do), and its
-  changes can fall outside the sample (macOS and Linux give such writes a new time). Region
+  4 KiB from the middle and the last 4 KiB. On Windows, files from 1 MiB to 16 MiB are read
+  again whole instead: a file written through a memory map changes there without a new
+  modification time (Applied Energistics 2's 1 MiB compass files do), and its changes can
+  fall outside the sample (macOS and Linux give such writes a new time). Files written
+  whole, never in place, keep the sample check there too: archives (`.jar`, `.zip`, such as
+  resource packs), images (`.png`, `.jpg`, such as screenshots) and native libraries
+  (`.dll`, `.so`, `.dylib`, `.jnilib`). Region
   files are written with ordinary writes, and any chunk saved changes the header the sample
   reads.
 - A file of any size that a backup reading it finds changed while its modification time

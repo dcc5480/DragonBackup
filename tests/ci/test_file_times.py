@@ -166,6 +166,10 @@ def test_unchanged_files_are_not_read_again(tmp_path):
     (source / 'config.txt').write_text('setting=1')
     (source / 'big.bin').write_bytes(os.urandom(17 << 20))
     (source / 'mapped.dat').write_bytes(bytes(1 << 20))  # as Applied Energistics 2's compass files
+    # Of 1 to 16 MiB too, but written whole, never through a memory map: kept by their sample.
+    (source / 'screenshots').mkdir()
+    (source / 'screenshots' / 'shot.png').write_bytes(os.urandom(2 << 20))
+    (source / 'pack.zip').write_bytes(os.urandom(2 << 20))
     age(source)
     backup(store, source)
     assert not_read(store, 0) == 0  # nothing to compare with
