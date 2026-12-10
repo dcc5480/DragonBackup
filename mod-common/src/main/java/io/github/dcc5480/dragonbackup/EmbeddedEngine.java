@@ -144,7 +144,7 @@ public final class EmbeddedEngine {
         Class<?> main = Class.forName("io.github.dcc5480.dragonbackup.core.cli.Main", true, loader);
         Object code = main.getMethod("run", String[].class, java.io.PrintStream.class, java.io.PrintStream.class)
                 .invoke(null, args, System.out, System.err);
-        System.exit((Integer) code);
+        ProcessExit.exit((Integer) code);
     }
 
     private static Path extract(Path configDir) throws IOException {

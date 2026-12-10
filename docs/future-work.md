@@ -23,7 +23,7 @@ by content, compressed, and as appended bytes) and opt-in lossy ones (dropping l
 dropping rarely visited chunks).
 
 **Jars inside jars.** Store format 13 stores a jar's entries once and diffs new versions
-(java-engine.md, "Store format 13"), but a jar nested in a mod's jar (`META-INF/jarjar`) is one
+(java-engine.md, "Jars"), but a jar nested in a mod's jar (`META-INF/jarjar`) is one
 entry to it: the libraries in it are diffed as whole files, not shared with the same library
 elsewhere. Splitting them the same way should save more on packs that bundle many; not
 measured yet.

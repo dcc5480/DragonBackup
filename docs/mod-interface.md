@@ -2,18 +2,21 @@
 
 The mods and the Bukkit plugin (`mod-common`, see [mod architecture](mod-architecture.md))
 never back up or restore in the game process. They run the engine as a separate process
-and talk to it through arguments, exit codes and small JSON files. This page is that
-contract. The commands for people (`backup`, `restore`, `list`, ...) are described by the
-tool itself (`java -jar <mod jar> help`) and in the [command-line guide](command-line.md).
+and talk to it through arguments, exit statuses and small JSON files. This page is that
+contract, for developers. The commands for people (`backup`, `restore`, `list`, ...) are in
+[command-line.md](command-line.md), and how the engine stores and restores in
+[java-engine.md](java-engine.md).
 
 ## Starting the engine
 
 The engine's CLI jar is embedded in every mod jar as `dragonbackup/dragonbackup-cli.jar`.
-On first use `EmbeddedEngine` extracts it to `config/dragonbackup/cli/dragonbackup-cli-<crc>.jar`
-(a mod update extracts its own copy next to the old one) and runs it with the game's Java:
-`java -jar dragonbackup-cli-<crc>.jar --threads N <command> ...`, where `N` is the
-`backupThreads` setting for backups (0: a quarter of the cores, from 1 to 4) and
-`restoreThreads` for restores (0: half the cores, at most 8).
+On first use `EmbeddedEngine` extracts it to `config/dragonbackup/cli/dragonbackup-cli-<crc>-<size>.jar`
+(a mod update extracts its own copy and deletes the old one) and runs it with the game's
+Java: `java -Xmx<M>m -jar dragonbackup-cli-<crc>-<size>.jar --threads N <command> ...`, where `M`
+is the `engineMemoryMB` setting (0: Java's default) and `N` the `backupThreads` setting for
+backups (0: a quarter of the cores, from 1 to 4) and `restoreThreads` for restores (0: half
+the cores, at most 8). On Java 17 and later it adds `--enable-native-access=ALL-UNNAMED`, as
+SQLite's driver loads a native library.
 
 Backups (`mod-backup`, `mod-backup-environment`) run below the game's priority:
 `nice -n 5 java ... --priority below-normal` (`nice` where there is one; `--priority` sets the
@@ -81,12 +84,14 @@ java -jar dragonbackup-cli.jar --threads 4 mod-backup \
 | `--validate` / `--no-validate`, `--full-validate` | Check the snapshot against the copy afterwards (the default; see [validation](validation.md)); `--full-validate` rebuilds everything. |
 | `--diff-threshold` | The `diffThreshold` setting. |
 | `--copied-at MS`, `--read-all` | When the temporary copy began (milliseconds since 1970): files modified shortly before it are read again by the next backup; and the `readAllFiles` setting. |
+| `--carried FILE` | The files the copy left out because the copy index said the backup would not read them ([java-engine.md](java-engine.md#copies-of-what-did-not-change)). |
 | `--keep-cut-off` | The `keepCutOffBackups` setting: a backup that was cut off before it finished is kept as a partial snapshot by the next backup, not deleted. |
 | `--notify-failure-path` | Where to write the notification file (below), on success too. |
 | `--progress-file` | Where to write progress (below). |
-| `--project-root`, `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |
+| `--mod-loader`, `--mod-version`, `--mod-minecraft-version` | Recorded in the snapshot. |
 | `--initiated-by K`, `--initiated-by-name N`, `--initiated-by-uuid U`, `--note T` | Who asked for the backup (`player`, `console`, `command` or `schedule`; the name and UUID) and their note: metadata `initiated_by` and `note`. The mods pass them as `--option=value`, so a value may start with `-`. |
 | `--from X,Z --to X,Z --dimension DIR` | A chunk range backup (chunk coordinates; `DIR` is the region folder as the store names it). `--restore-path` then holds copies of only the range's chunks, at their store paths; there is no environment. |
+| `--keep-free=0` | A forced backup or restore (`force`): no space kept free. |
 | `--verbose`, `-v` | Print each step. |
 
 `mod-backup-environment` takes `--environment-path`, `--store-path` (the environment
@@ -94,17 +99,18 @@ store), `--environment-name`, `--environment-policy-file`, `--exclude-path`, `--
 the request options, the validation and diff options, `--notify-failure-path` and
 `--verbose`. Both record `source_size` (bytes backed up) in the snapshot's metadata.
 
-### Exit codes
+### Exit statuses
 
-| Code | Meaning | What the mod does |
+| Status | Meaning | What the mod does |
 |---|---|---|
 | 0 | Backed up (and validated). | Deletes the temporary copy and reports the result. |
 | 1 | The backup failed. | Keeps the temporary copy (listed as orphaned) and reports the reason. |
 | 2 | Validation failed: the snapshot does not reproduce the copy. | Keeps the copy for inspection and reports it to operators. |
 
 Any engine command also exits with 2 on a usage error; the notification file tells the
-two apart. Other commands exit with 0 or 1, and `restore-chunks` with 3 when it refuses
-chunks (see `help restore-chunks`).
+two apart. Other commands exit with 0 or 1, `restore-chunks` with 3 when it refuses chunks
+(see `help restore-chunks`), and `complete-restore-swap --defer-if-busy` with 3 when the
+world is still in use (below). All statuses: [command-line.md](command-line.md#exit-status).
 
 ### Notification file
 
@@ -253,6 +259,10 @@ world folders) and `rollback_world_path`. Once the world is closed,
 `complete-restore-swap --state-file F` puts the chunks into the live region files, copying
 the originals to `rollback_world_path` first, and marks the state `swapped` (or
 `swap_failed`, reported at the next start; a failed one is never applied later).
+
+A restore asked for with `force` (`/dragonbackup restore ... force`) is run with
+`--keep-free=0`, as is the backup before it, so neither keeps space free, and
+`restore-chunks` also gets `--force`.
 
 ## Housekeeping
 

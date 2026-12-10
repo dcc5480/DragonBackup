@@ -2208,7 +2208,7 @@ public class BackupProcess {
             : "The last restore swap could not be settled while the game runs, and no helper could be started: the game stops"
                 + " rather than open a half moved folder. With the game closed, run the engine's complete-restore-swap --state-file "
                 + stateFile + ".");
-        Runtime.getRuntime().halt(1);  // System.exit is trapped on some loaders
+        ProcessExit.halt(1);
     }
 
     private static boolean pendingSwap(Path stateFile) {

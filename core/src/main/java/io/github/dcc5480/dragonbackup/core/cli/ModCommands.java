@@ -344,7 +344,6 @@ final class ModCommands {
         Path restorePath = path(a.one("--restore-path"));
         Path environmentPath = path(a.one("--environment-path"));
         Path environmentStoreArg = path(a.one("--environment-store-path"));
-        Path environmentRestorePath = path(a.one("--environment-restore-path"));
         Path progressFile = path(a.one("--progress-file"));
         Path notifyPath = path(a.one("--notify-failure-path"));
         Path policyFile = path(a.one("--policy-file"));
@@ -481,7 +480,7 @@ final class ModCommands {
                 }
                 environmentPolicy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, environmentStorePath,
                         null, null, environmentPolicyFile, excludes);
-                environmentBackupSource = environmentRestorePath != null ? environmentRestorePath : environmentPath;
+                environmentBackupSource = environmentPath;
                 if (orphanManifest != null) {
                     Set<Path> active = new HashSet<>();
                     if (tempCopyRoot != null) {
@@ -492,7 +491,7 @@ final class ModCommands {
                     stores.add(environmentStorePath);
                     Orphans.sweep(orphanManifest, tempCopyRoot != null ? tempCopyRoot.getParent() : null, stores, active);
                 }
-                if (environmentRestorePath == null && tempCopyRoot != null) {
+                if (tempCopyRoot != null) {
                     Path staged = tempCopyRoot.resolve("__environment__").resolve(FileOps.sanitizeStoreName(
                             environmentName != null ? environmentName : environmentPath.getFileName().toString()));
                     if (Files.exists(staged)) {
@@ -977,7 +976,6 @@ final class ModCommands {
         boolean validate = !a.flag("--no-validate");
         Path environmentPath = path(require(a, "--environment-path"));
         Path storePath = path(require(a, "--store-path"));
-        Path environmentRestorePath = path(a.one("--environment-restore-path"));
         Path notifyPath = path(a.one("--notify-failure-path"));
         Path policyFile = path(a.one("--environment-policy-file"));
         String environmentName = a.one("--environment-name") != null ? a.one("--environment-name") : environmentPath.getFileName().toString();
@@ -986,7 +984,7 @@ final class ModCommands {
         ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
         Files.createDirectories(storePath);
         storePath = real(storePath);
-        Path source = environmentRestorePath != null ? environmentRestorePath : environmentPath;
+        Path source = environmentPath;
         Path cleanupRoot = null;
         CopyIndex.Carried carried = null;
         Log.setup(storePath, "mod-backup-environment");
@@ -1002,21 +1000,19 @@ final class ModCommands {
                 excludes.add(real(path(e)));
             }
             ScanPolicy policy = ScanPolicy.build(environmentPath, ScanPolicy.DEFAULT_ENVIRONMENT_PATTERNS, storePath, null, null, policyFile, excludes);
-            if (environmentRestorePath == null) {
-                Path tempParent = storePath.resolve(".temp-environment-copies").resolve("dragonbackup_env_" + (System.currentTimeMillis() / 1000) + "_" + pid());
-                Files.createDirectories(tempParent);
-                Path staged = tempParent.resolve("__environment__").resolve(FileOps.sanitizeStoreName(environmentName));
-                verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
-                CopyIndex.Skips skips = a.flag("--read-all") ? null : CopyIndex.open(storePath, null, false);
-                CopyIndex.delete(storePath);  // written again once this backup is validated
-                Path live = environmentPath;
-                long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false, skips == null ? null : rel -> skips.test(live, rel));
-                carried = skips == null ? null : skips.carried();
-                Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
-                        + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
-                source = staged;
-                cleanupRoot = staged.getParent();
-            }
+            Path tempParent = storePath.resolve(".temp-environment-copies").resolve("dragonbackup_env_" + (System.currentTimeMillis() / 1000) + "_" + pid());
+            Files.createDirectories(tempParent);
+            Path staged = tempParent.resolve("__environment__").resolve(FileOps.sanitizeStoreName(environmentName));
+            verbose(verbose, "[mod-backup] Creating filtered environment copy: " + environmentPath + " -> " + staged);
+            CopyIndex.Skips skips = a.flag("--read-all") ? null : CopyIndex.open(storePath, null, false);
+            CopyIndex.delete(storePath);  // written again once this backup is validated
+            Path live = environmentPath;
+            long[] copied = FileOps.copyFiltered(environmentPath, staged, policy, false, skips == null ? null : rel -> skips.test(live, rel));
+            carried = skips == null ? null : skips.carried();
+            Log.info("Prepared environment copy with " + copied[0] + " files (" + FileOps.formatBytes(copied[1]) + ") at " + staged
+                    + (skips != null ? "; " + skips.count() + " unchanged (" + FileOps.formatBytes(skips.bytes()) + ") left out" : ""));
+            source = staged;
+            cleanupRoot = staged.getParent();
             long environmentSize = sourceSize(source, policy) + carriedBytes(carried);
             emitWarnings(spaceWarnings(source, storePath, store.snapshotVersions().isEmpty(), environmentSize), verbose);
             Map<String, Object> meta = new LinkedHashMap<>();

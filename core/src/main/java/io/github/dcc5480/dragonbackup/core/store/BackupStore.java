@@ -29,15 +29,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The backup store: {@code store.db} (SQLite) plus {@code snapshots/} manifests.
- * Same schema and layout as the Python engine (store format 2), so either can read the
- * other's stores.
+ * The backup store: {@code store.db} (SQLite) plus {@code snapshots/} manifests
+ * (java-engine.md, "The store").
  *
  * <p>Tables: regions(region_id, path); chunks(region_id, cx, cz, version, is_diff, data,
- * content_hash, blob_hash); files(path, version, is_diff, data, content_hash, parts,
- * encoding, size); file_parts(key, data, encoding) (store format 6; see LargeFiles);
- * region_timestamps(region_id, version, data); chunk_volatile(region_id, version, data)
- * (store format 5; see VolatileFields); store_meta(key, value).
+ * content_hash, blob_hash, compression); files(path, version, is_diff, data, content_hash,
+ * parts, encoding, size); file_parts(key, data, encoding) (see LargeFiles); jar_groups(id,
+ * meta, hash, data) (see JarGroups); region_timestamps(region_id, version, data);
+ * chunk_volatile(region_id, version, data) (see VolatileFields); store_meta(key, value).
  *
  * <p>Not thread-safe: use one instance per thread, or {@link #openReader()} for extra
  * read connections.
@@ -671,9 +670,8 @@ public final class BackupStore implements AutoCloseable {
 
     /**
      * One stored version of a chunk or file. For chunks, {@code contentHash} is the hash of
-     * the uncompressed NBT (diff versions, and full versions from format 2 stores) and
-     * {@code blobHash} the hash of the compressed region-file bytes (full versions from
-     * format 3 stores); either may be null.
+     * the uncompressed NBT (diff versions) and {@code blobHash} the hash of the compressed
+     * region-file bytes (full versions); either may be null.
      */
     public static final class Row {
         public final byte[] data;
@@ -1719,7 +1717,7 @@ public final class BackupStore implements AutoCloseable {
                 encoding = rs.getInt(5);
                 size = rs.getLong(6);
                 if (rs.wasNull() || size < 0) {
-                    size = -1;  // rows from before format 8
+                    size = -1;  // none recorded
                 }
             }
             if (encoding == FileEncoding.SAME_AS) {
@@ -1974,7 +1972,7 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
-    /** The length of a file version (null for versions stored before format 8). */
+    /** The length of a file version (null where none was recorded). */
     public Long getFileSize(String path, int version) {
         try {
             if (selectFileSize == null) {

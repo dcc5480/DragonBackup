@@ -1,174 +1,117 @@
-# NBT-Aware Chunk Diffing System
+# Chunk diffs
 
-This document describes the chunk diffing system (`core/.../diff/`: `DiffEngine` computes diffs, `Level2` canonicalizes block data, `DiffApply` replays them, `DiffCodec` stores them, `ChunkDiffs` ties them together), which provides compact, semantic diffs for Minecraft NBT data with cross-version compatibility. The examples below show NBT as Python-like literals.
+How the engine diffs a changed chunk, or a changed NBT file such as `level.dat`, against
+its previous version. For developers. The classes are in `core/.../diff/`: `DiffEngine`
+computes diffs, `Level2` canonicalizes block and biome palettes, `DiffApply` replays diffs,
+`DiffCodec` encodes them, and `ChunkDiffs` ties these together. How diffs are stored and
+chained is in [java-engine.md](java-engine.md#chunk-diffs).
 
-## Overview
+A diff is a list of operations, each a path into the NBT tree, a kind and a value. It is
+exact: `ChunkDiffs` replays every diff as a restore will before keeping it, and keeps it
+only if it rebuilds the new version byte for byte; otherwise the chunk is stored whole. No
+field is ignored. A chunk saved again with only `LastUpdate` and `InhabitedTime` changed is
+not diffed at all: it keeps its stored version and the two values are stored on their own
+([java-engine.md](java-engine.md#chunks-saved-again-without-changes)).
 
-The diffing system computes minimal diffs between NBT structures by:
-1. Understanding the semantic meaning of Minecraft data structures
-2. Matching list items by identity (UUID, Slot, coordinates) rather than index
-3. Using sparse array diffs for large arrays with few changes
-4. Supporting both old (pre-1.18) and new (1.18+) chunk formats
+## Paths
 
-## Key Concepts
+A path names a value from the root compound:
 
-### Level 2 Canonicalization
+| Part | Meaning |
+|---|---|
+| `Level.Entities` | A key in a compound, joined by `.`. In a key, `.` and `\` are escaped as `\.` and `\\`, and the empty key (which 26.1 uses to wrap strings in mixed lists) is written `\0`. |
+| `[3]` | An item of a list, by index. |
+| `[Y=-3]` | A chunk section, by its `Y` (or `y`) value. |
 
-Block data in Minecraft uses palette-based compression where each chunk section has a local palette mapping indices to block types. This means two semantically identical chunks can have completely different byte representations.
+For example `sections[Y=-3].block_states.palette[5]`.
 
-Level 2 canonicalization decodes this palette-based storage to global block IDs, enabling semantic comparison across palette changes.
+## Operations
 
-```python
-# Before canonicalization: different palettes = different bytes
-section1['Palette'] = [{'Name': 'stone'}, {'Name': 'air'}]
-section1['BlockStates'] = [0, 1, 0, 0, ...]  # stone, air, stone, stone
+| Kind | Value | What it does |
+|---|---|---|
+| `set` | an NBT value | Sets the value at the path (a new key, a changed scalar, a new section). |
+| `delete` | | Removes a key or a section. |
+| `replace` | an NBT value | Replaces the value whole, with its type (a type that changed, a list or array of another length). |
+| `insert` | an NBT value | Appends an item to a list. |
+| `truncate` | a length | Shortens a list to that length. |
+| `remove` | an NBT value | Removes the first equal item from a list. Replayed, but not written by this engine. |
+| `array_patch` | changed indexes and values | Changes some elements of a byte, int or long array. |
+| `block_changes` | new block hashes and the cells that take each | Changes some cells of a section's canonicalized blocks or biomes (below). |
+| `order` | a permutation, or a list of section `Y`s | Puts a compound's keys, or a list's sections, in their new order where applying the other operations would not. |
+| `align` | runs of old indexes | Reorders a list whose items have identities, before the items are diffed by index (below). |
 
-section2['Palette'] = [{'Name': 'air'}, {'Name': 'stone'}]  # Different order!
-section2['BlockStates'] = [1, 0, 1, 1, ...]  # same blocks, different indices
+A scalar whose tag type did not change is stored without its type (`UntypedInt`, a float as
+a double), and applying the diff gives it the type of the value it replaces, so a diff does
+not repeat what the base already says. A value whose type changed is a `replace`.
 
-# After canonicalization: both become
-section['_decoded_blocks'] = ['stone', 'air', 'stone', 'stone', ...]
-```
+## Compounds
 
-### Diff Operations
+Keys only in the old compound are deleted, keys only in the new one set, and keys in both
+diffed in turn. Applying a diff keeps the surviving keys in place and appends new ones; if
+the new compound's key order differs from that, an `order` operation records it, so the
+rebuilt NBT has the same key order, and therefore the same bytes.
 
-| Operation | Description |
-|-----------|-------------|
-| `SET` | Set a value at a path |
-| `DELETE` | Remove a key or list item |
-| `INSERT` | Add item to a list (set fallback) |
-| `REMOVE` | Remove item from a list (set fallback) |
-| `REPLACE` | Replace entire value |
-| `ARRAY_PATCH` | Sparse array diff with `[(index, value), ...]` |
+## Lists
 
-## List Matching Strategies
+A list is diffed by the first of these that fits:
 
-### 1. Sections by Y Coordinate
+1. **Sections**, a list under `Sections` or `sections` whose items have `Y` or `y`: matched
+   by `Y`. Sections that are gone are deleted, new ones set, the others diffed, and an
+   `order` operation records the new order when it is not sorted as applying would leave
+   it. Sections with the same `Y` twice are replaced whole.
+2. **Fixed-size lists**, by name: `Pos` (3), `Motion` (3), `Rotation` (2), `Direction` (3),
+   `Equipment` (5), `HandItems` (2), `ArmorItems` (4), `tag.in` (9). Elements are set one
+   by one; a list of another length is replaced.
+3. **Lists of lists by position**, `PostProcessing` (and `post_processing`): each sublist is
+   diffed with the one at the same index; a list of another length is replaced.
+4. **Lists of items with identities**: every item, in both lists, a compound with an
+   identity of the same kind, each identity once: a `UUID` int array, `UUIDMost` and
+   `UUIDLeast`, integer `x`, `y` and `z`, or `Slot`. If the items moved, an `align`
+   operation records where each new item comes from (runs of old indexes, new items
+   marked), then each item is diffed with its old self, and new items are set.
+5. **Anything else, by position**: items at the same index are diffed (compounds) or set,
+   extra new items inserted, and a shorter list truncated. Two empty lists differ only if
+   their declared element type does.
 
-Chunk sections are matched by their `Y` (or `y`) coordinate, not list index:
+## Arrays
 
-```
-Level.Sections[Y=3].Palette  # Section at Y=3
-```
+Byte, int and long arrays of the same length get an `array_patch` when at most half of
+their elements changed and the patch is smaller than the array would be (counting about 6
+bytes per change, against a third of a byte per byte element or 2 bytes per int or long
+element, roughly what each compresses to); otherwise, and for arrays of another length,
+the array is replaced. Light arrays are the usual case.
 
-### 2. Identity-Based Matching
+## Block and biome palettes
 
-List items with unique identifiers are matched by identity:
+From 1.13, each chunk section stores its blocks as a palette and packed indexes into it,
+and the game may reorder the palette whenever it saves the section, which changes every
+index without changing a block. So before diffing, `Level2` replaces each section's packed
+indexes by `block_hashes`: 4096 longs, the 64-bit hash of each cell's block state. A block
+edit then changes only its cells' hashes, whatever happened to the palette. The packed
+array stays as an empty placeholder, so the key order is kept, and after a diff is applied
+`Level2.reencode` packs it again from the palette (with the packing the chunk's
+`DataVersion` uses: from 20w17a, indexes never span two longs). Biome palettes from 1.18
+are handled the same way, as `biome_hashes`. Both forms of section are handled:
+`Palette` and `BlockStates` before 1.18, `block_states.palette` and `block_states.data`
+from 1.18.
 
-| Identity Type | Keys | Example Path |
-|---------------|------|--------------|
-| UUID (single) | `UUID`, `uuid` | `Entities[uuid=abc123]` |
-| UUID (pair) | `UUIDLeast/Most`, `uuid_least/most` | `Entities[uuid_pair=123,456]` |
-| Slot | `Slot`, `slot` | `Items[slot=5]` |
-| Position | `x`, `y`, `z` | `TileEntities[xyz=10,64,-5]` |
+Changed cells are a `block_changes` operation, grouped by their new hash, when at most half
+of them changed; otherwise the hash array is replaced. The palette itself is diffed as a
+list. Before 1.13, blocks are numeric arrays (`Blocks`, `Data`, `Add`) and are diffed as
+arrays.
 
-### 3. Ordered Lists of Lists
+A hash cannot tell which of two equal palette entries a cell used. So a section whose
+palette names the same block state twice, which Minecraft's upgrade of pre-1.18 chunks can
+write, keeps its packed data in the diff
+([java-engine.md](java-engine.md#duplicate-palette-entries)), and where different palette
+entries of the two sections hash the same (practically never), the hash array is replaced
+whole. Palettes in 26.1's new form are diffed in the earlier form
+([java-engine.md](java-engine.md#block-palettes-261-rewrote)).
 
-PostProcessing and similar structures are ordered lists of lists where sublists are matched by index:
-
-```python
-# Diff by index, not set-based
-PostProcessing[0][2] = 99  # Change element 2 in sublist 0
-```
-
-### 4. Set-Based Fallback
-
-Lists without identity keys use canonicalization and set operations:
-- Items are serialized to canonical JSON for comparison
-- `INSERT` adds new items
-- `REMOVE` deletes old items
-
-## Cross-Version Compatibility
-
-### Key Name Aliases
-
-The system handles both old (CamelCase) and new (snake_case) key formats:
-
-| Old Format | New Format |
-|------------|------------|
-| `UUID` | `uuid` |
-| `UUIDLeast` | `uuid_least` |
-| `UUIDMost` | `uuid_most` |
-| `Slot` | `slot` |
-| `Sections` | `sections` |
-| `BlockStates` | `block_states` |
-| `PostProcessing` | `post_processing` |
-| `TileEntities` | `block_entities` |
-
-### Block States Format
-
-Handles both formats:
-
-**Old (pre-1.18):**
-```
-Section.Palette = [...]
-Section.BlockStates = LongArray(...)
-```
-
-**New (1.18+):**
-```
-Section.block_states.palette = [...]
-Section.block_states.data = LongArray(...)
-```
-
-### Biome Palettes (1.18+)
-
-Section-level biome storage:
-```
-Section.biomes.palette = ["minecraft:plains", ...]
-Section.biomes.data = LongArray(...)
-```
-
-## Array Diffing
-
-Arrays (`IntArray`, `LongArray`, `ByteArray`) use sparse diffs when efficient:
-
-```python
-# Sparse diff format (when ≤50% elements changed)
-{
-    'type': 'LongArray',
-    'patches': [(index, new_value), ...]
-}
-
-# Full replacement (when >50% elements changed)
-REPLACE with full array
-```
-
-### Density Threshold
-
-- Default: 50%
-- If more than 50% of elements differ, full replacement is used
-- Configurable via `ARRAY_DIFF_DENSITY_THRESHOLD`
-
-## Fixed-Size Lists
-
-Position/rotation lists are diffed element-wise:
-
-| Key | Size | Example |
-|-----|------|---------|
-| `Pos` | 3 | `[x, y, z]` |
-| `Motion` | 3 | `[dx, dy, dz]` |
-| `Rotation` | 2 | `[yaw, pitch]` |
-
-## Special Handling Notes
-
-### Y Coordinate vs xyz Position
-
-The `Y` key in Sections is handled separately from `y` in xyz coordinates:
-- `Sections[Y=3]` - Section matching (checks path contains "Sections")
-- `TileEntities[xyz=10,64,-5]` - Position matching (requires all three x,y,z)
-
-### No field is ignored
-
-Diffs are exact: replaying one rebuilds the chunk's NBT field for field, and a diff that
-does not is never stored (verify-on-write). A chunk saved again with only `LastUpdate` and
-`InhabitedTime` changed is not diffed at all; it keeps its stored version and the two
-values are stored on their own ([store format 5](java-engine.md#chunks-saved-again-without-changes)).
-
-## Usage Example
+## Using the classes
 
 ```java
-// Diff from the chunk version a chain ends at to a new chunk blob, verified by replaying it
+// Diff from the chunk version a chain ends at to a new chunk blob, checked by replaying it
 ChunkDiffs.ChainState chain = ChunkDiffs.replay(baseBlob, earlierDiffs);
 Diff diff = ChunkDiffs.computeChunkDiff(chain, baseBlob, newBlob, null, ":" + baseVersion, stats);
 if (diff == null || diff.serialized.length >= threshold * newBlob.length) {
@@ -179,15 +122,5 @@ if (diff == null || diff.serialized.length >= threshold * newBlob.length) {
 byte[] restored = ChunkDiffs.rebuildBlob(baseBlob, diffs);
 ```
 
-## Performance Considerations
-
-1. **Array diffing**: O(n) comparison, very fast for large arrays
-2. **Identity matching**: O(n) to build identity maps, O(1) lookups
-3. **Set fallback**: O(n log n) for canonicalization and hashing
-4. **Serialization**: a compact msgpack layout (paths as shared pieces, numeric operation codes), compressed with raw deflate and a built-in dictionary (see [java-engine.md](java-engine.md#store-format-4))
-
-## Future Enhancements
-
-- XOR-based array diffing for specific high-value cases (BlockStates)
-- More sophisticated biome palette re-encoding
-- Version detection from `DataVersion` field for automatic key mapping
+The diffs of every chunk pair, chunk and NBT file in `tests/fixtures/corpus` are checked by
+`DiffTest` (`cd core && ./gradlew test`).

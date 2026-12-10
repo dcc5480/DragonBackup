@@ -35,8 +35,7 @@ import java.util.Map;
 
 /**
  * Command-line interface: {@code java -jar dragonbackup.jar --store STORE <command> ...}.
- * Works on stores without running Minecraft; same commands and store format as the
- * Python CLI.
+ * Works on stores without running Minecraft (command-line.md).
  */
 public final class Main {
     private final PrintStream out;
@@ -154,7 +153,7 @@ public final class Main {
             "--policy-file", "--environment", "--environment-store", "--environment-name", "--environment-exclude",
             "--environment-include", "--environment-policy-file", "--from", "--to", "--dimension",
             "--world-path", "--additional-world-path", "--store-path", "--restore-path", "--world-name", "--notify-failure-path",
-            "--environment-path", "--environment-store-path", "--environment-restore-path", "--mod-loader",
+            "--environment-path", "--environment-store-path", "--mod-loader",
             "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",

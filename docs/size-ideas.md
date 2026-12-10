@@ -9,19 +9,19 @@ default) and need restore verification that ignores exactly what was dropped.
 ### Done in store format 13
 
 Mod jars stored by entries: each entry once, new versions as diffs, in deflated groups, rebuilt
-byte for byte: see "Store format 13" in [java-engine.md](java-engine.md).
+byte for byte: see [Jars](java-engine.md#jars) in java-engine.md.
 
 ### Done in store format 5
 
 Chunks saved again with only `LastUpdate`/`InhabitedTime` changed, and oversized chunks
-(`.mcc` files) stored as chunks: see "Store format 5" in [java-engine.md](java-engine.md).
+(`.mcc` files) stored as chunks: see [Region files and chunks](java-engine.md#region-files-and-chunks) in java-engine.md.
 
 ### Done in store format 8
 
 Files other than region files are compressed, logs that only grew are stored as their
 added bytes, logs renamed on a restart as the bytes added to the file they were, large
 files' parts are compressed, and identical files are stored once: see "Store format 8" in
-[java-engine.md](java-engine.md#store-format-8).
+[java-engine.md](java-engine.md#files).
 
 `latest.log` used to be left out by default. Minecraft already keeps every finished log:
 on each start it compresses the previous `latest.log` into `logs/<date>-<n>.log.gz`,
