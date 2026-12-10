@@ -251,7 +251,6 @@ public class DragonBackupConfig {
 
     // Backup configuration
     public boolean backupEnabled = true;
-    public String worldPath = null;  // Unused; actual world path comes from server API
     public String backupStore = "./dragon_backups";
     public String tempCopyBase = null;
     // Set once the one-time note that backups inside the game folder go with it (a launcher's
@@ -344,11 +343,7 @@ public class DragonBackupConfig {
     // Scheduler configuration
     public boolean schedulerEnabled = true;
     public int schedulerIntervalHours = 1;
-    public long schedulerNextRunTick = -1L;
 
-    // Status tracking
-    public long lastSuccessfulBackupCompletedAtMs = -1L;
-    public long lastSuccessfulBackupWorldTick = -1L;
 
     /**
      * Load configuration from config file.

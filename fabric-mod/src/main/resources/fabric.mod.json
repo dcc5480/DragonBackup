@@ -3,7 +3,7 @@
   "id": "dragonbackup",
   "version": "${version}",
   "name": "Dragon Backup",
-  "description": "Automated world backups with chunk-level deduplication for dedicated and integrated servers",
+  "description": "Backs up worlds and the game folder while you play, storing only what changed, and restores any backup exactly.",
   "authors": [
     "David C. Chew (dcc5480)"
   ],

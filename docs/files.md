@@ -11,7 +11,7 @@ itself (mods, configs, resource packs), without its worlds, which have their own
 ```text
 <game folder>/
 ├── config/dragonbackup/                 Dragon Backup's own files
-│   ├── dragonbackup.json                settings (install.md#configuration)
+│   ├── dragonbackup.json                settings (settings.md)
 │   ├── store-location.json              where the backups are now (written when backupStore changes)
 │   ├── dragonbackup-worlds.json         each world's schedule, last backup and progress history
 │   ├── dragonbackup-players.json        each player's choices (whether they see the progress bar)

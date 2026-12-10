@@ -129,6 +129,12 @@ def test_command_edge_cases(tmp_path, loader, mc_version):
         wait_chat(client, mark, r'Cancelled the restore that was waiting for confirmation')
         mark = client.command('dragonbackup restore confirm')
         wait_chat(client, mark, r'No pending restore')
+        # The environment snapshot after the world's, with or without the word before it.
+        for words in ('0 0', '0 env 0'):
+            mark = client.command(f'dragonbackup restore {words}')
+            wait_chat(client, mark, r'Environment snapshot #0 will also be restored')
+            mark = client.command('dragonbackup restore cancel')
+            wait_chat(client, mark, r'Cancelled the restore that was waiting for confirmation')
 
         # A restore being prepared, cancelled: the world stays open. On Forge 1.12.2 and older
         # the server runs only the restore's work meanwhile (it would run a typed command only

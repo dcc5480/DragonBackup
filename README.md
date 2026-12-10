@@ -1,36 +1,44 @@
 # Dragon Backup
 
-Backups for Minecraft Java Edition worlds that keep everything and take almost no space.
-Each backup stores only the chunks and files that changed since the one before, mostly as
-small diffs, and every backup restores the world exactly, byte for byte.
+A Minecraft Java Edition mod that backs up your worlds while you play, keeps every backup,
+and takes very little space after the first one. Each backup stores only the chunks and
+files that changed since the one before, mostly as small diffs, and any backup restores the
+world exactly as it was, byte for byte.
 
-For example, six and a half years of a modded 1.7.10 server, 431 copies of an 8.5 GiB
+For example, six and a half years of a modded 1.7.10 server, 431 backups of an 8.5 GiB
 world (2,380 GiB in all), fit in a 6.9 GiB store; an hourly backup of it takes 13 seconds
 and adds about 450 KiB ([details](docs/java-engine.md#six-years-of-a-modded-server)).
 
 ## Features
 
-- **Backups while you play.** Saving pauses for a moment while the world is copied; the
-  game carries on during the backup. Every hour of play by default (time a paused or
-  stopped game is not counted), or on demand with `/dragonbackup start`.
-- **Checked restores.** Every backup is compared with the world before it counts as done.
-  Restores put back a whole world, only the mods and configs (the "environment"), a
-  rectangle of chunks, or single files, and always back up the current world first.
-- **Mods and configs too.** The game or server folder is backed up next to the world,
-  without the worlds in it.
-- **Every Minecraft world format** from Alpha to 26.x, modded worlds included.
-- **Mods for Fabric, NeoForge and Forge, and a plugin for Bukkit** (Spigot, Paper):
-  Fabric 1.14.1-26.3 (every release), NeoForge 1.20.3-26.3, Forge 1.5.2-26.3 (most
-  releases), Bukkit 1.8.8 and later ([version coverage](docs/versions.md)).
-- **No other software.** The backup engine is inside the jar and runs on the game's own
-  Java. The same jar is a command-line tool for working with backups without the game,
-  and for importing backups made with other tools.
+- **A backup every hour of play, by default.** The schedule counts only time the world is
+  running, so a paused game or a stopped server does not pile up identical backups. Each
+  world can have its own schedule (`/dragonbackup schedule 2 30`: every 2 hours 30 minutes),
+  and `/dragonbackup start` backs up at any time.
+- **No waiting.** Saving pauses for a moment while the world is copied, then you play on
+  while the backup runs.
+- **Backups that are checked.** Each backup is compared with the world before it counts as
+  done, so a backup that succeeded restores the world exactly.
+- **Restores of a whole world, part of it, or single files.** Put back a world, the game
+  folder (mods and configs), a rectangle of chunks (a griefed base, say) or one player's
+  inventory. Every restore first backs up what it replaces, so it can be undone.
+- **Mods and configs too.** The game or server folder is backed up beside the world.
+- **Yours to adjust.** Where backups go (another drive, a second copy elsewhere), how often
+  they run, who on a server may use them, what they leave out and how much of the computer
+  they use are all [settings](docs/settings.md), and a [command-line tool](docs/command-line.md)
+  works with backups outside the game.
+- **Fabric, NeoForge, Forge and Bukkit:** Fabric 1.14.1-26.3 (every release), NeoForge
+  1.20.3-26.3, Forge 1.5.2-26.3 (most releases), Bukkit (Spigot, Paper) 1.8.8 and later
+  ([version coverage](docs/versions.md)). Modded worlds included.
+- **Nothing else to install.** The backup engine is inside the jar and runs on the game's
+  own Java.
 
 ## Getting started
 
-1. Download the jar for your loader and Minecraft version ([which jar](docs/install.md#which-jar))
-   and put it in `mods/` (Bukkit: `plugins/`). Fabric also needs Fabric API.
-2. Start the game or server, open a world, and run `/dragonbackup start`.
+1. [Install](docs/install.md) the jar for your loader and Minecraft version in `mods/`
+   (Bukkit: `plugins/`). Fabric also needs Fabric API.
+2. Start the game or server and open a world. It is backed up every hour of play;
+   `/dragonbackup start` backs it up now.
 3. `/dragonbackup list` shows your backups; `/dragonbackup restore help` explains restores.
 
 Backups are kept in `dragon_backups/` in the game or server folder.
@@ -39,20 +47,19 @@ Backups are kept in `dragon_backups/` in the game or server folder.
 
 For players and server operators:
 
-- [Installing](docs/install.md): jars, installation, settings and troubleshooting
-- [Using Dragon Backup](docs/guide.md): backing up, scheduling, restoring, what is kept
-- [Files and folders](docs/files.md): where settings, rules, backups and logs are kept
-- [The command-line tool](docs/command-line.md): restoring files, checking stores,
-  importing old backups
-- [Version coverage](docs/versions.md)
+- [Installing](docs/install.md): finding your version and loader, the right jar, `mods/`
+- [Using Dragon Backup](docs/guide.md): commands, backing up, scheduling, restoring
+- [Settings](docs/settings.md): every setting and its default
+- [What is backed up](docs/what-is-backed-up.md): rules, the private part, sharing backups
+- [Where backups are kept](docs/storage.md): space, other drives, mirrors, a full disk
+- [Troubleshooting](docs/troubleshooting.md)
+- [Files and folders](docs/files.md), [the command-line tool](docs/command-line.md),
+  [version coverage](docs/versions.md), [validation](docs/validation.md)
 
-For developers:
-
-- [Building](docs/building.md) and [testing](docs/testing.md)
-- [Mod architecture](docs/mod-architecture.md) and [how the mods run the engine](docs/mod-interface.md)
-- [The engine](docs/java-engine.md): store formats, speed;
-  [chunk diffs](docs/chunk_diff.md); [validation](docs/validation.md)
-- [Future work](docs/future-work.md) and [ideas for smaller backups](docs/size-ideas.md)
+For developers: [building](docs/building.md), [testing](docs/testing.md),
+[mod architecture](docs/mod-architecture.md), [how the mods run the engine](docs/mod-interface.md),
+[the engine](docs/java-engine.md), [chunk diffs](docs/chunk_diff.md),
+[future work](docs/future-work.md) and [ideas for smaller backups](docs/size-ideas.md).
 
 ## Repository
 

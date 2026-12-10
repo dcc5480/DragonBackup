@@ -213,7 +213,7 @@ dragonbackup --store dragon_backups/world move-main --path stats/
 
 `move-private` moves the files and folders its patterns select (written as in a rules file)
 from the store itself into its private part (`private/store`, see
-[sharing backups](guide.md#sharing-backups)), in every snapshot that holds them; `move-main`
+[sharing backups](what-is-backed-up.md#sharing-backups)), in every snapshot that holds them; `move-main`
 moves them back. It is for a file that should have been private but was backed up before a
 `?` rule named it, or the other way round. Region files move whole.
 
@@ -345,7 +345,7 @@ the game starts, so restoring one (this way, or from an environment store) needs
 the in-game restore asks for `/dragonbackup restore confirm`. A snapshot with symbolic links that
 point outside the restored folder is refused unless `--outside-links ignore` restores it
 without them or `--outside-links on` makes them again too (only for your own backups; see
-[the guide](guide.md#leaving-more-out)). (The in-game `/dragonbackup restore` does all of this
+[the guide](what-is-backed-up.md#leaving-more-out)). (The in-game `/dragonbackup restore` does all of this
 for you, with a backup of the current world first.)
 
 Restores keep space free as backups do: with less free on the output's disk than the
@@ -402,12 +402,12 @@ dragonbackup --store backups/survival backup /srv/survival/world --environment /
 backs up a world folder (and its game folder) the way the mods do, for example a vanilla
 server's, from a script. Back up a world nothing is writing to: stop the server, or run
 `save-off` and `save-all flush` first and `save-on` after. `--no-environment` backs up
-only the world. The same ignore rules apply ([what is backed up](guide.md#what-is-backed-up)).
+only the world. The same ignore rules apply ([what is backed up](what-is-backed-up.md)).
 `--note` keeps a note with the snapshot.
 
 Like the mods' backups, it keeps 1 GB (or a tenth of what it backs up, if more) free on the
 store's disk: it refuses to start with less free, and stops before leaving less, making no
-snapshot ([when the disk is nearly full](guide.md#when-the-disk-is-nearly-full)).
+snapshot ([when the disk is nearly full](storage.md#when-the-disk-is-nearly-full)).
 `--keep-free 5GB` keeps another amount, and `--keep-free 0` none. If the disk fills
 anyway, the backup stops the same way and says the disk is full, with how much is free.
 
@@ -428,7 +428,7 @@ The kinds keep this order however the options are typed: `--private logs/ --excl
 still backs logs up privately, since `--private` comes last. Options come after every
 rule file, so `--exclude` leaves a path out even where a rule file takes it back with `!`
 or backs it up privately. The store itself is always left out, as are the four names in
-[what is backed up](guide.md#what-is-backed-up). `--environment-exclude`,
+[what is backed up](what-is-backed-up.md). `--environment-exclude`,
 `--environment-include`, `--environment-private` and `--environment-policy-file` work the
 same way for the game folder. Patterns given as options are [patterns](#patterns) without
 rule-file marks: a leading `?` or `>` is refused (`--private` is for the first; links to
@@ -550,7 +550,7 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
 A store is an ordinary folder: copy it whole (while no backup is running) and point
 `--store` or the mod's `backupStore` at the copy. Its `private` folder holds this
 computer's paths, who made each backup and the private part of the backups (see
-[sharing backups](guide.md#sharing-backups)); a copy without it still restores, without
+[sharing backups](what-is-backed-up.md#sharing-backups)); a copy without it still restores, without
 the private files. Stores work the same on Windows, macOS
 and Linux, and can move between them. One limit: Windows cannot hold some file names that
 Linux and macOS allow (names containing `<>:"|?*`, ending in a dot or space, or device

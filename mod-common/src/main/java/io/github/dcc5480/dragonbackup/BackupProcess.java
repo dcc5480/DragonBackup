@@ -62,8 +62,6 @@ public class BackupProcess {
     private static final String ORPHAN_MANIFEST_FILE_NAME = "orphaned-data.json";
     /** The folders a restore replaced, in the deletion queue (core's Orphans.PRE_RESTORE). */
     private static final String PRE_RESTORE_CATEGORY = "pre-restore";
-    private static volatile long lastSuccessfulBackupCompletedAtMs = -1L;
-    private static volatile long lastSuccessfulBackupWorldTick = -1L;
     private static final double SPACE_WARNING_FRACTION = 0.25;
     private static final long SPACE_WARNING_HEADROOM = 5L * 1024L * 1024L * 1024L;
     /** A temp copy that failed with less than this left on its disk failed because the disk is full. */
@@ -255,7 +253,7 @@ public class BackupProcess {
      * link leads to, outside the game folder, and a link someone else made (in a world or
      * pack of theirs) could choose that folder: only with linkedWorlds "on", and never
      * together with the game folder, whose swap would put a real folder in the link's place
-     * (docs/guide.md, links). A chunk restore rewrites region files where the game does, and
+     * (docs/what-is-backed-up.md, "Symbolic links"). A chunk restore rewrites region files where the game does, and
      * is not refused.
      */
     static String linkedWorldRefusal(ServerPlatform server, boolean world, boolean environment) {
@@ -997,17 +995,6 @@ public class BackupProcess {
         }
 
         return Math.max(0L, System.currentTimeMillis() - startedAt);
-    }
-
-    public static long getTimeSinceLastSuccessfulBackupMillis() {
-        long completedAt = lastSuccessfulBackupCompletedAtMs;
-        if (completedAt <= 0L) {
-            completedAt = DragonBackupConfig.load().lastSuccessfulBackupCompletedAtMs;
-        }
-        if (completedAt <= 0L) {
-            return -1L;
-        }
-        return Math.max(0L, System.currentTimeMillis() - completedAt);
     }
 
     public static long getTimeSinceLastSuccessfulBackupTicks(ServerPlatform server) {
@@ -5686,8 +5673,6 @@ public class BackupProcess {
             long completedAt = System.currentTimeMillis();
             long worldTick = server.worldTime();
 
-            lastSuccessfulBackupCompletedAtMs = completedAt;
-            lastSuccessfulBackupWorldTick = worldTick;
             DragonBackupWorldSettings.update(server, worldSettings -> {
                 worldSettings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(completedAt);
                 worldSettings.lastSuccessfulBackupWorldTick = Long.valueOf(worldTick);

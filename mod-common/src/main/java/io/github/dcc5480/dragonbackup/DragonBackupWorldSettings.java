@@ -215,9 +215,9 @@ final class DragonBackupWorldSettings {
                 defaults.schedulerEnabled,
                 defaults.schedulerIntervalHours,
                 Math.max(1, defaults.schedulerIntervalHours * 60),
-                defaults.schedulerNextRunTick,
-                defaults.lastSuccessfulBackupCompletedAtMs,
-                defaults.lastSuccessfulBackupWorldTick,
+                -1L,
+                -1L,
+                -1L,
                 0
             );
         }
@@ -241,9 +241,9 @@ final class DragonBackupWorldSettings {
             settings.schedulerEnabled = Boolean.valueOf(defaults.schedulerEnabled);
             settings.schedulerIntervalHours = Integer.valueOf(defaults.schedulerIntervalHours);
             settings.schedulerIntervalMinutes = Integer.valueOf(Math.max(1, defaults.schedulerIntervalHours * 60));
-            settings.schedulerNextRunTick = Long.valueOf(defaults.schedulerNextRunTick);
-            settings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(defaults.lastSuccessfulBackupCompletedAtMs);
-            settings.lastSuccessfulBackupWorldTick = Long.valueOf(defaults.lastSuccessfulBackupWorldTick);
+            settings.schedulerNextRunTick = Long.valueOf(-1L);
+            settings.lastSuccessfulBackupCompletedAtMs = Long.valueOf(-1L);
+            settings.lastSuccessfulBackupWorldTick = Long.valueOf(-1L);
             settings.scheduledBackupConsecutiveFailures = Integer.valueOf(0);
             return settings;
         }
@@ -264,15 +264,15 @@ final class DragonBackupWorldSettings {
                 changed = true;
             }
             if (schedulerNextRunTick == null) {
-                schedulerNextRunTick = Long.valueOf(defaults.schedulerNextRunTick);
+                schedulerNextRunTick = Long.valueOf(-1L);
                 changed = true;
             }
             if (lastSuccessfulBackupCompletedAtMs == null) {
-                lastSuccessfulBackupCompletedAtMs = Long.valueOf(defaults.lastSuccessfulBackupCompletedAtMs);
+                lastSuccessfulBackupCompletedAtMs = Long.valueOf(-1L);
                 changed = true;
             }
             if (lastSuccessfulBackupWorldTick == null) {
-                lastSuccessfulBackupWorldTick = Long.valueOf(defaults.lastSuccessfulBackupWorldTick);
+                lastSuccessfulBackupWorldTick = Long.valueOf(-1L);
                 changed = true;
             }
             if (scheduledBackupConsecutiveFailures == null) {
@@ -290,9 +290,9 @@ final class DragonBackupWorldSettings {
                 schedulerEnabled != null ? schedulerEnabled.booleanValue() : defaults.schedulerEnabled,
                 resolvedHours,
                 schedulerIntervalMinutes != null ? Math.max(1, schedulerIntervalMinutes.intValue()) : fallbackMinutes,
-                schedulerNextRunTick != null ? schedulerNextRunTick.longValue() : defaults.schedulerNextRunTick,
-                lastSuccessfulBackupCompletedAtMs != null ? lastSuccessfulBackupCompletedAtMs.longValue() : defaults.lastSuccessfulBackupCompletedAtMs,
-                lastSuccessfulBackupWorldTick != null ? lastSuccessfulBackupWorldTick.longValue() : defaults.lastSuccessfulBackupWorldTick,
+                schedulerNextRunTick != null ? schedulerNextRunTick.longValue() : -1L,
+                lastSuccessfulBackupCompletedAtMs != null ? lastSuccessfulBackupCompletedAtMs.longValue() : -1L,
+                lastSuccessfulBackupWorldTick != null ? lastSuccessfulBackupWorldTick.longValue() : -1L,
                 scheduledBackupConsecutiveFailures != null ? Math.max(0, scheduledBackupConsecutiveFailures.intValue()) : 0
             );
         }

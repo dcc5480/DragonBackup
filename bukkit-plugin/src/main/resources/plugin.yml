@@ -2,7 +2,7 @@ name: DragonBackup
 main: io.github.dcc5480.dragonbackup.DragonBackupPlugin
 version: '${version}'
 api-version: '1.13'
-description: World and server backups with chunk-level deduplication, byte-exact restores and validation.
+description: Backs up worlds and the server folder while you play, storing only what changed, and restores any backup exactly.
 author: David C. Chew (dcc5480)
 website: https://github.com/dcc5480/DragonBackup
 commands:

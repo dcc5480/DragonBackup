@@ -227,12 +227,14 @@ public final class DragonBackupCommands {
                             note(args, force ? 4 : 3));
                     }
                     if (args.length >= 2 && !isEnvironmentWord(args[1])) {
-                        // A number after the snapshot is the environment snapshot; then force; other words are a note.
-                        boolean withEnvironment = args.length >= 3 && isInteger(args[2]);
-                        int at = withEnvironment ? 3 : 2;
+                        // A number after the snapshot is the environment snapshot, with or without the word
+                        // environment before it (restore 42 17, restore 42 env 17); then force; other words are a note.
+                        int envAt = args.length >= 3 && isInteger(args[2]) ? 2
+                            : args.length >= 4 && isEnvironmentWord(args[2]) && isInteger(args[3]) ? 3 : -1;
+                        int at = envAt < 0 ? 2 : envAt + 1;
                         boolean force = isForce(args, at);
                         return prepareRestoreRequest(server, source, Integer.valueOf(integer(args[1], 0, Integer.MAX_VALUE)),
-                            withEnvironment ? Integer.valueOf(integer(args[2], 0, Integer.MAX_VALUE)) : null, force,
+                            envAt < 0 ? null : Integer.valueOf(integer(args[envAt], 0, Integer.MAX_VALUE)), force,
                             note(args, force ? at + 1 : at));
                     }
                     return usage(source, "/dragonbackup restore help [page] | <world snapshot> [environment snapshot] [note] | "
@@ -687,7 +689,7 @@ public final class DragonBackupCommands {
         long sinceLastBackupTicks = BackupProcess.getTimeSinceLastSuccessfulBackupTicks(server);
         if (sinceLastBackupTicks >= 0L) {
             source.sendMessage(
-                "§aPrevious successful backup: " + BackupScheduler.formatGameplayDuration(sinceLastBackupTicks) + " ago (in-game time)."
+                "§aPrevious successful backup: " + BackupScheduler.formatGameplayDuration(sinceLastBackupTicks) + " of play ago."
             );
         } else {
             source.sendMessage("§eNo successful backups have been recorded in this world yet.");
@@ -1009,7 +1011,7 @@ public final class DragonBackupCommands {
         if (environmentSnapshotVersion != null) {
             source.sendMessage(ENVIRONMENT_TRUST_WARNING);
         }
-        source.sendMessage("§6[DragonBackup] To start a restore, read the instructions by running '/dragonbackup restore help (page)'.");
+        source.sendMessage("§6[DragonBackup] What happens next: /dragonbackup restore help.");
         // Alone in a singleplayer world, the restore screen covers the world from the confirm on.
         if (snapshotVersion != null && (!(server.isSingleplayer() && server.isClient()) || server.onlinePlayers().size() > 1)) {
             source.sendMessage("§6[DragonBackup] Once it starts, nothing done in the world until it is done is kept: the restore replaces it.");
@@ -1433,32 +1435,22 @@ public final class DragonBackupCommands {
     private static int sendRestoreHelp(ServerPlatform server, CommandSender source, int requestedPage) {
         DragonBackupConfig cfg = DragonBackupConfig.load();
         List<String> lines = new java.util.ArrayList<String>();
-        lines.add(RESTORE_USAGE);
-        lines.add(ENVIRONMENT_RESTORE_USAGE);
-        lines.add("  A restore needs room for what it restores, plus 1 GB or a tenth of that (whichever is more) left free, so the game "
-            + "can still save; with less it is refused unless you add force (which its pre-restore backup then takes too).");
-        lines.add(CHUNKS_USAGE);
-        lines.add("  Puts back chunks x1,z1 to x2,z2 (block coordinates) of a dimension (overworld, the_nether, the_end, or a dimension id) from a snapshot; the rest of the world stays as it is now.");
-        lines.add("  If the snapshot's chunks were saved by a newer Minecraft version than the world (or block ids conflict), or less than 1 GB would be left free, the restore is refused unless you add force.");
-        lines.add("  Without coordinates, a chunk range backup's own chunks are put back (for example a pre-restore backup, to undo a chunk restore).");
-        lines.add("  A chunk restore backs up only those chunks first, then puts them back while the world is closed; the rest of the world keeps everything until then.");
-        lines.add("/dragonbackup restore confirm");
-        lines.add("/dragonbackup restore help <page>");
-        lines.add("A world restore always runs a pre-restore backup of the current world and environment first.");
-        lines.add("A chunk range backup (/dragonbackup start chunks) restores whole as the snapshot before it with its chunks as they were when it was made; restore chunks <snapshot> puts back only its chunks.");
-        lines.add("Run /dragonbackup restore confirm within 10m after requesting a restore.");
-        lines.add("Environment restores can only finish after the current game process exits.");
-        lines.add("If you restore only the environment, the current world stays selected and worlds under saves/ are preserved through the swap.");
-        lines.add("All-world pre-restore backups before environment restore: " + (cfg.backupAllWorldsBeforeEnvironmentRestore ? "enabled" : "disabled") + ".");
-        lines.add("When enabled, DragonBackup backs up every valid world under saves/ into its matching world store under dragon_backups before the environment restore.");
-        lines.add("This is enabled by default, can be disabled in config, and increases restore time.");
-        lines.add("Disabling it increases corruption risk if an environment restore changes shared files or other saved worlds.");
-        lines.add("Restart Minecraft/server after changing that config value before running restores.");
-        lines.add("Temp copies created for restore are deleted during restore preparation.");
-        lines.add("What a restore replaces (the world, or the game folder) is kept, at a path shown after the restore, until the second backup from then.");
-        lines.add("Anything you do after restore preparation starts may be discarded when shutdown happens for the swap.");
-
-        lines.add("/dragonbackup restore cancel stops a restore that is waiting for confirmation or being prepared.");
+        // What happens next comes first: this is read after asking for a restore.
+        lines.add("/dragonbackup restore confirm runs the restore you asked for, within 10 minutes; /dragonbackup restore cancel "
+            + "drops it, or stops it while it is being prepared.");
+        lines.add("Every restore first backs up what it replaces, so restoring that backup undoes it. Nothing done after you "
+            + "confirm is kept.");
+        lines.add("Singleplayer: the world closes and opens again, restored. Server: it stops once the restore is ready; start "
+            + "it again.");
+        lines.add("What a restore replaced is kept until the second backup after it; chat says where.");
+        lines.add("Before an environment restore, every world in saves/ is backed up too ("
+            + (cfg.backupAllWorldsBeforeEnvironmentRestore ? "on" : "off") + ": setting backupAllWorldsBeforeEnvironmentRestore).");
+        lines.add(RESTORE_USAGE + ": the whole world, and the game folder too if you name an environment snapshot.");
+        lines.add(ENVIRONMENT_RESTORE_USAGE + ": only the game folder (mods, configs); the game or server closes to finish it.");
+        lines.add(CHUNKS_USAGE + ": only the chunks between two corners (block coordinates); the rest of the world stays as it "
+            + "is. Without corners: the chunks a chunk backup holds. Corners can be marked too: /dragonbackup help mark.");
+        lines.add("force: restore even with less than 1 GB (or a tenth of the restore) left free, or chunks a newer Minecraft "
+            + "saved. Words at the end are a note for the pre-restore backup.");
         List<String> colored = new ArrayList<String>();
         for (String line : lines) {
             colored.add("§e" + line);
@@ -1607,13 +1599,13 @@ public final class DragonBackupCommands {
     private static int setSchedule(ServerPlatform server, CommandSender source, int hours, int minutes) {
 
         if (hours < 0 || minutes < 0 || minutes > 59 || (hours == 0 && minutes == 0)) {
-            source.sendMessage("§cSchedule interval must be at least 1 in-game minute, with minutes between 0 and 59.");
+            source.sendMessage("§cThe schedule needs at least 1 minute, and minutes from 0 to 59: /dragonbackup schedule <hours> [minutes], such as schedule 2 30.");
             return 0;
         }
 
         Integer previous = BackupScheduler.setSchedule(server, hours, minutes);
         if (previous != null) {
-            source.sendMessage("§eOverwriting existing schedule of every " + BackupScheduler.formatScheduleInterval(previous.intValue()) + " in-game.");
+            source.sendMessage("§eReplacing the schedule of every " + BackupScheduler.formatScheduleInterval(previous.intValue()) + ".");
         }
         source.sendMessage(BackupScheduler.describeSchedule(server));
         return 1;

@@ -1159,7 +1159,7 @@ every path. Now:
 So a store copied without its `private/` folder holds no paths, names or links of this
 computer, and still restores, linked environment included. It still holds the world
 itself: player files and UUIDs, and whatever players wrote (see the
-[guide](guide.md#sharing-backups)).
+[guide](what-is-backed-up.md#sharing-backups)).
 
 ### Compression type of chunk diffs
 

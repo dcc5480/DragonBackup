@@ -72,14 +72,14 @@ public final class BackupScheduler {
         long currentTick = server.worldTime();
         if (currentTick < 0L || settings.schedulerNextRunTick < 0L) {
             return String.format(
-                "§aScheduled backups every %s in-game; next run will be initialized when world time is available.",
+                "§aScheduled backups every %s of play; the first is timed once the world is running.",
                 formatScheduleInterval(settings.schedulerIntervalMinutes)
             );
         }
 
         long ticksUntil = Math.max(0L, settings.schedulerNextRunTick - currentTick);
         return String.format(
-            "§aScheduled backups every %s in-game; next run in %s.",
+            "§aScheduled backups every %s of play; next in %s of play.",
             formatScheduleInterval(settings.schedulerIntervalMinutes),
             formatGameplayDuration(ticksUntil)
         );

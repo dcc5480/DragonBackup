@@ -20,7 +20,7 @@ import java.util.Locale;
  * when it keeps up), in each phase of the backup and in the minute before it, with the
  * computer's CPU load and this process's garbage collection. One line per backup goes to the
  * game log and to the store's private/logs/lag.log, to tell lag the backup causes from lag
- * that was there anyway (docs/guide.md, Lag). Costs a clock read per tick.
+ * that was there anyway (docs/troubleshooting.md, "Lag"). Costs a clock read per tick.
  *
  * A singleplayer game that is paused does not tick, so there a gap of over 2 s counts as
  * paused (or stalled), apart from the rest.
