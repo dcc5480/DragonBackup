@@ -12,7 +12,8 @@ each snapshot's region files repeated under other coordinates to make a world of
 so most kills land in the work and not in Java's start.
 
 server, singleplayer: a Fabric dedicated server, or a singleplayer game driven by the test
-autopilot (a window opens), on the user's 90 MB 1.21.11 test world if this machine has it.
+autopilot (a window opens), on the medium-1.21.11 world (about 90 MB) Sample Worlds/samples.json
+names if this machine has it (tools/samples.py), else on a world the server generates.
 Each round writes a new token into the world (a marker block and a file) and into the game
 folder (a file in config/ and one in a folder of its own), then backs up, restores the world
 or restores the environment, and kills at a random moment: the game's JVM alone (its engine
@@ -46,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_worlds import compare  # noqa: E402
 from java_cli import cli, java_command, java_env  # noqa: E402
+import samples  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 SERIES = REPO / 'Sample Worlds' / 'Generated' / '1.21.11' / 'series'
@@ -280,7 +282,7 @@ def engine(args) -> int:
 BLOCKS = ['gold_block', 'diamond_block', 'emerald_block', 'iron_block', 'lapis_block', 'redstone_block',
           'coal_block', 'copper_block', 'quartz_block', 'netherite_block']
 MARKER = (3, 100, 3)
-OWN_WORLD = REPO / 'Sample Worlds' / 'Tests' / 'vanilla-1.21.11' / 'ENT-1'
+OWN_WORLD = samples.world('medium-1.21.11')[0]  # Sample Worlds/samples.json (tools/samples.py), else a generated world
 
 
 def processes_mentioning(text: str) -> list:
@@ -596,7 +598,7 @@ def game_mode(args) -> int:
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     game = (ServerGame if args.mode == 'server' else ClientGame)(work, args.mc_version)
-    own = OWN_WORLD if OWN_WORLD.is_dir() and args.mc_version == '1.21.11' else None
+    own = OWN_WORLD if OWN_WORLD and args.mc_version == '1.21.11' else None
     game.prepare(own)  # a world of 90 MB: backups and restores long enough to kill inside
     loop = GameLoop(game, args.seed)
     print(f'Fabric {args.mc_version} {game.kind}, world {"of 90 MB" if own else "generated"}; seed {args.seed}', flush=True)

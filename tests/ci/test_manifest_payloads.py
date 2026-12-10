@@ -1,7 +1,7 @@
 """Snapshot payloads in store format 4: a payload may be a delta against the most recent
 full payload (never against another delta), kept only while it is small; every snapshot
 still loads, verifies and restores exactly. (Making and applying deltas is tested in
-ManifestsTest.java.)"""
+StoreFormatsTest.java.)"""
 import gzip
 import json
 

@@ -6,7 +6,11 @@ entities and many palette entries, and for world series it keeps chunk pairs
 (same coordinates, consecutive snapshots) that actually changed. Output goes to
 tests/fixtures/corpus/<label>/ and is used by the CI tests in tests/ci/.
 
-Only throwaway test worlds should be used here: fixtures end up in git.
+Sources: the worlds Sample Worlds/samples.json names under "corpus" (label -> snapshot folders,
+tools/samples.py), and for every other version with a generated series its last two snapshots.
+The committed corpus was built from the maintainer's own throwaway vanilla test worlds for
+1.12.2, 1.14.1, 1.16.5, 1.17.1 and 1.21.11; without them those versions come from the
+generated series. Only throwaway test worlds should be used here: fixtures end up in git.
 
     python3 tools/build_test_corpus.py          # every version
     python3 tools/build_test_corpus.py 26.3     # only these versions
@@ -21,18 +25,12 @@ sys.path.insert(0, str(REPO / 'tools'))
 from mcdata.chunks import decompress_chunk_blob  # noqa: E402
 from mcdata.nbt import parse_nbt  # noqa: E402
 from mcdata.region import RegionFile  # noqa: E402
+import samples  # noqa: E402
 
-TESTS = REPO / 'Sample Worlds' / 'Tests'
 OUT = REPO / 'tests' / 'fixtures' / 'corpus'
 
 # label -> list of world snapshot directories (a series when more than one)
-SOURCES = {
-    '1.12.2': ['1.12.2/Test-1_12_2-0'],
-    '1.14.1': ['vanilla-1.14.1/Test-1_14_1-0', 'vanilla-1.14.1/Test-1_14_1-1', 'vanilla-1.14.1/Test-1_14_1-2'],
-    '1.16.5': ['1.16.5/Test-1_16_5-0'],
-    '1.17.1': ['1.17.1/Test-1_17_1-0'],
-    '1.21.11': ['vanilla-1.21.11/ENT-0', 'vanilla-1.21.11/ENT-1'],
-}
+SOURCES = samples.corpus()
 # Region folders kept: the overworld, nether and end, and (from Minecraft 26.1) every
 # dimension under dimensions/<namespace>/<name>/.
 REGION_PREFIXES = ('region/', 'DIM-1/region/', 'DIM1/region/', 'entities/', 'poi/', 'dimensions/')
@@ -94,9 +92,9 @@ def pick_diverse(candidates, limit):
     return picked
 
 
-def world_path(entry: str) -> Path:
-    """SOURCES entries are relative to Sample Worlds/Tests, or 'Generated/...'."""
-    return REPO / 'Sample Worlds' / entry if entry.startswith('Generated/') else TESTS / entry
+def world_path(entry) -> Path:
+    """SOURCES entries are paths (from samples.json), or 'Generated/...'."""
+    return REPO / 'Sample Worlds' / entry if isinstance(entry, str) else entry
 
 
 def add_generated_only_versions() -> None:

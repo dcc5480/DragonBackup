@@ -8,7 +8,7 @@ the projects share their code.
 | Project | Gradle runs on | Jars |
 |---|---|---|
 | `core/` | JDK 17+ | `build/libs/dragonbackup-cli.jar` (the engine and command-line tool) |
-| `fabric-mod/` | JDK 21 | Fabric, every jar |
+| `fabric-mod/` | JDK 21 (25 for Minecraft 26.x) | Fabric, every jar |
 | `neoforge-mod/` | JDK 21+ | NeoForge, every jar |
 | `forge-modern/` | JDK 21+ | Forge 1.17.1-1.20.1 |
 | `forge-1165/` | JDK 17-24 | Forge 1.14.4-1.16.5 |
@@ -22,6 +22,9 @@ the projects share their code.
 Gradle downloads the Java toolchains the jars are compiled for (8, 17, 21 or 25), and the
 first build of each Minecraft version downloads its files (about 400 MB for the Forge
 versions built with RetroFuturaGradle).
+
+In the jar names below, `<version>` is Dragon Backup's version (`mod_version` in each
+project's `gradle.properties`; [Versions](#versions)).
 
 ## The engine
 
@@ -42,7 +45,7 @@ Other versions take their values from the CI matrix:
 
 ```bash
 python3 tools/build_fabric_matrix.py --task build 1.21.11
-# fabric-mod/build/dist/dragonbackup-0.9.0-mc.1.21.11-fabric.jar
+# fabric-mod/build/dist/dragonbackup-<version>-mc.1.21.11-fabric.jar
 ```
 
 Version-specific API calls live in `fabric-mod/src/compat/<feature>-<variant>/`; the
@@ -53,7 +56,7 @@ build picks one variant per feature by Minecraft version (see `fabric-mod/build.
 ```bash
 cd neoforge-mod
 ./gradlew build -Pminecraft_version=1.21.1 -Pneo_version=21.1.252 -Pjava_release=21
-# build/dist/dragonbackup-0.9.0-mc.1.21.1-neoforge.jar
+# build/dist/dragonbackup-<version>-mc.1.21.1-neoforge.jar
 ```
 
 ## Forge 1.17.1-1.20.1
@@ -61,7 +64,7 @@ cd neoforge-mod
 ```bash
 cd forge-modern
 ./gradlew build -Pminecraft_version=1.20.1 -Pforge_version=47.4.10 -Pjava_release=17
-# build/dist/dragonbackup-0.9.0-mc.1.20.1-forge.jar
+# build/dist/dragonbackup-<version>-mc.1.20.1-forge.jar
 ```
 
 ## Forge 1.14.4-1.16.5
@@ -69,9 +72,9 @@ cd forge-modern
 ```bash
 cd forge-1165
 ./gradlew build
-# build/dist/dragonbackup-0.9.0-mc.1.16.5-forge.jar
+# build/dist/dragonbackup-<version>-mc.1.16.5-forge.jar
 ./gradlew build -Pminecraft_version=1.15.2 -Pforge_version=31.2.57
-# build/dist/dragonbackup-0.9.0-mc.1.15.2-forge.jar
+# build/dist/dragonbackup-<version>-mc.1.15.2-forge.jar
 ```
 
 ## Forge 1.20.2 and later
@@ -79,25 +82,25 @@ cd forge-1165
 ```bash
 cd forge-1202
 ./gradlew build -Pminecraft_version=1.21.1 -Pforge_version=52.1.0 -Pjava_release=21
-# build/dist/dragonbackup-0.9.0-mc.1.21.1-forge.jar
+# build/dist/dragonbackup-<version>-mc.1.21.1-forge.jar
 
 cd forge-12111
 ./gradlew build -Pminecraft_version=26.3 -Pforge_version=66.0.9 -Pjava_release=25
-# build/dist/dragonbackup-0.9.0-mc.26.3-forge.jar
+# build/dist/dragonbackup-<version>-mc.26.3-forge.jar
 ```
 
 ## Forge 1.7.10 and 1.12.2
 
-RetroFuturaGradle runs only on JDK 25:
+CI builds these two with RetroFuturaGradle on JDK 25:
 
 ```bash
 cd forge-mod      # 1.7.10
 ./gradlew build
-# build/dist/dragonbackup-0.9.0-mc.1.7.10-forge.jar
+# build/dist/dragonbackup-<version>-mc.1.7.10-forge.jar
 
 cd forge-1122     # 1.12.2
 ./gradlew build
-# build/dist/dragonbackup-0.9.0-mc.1.12.2-forge.jar
+# build/dist/dragonbackup-<version>-mc.1.12.2-forge.jar
 ```
 
 ## Forge 1.10.2 and 1.8.9
@@ -106,23 +109,23 @@ cd forge-1122     # 1.12.2
 
 ```bash
 cd forge-1102
-./gradlew build                      # build/dist/dragonbackup-0.9.0-mc.1.10.2-forge.jar
-./gradlew build -Pmc_version=1.8.9   # build/dist/dragonbackup-0.9.0-mc.1.8.9-forge.jar
+./gradlew build                      # build/dist/dragonbackup-<version>-mc.1.10.2-forge.jar
+./gradlew build -Pmc_version=1.8.9   # build/dist/dragonbackup-<version>-mc.1.8.9-forge.jar
 ```
 
 ## Forge 1.6.4 and 1.5.2
 
 ```bash
 cd forge-legacy
-./gradlew build                      # build/dist/dragonbackup-0.9.0-mc.1.6.4-forge.jar
-./gradlew build -Pmc_version=1.5.2   # build/dist/dragonbackup-0.9.0-mc.1.5.2-forge.jar
+./gradlew build                      # build/dist/dragonbackup-<version>-mc.1.6.4-forge.jar
+./gradlew build -Pmc_version=1.5.2   # build/dist/dragonbackup-<version>-mc.1.5.2-forge.jar
 ```
 
 ## Bukkit
 
 ```bash
 cd bukkit-plugin
-./gradlew build                      # build/dist/dragonbackup-0.9.0-bukkit.jar
+./gradlew build                      # build/dist/dragonbackup-<version>-bukkit.jar
 ```
 
 ## Versions
@@ -167,5 +170,7 @@ tool, so build it first:
 (cd core && ./gradlew cliJar)
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m pytest -q                  # the CI suite, see testing.md
+python -m pytest -q                  # the CI suite
 ```
+
+[Testing](testing.md#quick-start) says what to run when, and the game tests' switches.

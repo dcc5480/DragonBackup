@@ -9,9 +9,11 @@ builds of the command-line tool to compare before/after a change:
     python3 tools/bench.py --cli-jar /path/to/baseline-cli.jar --out tmp/bench-old.json
     python3 tools/bench.py --compare tmp/bench-old.json tmp/bench-new.json
 
-Series named env-* are game folders (mods, configs, logs) rather than worlds: each step is
-restored from an existing environment store (--env-source) and backed up with
-`backup --environment` next to an empty world; the sizes are the environment store's.
+The generated series are built in; series of your own come from Sample Worlds/samples.json
+(tools/samples.py). The series env-series is a game folder (mods, configs, logs) rather than
+worlds: each step is restored from an existing environment store (--env-source, or the one
+samples.json names) and backed up with `backup --environment` next to an empty world; the sizes
+are the environment store's.
 """
 import argparse
 import json
@@ -24,30 +26,27 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import samples  # noqa: E402
 import sensitive  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-TESTS = REPO / 'Sample Worlds' / 'Tests'
+GENERATED = REPO / 'Sample Worlds' / 'Generated'
 
-SERIES = {
-    'vanilla-1.14.1': ['vanilla-1.14.1/Test-1_14_1-0', 'vanilla-1.14.1/Test-1_14_1-1', 'vanilla-1.14.1/Test-1_14_1-2'],
-    'flat-1.14.1': ['vanilla-1.14.1-flat/Flat-1_14_1-0', 'vanilla-1.14.1-flat/Flat-1_14_1-1', 'vanilla-1.14.1-flat/Flat-1_14_1-2'],
-    'vanilla-1.21.11': ['vanilla-1.21.11/ENT-0', 'vanilla-1.21.11/ENT-1'],
-    'flat-1.21.11': ['vanilla-1.21.11-flat/Flat-1_21_11-0', 'vanilla-1.21.11-flat/Flat-1_21_11-1', 'vanilla-1.21.11-flat/Flat-1_21_11-2'],
-    'lotr-1710': ['lotr-1710/2026RestartForFun-1', 'lotr-1710/2026RestartForFun-2'],
-}
 # Generated 8-snapshot series (tools/harness/generate_series.py); these exercise
 # multi-layer diff chains and are the main measure of incremental diff size.
-for _version in ('1.7.10', '1.12.2', '1.14.1', '1.16.5', '1.18.2', '1.21.11'):
-    SERIES[f'gen-{_version}'] = [f'../Generated/{_version}/series/gen-{i}' for i in range(8)]
-SERIES['gen-long-1.21.11'] = [f'../Generated/1.21.11/long/gen-{i}' for i in range(32)]
-DEFAULT_SERIES = ['vanilla-1.14.1', 'vanilla-1.21.11', 'gen-1.7.10', 'gen-1.12.2', 'gen-1.14.1',
-                  'gen-1.16.5', 'gen-1.18.2', 'gen-1.21.11']
-# Environment series: snapshot versions of an environment store, replayed in order. The
-# default source is a modded 1.7.10 server folder over several months (growing and
-# rotating logs, config edits, mod updates).
-ENV_SERIES = {'env-1710-server': list(range(43, 88))}
-ENV_SOURCE = REPO / 'tmp' / 'large-import-test' / '_environments' / 'Test_1_7_10'
+SERIES = {f'gen-{v}': [GENERATED / v / 'series' / f'gen-{i}' for i in range(8)]
+          for v in ('1.7.10', '1.12.2', '1.14.1', '1.16.5', '1.18.2', '1.21.11')}
+SERIES['gen-long-1.21.11'] = [GENERATED / '1.21.11' / 'long' / f'gen-{i}' for i in range(32)]
+# Series of your own, from Sample Worlds/samples.json (tools/samples.py): those marked "bench" run by default.
+_own = samples.series()
+DEFAULT_SERIES = [n for n, e in _own.items() if e['bench']] + list(SERIES)[:6]
+SERIES.update((n, e['worlds']) for n, e in _own.items())
+# An environment series: snapshots of an environment store, replayed in order (samples.json's
+# environment_series: say, a modded server's game folder over months of growing and rotating
+# logs, config edits and mod updates).
+_env = samples.environment_series()
+ENV_SERIES = {'env-series': _env[1]} if _env else {}
+ENV_SOURCE = _env[0] if _env else None
 ENGINE = {'jar': None}
 CPU = [0.0]  # CPU seconds of the engine processes (less sensitive to disk stalls than elapsed time)
 
@@ -105,7 +104,7 @@ def bench_series(name: str, work: Path, log):
         if world.exists():
             shutil.rmtree(world)
         world.parent.mkdir(parents=True, exist_ok=True)
-        sensitive.copy_tree(TESTS / snapshot_dir, world)
+        sensitive.copy_tree(snapshot_dir, world)
         result['backup_s'].append(run(['-q', '--store', str(store), 'backup', str(world), '--no-environment'], log))
         result['store_bytes'].append(dir_size(store))
     last = len(SERIES[name]) - 1
@@ -143,7 +142,7 @@ def main():
     parser.add_argument('--series', nargs='*', default=DEFAULT_SERIES, choices=sorted(SERIES) + sorted(ENV_SERIES))
     parser.add_argument('--cli-jar', default=str(REPO / 'core' / 'build' / 'libs' / 'dragonbackup-cli.jar'),
                         help='the command-line tool to run (default: this checkout\'s build)')
-    parser.add_argument('--env-source', default=str(ENV_SOURCE), help='environment store the env-* series replay')
+    parser.add_argument('--env-source', default=ENV_SOURCE and str(ENV_SOURCE), help='environment store env-series replays')
     parser.add_argument('--out', help='Write results JSON here')
     parser.add_argument('--compare', nargs=2, metavar=('OLD', 'NEW'))
     args = parser.parse_args()

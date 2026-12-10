@@ -5,10 +5,9 @@ Meant for large real-world sequences that are too slow for CI. Prints (and appen
 --report) one line per snapshot with time, bytes added, diff counts and verify-on-write
 fallbacks, then the deep-verify, restore and comparison results.
 
-    python3 tools/run_series.py --preset lotr-1710
-    python3 tools/run_series.py --preset the-1710-pack
     python3 tools/run_series.py "Sample Worlds/Generated/1.21.11/series/gen-"{0..7}
     python3 tools/run_series.py --environment ENV_DIR WORLD0 WORLD1 ...
+    python3 tools/run_series.py --preset NAME     # a series named in Sample Worlds/samples.json (tools/samples.py)
 
 Snapshots are cloned to a fixed path before each backup (APFS clones on macOS, so no
 extra disk space), which keeps the world name constant like a real world over time.
@@ -23,21 +22,14 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-TESTS = REPO / 'Sample Worlds' / 'Tests'
 sys.path.insert(0, str(REPO / 'tools'))
 
 from java_cli import java_command, java_env  # noqa: E402
+import samples  # noqa: E402
 import sensitive  # noqa: E402
 from storeinfo import added_bytes, added_without_diffs, diff_savings  # noqa: E402
 
-PRESETS = {
-    # Large heavily-played modded singleplayer world, oldest to newest.
-    'lotr-1710': [TESTS / 'lotr-1710' / f'2026RestartForFun-{i}' for i in (1, 2, 3, 4, 5, 7, 8)],
-    # Large heavily-modded server world, oldest to newest (rotation names: higher = older).
-    'the-1710-pack': [TESTS / 'the-1710-pack' / name for name in (
-        'world-monthly.21', 'world-monthly.11', 'world-monthly.7', 'world-monthly.5',
-        'world-monthly.1', 'world-hourly.1', 'world-hourly.0')],
-}
+PRESETS = samples.series()
 
 
 def clone(src: Path, dest: Path):
@@ -103,7 +95,7 @@ def mutate(world: Path, rng, round_no: int) -> str:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('worlds', nargs='*', type=Path)
-    parser.add_argument('--preset', choices=sorted(PRESETS))
+    parser.add_argument('--preset', help='a series named in Sample Worlds/samples.json')
     parser.add_argument('--work', type=Path, default=REPO / 'tmp' / 'series-run')
     parser.add_argument('--environment', type=Path, help='environment directory to back up with each snapshot')
     parser.add_argument('--report', type=Path, default=REPO / 'tmp' / 'series-report.txt')
@@ -116,9 +108,16 @@ def main():
     parser.add_argument('--no-compare', action='store_true',
                         help='skip the (slow) independent comparison of the restored world')
     args = parser.parse_args()
-    worlds = PRESETS[args.preset] if args.preset else args.worlds
+    if args.preset and args.preset not in PRESETS:
+        parser.error(f'no series {args.preset!r} in {samples.FILE.relative_to(REPO)}'
+                     + (f' (it names {", ".join(sorted(PRESETS))})' if PRESETS else ''))
+    preset = PRESETS[args.preset] if args.preset else None
+    worlds = preset['worlds'] if preset else args.worlds
     if not worlds:
         parser.error('give world directories or --preset')
+    if preset:  # the preset's own options, then the command line's
+        args = parser.parse_args([*preset['args'], *(['--environment', str(preset['environment'])]
+                                                     if preset['environment'] else []), *sys.argv[1:]])
     label = args.preset or worlds[0].parent.name
     if args.threads:
         label += f'-t{args.threads}'

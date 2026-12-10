@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-/** The same cases and messages as tests/ci/test_backslash_names.py (Python engine). */
+/** The same cases and messages as tests/ci/test_backslash_names.py, on the class itself. */
 class PortableNamesTest {
     @Test
     void namesWindowsCanHold() {

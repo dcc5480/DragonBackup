@@ -6,8 +6,9 @@ engine's progress file, as the mods run them, reads that file four times a secon
 what it read as traces. Then core's ProgressEstimateTraceTest replays them through the mods'
 estimate (ProgressEstimate): from the first minute on (or a quarter of an operation that is
 shorter), each estimate must be within a factor of 2 of the time that really remained (2.5
-for an operation under 30 s), on a first operation and with the rates measured on it. Default WORLD: the first LOTR snapshot
-if this machine has it, else the ATM10 sample's Test1 with its environment. Only reads WORLD.
+for an operation under 30 s), on a first operation and with the rates measured on it. Default WORLD: the first "large" world
+Sample Worlds/samples.json names that is on this machine, with its environment (tools/samples.py).
+The generated series are too small to test it (a few seconds). Only reads WORLD.
 """
 import argparse
 import json
@@ -21,11 +22,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from java_cli import java_command, java_env  # noqa: E402
+import samples  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-ATM10 = REPO / 'Sample Environments' / 'all-the-mods-10-updated'
-DEFAULTS = [(REPO / 'Sample Worlds' / 'Tests' / 'lotr-1710' / '2026RestartForFun-1', None),
-            (ATM10 / 'saves' / 'Test1', ATM10)]
 PHASES = ['backup', 'validation', 'restore']
 GRADLE = REPO / 'core' / ('gradlew.bat' if os.name == 'nt' else 'gradlew')
 
@@ -68,9 +67,10 @@ def main():
     args = parser.parse_args()
     world, environment = args.world, args.environment
     if world is None:
-        world, environment = next(((w, e) for w, e in DEFAULTS if w.is_dir()), (None, None))
+        world, environment = samples.world('large')
         if world is None:
-            raise SystemExit('no world to back up: give one')
+            raise SystemExit('no world to back up: give one (a large one, minutes to back up), or name one in '
+                             'Sample Worlds/samples.json (tools/samples.py)')
     work = args.work.resolve()
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)

@@ -2,7 +2,8 @@
 whether Microsoft Defender's real-time scanning is what slows it (python tools/windows_speed.py).
 
 Times a first backup into a fresh store, a deep verify and a restore of WORLD (default: the
-first LOTR snapshot if this machine has it, else the newest generated 1.21.11 world). With
+first "large" world Sample Worlds/samples.json names that is on this machine (tools/samples.py),
+else the newest generated 1.21.11 world). With
 --exclusion (as an administrator) it runs again as is, then with WORLD and the work folder
 excluded from Defender, and removes the exclusion afterwards. Only reads WORLD.
 """
@@ -15,10 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from java_cli import cli  # noqa: E402
+import samples  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_WORLDS = [REPO / 'Sample Worlds' / 'Tests' / 'lotr-1710' / '2026RestartForFun-1',
-                  REPO / 'Sample Worlds' / 'Generated' / '1.21.11' / 'series' / 'gen-7']
+DEFAULT_WORLDS = [w for w, _ in samples.worlds('large')] + [REPO / 'Sample Worlds' / 'Generated' / '1.21.11' / 'series' / 'gen-7']
 
 
 def powershell(command: str) -> subprocess.CompletedProcess:

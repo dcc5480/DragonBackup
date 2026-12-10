@@ -12,8 +12,12 @@ default a backup there is refused at once (less than 1 GB free), and one keeping
 free, given half the room it needs above that, stops about when it reaches that space
 (within the 40 MB a fast disk's write cache hides), with the store as before. The worlds are only read.
 
-    python3 tools/full_disk.py
+    python3 tools/full_disk.py --large WORLD
     python3 tools/full_disk.py --small WORLD --large WORLD --free 1 5 20 50 --size-mb 400
+
+--large defaults to the "medium-1.21.11" world Sample Worlds/samples.json names (tools/samples.py):
+about 90 MB, against the 400 MB disk image. The generated series are too small for it; --small
+defaults to the first generated 1.21.11 snapshot.
 
 Results: OUT/report.json and OUT/report.txt (OUT defaults to tmp/full-disk/<time>).
 """
@@ -33,11 +37,12 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 from compare_worlds import compare  # noqa: E402
 from java_cli import java_command, java_env  # noqa: E402
+import samples  # noqa: E402
 import sensitive  # noqa: E402
 from storeinfo import stored_paths  # noqa: E402
 
 SMALL = REPO / 'Sample Worlds' / 'Generated' / '1.21.11' / 'series' / 'gen-0'
-LARGE = REPO / 'Sample Worlds' / 'Tests' / 'vanilla-1.21.11' / 'ENT-1'
+LARGE = samples.world('medium-1.21.11')[0]
 
 
 def cli(*args) -> subprocess.CompletedProcess:
@@ -123,6 +128,8 @@ def main():
     parser.add_argument('--size-mb', type=int, default=400, help='size of the disk image')
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
+    if args.large is None:
+        parser.error('give --large WORLD (about 90 MB), or name a medium-1.21.11 world in Sample Worlds/samples.json')
     if sys.platform != 'darwin':
         sys.exit('full_disk.py makes its disk image with hdiutil (macOS only, for now)')
     out = (args.out or REPO / 'tmp' / 'full-disk' / time.strftime('%Y-%m-%d-%H%M')).resolve()

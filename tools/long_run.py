@@ -65,8 +65,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 from harness import lean  # noqa: E402
+import samples  # noqa: E402
 
-TESTS = REPO / 'Sample Worlds' / 'Tests'
 GENERATED = REPO / 'Sample Worlds' / 'Generated'
 LOCAL_STEPS = REPO / 'tmp' / 'overnight' / 'local_steps.py'
 GROUP_ORDER = ['build', 'ci', 'unit', 'os', 'rebuild', 'upgrades', 'thresholds', 'own', 'large', 'disk', 'kill', 'soak', 'server',
@@ -78,10 +78,10 @@ GRADLE = REPO / 'core' / ('gradlew.bat' if WINDOWS else 'gradlew')  # a full pat
 def builtin_steps(args) -> list:
     py = '{python}'
     thresholds = ['--thresholds', 'off', '0.3', '0.5', '0.7', '0.9', '1.0']
-    lotr = [TESTS / 'lotr-1710' / f'2026RestartForFun-{i}' for i in (1, 2, 3, 4, 5, 7, 8)]
     gen12111 = [GENERATED / '1.21.11' / 'series' / f'gen-{i}' for i in range(8)]
     gen1710 = [GENERATED / '1.7.10' / 'series' / f'gen-{i}' for i in range(8)]
-    atm10 = REPO / 'Sample Environments' / 'all-the-mods-10-updated'
+    medium = samples.worlds('medium-1.21.11')[:1]  # [(world, environment)] or []
+    large = samples.worlds('large')[:1]
     soak = [py, 'tools/soak.py', '--hours', str(args.soak_hours), '--players', str(args.soak_players), '--out', '{out}/soak',
             '--lag-log', '{out}/soak-lag.log']  # beside summary.txt: soak/ is large
     return [
@@ -99,9 +99,12 @@ def builtin_steps(args) -> list:
         dict(name='windows-speed', group='os', platforms=['win32'], cmd=[py, 'tools/windows_speed.py']),
         # The engine's zlib port against Java's zlib on this machine (jars, and chunks where Java's is not standard).
         dict(name='zlib-speed', group='os', cmd=[py, 'tools/zlib_speed.py']),
-        dict(name='upgrade-own-12111', group='upgrades', inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
-             cmd=[py, 'tools/upgrade_series.py', TESTS / 'vanilla-1.21.11' / 'ENT-1', '1.21.11', '26.1.2', '26.3',
-                  '--out', '{out}/upgrade-own-12111']),
+        dict(name='upgrade-gen-12111', group='upgrades', inputs=[gen12111[-1]],
+             cmd=[py, 'tools/upgrade_series.py', gen12111[-1], '1.21.11', '26.1.2', '26.3',
+                  '--out', '{out}/upgrade-gen-12111']),
+        *[dict(name='upgrade-own-12111', group='upgrades', inputs=[world],
+               cmd=[py, 'tools/upgrade_series.py', world, '1.21.11', '26.1.2', '26.3', '--out', '{out}/upgrade-own-12111'])
+          for world, _ in medium],
         dict(name='upgrade-gen-1710', group='upgrades', inputs=[GENERATED / '1.7.10' / 'series' / 'gen-7'],
              cmd=[py, 'tools/upgrade_series.py', GENERATED / '1.7.10' / 'series' / 'gen-7', '1.7.10', '1.8.9', '1.12.2',
                   '1.13.2', '1.14.4', '--out', '{out}/upgrade-gen-1710']),
@@ -112,15 +115,11 @@ def builtin_steps(args) -> list:
              cmd=[py, 'tools/threshold_sweep.py', *gen12111, *thresholds, '--out', '{out}/thresholds-gen-12111']),
         dict(name='thresholds-gen-1710', group='thresholds', inputs=gen1710,
              cmd=[py, 'tools/threshold_sweep.py', *gen1710, *thresholds, '--out', '{out}/thresholds-gen-1710']),
-        dict(name='series-lotr-1710', group='own', inputs=lotr,
-             cmd=[py, 'tools/run_series.py', '--preset', 'lotr-1710', '--work', '{out}/series-work',
-                  '--report', '{out}/series-report.txt']),
-        dict(name='series-the-1710-pack', group='own', inputs=[TESTS / 'the-1710-pack' / 'world-hourly.0'],
-             cmd=[py, 'tools/run_series.py', '--preset', 'the-1710-pack', '--work', '{out}/series-work',
-                  '--report', '{out}/series-report.txt']),
-        dict(name='large-atm10', group='large', inputs=[atm10 / 'saves' / 'Test1'],
-             cmd=[py, 'tools/run_series.py', atm10 / 'saves' / 'Test1', '--environment', atm10, '--mutate', '3',
-                  '--work', '{out}/large-work', '--report', '{out}/large-report.txt']),
+        # The series of your own that Sample Worlds/samples.json gives a long_run group (tools/samples.py).
+        *[dict(name=f'series-{name}', group=entry['long_run'], inputs=entry['worlds'],
+               cmd=[py, 'tools/run_series.py', '--preset', name, '--work', '{out}/series-work',
+                    '--report', '{out}/series-report.txt'])
+          for name, entry in samples.series().items() if entry['long_run']],
         # Mod jars of a pack's eight releases through the engine (no mod is run): store format 13 on
         # this OS. Downloads about 10 GB from CurseForge (needs its key), so only when named.
         # 4.1 GB at most (measured): one release's download and jars, the store and one restore.
@@ -133,13 +132,14 @@ def builtin_steps(args) -> list:
         dict(name='modpack-series', group='large', optional=True, curseforge=True, disk_gb=6,
              cmd=[py, 'tools/modpack_series.py', '--top', '100', '--sample', '20', '--unsandboxed',
                   '--out', '{out}/modpack-series']),
-        dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[TESTS / 'vanilla-1.21.11' / 'ENT-1'],
-             cmd=[py, 'tools/full_disk.py', '--out', '{out}/full-disk']),
+        *[dict(name='full-disk', group='disk', platforms=['darwin'], inputs=[world],
+               cmd=[py, 'tools/full_disk.py', '--large', world, '--out', '{out}/full-disk']) for world, _ in medium],
         # --big: a FAT32 disk image a 4 GB file is restored onto (4.1 GB at most, measured).
         dict(name='filesystems', group='disk', platforms=['darwin'], disk_gb=5,
              cmd=[py, 'tools/filesystems.py', '--big', '--work', '{out}/filesystems']),
-        dict(name='progress-check', group='large', inputs=[lotr[0]],
-             cmd=[py, 'tools/progress_check.py', lotr[0], '--work', '{out}/progress-check']),
+        *[dict(name='progress-check', group='large', inputs=[world],
+               cmd=[py, 'tools/progress_check.py', world, *(['--environment', env] if env else []),
+                    '--work', '{out}/progress-check']) for world, env in large],
         dict(name='kill-loop-engine', group='kill', inputs=[gen12111[0]],
              cmd=[py, 'tools/kill_loop.py', 'engine', '--rounds', '150', '--work', '{out}/kill-loop-engine']),
         dict(name='power-loss', group='kill', platforms=['darwin'], inputs=[gen12111[0]],
