@@ -1,17 +1,20 @@
 # Files and folders
 
-Where Dragon Backup keeps its settings, rules, backups and logs. Paths are relative to the
-**game folder**: for singleplayer the folder that holds `saves/` and `mods/` (`.minecraft`,
-or an instance's folder in a launcher such as Prism or the CurseForge app), and for a server
-the server folder. An **environment** backup, restore or store is that of the game folder
-itself (mods, configs, resource packs), without its worlds, which have their own.
+Where Dragon Backup keeps its settings, rules, backups and logs, for anyone looking for a
+file, moving an install or cleaning up. Paths are relative to the **game folder**: for
+singleplayer the folder that holds `saves/` and `mods/` (`.minecraft`, or an instance's
+folder in a launcher such as Prism or the CurseForge app), and for a server the server
+folder. An **environment** backup, restore or store is that of the game folder itself (mods,
+configs, resource packs), without its worlds, which have their own. The
+[settings](settings.md) and the [rule files](what-is-backed-up.md#leaving-more-out) each have
+a page of their own.
 
 ## Singleplayer
 
 ```text
 <game folder>/
 ├── config/dragonbackup/                 Dragon Backup's own files
-│   ├── dragonbackup.json                settings (settings.md)
+│   ├── dragonbackup.json                settings
 │   ├── store-location.json              where the backups are now (written when backupStore changes)
 │   ├── dragonbackup-worlds.json         each world's schedule, last backup and progress history
 │   ├── dragonbackup-players.json        each player's choices (whether they see the progress bar)
@@ -61,8 +64,8 @@ The same as singleplayer, with these differences:
     └── orphaned-data.json
 ```
 
-Worlds whose dimensions are in separate folders use only the shared rule files, not a
-world's own `dragonbackup/rules/`.
+Each world folder may have its own `dragonbackup/rules/backup.txt`, read when it exists; the
+plugin creates it only in the main world.
 
 ## Inside a store
 
@@ -117,4 +120,5 @@ until the second backup after it. Chat names each of these when it matters.
 
 The command-line tool keeps nothing of its own: the store is the folder given with
 `--store`, with the layout above, and rule files are given with `--policy-file` (see
-[command-line.md](command-line.md)).
+[the command-line tool](command-line.md)). An import keeps its downloads and extracted copies
+in `.<store name>-import` next to the store until each snapshot is valid.

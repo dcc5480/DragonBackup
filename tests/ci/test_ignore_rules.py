@@ -108,9 +108,8 @@ def test_cache_folders_are_backed_up_except_those_made_again(tmp_path):
 
 
 def test_a_negated_rule_overrides_a_default(tmp_path):
-    """(In the name rule files had before they moved into dragonbackup/rules/, still read.)"""
     root = world(tmp_path / 'world')
-    write(root, {'.dragonbackupignore': '!backups/\n', 'backups/old.zip': 'keep me'})
+    write(root, {'dragonbackup/rules/backup.txt': '!backups/\n', 'backups/old.zip': 'keep me'})
     store = tmp_path / 'store'
     assert cli('--store', str(store), 'backup', str(root), '--no-environment').returncode == 0
     assert 'backups/old.zip' in backed_up_files(store)

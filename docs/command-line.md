@@ -1,22 +1,36 @@
 # The command-line tool
 
-Every Dragon Backup jar (the mods and the Bukkit plugin) is also a command-line tool for
-working with backups without starting Minecraft: list and check them, restore a whole
-world or single files into a folder, back up world folders, and import backups made by
-other tools. It needs Java 8 or newer, which any Minecraft install has.
+Every Dragon Backup jar (each mod jar and the Bukkit plugin) is also a command-line tool for
+working with backups without starting Minecraft. It can list and check backups, restore a whole
+world or single files into a folder, edit what a store holds, back up world folders from a
+script, and import backups made by other tools. This page is for server operators and anyone
+scripting backups. It needs Java 8 or newer, which any Minecraft install has.
 
 ```bash
-java -jar dragonbackup-0.9.0-mc.1.21.11-fabric.jar help
-java -jar dragonbackup-0.9.0-mc.1.21.11-fabric.jar help restore-files
+java -jar dragonbackup-<version>-mc.1.21.11-fabric.jar help
+java -jar dragonbackup-<version>-mc.1.21.11-fabric.jar help restore-files
 ```
 
-`help` lists the commands, and `help COMMAND` (or `COMMAND --help`) shows a command's
-options and examples. The examples below write `dragonbackup` for
-`java -jar <your Dragon Backup jar>`. In a terminal, `backup`, `restore`, `restore-chunks`,
-`validate`, `verify`, `import`, `find`, `remove`, `move-private`, `move-main`, `rewrite` and `delete` show a progress line
-(the share done and, after a few seconds, the time left; the editing commands show one per
-stage, such as `Searching`, `Deleting` and `Compacting`); `-q` turns it off, and it is not
-written when the output goes to a file or another program.
+`help` lists the commands, and `help COMMAND` (or `COMMAND --help`) shows every option of a
+command, with examples. This page covers what they do and when to use them; it does not
+repeat every option. The examples below write `dragonbackup` for
+`java -jar <your Dragon Backup jar>`. Words such as store, snapshot and environment are
+explained in the [guide](guide.md#words-used-here).
+
+## Options for every command
+
+| Option | What it does |
+|---|---|
+| `--store STORE` | The store to use (default: `./dragon_backups`) |
+| `-q`, `--quiet` | Print only results, warnings and errors. Errors are printed even then. |
+| `--threads N` | Worker threads (default: the number of CPU cores, at most 8) |
+| `--priority P` | `normal`, `below-normal` or `lowest`: the priority of the engine's threads, where the system honors Java's thread priorities (Windows; elsewhere, start the tool under `nice`) |
+
+In a terminal, commands that take a while show a progress line: the share done and, after a
+few seconds, the time left. Commands that edit a store show one line per stage, such as
+`Searching`, `Deleting` and `Compacting`. The line is not written when the output goes to a
+file or another program. An option the command does not know is refused (exit status 2), so a
+mistyped one never goes unnoticed.
 
 ## Stores
 
@@ -26,12 +40,14 @@ A store is the folder holding one world's backups: `store.db` (the stored data) 
 - `dragon_backups/<world>`: each world's store, in the game folder or server folder;
 - `dragon_backups/_environments/<game folder>`: the environment backups (mods, configs).
 
-Every command takes the store with `--store`. Commands that only look at a store or
-restore from it (`list`, `info`, `stats`, `verify`, `validate`, `find`, the restores) never
-change it: a store from an older version is read as it is, not upgraded, and one on
-read-only media can be read. Only a restore writes a line into the store's log, if the
-store has a log folder. A command that reads a store refuses a folder that is not one, and
-names the stores inside it:
+[Files and folders](files.md) shows the rest of the layout.
+
+Commands that only look at a store or restore from it (`list`, `info`, `stats`, `verify`,
+`validate`, `find` and the restores) never change it. A store from an older version is read
+as it is, not upgraded, and a store on read-only media can be read. The one exception:
+`restore` writes its lines into the store's log, if the store has a log folder.
+
+A command that reads a store refuses a folder that is not one, and names the stores inside it:
 
 ```text
 $ dragonbackup --store dragon_backups list
@@ -43,29 +59,38 @@ Error: no backup store in /srv/mc/dragon_backups (a store is a folder holding st
 ## Looking at backups
 
 ```bash
-dragonbackup --store dragon_backups/world list           # every snapshot
-dragonbackup --store dragon_backups/world info latest    # one snapshot's details (JSON)
-dragonbackup --store dragon_backups/world stats          # sizes
-dragonbackup --store dragon_backups/world note 42 before the raid   # set a snapshot's note
+dragonbackup --store dragon_backups/world list                       # every snapshot
+dragonbackup --store dragon_backups/world info latest                # one snapshot's details (JSON)
+dragonbackup --store dragon_backups/world stats                      # what the store holds, and sizes
+dragonbackup --store dragon_backups/world note 42 before the raid    # set a snapshot's note
 ```
 
-`list` shows each snapshot's number, when it was made (for an imported one, when its world
-was saved), the Minecraft version, the number of chunks and files, how much it added to
-the store and its name. Snapshots
-are named by number; `latest` names the newest. `list --json` adds each snapshot's note,
-who made it (from the mods), the size of what it backed up and, for a chunk range backup,
-its chunks.
+Snapshots are named by number, and `latest` names the newest. `list` shows each snapshot's
+number, when it was made, the Minecraft version, the number of chunks and files, how much the
+snapshot added to the store, and its name. For an imported snapshot, the time is when its
+world was saved. `list --json` adds each snapshot's note, who made it (from the mods), the
+size of what it backed up and, for a chunk range backup, its chunks.
+
+`info` prints everything recorded about one snapshot: when and from where it was made, the
+Minecraft and mod versions, statistics, the rules used and the linked environment snapshot.
+`note` sets a snapshot's note, replacing any it had; without text it removes the note.
+`stats` shows the number of snapshots and stored versions, the size of the database and its
+logs, and about how much the stored versions would take without diffs.
 
 ## Checking backups
 
 ```bash
-dragonbackup --store dragon_backups/world verify all          # everything each snapshot needs is there
-dragonbackup --store dragon_backups/world verify all --deep   # and rebuilds to its recorded hash
+dragonbackup --store dragon_backups/world verify all                  # everything each snapshot needs is there
+dragonbackup --store dragon_backups/world verify all --deep           # and rebuilds to its recorded hash
+dragonbackup --store backups/survival validate latest /srv/survival/world   # the snapshot is this world, exactly
 ```
 
 Every backup the mods make is already checked against the world when it is made. `verify
---deep` checks the store on its own, for example after copying it to another drive or
-after a disk error. See [validation](validation.md) for what each check covers.
+--deep` checks the store on its own, for example after copying it to another drive or after
+a disk error. `validate` compares a snapshot with a world folder, as the mods do after each
+backup; `--full-validate` also rebuilds what the snapshot took over from earlier ones.
+[Validation](validation.md) explains what each check covers. Both exit with status 1 and list
+what is wrong when a check fails.
 
 ### A damaged store
 
@@ -73,15 +98,17 @@ after a disk error. See [validation](validation.md) for what each check covers.
 dragonbackup --store dragon_backups/world recover
 ```
 
-If a store's database (`store.db`) is damaged, by a failing disk, a copy or download cut
-short, or a crash on a disk that does not finish its writes, commands fail with SQLite's
-"database disk image is malformed". `recover` checks the database (and the private
-part's) with SQLite's integrity check, and rebuilds a damaged one from every row that can
-still be read. The damaged file is never changed: it stays beside the store as
-`store.db.damaged-<time>` (with its `-wal` and `-shm` files, if any) until you delete it,
-since other tools may recover more from it (for example the `sqlite3` shell's `.recover`,
-which also reads pages the tables no longer lead to). Then it checks every snapshot as `verify all --deep` does, and
-lists the incomplete ones with what each lacks:
+A store's database (`store.db`) can be damaged by a failing disk, a copy or download cut
+short, or a crash on a disk that does not finish its writes. Commands then fail with SQLite's
+"database disk image is malformed". `recover` checks the database (and the private part's)
+with SQLite's integrity check, and rebuilds a damaged one from every row that can still be
+read.
+
+The damaged file is never changed. It stays beside the store as `store.db.damaged-<time>`
+(with its `-wal` and `-shm` files, if any) until you delete it, since other tools may recover
+more from it. The `sqlite3` shell's `.recover`, for example, also reads pages the tables no
+longer lead to. Then `recover` checks every snapshot as `verify all --deep` does, and lists
+the incomplete ones with what each lacks:
 
 ```text
 The store's database is damaged (SQLite: Tree 6 page 29: btreeInitPage() returns error code 11, and more).
@@ -94,12 +121,14 @@ Snapshot 0: 297 of 300 chunks and 1 of 1 files present, 0 damaged: INCOMPLETE
 ```
 
 The complete snapshots restore as before. An incomplete one fails its restore where it
-reaches what is lost (what it wrote is set aside as `<folder>.incomplete`), but `restore-files` still restores chosen files and folders from it,
-and an earlier snapshot may hold the lost chunks. Damage SQLite cannot see (a changed byte
-inside the stored data) is found by the hashes recorded at backup time, but cannot be
-repaired from the store; keeping a copy of the store on another drive is the remedy. A
-damaged file in `snapshots/` loses that snapshot. `recover --force` rebuilds a database
-that reads cleanly too.
+reaches what is lost (what the restore wrote is set aside as `<folder>.incomplete`). Even so,
+`restore-files` still restores chosen files and folders from it, and an earlier snapshot may
+hold the lost chunks.
+
+Damage SQLite cannot see, such as a changed byte inside the stored data, is found by the
+hashes recorded at backup time, but cannot be repaired from the store. A copy of the store on
+another drive is the remedy ([mirrors](storage.md#mirrors)). A damaged file in `snapshots/`
+loses that snapshot. `recover --force` rebuilds a database that reads cleanly too.
 
 ## Finding a player's data or a secret
 
@@ -109,23 +138,27 @@ dragonbackup --store dragon_backups/_environments/server find --ignore-case pass
 dragonbackup --store dragon_backups/_environments/server find --regex '/(home|Users)/[^/]+/'
 ```
 
-`find` searches every chunk and file version the store holds, rebuilt as it was (also
-versions no snapshot uses any more), and lists each one that holds the text: the chunk or
+`find` searches every chunk and file version the store holds, rebuilt as it was, including
+versions no snapshot uses any more. It lists each version that holds the text: the chunk or
 file, where in it (NBT paths, the file's name, or its bytes), and which snapshots use it.
-A UUID is also found as Minecraft and mods store it in NBT (an int array, a pair of longs)
-and in file names such as `playerdata/<uuid>.dat`. `--regex` takes a regular expression
-instead (Java syntax), and `--ignore-case` works for both. It looks inside gzip files (old
-logs) and zip files of any size (a zipped world, its region files chunk by chunk), but
-not jars. `--json` prints the matches for scripts. It reads every
-version, so it takes about as long as `verify --deep`.
+
+- A UUID is also found in the forms Minecraft and mods store it in NBT (an int array, a pair
+  of longs) and in file names such as `playerdata/<uuid>.dat`.
+- `--regex` takes a regular expression (Java syntax) instead, and `--ignore-case` works for
+  both.
+- It looks inside gzip files (old logs) and zip files of any size (a zipped world, its region
+  files chunk by chunk), but not inside jars.
+- `--json` prints the matches for scripts.
+
+It reads every version, so it takes about as long as `verify --deep`.
 
 ## Patterns
 
-`--path` (for `remove`, `move-private`, `move-main` and `restore-files`) and the rule
-options (`--exclude`, `--include`, `--private` and the environment ones) take patterns
-written as in a rule file, which uses the syntax of `.gitignore`. They are matched against
-paths in the world or game folder, with `/` between folders on every system. A folder
-always takes everything inside it:
+`--path` (for `remove`, `move-private`, `move-main` and `restore-files`) and the rule options
+(`--exclude`, `--include`, `--private` and the environment ones) take patterns written as in
+a rule file, which uses the syntax of `.gitignore`. They are matched against paths in the
+world or game folder, with `/` between folders on every system. A folder always takes
+everything inside it:
 
 | Pattern | Takes |
 |---|---|
@@ -136,11 +169,11 @@ always takes everything inside it:
 | `*.log` | files by name, anywhere (`**/` for any depth inside a path) |
 | `!logs/keep.txt` | keeps a path an earlier pattern took |
 
-Patterns apply in the order given, the last matching one deciding: `--path logs/ --path
-'!logs/keep.txt'` keeps that file, but the other way round the `!` comes first and takes
-nothing back. A leading `?` or `>` marks a rule in a rule file and is refused here (the
-command already says what happens to the paths, and what was backed up through a link is
-stored under the link's path); write `\?` or `\>` for a name that starts with one.
+Patterns apply in the order given, and the last matching one decides. `--path logs/ --path
+'!logs/keep.txt'` keeps that file; the other way round, the `!` comes first and takes nothing
+back. A leading `?` or `>` marks a rule in a rule file and is refused here: the command
+already says what happens to the paths, and what was backed up through a link is stored under
+the link's path. Write `\?` or `\>` for a name that starts with one.
 
 The finer points, for anyone writing patterns by script or porting them:
 
@@ -152,13 +185,13 @@ The finer points, for anyone writing patterns by script or porting them:
   everything.
 - **One character**: `?` (not `/`), `[abc]`, `[a-z]`, `[!x]` or `[^x]` (anything but `x`).
   POSIX classes such as `[[:alpha:]]` are not supported (they take nothing), and a `/`
-  cannot be inside `[...]`: it ends a folder name there, so `[!/]log` takes nothing.
-  `?` cannot come first on the command line (rule files use it as a mark): write a
-  bracket such as `[!x]log` instead.
+  cannot be inside `[...]`: it ends a folder name there, so `[!/]log` takes nothing. `?`
+  cannot come first on the command line (rule files use it as a mark): write a bracket such
+  as `[!x]log` instead.
 - **`\` makes the next character plain**: `x\[1].txt` for `x[1].txt` (without it, `[1]` is
   a choice of one character), `\*`, `\#`, `\!`, and `\ ` for a space at the end. A pattern
-  ending in a lone `\` is not valid: refused on the command line, and in a rule file
-  ignored with a warning in every backup until it is fixed.
+  ending in a lone `\` is not valid: refused on the command line, and in a rule file ignored
+  with a warning in every backup until it is fixed.
 - **Spaces** at the start and end are dropped, unless the last is written `\ `.
 - **`#`** starts a comment in a rule file; on the command line a leading `#` is refused
   (write `\#`).
@@ -167,7 +200,24 @@ The finer points, for anyone writing patterns by script or porting them:
 - **Rule files add marks** at the start of a line: `?` (back up privately), `!?` (in the
   store itself), `>` (back up through a link); `\?` and `\>` for names starting with those.
 
-## Removing files from backups
+## Editing a store
+
+These commands change what a store holds. An edit refuses to start while a backup of the
+store runs, and a backup that starts meanwhile waits until the edit is done. Try `--dry-run`
+first, which lists every path or snapshot a command would take, and copy the store if you
+might want the data back. After `remove` and the moves, each changed snapshot records what was
+done, how many paths, and `--note`, but not the paths' names, which may be what was private.
+After `rewrite` it records which files and chunks changed (below). The store's own logs
+(`private/logs/`) still name the paths.
+
+What an edit deletes is overwritten in the database and its log, not just marked free.
+`remove`, `move-private`, `move-main`, `apply-private-rules`, `rewrite` and `delete` then
+compact the store, giving the freed space back to the disk. The store is written anew beside
+the old one, which the progress line follows (on an SSD, about a gigabyte a second). That
+needs free space on its disk about the size of what the store holds; with less, the command
+skips compacting with a warning, and later backups reuse the space. `--no-compact` skips it.
+
+### Removing files from backups
 
 ```bash
 dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.dat' --dry-run
@@ -175,35 +225,20 @@ dragonbackup --store dragon_backups/world remove --path 'playerdata/0f3b9c2e-*.d
 dragonbackup --store dragon_backups/world remove --path DIM-1/ --snapshots 0-20
 ```
 
-[Patterns](#patterns) are described above.
+`remove` takes the files and folders its [patterns](#patterns) select (`DIM-1/` for a
+dimension's region files, say) out of the chosen snapshots. That is all of them unless
+`--snapshots` says otherwise (`latest`, `5`, `0-20`, `3,7`). It then deletes every stored
+version of those paths that no snapshot names any more.
 
-`--dry-run` lists every path a command would take, snapshot by snapshot.
+A version that a snapshot you did not choose still names stays. Where a version that stays
+was built on a deleted one (a diff of it), the deleted one stays as an empty placeholder of
+its nearest kept ancestor, and the version built on it is computed again, so no chain gets
+longer. Where no earlier version of a chunk or file is left, the deleted first version keeps
+its place, holding the first version left, stored whole. Either way every snapshot still
+restores exactly and the store stays small. Run `find` afterwards to check that nothing is
+left.
 
-`remove` takes the files and folders its patterns select (`DIM-1/` for a dimension's
-region files, say) out of the chosen
-snapshots, all of them unless `--snapshots` says otherwise (`latest`, `5`, `0-20`,
-`3,7`). It then deletes every stored version of those paths that no snapshot names any
-more. Where a version that stays was built on a deleted one (a diff of it), the deleted one
-stays as an empty placeholder of its nearest kept ancestor in the diff tree and the one
-built on it is computed again (no chain gets longer), so every snapshot still restores
-exactly and the store stays small. Where no earlier version of a chunk or file is left,
-its deleted first version keeps its place holding the first version left, stored whole. What is
-deleted is overwritten in the database and its log, not just marked free. Each changed
-snapshot records when paths were removed, how many, and `--note`, but not their names,
-which may be what was private.
-
-A version that a snapshot you did not choose still names stays. Try `--dry-run` first,
-copy the store if you might want the data back, and run `find` afterwards to check. The
-store's own logs (`private/logs/`) still name the removed paths. A backup that starts
-meanwhile waits until removing is done, and `remove` refuses to start during a backup.
-
-`remove`, `rewrite` and `delete` then compact the store, giving the freed space back to
-the disk: the store is written anew beside the old one, which its progress line follows
-(on an SSD, about a gigabyte a second). That needs free space on its disk about the size
-of what the store holds; if there is less, they skip it with a warning (later backups reuse
-the space). `--no-compact` skips it.
-
-## Moving files into or out of the private part
+### Moving files into or out of the private part
 
 ```bash
 dragonbackup --store dragon_backups/_environments/server move-private --path config/chatbridge.toml --dry-run
@@ -211,43 +246,38 @@ dragonbackup --store dragon_backups/world move-private --path 'data/somemod_play
 dragonbackup --store dragon_backups/world move-main --path stats/
 ```
 
-`move-private` moves the files and folders its patterns select (written as in a rules file)
-from the store itself into its private part (`private/store`, see
-[sharing backups](what-is-backed-up.md#sharing-backups)), in every snapshot that holds them; `move-main`
-moves them back. It is for a file that should have been private but was backed up before a
-`?` rule named it, or the other way round. Region files move whole.
+`move-private` moves the files and folders its patterns select from the store itself into its
+private part (`private/store`, see [the private part](what-is-backed-up.md#the-private-part)),
+in every snapshot that holds them. `move-main` moves them back. Use it for a file that should
+have been private but was backed up before a `?` rule named it, or the other way round.
+Region files move whole.
 
 Every snapshot restores exactly as before: the stored versions move as they are, without
-being computed again. They are checked where they now are before anything is taken out of
-the part they were in, which then loses them as with `remove` (overwritten, and compacted
-if its disk has room; `--no-compact` skips that). Each changed snapshot records that paths
-were moved, how many, and `--note`. Interrupted, the store stays consistent (at worst a file
-is in both parts, with the same content), and running the same command again finishes the
-job. A backup that starts meanwhile waits until it is done.
+being computed again. They are checked where they now are before anything is taken out of the
+part they were in. If interrupted, the store stays consistent (at worst a file is in both
+parts, with the same content), and running the same command again finishes the job.
 
-A chunk range backup lists the files and untouched region files of the snapshot it was
-based on, and so shares that snapshot's private part. After a move it goes on sharing it
-when it lists the same versions of what moved; only when it lists other ones (a region
-file whose chunks the range changed, say) does it get a private part of its own, listing
-what the shared one does plus its own versions. Either way no stored data is copied: a
-private part only lists versions.
-
-`move-private` is refused, before anything changes, when a path staying in the store
-itself holds what is moving: a copy with the same content (also a small one stored on its
+`move-private` is refused, before anything changes, when a path staying in the store itself
+holds what is moving. That can be a copy with the same content (also a small one stored on its
 own), or a log renamed with lines added, which is stored built on the old name's version.
-Moving one would leave the content in what a copy of the store without `private/` shares.
-The refusal (and `--dry-run`) lists every such version; move those paths too, or add
+Moving one would leave the content in what a copy of the store without `private/` shares. The
+refusal (and `--dry-run`) lists every such version: move those paths too, or add
 `--leave-copies` to move anyway. A moved version stored built on a path that stays is then
-stored whole where it goes (or as a reference to the same content there). Files are
-compared, not region files' chunks, and empty files do not count. `move-main` is never
-refused for this, since a copy left in the private part keeps nothing from anyone, but it
-warns, listing such versions (their content is now in the store itself too), in case they
-should go with it.
+stored whole where it goes. Files are compared, not region files' chunks, and empty files do
+not count. `move-main` is never refused for this, since a copy left in the private part keeps
+nothing from anyone, but it lists such versions in a warning, as their content is now in the
+store itself too.
 
-Later backups put each path where the rules say, so change them too: add a `?` rule after
+Later backups put each path where the rules say, so change the rules too: add a `?` rule after
 `move-private`, or the next backup stores the file in the store itself again (its earlier
-versions stay private). A store copied without `private/` whose snapshots name a private
-part is refused.
+versions stay private). A store copied without `private/` whose snapshots name a private part
+is refused.
+
+A chunk range backup lists the files and untouched region files of the snapshot it was based
+on, and so shares that snapshot's private part. After a move it goes on sharing it as long as
+it lists the same versions of what moved. Only when it lists other ones (a region file whose
+chunks the range changed, say) does it get a private part of its own. Either way no stored
+data is copied: a private part only lists versions.
 
 ### Putting everything where the rules say
 
@@ -259,45 +289,45 @@ dragonbackup --store dragon_backups/_environments/server apply-private-rules --r
 
 `apply-private-rules` moves every path a store holds to the part the rules choose, in every
 snapshot: paths a `?` rule names into the private part, the others out of it, as
-`move-private` and `move-main` do. It is for after a change of rules, so that earlier
-backups follow them. The rules come in this order, the last matching one deciding,
-whatever order the options are typed in, and at least one must be given:
+`move-private` and `move-main` do. Use it after a change of rules, so that earlier backups
+follow them. At least one source of rules must be given. They apply in this order, the last
+matching rule deciding, whatever order the options are typed in:
 
-- `--last-backup-rules`: the rules the latest snapshot was backed up with. Each backup
-  records the rules it applied (the defaults of its version, the rule files, a world's own
-  rules) in its private data, so this is exactly what that backup did.
-- `--rules FILE` (repeatable): a rule file, such as `config/dragonbackup/rules/world-backup.txt`,
-  in the order given, each from top to bottom. To repeat what the mods do, give the shared
-  file first and a world's own `dragonbackup/rules/backup.txt` after it.
-- `--private PATTERN` (repeatable): a path for the private part, as a `?` rule.
+1. `--last-backup-rules`: the rules the latest snapshot was backed up with. Each backup
+   records the rules it applied (the defaults of its version, the rule files, a world's own
+   rules) in its private data, so this is exactly what that backup did. Without it, this
+   version's defaults for the store's kind come first.
+2. `--rules FILE` (repeatable): a rule file, such as
+   `config/dragonbackup/rules/world-backup.txt`, in the order given. To repeat what the mods
+   do, give the shared file first and a world's own `dragonbackup/rules/backup.txt` after it.
+3. `--private PATTERN` (repeatable): a path for the private part, as a `?` rule.
 
-Without `--last-backup-rules`, this version's defaults for the store's kind come first. Only
-`?` and `!?` rules matter; nothing is removed. Moving into the private part is refused when
-copies would stay behind, as for `move-private`, unless `--leave-copies`. Later backups use
-the rules they are given, so make the rule files say the same.
+Only `?` and `!?` rules matter here: nothing is removed. Moving into the private part is
+refused when copies would stay behind, as for `move-private`, unless `--leave-copies`. Later
+backups use the rules they are given, so make the rule files say the same.
 
 ### A private part belongs to its store
 
-Each store records an identity (a random number) when it is made, and its private part
-takes the same one. A store made again beside an old `private/` folder (its `store.db` and
-`snapshots/` deleted, say) would number its snapshots over the old private ones, so every
-backup, restore and edit refuses a private part with another store's identity, naming it:
-move `private/store` elsewhere or delete it. A private part from before identities takes
-its store's.
+Each store records an identity (a random number) when it is made, and its private part takes
+the same one. Picture a store made again beside an old `private/` folder (its `store.db` and
+`snapshots/` deleted, say): it would number its snapshots over the old private ones. So every
+backup, restore and edit refuses a private part with another store's identity, and names it.
+Move `private/store` elsewhere or delete it.
 
-## Deleting snapshots
+### Deleting snapshots
 
 ```bash
 dragonbackup --store dragon_backups/world delete 0-19 --dry-run
 dragonbackup --store dragon_backups/world delete 3,7
 ```
 
-`delete` removes whole snapshots and every stored version only they held, with
-placeholders where a remaining snapshot's versions were built on them, as `remove` does.
-Snapshot numbers are not used again. An environment snapshot that a world snapshot links
-to is kept unless `--force`: delete the world snapshot first.
+`delete` removes whole snapshots and every stored version only they held, with placeholders
+where a remaining snapshot's versions were built on them, as `remove` does. Snapshot numbers
+are not used again. Deleting an environment snapshot that a world snapshot links to is
+refused, deleting nothing, unless `--force`: delete the world snapshot first. [Deleting backups](storage.md#deleting-backups)
+compares this with deleting from the game.
 
-## Replacing a player's UUID, a name or a path
+### Replacing a player's UUID, a name or a path
 
 ```bash
 dragonbackup --store dragon_backups/world rewrite 0f3b9c2e-1111-2222-3333-444455556666 random
@@ -305,24 +335,47 @@ dragonbackup --store dragon_backups/_environments/server rewrite Alex --random -
 dragonbackup --store dragon_backups/_environments/server rewrite --regex '(/home/)[^/]+/' '$1someone/'
 ```
 
-`rewrite OLD NEW` replaces OLD in every chunk and file version the store holds, also
-versions no snapshot uses. A UUID is replaced by another (`random` picks one, and `--json`
-prints it) in every form `find` finds it, keeping the form it was written in, and in file
-names: `playerdata/<old>.dat` becomes `playerdata/<new>.dat`. Anything else is a text (or
-with `--regex` a regular expression, whose groups NEW may name as `$1`), replaced in NBT
-strings and keys, file names, and other files' text, also inside gzip and zip files (a
-zipped world, its region files' chunks included).
-`--random` puts a random text of the same shape in place of each distinct match (letters
-by letters of the same case, digits by digits), the same one everywhere, so a name or a
-path made anonymous stays one name or path. Unlike `remove`, the player's pets, items and
-other data stay in the world, no longer tied to them.
+`rewrite OLD NEW` replaces OLD in every chunk and file version the store holds, including
+versions no snapshot uses.
+
+- **A UUID** is replaced by another (`random` picks one, and `--json` prints it) in every
+  form `find` finds it, keeping the form it was written in, and in file names:
+  `playerdata/<old>.dat` becomes `playerdata/<new>.dat`. Unlike `remove`, the player's pets,
+  items and other data stay in the world, no longer tied to them.
+- **Anything else** is a text, or with `--regex` a regular expression whose groups NEW may
+  name as `$1`. It is replaced in NBT strings and keys, file names, and other files' text,
+  also inside gzip and zip files (a zipped world, its region files' chunks included).
+- **`--random`** puts a random text of the same shape in place of each distinct match
+  (letters by letters of the same case, digits by digits), the same one everywhere, so a name
+  or a path made anonymous stays one name or path.
 
 The rewritten versions keep their numbers and are stored as diffs where one is exact, so
-snapshots stay small and keep pointing at them. Each snapshot that names a rewritten
-version records which files and chunks changed, so validating it against its world leaves
-those out, and the next backup reads those region files again, so a world that still holds
-OLD is backed up as it is. The old bytes are overwritten, as with `remove`. `find OLD`
-should find nothing afterwards; the store's own logs still name OLD.
+snapshots stay small and keep pointing at them. Each snapshot that names a rewritten version
+records which files and chunks changed, so validating it against its world leaves those out.
+The next backup reads those region files again, so a world that still holds OLD is backed up
+as it is. `find OLD` should find nothing afterwards; the store's own logs still name OLD.
+
+### Storing jars smaller, or restoring them faster
+
+```bash
+dragonbackup --store dragon_backups/_environments/server recompress-jars
+dragonbackup --store dragon_backups/_environments/server recompress-jars --seconds 60
+dragonbackup --store dragon_backups/_environments/server recompress-jars --undo
+```
+
+A backup keeps the entries of a jar the store has no older version of as the jar has them,
+compressed. That is fast to back up and to restore. `recompress-jars` stores their content
+instead, which takes less room (about 15% of a first backup of a large modpack). Each entry is
+decompressed and checked, and each group of entries replaces the old one in one step, so it
+can be stopped at any time and goes on where it stopped next time. `--seconds N` stops it
+after about N seconds. The mods run it in the background at the lowest priority after backups
+(setting `recompressJars`), and it steps aside when a backup or an edit needs the store.
+
+Restoring recompressed jars takes longer, as each entry is compressed again: about 20 seconds
+instead of 3 to 6 for a large modpack's game folder. `--undo` goes back, keeping the entries
+as in the jar again. Entries stored as a diff of an older version stay diffs, which saves the
+most. To keep it that way, set `recompressJars` to `false`, or the next backup recompresses
+them again.
 
 ## Restoring
 
@@ -332,29 +385,39 @@ should find nothing afterwards; the store's own logs still name OLD.
 dragonbackup --store dragon_backups/world restore 42 restored-world
 ```
 
-restores snapshot 42 into the new folder `restored-world`. To use it, stop the server (or
-close the world), move the old world folder away and put the restored one in its place.
-If the restore fails (an incomplete snapshot, a full disk), what it wrote into a new or
-empty folder is moved to `restored-world.incomplete` (then `.incomplete-2`, ...), so it is
-not taken for the restored world; a folder that held files before is left as it is. The
-same goes for `restore-files`.
-`--restore-environment` also restores the environment snapshot made with it, into a
-folder next to the restored world. An environment holds mods and scripts, which run when
-the game starts, so restoring one (this way, or from an environment store) needs
-`--confirm` too: without it the command stops with a warning before writing anything, as
-the in-game restore asks for `/dragonbackup restore confirm`. A snapshot with symbolic links that
-point outside the restored folder is refused unless `--outside-links ignore` restores it
-without them or `--outside-links on` makes them again too (only for your own backups; see
-[the guide](what-is-backed-up.md#leaving-more-out)). (The in-game `/dragonbackup restore` does all of this
-for you, with a backup of the current world first.)
+This restores snapshot 42 into the new folder `restored-world`. To use it, stop the server (or
+close the world), move the old world folder away and put the restored one in its place. The
+in-game `/dragonbackup restore` does all of this for you, and backs up the current world
+first.
 
-Restores keep space free as backups do: with less free on the output's disk than the
-snapshot restores to plus 1 GB (or a tenth of that, if more), a restore is refused before
-writing anything, and one that would leave less stops part way. `--keep-free` sets another
-amount (0: none), for `restore`, `restore-files` and `restore-chunks` (which needs only the
-1 GB, as it rewrites a few region files).
+- **Into a new or empty folder.** Files already in the folder that the snapshot does not hold
+  are left in place.
+- **If the restore fails** (an incomplete snapshot, a full disk), what it wrote into a new or
+  empty folder is moved to `restored-world.incomplete` (then `.incomplete-2`, ...), so it is
+  not taken for the restored world. A folder that held files before is left as it is. The same
+  goes for `restore-files`.
+- **The game folder too.** `--restore-environment` also restores the environment snapshot
+  made with the world snapshot, into a folder next to the restored world named after the game
+  folder, or into `--environment-output DIR`.
+- **Environments need `--confirm`.** An environment holds mods and scripts, which run when the
+  game starts. So restoring one (with `--restore-environment`, or from an environment store)
+  needs `--confirm` too. Without it the command stops with a warning before writing anything,
+  as the in-game restore asks for `/dragonbackup restore confirm`.
+- **Links.** A snapshot with symbolic links that point outside the restored folder is refused
+  unless `--outside-links ignore` restores it without them, or `--outside-links on` makes them
+  again too. Use `on` only for your own backups
+  ([symbolic links](what-is-backed-up.md#symbolic-links)).
+- **Partial snapshots** (an import from a zip cut off before its end, or a backup cut off
+  before it finished and kept with `--keep-cut-off`) are restored only with `--allow-partial`,
+  and never in game. What such a snapshot lacks is as the snapshot before it had it.
 
-### Restoring single files
+Restores keep space free as backups do. With less free on the output's disk than the snapshot
+restores to plus 1 GB (or a tenth of that, if more), a restore is refused before writing
+anything, and one that would leave less stops part way. `--keep-free` sets another amount
+(`0`: none), for `restore`, `restore-files` and `restore-chunks`. `restore-chunks` needs only
+the 1 GB, as it rewrites a few region files.
+
+### Single files
 
 `restore-files` restores only the files you name, keeping their folders:
 
@@ -369,11 +432,12 @@ dragonbackup --store dragon_backups/_environments/mc restore-files latest out --
 dragonbackup --store dragon_backups/world restore-files 42 out --path 'advancements/*.json'
 ```
 
-`--path` takes a file, a folder (everything in it) or a [pattern](#patterns), relative to
-the world or game folder, and can be given several times: `/level.dat` is only the world's
-own, while `level.dat` would also take a copy's further down. World files are in
-the world's store; mods, configs and other game files in the environment store. Then
-copy the files from `out` into place while the server is stopped (or the world closed).
+`--path` takes a file, a folder (everything in it) or a [pattern](#patterns), relative to the
+world or game folder, and can be given several times. `/level.dat` is only the world's own,
+while `level.dat` would also take a copy's further down. Region files that match are rebuilt
+whole. World files are in the world's store; mods, configs and other game files are in the
+environment store. Copy the files from `out` into place while the server is stopped (or the
+world closed). The command exits with status 1 if nothing matched.
 
 ### Part of a world
 
@@ -382,16 +446,27 @@ dragonbackup --store dragon_backups/world restore-chunks 42 world --blocks --fro
 dragonbackup --store dragon_backups/world restore-chunks 42 world --blocks --from -200,-200 --to 150,120
 ```
 
-puts back the chunks between two corners into the world folder, in place, and leaves the
-rest as it is now. Stop the server (or close the world) first. `--blocks` takes block
-coordinates (as on the F3 screen) instead of chunk coordinates, `--dimension` picks
-`the_nether`, `the_end` or a modded dimension, and `--dry-run` only reports. The region
-files it changes are copied to `world.chunk-restore-backup-<time>/` first. A dimension the
-rules made private is restored from the store's private part.
+This puts back the chunks between two corners into the world folder, in place, and leaves the
+rest as it is now. Stop the server (or close the world) first.
 
-A snapshot made by a chunk range backup (below) restores whole as the snapshot before it
-with the range's chunks from it; `restore-chunks` puts back only its chunks (it warns when
-asked for chunks outside them).
+- `--blocks` takes block coordinates (as on the F3 screen) instead of chunk coordinates;
+  every chunk the area touches is restored whole.
+- `--dimension` picks `the_nether`, `the_end`, a modded dimension's id (`mymod:mining`) or a
+  region folder (`DIM7/region`).
+- The entity and point-of-interest data of those chunks (Minecraft 1.17 and later) comes back
+  with the blocks; `--no-related` restores only the blocks.
+- The region files it changes are copied to `world.chunk-restore-backup-<time>/` first, and
+  `--dry-run` only reports what would change.
+- A dimension the rules made private is restored from the store's private part.
+
+It refuses chunks saved by a newer Minecraft version than the world's, which the game cannot
+read, and on Forge 1.7.10 chunks whose block ids mean other blocks in the world. It then exits
+with status 3; `--force` restores them anyway. Chunks from an older version are restored, and
+Minecraft upgrades them when it loads them.
+
+A snapshot made by a chunk range backup (below) restores whole as the snapshot before it, with
+the range's chunks from it. `restore-chunks` puts back only its chunks, and warns when asked
+for chunks outside them.
 
 ## Backing up without the mod
 
@@ -399,17 +474,44 @@ asked for chunks outside them).
 dragonbackup --store backups/survival backup /srv/survival/world --environment /srv/survival
 ```
 
-backs up a world folder (and its game folder) the way the mods do, for example a vanilla
+This backs up a world folder (and its game folder) the way the mods do, for example a vanilla
 server's, from a script. Back up a world nothing is writing to: stop the server, or run
-`save-off` and `save-all flush` first and `save-on` after. `--no-environment` backs up
-only the world. The same ignore rules apply ([what is backed up](what-is-backed-up.md)).
-`--note` keeps a note with the snapshot.
+`save-off` and `save-all flush` first and `save-on` after. `--no-environment` backs up only
+the world. One of the two must be given.
 
-Like the mods' backups, it keeps 1 GB (or a tenth of what it backs up, if more) free on the
-store's disk: it refuses to start with less free, and stops before leaving less, making no
-snapshot ([when the disk is nearly full](storage.md#when-the-disk-is-nearly-full)).
-`--keep-free 5GB` keeps another amount, and `--keep-free 0` none. If the disk fills
+| Option | What it does |
+|---|---|
+| `--environment DIR` | Also back up this game folder, into the environment store, linked to the world snapshot |
+| `--environment-store DIR`, `--environment-name N` | Where the environment store is (default: `_environments/<name>` next to the world store) and its name (default: the folder's name) |
+| `-n N`, `--name N` | A name for the snapshot, shown by `list` |
+| `--note TEXT` | A note kept with the snapshot |
+| `--keep-free SIZE` | Space to keep free on the store's disk, such as `5GB` (default: 1 GB, or a tenth of what is backed up if more; `0`: none) |
+| `--mirror DIR` | Afterwards, bring a [mirror](storage.md#mirrors) of the store up to date in `DIR` (repeatable) |
+| `--read-all` | Read every file, also those unchanged in size and time (see below) |
+| `--diff-threshold F` | Keep a diff only if it is smaller than F times the whole chunk or file (default 0.5, as the setting `diffThreshold`) |
+| `--disable-diffs` | Store changed chunks and files whole instead of as diffs |
+| `--keep-cut-off` | If the backup before this one was cut off, keep what it wrote as a partial snapshot instead of deleting it |
+| `--from`, `--to`, `--blocks`, `--dimension` | Back up only the chunks between two corners (below) |
+| `--exclude`, `--include`, `--private`, `--policy-file` and their `--environment-` forms | Rules ([rule order](#rule-order)) |
+
+Like the mods' backups, it keeps space free on the store's disk. It refuses to start with less
+free, and stops before leaving less, making no snapshot
+([when the disk is nearly full](storage.md#when-the-disk-is-nearly-full)). If the disk fills
 anyway, the backup stops the same way and says the disk is full, with how much is free.
+
+Files whose size and modification time are as the last backup found them are not read again,
+except a 24th of their bytes at each backup (the files read longest ago), so each is read
+again within about 24 backups. `--read-all` reads them all
+([files not read again](java-engine.md#files-not-read-again)).
+
+```bash
+dragonbackup --store backups/survival backup /srv/survival/world --blocks --from -200,-200 --to 150,120
+```
+
+This backs up only the chunks between two corners: a chunk range backup, as
+`/dragonbackup start chunks` makes. The snapshot lists the rest of the world as the snapshot
+before it had it. `--dimension` works as for `restore-chunks`. A chunk range backup has no
+environment.
 
 ### Rule order
 
@@ -419,36 +521,26 @@ this order:
 1. the built-in defaults for a world or a game folder;
 2. `--policy-file` (the mods pass their shared `world-backup.txt` or
    `environment-backup.txt` here);
-3. the folder's own rules: `.dragonbackupignore` (from early development versions), then
-   `dragonbackup/rules/backup.txt`, each from top to bottom;
+3. the folder's own rules, `dragonbackup/rules/backup.txt`, from top to bottom;
 4. every `--exclude`, then every `--include` (a `!` rule), then every `--private` (a `?`
    rule), in the order given within each kind.
 
 The kinds keep this order however the options are typed: `--private logs/ --exclude logs/`
-still backs logs up privately, since `--private` comes last. Options come after every
-rule file, so `--exclude` leaves a path out even where a rule file takes it back with `!`
-or backs it up privately. The store itself is always left out, as are the four names in
-[what is backed up](what-is-backed-up.md). `--environment-exclude`,
-`--environment-include`, `--environment-private` and `--environment-policy-file` work the
-same way for the game folder. Patterns given as options are [patterns](#patterns) without
-rule-file marks: a leading `?` or `>` is refused (`--private` is for the first; links to
-follow go in a rule file).
-
-```bash
-dragonbackup --store backups/survival backup /srv/survival/world --blocks --from -200,-200 --to 150,120
-```
-
-backs up only the chunks between two corners (a chunk range backup, as
-`/dragonbackup start chunks` makes): the snapshot lists the rest of the world as the
-snapshot before it had it. `--dimension` works as for `restore-chunks`.
+still backs logs up privately, since `--private` comes last. Options come after every rule
+file, so `--exclude` leaves a path out even where a rule file takes it back with `!` or backs
+it up privately. The store itself is always left out, as are the four names in
+[what is backed up](what-is-backed-up.md#what-is-left-out-by-default).
+`--environment-exclude`, `--environment-include`, `--environment-private` and
+`--environment-policy-file` work the same way for the game folder. Patterns given as options
+are [patterns](#patterns) without rule-file marks: a leading `?` or `>` is refused (`--private`
+is for the first; links to follow go in a rule file).
 
 ## Importing old backups
 
-`import` turns backups you already have (folders of world copies, zip and other archives,
-or links to them) into one store, oldest first. Every snapshot is checked against its
-source before the next one starts, and the store takes a fraction of the space of the
-copies: in one real import, 431 copies of a modded server's world (2,380 GiB in all)
-became a 6.9 GiB store
+`import` turns backups you already have (folders of world copies, zip and other archives, or
+links to them) into one store, oldest first. Every snapshot is checked against its source
+before the next one starts, and the store takes a fraction of the space of the copies. In one
+real import, 431 copies of a modded server's world (2,380 GiB in all) became a 6.9 GiB store
 ([details](java-engine.md#six-years-of-a-modded-server)).
 
 ```bash
@@ -464,101 +556,111 @@ dragonbackup --store imported/survival import --sources-file links.txt --restore
   - `http(s)` links to either;
   - `--sources-file` lists one per line (`#` starts a comment).
 - **Finding the world:** the world is the shallowest folder holding `level.dat` (or only
-  `level.dat_old`, as a copy made while the game was writing `level.dat` again has); if several
-  are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world PATH`
-  picks one, and the others are imported into their own stores.
+  `level.dat_old`, as a copy made while the game was writing `level.dat` again has). If
+  several are equally shallow (a Bukkit server's `world`, `world_nether`, ...), `--world
+  PATH` picks one, and the others are imported into their own stores. `--world-name` sets
+  the world name recorded in the snapshots.
 - **Environments** (the game folder around a world: mods, configs, server files):
   - `--environments ENV...` lists environment sources (folders, archives or links) that
     pair with the world sources by position: the first with the first world, and so on.
     It takes every value up to the next option, so it comes after the worlds. `-` (or an
-    empty value) stands for no environment at that position, and `-` among the worlds
-    for an environment without a world. Environments and worlds left over on either side
-    are imported on their own. `--environment-sources-file` lists them one per line, with
-    `-` or an empty line for a gap.
+    empty value) stands for no environment at that position, and `-` among the worlds for
+    an environment without a world. Environments and worlds left over on either side are
+    imported on their own. `--environment-sources-file` lists them one per line, with `-`
+    or an empty line for a gap.
   - `--environment ENV` (repeatable) adds an environment imported on its own.
   - An environment naming the same folder or archive as its world is that folder (or the
     archive's single top-level folder), without the world. Environment snapshots go to
     `_environments/<name>` next to the store (or `--environment-store`), named after the
-    first environment folder (or `--environment-name`), as `backup --environment` does,
-    and a paired one is linked to its world snapshot.
-  - Their ignore rules are those of environment backups, changed with
-    `--environment-exclude`, `--environment-include`, `--environment-policy-file` and each
-    folder's own `dragonbackup/rules/backup.txt`; the store and the import's own files are left out.
+    first environment folder (or `--environment-name`), as `backup --environment` does, and
+    a paired one is linked to its world snapshot.
+  - Their rules are those of environment backups, changed with `--environment-exclude`,
+    `--environment-include`, `--environment-private`, `--environment-policy-file` and each
+    folder's own `dragonbackup/rules/backup.txt`; the store and the import's own files are
+    left out.
   - Imported snapshots do not record the source as the place to restore the environment to,
     so an in-game restore never writes into an archive.
 - **Order** (`--sort`):
-  - `saved` (the default) orders by when the game last saved each world (`LastPlayed` in
-    its `level.dat`), read without extracting: folders, `.zip`, `.tar` and `.tar.gz` files
-    in place, and `.zip` links from servers that send byte ranges (only the zip's directory
-    and `level.dat` are fetched). Other sources (other archives or links) need
-    `--sort given`. An environment without a world sorts by its newest file.
+  - `saved` (the default) orders by when the game last saved each world (`LastPlayed` in its
+    `level.dat`), read without extracting: folders, `.zip`, `.tar` and `.tar.gz` files in
+    place, and `.zip` links from servers that send byte ranges (only the zip's directory and
+    `level.dat` are fetched). Other sources (other archives or links) need `--sort given`. An
+    environment without a world sorts by its newest file.
   - Region files can change without `level.dat` being saved (chunks saved as they unload
-    between autosaves, a server stopped without saving), so worlds with the same
+    between autosaves, a server stopped without saving). So worlds with the same
     `LastPlayed` are ordered by the newest chunk save time in their region files (not read
     from links), then by their newest file's modification time, then as given. Tied worlds
     with different contents that only the given order could place get a warning.
   - `given` keeps the order given.
   - A world saved earlier than the one before it gets a warning.
 - **Snapshots:** each is named after its source's file or folder name without the archive
-  suffix (`Backup-world-2021-12-3` for `.../Backup-world-2021-12-3.zip`); sources that share
+  suffix (`Backup-world-2021-12-3` for `.../Backup-world-2021-12-3.zip`). Sources that share
   a name also get the folders where their paths differ, with the folders they share after
   that shown as `...` (`monthly.2/.../world` for `/backups/monthly.2/srv/world`). Each is
   dated when its world was saved, not when it was imported. A source identical to the one
   before it is reported as `unchanged` and costs only a few kilobytes.
 - **Checks:**
-  - Each snapshot is validated against its source before the next one starts (the check
-    the mods run after every backup).
-  - `--restore-check` also restores it in memory and compares every file with the
-    source, region files chunk by chunk, byte for byte; nothing is written to disk.
-    Region files and files whose entries are the same as in the previous snapshot, which
-    passed this check, are not restored again: validation has already matched them to
-    the same hashes.
+  - Each snapshot is validated against its source before the next one starts (the check the
+    mods run after every backup).
+  - `--restore-check` also restores it in memory and compares every file with the source,
+    region files chunk by chunk, byte for byte; nothing is written to disk. Region files and
+    files whose entries are the same as in the previous snapshot, which passed this check,
+    are not restored again: validation has already matched them to the same hashes.
   - At the end, `verify all --deep` checks the whole store (and the environment store).
   - The first failure stops the import with exit status 1, and a failed download is kept.
   - Sources that cannot be read, such as an empty file, are listed with the reason before
     anything is imported (with `--sort given`, when their turn comes). `--skip-unreadable`
-    imports the rest instead and lists them as warnings and in the report (`"skipped"`);
-    when only one source of a world and environment pair cannot be read, the other is still
+    imports the rest instead and lists them as warnings and in the report (`"skipped"`).
+    When only one source of a world and environment pair cannot be read, the other is still
     imported on its own.
-- **Cut-off zips:** a zip copied while it was still being written ends early. Everything
-  in it before the cut is whole, and is imported as a partial snapshot, named `Partial:
-  cut-off zip (...)`. What the zip lost is listed as it was in the snapshot before (as a
-  [chunk range backup](java-engine.md#chunk-range-backups) lists the rest of the world), so the next
-  snapshot is stored as small as usual; a region file the cut falls in keeps its whole
-  chunks. Nothing tells a file the zip lost from one deleted since, so a partial snapshot is
-  not restored unless you ask (`restore --allow-partial`; never in game), and the store's
-  log lists exactly what the zip held. `restore-files` restores its files one by one. What
-  was read of any other file the cut falls in is kept as `.dragonbackup-partial/<path>`,
-  restored only by `restore-files --path /.dragonbackup-partial/`. `--no-partial` treats
-  cut-off zips as unreadable instead.
-- **Warnings:** paths the ignore rules leave out (a mod's `backup/` folder, for example),
-  sources out of order or tied, and damaged region files (kept as ordinary files, see
-  [validation](validation.md)) go to the terminal and the store's log. `--exclude`,
-  `--include`, `--policy-file` and each world's own `dragonbackup/rules/backup.txt` change
-  the rules as for `backup`.
+- **Cut-off zips:** a zip copied while it was still being written ends early. Everything in
+  it before the cut is whole, and is imported as a partial snapshot, named `Partial: cut-off
+  zip (...)`. What the zip lost is listed as it was in the snapshot before (as a
+  [chunk range backup](java-engine.md#chunk-range-backups) lists the rest of the world), so
+  the next snapshot is stored as small as usual; a region file the cut falls in keeps its
+  whole chunks. Nothing tells a file the zip lost from one deleted since, so a partial
+  snapshot is not restored unless you ask (`restore --allow-partial`; never in game), and
+  `private/logs/partial-snapshot-<number>.json` in the store lists exactly what the zip held.
+  `restore-files` restores its files one by one. What was read of any other file the cut
+  falls in is kept as `.dragonbackup-partial/<path>`, restored only by
+  `restore-files --path /.dragonbackup-partial/`. `--no-partial` treats cut-off zips as
+  unreadable instead.
+- **Warnings:** paths the rules leave out (a mod's `backup/` folder, for example), sources out
+  of order or tied, and damaged region files (kept as ordinary files, see
+  [validation](validation.md#what-byte-exact-means)) go to the terminal and the store's log.
+  `--exclude`, `--include`, `--private`, `--policy-file` and each world's own
+  `dragonbackup/rules/backup.txt` change the rules as for `backup`.
 - **Files:**
   - Local sources are only read.
-  - Downloads and extracted copies go to `--temp-base` (by default
-    `.<store name>-import` next to the store) and are deleted once their snapshot is valid.
+  - Downloads and extracted copies go to `--temp-base` (by default `.<store name>-import`
+    next to the store) and are deleted once their snapshot is valid.
 - **Resuming:** running the same command again skips sources already imported, so an
   interrupted import continues where it stopped.
-- **Report:** `--report` appends one JSON line per snapshot (sizes, timings, ignored
-  paths, backup statistics, and the environment snapshot's).
+- **Report:** `--report` appends one JSON line per snapshot (sizes, timings, ignored paths,
+  backup statistics, and the environment snapshot's).
 
 ## Moving stores between computers
 
-A store is an ordinary folder: copy it whole (while no backup is running) and point
-`--store` or the mod's `backupStore` at the copy. Its `private` folder holds this
-computer's paths, who made each backup and the private part of the backups (see
-[sharing backups](what-is-backed-up.md#sharing-backups)); a copy without it still restores, without
-the private files. Stores work the same on Windows, macOS
-and Linux, and can move between them. One limit: Windows cannot hold some file names that
-Linux and macOS allow (names containing `<>:"|?*`, ending in a dot or space, or device
-names such as `aux.txt`). Restoring on Windows a store made elsewhere skips such files,
-names each one, and reports the restore as failed; restore those on Linux or macOS.
+A store is an ordinary folder: copy it whole (while no backup is running) and point `--store`
+or the mod's `backupStore` at the copy. Its `private` folder holds this computer's paths, who
+made each backup and the private part of the backups
+([sharing backups](what-is-backed-up.md#sharing-backups)); a copy without it still restores,
+without the private files.
+
+Stores work the same on Windows, macOS and Linux, and can move between them, with one limit.
+Windows cannot hold some file names that Linux and macOS allow: names containing `<>:"|?*`,
+names ending in a dot or space, and device names such as `aux.txt`. Restoring on Windows a
+store made elsewhere skips such files, names each one, and reports the restore as failed;
+restore those on Linux or macOS.
 
 ## Exit status
 
-`0` success, `1` failure (with the reason on the terminal), `2` a usage error (or, for
-the mods' `mod-backup`, a validation failure), `3` `restore-chunks` refused chunks
-(see `help restore-chunks`). Errors are printed even with `-q`.
+| Status | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Failure, with the reason on the terminal (a check that found a problem, a restore that failed, nothing matched) |
+| `2` | A usage error: an unknown command or option, a missing argument, a folder that is not a store. For the backups the mods run, a validation failure |
+| `3` | `restore-chunks` refused chunks (a newer Minecraft version; block ids that differ). For the mods' restores, a restore that waits for the game to close |
+
+The commands the mods and the plugin run themselves (`mod-backup` and others) are described in
+[the mod interface](mod-interface.md).

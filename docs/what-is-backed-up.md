@@ -65,8 +65,9 @@ defaults listed:
 | `<world>/dragonbackup/rules/backup.txt` | That world's backups, after `world-backup.txt` |
 
 On Bukkit servers the first two are in `plugins/DragonBackup/rules/`. A world's own rules are
-backed up with it, so they travel with the world (on Bukkit, worlds whose dimensions are in
-separate folders use only the shared file).
+backed up with it, so they travel with the world. On Bukkit each world folder (`world`,
+`world_nether`, ...) may have its own, read when it exists; the plugin creates it only in the
+main world.
 
 Rules use the syntax of `.gitignore` files: one pattern per line.
 

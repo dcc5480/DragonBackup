@@ -44,8 +44,7 @@ Back up:
 
 Options for every command:
   --store STORE    The store to use (default: ./dragon_backups)
-  -q, --quiet      Print only results, warnings and errors (no progress line while
-                   backup, restore or validate runs in a terminal)
+  -q, --quiet      Print only results, warnings and errors (no progress line)
   --threads N      Worker threads (default: the number of CPU cores, at most 8)
   --priority P     normal, below-normal or lowest: the priority of the engine's threads,
                    where the system honors Java thread priorities (Windows; elsewhere,
@@ -284,8 +283,8 @@ stays as an empty placeholder and what was built on it is computed again, so eve
 remaining snapshot restores exactly. Deleted data is overwritten, and the store is then
 compacted if its disk has room. Snapshot numbers are not used again.
 
-An environment snapshot that a world snapshot links to is kept unless --force: delete the
-world snapshot first.
+Deleting an environment snapshot that a world snapshot links to is refused, deleting
+nothing, unless --force: delete the world snapshot first.
 
 Options:
   --force          Delete environment snapshots that world snapshots link to
@@ -403,8 +402,6 @@ world folder with OUTPUT. In-game restores (/dragonbackup restore) do this for y
 back up the current world first.
 
 Options:
-  -r, --region KEY         Restore only this region file, as named in the store
-                           (for example region/r.0.0.mca; repeatable)
   --restore-environment    Also restore the linked environment snapshot
   --confirm                Needed to restore an environment snapshot (with
                            --restore-environment, or from an environment store): mods
@@ -532,8 +529,9 @@ Options:
   --diff-threshold F       Keep a diff only if it is smaller than F times the whole
                            chunk or file (default 0.5)
   --read-all               Read every file, even those whose size and modification time
-                           are as the last backup found them (by default those are read
-                           again only once a day, or if modified shortly before it)
+                           are as the last backup found them (by default a backup reads
+                           a 24th of those bytes, the files read longest ago, so each is
+                           read again within about 24 backups)
   --keep-cut-off           If the backup before this one was cut off before it finished,
                            keep what it wrote as a partial snapshot ("Partial: cut-off
                            backup": the snapshot before it with what it wrote; restored

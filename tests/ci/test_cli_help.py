@@ -73,6 +73,27 @@ def test_usage_errors():
     assert proc.returncode == 2 and 'no command given' in proc.stderr
 
 
+def test_a_mistyped_option_is_refused(tmp_path):
+    """Not taken as a flag nothing reads: --keepfree 5GB would otherwise back up without
+    keeping 5 GB free."""
+    world = tmp_path / 'world'
+    world.mkdir()
+    proc = cli('--store', str(tmp_path / 'store'), 'backup', str(world), '--no-environment', '--keepfree', '5GB')
+    assert proc.returncode == 2 and 'unknown option --keepfree' in proc.stderr, proc.stderr
+    assert not (tmp_path / 'store').exists()
+
+
+def test_the_help_and_the_docs_name_only_options_the_tool_knows():
+    source = MAIN.read_text()
+    known = set(re.findall(r'"(-[-a-z]+)"', source[source.index('VALUE_OPTIONS = '):source.index('RULE_PATTERN_OPTIONS =')]))
+    known |= set(re.findall(r'"(-[-a-z]+)"', source[source.index('LIST_OPTIONS = '):source.index('private static Args parse')]))
+    help_text = (REPO / 'core' / 'src' / 'main' / 'resources' / 'dragonbackup' / 'cli-help.txt').read_text()
+    docs = (REPO / 'docs' / 'command-line.md').read_text()
+    for name, text in (('cli-help.txt', help_text), ('command-line.md', docs)):
+        named = set(re.findall(r'(?<![\w-])(--[a-z][a-z-]*[a-z])', text))
+        assert named and not named - known, (name, sorted(named - known))
+
+
 def test_reading_commands_create_no_store(tmp_path):
     folder = tmp_path / 'dragon_backups'
     world = tmp_path / 'world'

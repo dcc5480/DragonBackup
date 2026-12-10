@@ -152,15 +152,25 @@ public final class Main {
     private static final List<String> VALUE_OPTIONS = Arrays.asList(
             "--store", "--threads", "--name", "-n", "--diff-threshold", "--exclude", "--include", "--seconds",
             "--policy-file", "--environment", "--environment-store", "--environment-name", "--environment-exclude",
-            "--environment-include", "--environment-policy-file", "--region", "-r", "--from", "--to", "--dimension",
+            "--environment-include", "--environment-policy-file", "--from", "--to", "--dimension",
             "--world-path", "--additional-world-path", "--store-path", "--restore-path", "--world-name", "--notify-failure-path",
             "--environment-path", "--environment-store-path", "--environment-restore-path", "--mod-loader",
-            "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output", "--environment-source",
+            "--mod-version", "--mod-minecraft-version", "--progress-file", "--environment-output",
             "--source-path", "--dest-path", "--snapshot-kind", "--backup-policy-file", "--restore-policy-file", "--exclude-path",
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
             "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
             "--mirror", "--verify-every-hours", "--priority");
+    /**
+     * Options without a value. Any other option is refused, so that a mistyped one (say
+     * --keepfree 5GB) is not taken as a flag nothing reads. --validate is the mods' default.
+     */
+    private static final List<String> FLAG_OPTIONS = Arrays.asList(
+            "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
+            "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--no-compact",
+            "--no-environment", "--no-partial", "--no-related", "--no-validate", "--validate", "--quiet", "-q", "--random",
+            "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable", "--undo", "--verbose", "-v",
+            "--help", "-h", "--version");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
     private static final List<String> RULE_PATTERN_OPTIONS = Arrays.asList("--exclude", "--include", "--private",
             "--environment-exclude", "--environment-include", "--environment-private");
@@ -195,6 +205,9 @@ public final class Main {
                 }
                 a.options.computeIfAbsent(name, k -> new ArrayList<>()).add(value);
             } else if (s.startsWith("-") && s.length() > 1 && !isNumber(s)) {
+                if (!FLAG_OPTIONS.contains(s)) {
+                    throw new UsageException("unknown option " + s + " (\"help COMMAND\" lists a command's options)");
+                }
                 a.options.computeIfAbsent(s, k -> new ArrayList<>());
             } else {
                 a.positional.add(s);

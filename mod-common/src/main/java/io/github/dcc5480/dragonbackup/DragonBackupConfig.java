@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 
 /**
  * Configuration for the DragonBackup mod.
@@ -21,19 +20,12 @@ import java.nio.file.StandardCopyOption;
  */
 public class DragonBackupConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    // Rule files, in <mod directory>/rules/ (gitignore syntax). Early development versions kept
-    // them as dot files in the mod directory; they are moved once.
+    // Rule files, in <mod directory>/rules/ (gitignore syntax).
     private static final String RULES_DIRECTORY = "rules";
     private static final String WORLD_POLICY_FILE_NAME = "world-backup.txt";
     private static final String ENVIRONMENT_POLICY_FILE_NAME = "environment-backup.txt";
     private static final String WORLD_RESTORE_POLICY_FILE_NAME = "world-restore.txt";
     private static final String ENVIRONMENT_RESTORE_POLICY_FILE_NAME = "environment-restore.txt";
-    private static final String[][] LEGACY_RULE_FILES = {
-        {".dragonbackupignore", WORLD_POLICY_FILE_NAME},
-        {".dragonbackupignore.environment", ENVIRONMENT_POLICY_FILE_NAME},
-        {".dragonbackupignore.restore", WORLD_RESTORE_POLICY_FILE_NAME},
-        {".dragonbackupignore.environment.restore", ENVIRONMENT_RESTORE_POLICY_FILE_NAME},
-    };
     /** A world's own rules (core's ScanPolicy.FOLDER_RULES, Preserve.FOLDER_RESTORE_RULES). */
     private static final String WORLD_OWN_RULES = "dragonbackup/rules/backup.txt";
     private static final String WORLD_OWN_RESTORE_RULES = "dragonbackup/rules/restore.txt";
@@ -322,8 +314,6 @@ public class DragonBackupConfig {
     // the link stays. Rules in a world's or game folder's own rule files never count. Only
     // for links you made yourself.
     public boolean restoreThroughLinks = false;
-    // Before 2026-11: true is linkedWorlds "on". Read once, then left out of the file.
-    private Boolean restoreLinkedWorlds;
     public boolean autoPruneTempCopies = true;
     public boolean backupAllWorldsBeforeEnvironmentRestore = true;
     public boolean allowBackupsInHardcore = false;
@@ -354,13 +344,7 @@ public class DragonBackupConfig {
             return instance;
         }
 
-        Path configDir = configDirectory;
-        Path legacyConfigFile = configDir.resolve("dragonbackup.json");
-        Path configFile = getConfigFilePath(configDir);
-        migrateLegacyConfigIfNeeded(legacyConfigFile, configFile);
-        if (!Files.exists(configFile) && Files.exists(legacyConfigFile)) {
-            configFile = legacyConfigFile;
-        }
+        Path configFile = getModDirectory().resolve("dragonbackup.json");
         configFilePath = configFile;
 
         if (Files.exists(configFile)) {
@@ -369,10 +353,6 @@ public class DragonBackupConfig {
                 if (instance == null) {
                     instance = new DragonBackupConfig();
                 }
-                if (Boolean.TRUE.equals(instance.restoreLinkedWorlds) && "off".equals(instance.linkedWorlds)) {
-                    instance.linkedWorlds = "on";
-                }
-                instance.restoreLinkedWorlds = null;
                 Log.info("Loaded DragonBackup config from: {}", configFile);
                 ensureDefaultPolicyFiles();
                 instance.save();
@@ -407,9 +387,6 @@ public class DragonBackupConfig {
 
     private static void ensureDefaultPolicyFiles() {
         try {
-            for (String[] names : LEGACY_RULE_FILES) {
-                moveIfMissing(getModDirectory().resolve(names[0]), getRulesDirectory().resolve(names[1]));
-            }
             writePolicyFileIfMissing(getWorldPolicyFile(), WORLD_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getEnvironmentPolicyFile(), ENVIRONMENT_POLICY_TEMPLATE);
             writePolicyFileIfMissing(getWorldRestorePolicyFile(), WORLD_RESTORE_POLICY_TEMPLATE);
@@ -419,44 +396,17 @@ public class DragonBackupConfig {
         }
     }
 
-    /**
-     * Creates a world's own rule files (and moves its rule files from before they moved into
-     * dragonbackup/rules/). Run before each backup and restore of the world.
-     */
+    /** Creates a world's own rule files. Run before each backup and restore of the world. */
     public static void ensureWorldRuleFiles(Path worldRoot) {
         if (worldRoot == null) {
             return;
         }
         try {
-            moveIfMissing(worldRoot.resolve(".dragonbackupignore"), worldRoot.resolve(WORLD_OWN_RULES));
-            moveIfMissing(worldRoot.resolve(".dragonbackupignore.restore"), worldRoot.resolve(WORLD_OWN_RESTORE_RULES));
             writePolicyFileIfMissing(worldRoot.resolve(WORLD_OWN_RULES), WORLD_OWN_RULES_TEMPLATE);
             writePolicyFileIfMissing(worldRoot.resolve(WORLD_OWN_RESTORE_RULES), WORLD_OWN_RESTORE_RULES_TEMPLATE);
         } catch (IOException e) {
             Log.warn("Could not create the world's rule files in {}: {}", worldRoot, e.getMessage());
         }
-    }
-
-    /**
-     * Moves a rule file from its old name. One holding only comments (an untouched template)
-     * has no rules: it is deleted, and the current template is written instead.
-     */
-    private static void moveIfMissing(Path from, Path to) throws IOException {
-        if (!Files.isRegularFile(from) || Files.exists(to)) {
-            return;
-        }
-        boolean rules = false;
-        for (String line : Files.readAllLines(from, StandardCharsets.UTF_8)) {
-            String t = line.trim();
-            rules |= !t.isEmpty() && !t.startsWith("#");
-        }
-        if (!rules) {
-            Files.delete(from);
-            return;
-        }
-        Files.createDirectories(to.getParent());
-        Files.move(from, to);
-        Log.info("Moved DragonBackup rule file {} to {}", from, to);
     }
 
     private static String buildPolicyTemplate(String title, String description, String[] defaultPatterns, String exampleLine) {
@@ -472,24 +422,6 @@ public class DragonBackupConfig {
         builder.append("# Example:\n");
         builder.append(exampleLine).append("\n");
         return builder.toString();
-    }
-
-    private static Path getConfigFilePath(Path configDir) {
-        return getModDirectory().resolve("dragonbackup.json");
-    }
-
-    private static void migrateLegacyConfigIfNeeded(Path legacyConfigFile, Path newConfigFile) {
-        if (!Files.exists(legacyConfigFile) || Files.exists(newConfigFile)) {
-            return;
-        }
-
-        try {
-            Files.createDirectories(newConfigFile.getParent());
-            Files.move(legacyConfigFile, newConfigFile, StandardCopyOption.REPLACE_EXISTING);
-            Log.info("Moved legacy DragonBackup config from {} to {}", legacyConfigFile, newConfigFile);
-        } catch (IOException e) {
-            Log.warn("Failed to move legacy DragonBackup config from {} to {}: {}", legacyConfigFile, newConfigFile, e.getMessage());
-        }
     }
 
     private static void writePolicyFileIfMissing(Path path, String content) throws IOException {
@@ -510,8 +442,7 @@ public class DragonBackupConfig {
     public synchronized void save() {
         Path configFile = configFilePath;
         if (configFile == null) {
-            Path configDir = configDirectory;
-            configFile = getConfigFilePath(configDir);
+            configFile = getModDirectory().resolve("dragonbackup.json");
             configFilePath = configFile;
         }
 

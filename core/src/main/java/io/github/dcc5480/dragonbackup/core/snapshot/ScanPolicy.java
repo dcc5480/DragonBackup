@@ -15,14 +15,12 @@ import java.util.regex.Pattern;
 /**
  * Which paths a backup skips, using gitignore semantics (as the pathspec library's
  * "gitignore" matcher, whose test vectors CoreFormatsTest checks): the last matching pattern wins and "!" negates. Built from
- * default patterns, .dragonbackupignore files, extra patterns and excluded paths (the store
- * itself, world folders inside an environment, ...).
+ * default patterns, rule files, extra patterns and excluded paths (the store itself, world
+ * folders inside an environment, ...).
  */
 public final class ScanPolicy {
     /** A folder's own rules (a world's, or a game folder's), backed up with it. */
     public static final String FOLDER_RULES = "dragonbackup/rules/backup.txt";
-    /** The name of a folder's own rules before they moved into dragonbackup/rules/ (still read). */
-    public static final String DEFAULT_POLICY_FILE = ".dragonbackupignore";
     public static final List<String> DEFAULT_SHARED_PATTERNS = Collections.unmodifiableList(Arrays.asList(
             "dragon_backups/", ".temp-copies/", "_environments/",
             "[Bb]ackup/", "[Bb]ackups/",
@@ -118,9 +116,7 @@ public final class ScanPolicy {
 
     /**
      * The policy a backup uses: defaults, then a rule file (the mods' shared one), then the
-     * folder's own rules (root/dragonbackup/rules/backup.txt, and root/.dragonbackupignore as
-     * older versions named them)
-     * and an optional extra policy file, then --exclude / --include patterns, then paths.
+     * folder's own rules (root/dragonbackup/rules/backup.txt) and an optional extra policy file, then --exclude / --include patterns, then paths.
      */
     public static ScanPolicy build(Path root, List<String> basePatterns, Path storePath, List<String> exclude,
                                    List<String> include, Path policyFile, List<Path> extraExcludePaths) {
@@ -149,11 +145,9 @@ public final class ScanPolicy {
             files.add(policyFile);
         }
         // The folder's own rules come last, so they override the shared ones.
-        for (String name : new String[]{DEFAULT_POLICY_FILE, FOLDER_RULES}) {
-            Path own = root.resolve(name);
-            if (Files.exists(own)) {
-                files.add(own);
-            }
+        Path own = root.resolve(FOLDER_RULES);
+        if (Files.exists(own)) {
+            files.add(own);
         }
         List<Path> excludes = new ArrayList<>();
         if (storePath != null) {
@@ -267,8 +261,8 @@ public final class ScanPolicy {
     }
 
     /**
-     * ">" rules in the folder's own rule files (root/dragonbackup/rules/backup.txt,
-     * root/.dragonbackupignore), which are left out: a world (or game folder) from someone
+     * ">" rules in the folder's own rule file (root/dragonbackup/rules/backup.txt), which are
+     * left out: a world (or game folder) from someone
      * else brings those files, and a link in it with such a rule would have backups read
      * whatever it leads to (another folder of yours, or the whole drive). Only the shared
      * rule files go through links (command-line patterns refuse rule-file marks).
@@ -288,13 +282,7 @@ public final class ScanPolicy {
     }
 
     private static boolean isOwnRuleFile(Path root, Path file) {
-        Path f = file.toAbsolutePath().normalize();
-        for (String name : new String[]{DEFAULT_POLICY_FILE, FOLDER_RULES}) {
-            if (f.equals(root.resolve(name).toAbsolutePath().normalize())) {
-                return true;
-            }
-        }
-        return false;
+        return file.toAbsolutePath().normalize().equals(root.resolve(FOLDER_RULES).toAbsolutePath().normalize());
     }
 
     public Compiled compile(Path root) throws IOException {

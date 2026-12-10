@@ -591,9 +591,8 @@ def test_a_link_is_restored_through_with_restore_through_links(tmp_path, mc_vers
 def test_a_linked_world_is_backed_up_and_restored_only_when_allowed(tmp_path, mc_version):
     """The world folder is a link (on Windows a junction) to a folder elsewhere, which a
     link that came with a world or pack from someone else could choose. linkedWorlds "off": backups are
-    refused, naming the link; "backup": backed up through it, restores refused; "on" (or
-    restoreLinkedWorlds true, as before 2026-11): the folder the link leads to is restored,
-    and the link stays."""
+    refused, naming the link; "backup": backed up through it, restores refused; "on": the
+    folder the link leads to is restored, and the link stays."""
     server = TestServer(tmp_path / 'server', mc_version, mods=[built_fabric_mod_jar(mc_version), fabric_api_jar_for(mc_version)],
                         dragonbackup_config=TestServer.engine_config())
     with server:
@@ -631,14 +630,9 @@ def test_a_linked_world_is_backed_up_and_restored_only_when_allowed(tmp_path, mc
     finally:
         server.stop()
 
-    config = json.loads(config_file.read_text())
-    del config['linkedWorlds']
-    config['restoreLinkedWorlds'] = True
-    config_file.write_text(json.dumps(config, indent=2))
+    configure(linkedWorlds='on')
     server.start()
     try:
-        config = json.loads(config_file.read_text())
-        assert config.get('linkedWorlds') == 'on' and 'restoreLinkedWorlds' not in config, config
         server.command('dragonbackup restore 0')
         server.command('dragonbackup restore confirm')
         server.wait_for_exit(900)

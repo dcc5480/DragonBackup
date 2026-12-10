@@ -1055,8 +1055,8 @@ format 10 engine refuses a format 11 store, which it would restore without its l
 
 A rule starting with `>` names links (and junctions) to back up through instead
 (`ScanPolicy.Compiled.follows`; it leaves out or takes back nothing). Only the shared rule
-files (`--policy-file`) count (command-line patterns refuse rule-file marks): in the folder's own rule files
-(`dragonbackup/rules/backup.txt`, `.dragonbackupignore`) such rules are dropped and named in
+files (`--policy-file`) count (command-line patterns refuse rule-file marks): in the folder's own rule file
+(`dragonbackup/rules/backup.txt`) such rules are dropped and named in
 a warning (`ScanPolicy.ignoredFollows`), as a world from someone else brings those files and
 a link in it could lead anywhere. `SourceScan` walks what
 such a link leads to through the link's own path (`FileOps.walkThrough`, as `walkFileTree`

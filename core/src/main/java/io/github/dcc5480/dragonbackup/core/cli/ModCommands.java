@@ -1189,10 +1189,7 @@ final class ModCommands {
         Path writing = commandLine && emptyOrMissing(output) ? output : null;
         Path progressFile = path(a.one("--progress-file"));
         boolean restoreEnvironment = a.flag("--restore-environment");
-        Path environmentSource = path(a.one("--environment-source"));
         ProgressReporter progress = progressFile != null ? new ProgressReporter(progressFile) : null;
-        List<String> regions = new ArrayList<>(a.all("--region"));
-        regions.addAll(a.all("-r"));
         Long keepFree = Main.keepFree(a);
         Log.setupIfPresent(storePath, "restore");
         Map<String, Object> startArgs = new LinkedHashMap<>();
@@ -1210,7 +1207,7 @@ final class ModCommands {
                 err.println(partialRefusal(version, manifest));
                 return 1;
             }
-            Map<String, Object> linked = linkedEnvironment(manifest, environmentSource);
+            Map<String, Object> linked = linkedEnvironment(manifest);
             Object kind = manifest.getOrDefault("snapshot_kind", "world");
             if (("environment".equals(kind) || (restoreEnvironment && "world".equals(kind))) && !a.flag("--confirm")) {
                 if (meter != null) {
@@ -1255,7 +1252,7 @@ final class ModCommands {
             } catch (IllegalArgumentException e) {
                 throw new Main.UsageException("--outside-links: " + e.getMessage());
             }
-            Restorer.Result r = restorer.restore(version, output, regions.isEmpty() ? null : regions);
+            Restorer.Result r = restorer.restore(version, output, null);
             if (meter != null) {
                 meter.finish();
             }
@@ -1428,7 +1425,7 @@ final class ModCommands {
         }
     }
 
-    static Map<String, Object> linkedEnvironment(Map<String, Object> manifest, Path override) {
+    static Map<String, Object> linkedEnvironment(Map<String, Object> manifest) {
         Object meta = manifest.get("metadata");
         if (!(meta instanceof Map)) {
             return null;
@@ -1442,7 +1439,7 @@ final class ModCommands {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("version", ((Number) version).intValue());
         out.put("store_path", Paths.get((String) store));
-        Path root = override != null ? override : (m.get("linked_environment_root") instanceof String ? Paths.get((String) m.get("linked_environment_root")) : null);
+        Path root = m.get("linked_environment_root") instanceof String ? Paths.get((String) m.get("linked_environment_root")) : null;
         out.put("environment_root", root);
         out.put("environment_name", m.get("linked_environment_name") instanceof String ? m.get("linked_environment_name") : null);
         return out;
@@ -1965,7 +1962,7 @@ final class ModCommands {
     private static Path currentRuleFile(Map<String, Object> state, String key, String fallbackName, Path liveEnv, Path rollbackEnv) {
         Object raw = state.get(key);
         Path p = raw instanceof String && !((String) raw).isEmpty() ? real(Paths.get((String) raw))
-                : liveEnv.resolve("config").resolve("dragonbackup").resolve(fallbackName);
+                : liveEnv.resolve("config").resolve("dragonbackup").resolve("rules").resolve(fallbackName);
         return p.startsWith(liveEnv) ? rollbackEnv.resolve(liveEnv.relativize(p).toString()) : p;
     }
 
@@ -2608,13 +2605,11 @@ final class ModCommands {
         }
         // The current rule files (the mod names them), where they are once the current game
         // folder has become rollbackEnv.
-        Path worldRules = currentRuleFile(state, "world_backup_policy_file", ScanPolicy.DEFAULT_POLICY_FILE, liveEnv, rollbackEnv);
-        Path worldRestoreRules = currentRuleFile(state, "world_restore_policy_file", Preserve.DEFAULT_RESTORE_POLICY_FILE, liveEnv,
+        Path worldRules = currentRuleFile(state, "world_backup_policy_file", "world-backup.txt", liveEnv, rollbackEnv);
+        Path worldRestoreRules = currentRuleFile(state, "world_restore_policy_file", "world-restore.txt", liveEnv, rollbackEnv);
+        Path envRules = currentRuleFile(state, "environment_backup_policy_file", "environment-backup.txt", liveEnv, rollbackEnv);
+        Path envRestoreRules = currentRuleFile(state, "environment_restore_policy_file", "environment-restore.txt", liveEnv,
                 rollbackEnv);
-        Path envRules = currentRuleFile(state, "environment_backup_policy_file", ScanPolicy.DEFAULT_POLICY_FILE + ".environment",
-                liveEnv, rollbackEnv);
-        Path envRestoreRules = currentRuleFile(state, "environment_restore_policy_file",
-                Preserve.DEFAULT_ENVIRONMENT_RESTORE_POLICY_FILE, liveEnv, rollbackEnv);
         // Worlds restored together with the environment: their own restore handled them, so
         // the environment's must not carry the old world's files into them.
         List<Path[]> worlds = new ArrayList<>();

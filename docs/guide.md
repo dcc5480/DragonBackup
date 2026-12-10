@@ -379,4 +379,4 @@ it loads them.
 
 A player's inventory (`playerdata/<uuid>.dat`), a config file or a mod's data can be
 restored on its own with the command-line tool's `restore-files`, without touching the rest:
-see [the command-line guide](command-line.md#restoring-single-files).
+see [the command-line guide](command-line.md#single-files).
