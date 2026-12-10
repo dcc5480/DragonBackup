@@ -2,8 +2,9 @@
 whether Microsoft Defender's real-time scanning is what slows it (python tools/windows_speed.py).
 
 Times a first backup into a fresh store, a deep verify and a restore of WORLD (default: the
-first "large" world Sample Worlds/samples.json names that is on this machine (tools/samples.py),
-else the newest generated 1.21.11 world). With
+first "large" world Sample Worlds/samples.json names that is on this machine, else the one
+generate_series.py pregenerates for that role (tools/samples.py), else the newest generated
+1.21.11 series world). With
 --exclusion (as an administrator) it runs again as is, then with WORLD and the work folder
 excluded from Defender, and removes the exclusion afterwards. Only reads WORLD.
 """

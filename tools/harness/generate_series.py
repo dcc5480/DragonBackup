@@ -9,6 +9,14 @@ next snapshot. Output: Sample Worlds/Generated/<version>/gen-<i>/ (not in git).
     python3 tools/harness/generate_series.py 1.21.11 --snapshots 8
     python3 tools/harness/generate_series.py 1.14.1 1.16.5 --snapshots 8
     python3 tools/harness/generate_series.py 1.21.11 --snapshots 32 --name long
+    python3 tools/harness/generate_series.py 1.21.11 --snapshots 1 --name medium --radius 42
+
+--radius N (1.14 and later) generates every chunk within N chunks of the spawn before the
+first edits, as a pregenerator would: a square of 2N+1 chunks a side, plus a border of about
+13 chunks the game leaves part-made (1.21.11, 42: 90 MB in 2 minutes; 180: 1.3 GB in 25
+minutes; 320: 3.7 GB in 75 minutes). The worlds tools/samples.py falls back to for its roles are made so. The same seed gives the same terrain, but not the same bytes:
+chunks are generated on several threads, in an order that varies, and so are mobs and the
+times saved in each chunk, so tests take sizes and counts from the world they get.
 
 At least 4 snapshots are needed before any chunk has a diff-on-a-diff in the jump
 layout (diff n uses base n - lowbit(n): 1->0, 2->0, 3->2), and 8 for three layers.
@@ -16,6 +24,7 @@ layout (diff n uses base n - lowbit(n): 1->0, 2->0, 3->2), and 8 for three layer
 from __future__ import annotations
 
 import argparse
+import collections
 import random
 import shutil
 import sys
@@ -147,6 +156,58 @@ def edit_world(server: TestServer, profile: Profile, rng: random.Random, step: i
     time.sleep(rng.uniform(2, 5))  # let mobs wander and the world tick
 
 
+def pregeneration_squares(center: tuple, radius: int) -> list:
+    """Squares (x0, z0, x1, z1, in chunks, inclusive) of at most 16x16 chunks, what one
+    /forceload takes, that together cover every chunk within radius chunks of center (a
+    chunk), nearest first."""
+    cx, cz = center
+    squares = [(cx + x0, cz + z0, cx + min(x0 + 15, radius), cz + min(z0 + 15, radius))
+               for x0 in range(-radius, radius + 1, 16) for z0 in range(-radius, radius + 1, 16)]
+    return sorted(squares, key=lambda s: max(abs(s[0] + s[2] - 2 * cx), abs(s[1] + s[3] - 2 * cz)))
+
+
+def pregenerate(command, center_block: tuple, radius: int, in_flight: int = 8, save_every: int = 16,
+                stall_seconds: float = 300) -> int:
+    """Generates every chunk within radius chunks of center_block: forceloads a few squares at a
+    time (the server generates them on its own threads) and asks for each chunk with a test that
+    changes nothing until the server has it loaded in full, then lets the square go. Every
+    save_every squares let go it saves, so the chunks let go are written and dropped from memory
+    soon. Returns the number of chunks."""
+    pending = collections.deque(pregeneration_squares((center_block[0] >> 4, center_block[1] >> 4), radius))
+    total = (2 * radius + 1) ** 2
+    active, done, released = [], 0, 0
+    started = last_change = last_print = time.monotonic()
+    while pending or active:
+        while pending and len(active) < in_flight:
+            x0, z0, x1, z1 = square = pending.popleft()
+            command(f'forceload add {x0 * 16} {z0 * 16} {x1 * 16 + 15} {z1 * 16 + 15}')
+            active.append((square, {(x, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)}))
+        for square, waiting in list(active):
+            for x, z in sorted(waiting):  # up to the first not loaded yet: fewer commands while it works
+                if 'not loaded' in command(f'execute if block {x * 16} 64 {z * 16} minecraft:air').lower():
+                    break
+                waiting.discard((x, z))
+                done += 1
+                last_change = time.monotonic()
+            if not waiting:
+                x0, z0, x1, z1 = square
+                command(f'forceload remove {x0 * 16} {z0 * 16} {x1 * 16 + 15} {z1 * 16 + 15}')
+                active.remove((square, waiting))
+                released += 1
+                if released % save_every == 0:
+                    command('save-all')
+        now = time.monotonic()
+        if now - last_change > stall_seconds:
+            raise RuntimeError(f'pregeneration stalled: {done} of {total} chunks after {now - started:.0f} s')
+        if now - last_print > 15:
+            print(f'  pregenerated {done} of {total} chunks ({done / (now - started):.0f} a second)', flush=True)
+            last_print = now
+        if active:
+            time.sleep(0.5)
+    print(f'  pregenerated {total} chunks in {time.monotonic() - started:.0f} s', flush=True)
+    return total
+
+
 def snapshot(server: TestServer, profile: Profile, dest: Path):
     server.command('save-off')
     server.command('save-all' + profile.flush_arg)
@@ -158,15 +219,21 @@ def snapshot(server: TestServer, profile: Profile, dest: Path):
 
 
 def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server: bool = False,
-             extra_properties: dict | None = None):
+             extra_properties: dict | None = None, radius: int = 0):
     profile = Profile(mc_version)
+    if radius and not profile.has_forceload:
+        raise SystemExit(f'{mc_version}: --radius needs /forceload (1.14 and later)')
     out = OUT / mc_version / name
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(f'{mc_version}:{name}:{seed}')
     with tempfile.TemporaryDirectory(prefix='dragonbackup-gen-') as tmp:
       try:
-        props = {'level-seed': str(seed), 'spawn-protection': '0', **(extra_properties or {})}
-        server = TestServer(Path(tmp) / 'server', mc_version, loader='vanilla', properties=props)
+        # 1.21.2+ servers stop ticking 60 s after the last player leaves, which also stops
+        # unloading chunks: a pregeneration ran out of memory so. Older versions ignore the key.
+        props = {'level-seed': str(seed), 'spawn-protection': '0', 'pause-when-empty-seconds': '0',
+                 **(extra_properties or {})}
+        server = TestServer(Path(tmp) / 'server', mc_version, loader='vanilla', properties=props,
+                            memory='4G' if radius else '2G')
         with server:
             errors = []
             raw_command = server.command
@@ -187,6 +254,8 @@ def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server:
             data = level_data(server.world)
             center = (int(data.get('SpawnX', 0)), int(data.get('SpawnZ', 0)))
             surface_y = int(data.get('SpawnY', 70 if profile.minor < 18 else 72))
+            if radius:
+                pregenerate(raw_command, center, radius)
             if profile.has_forceload:
                 # Keep the whole edit area loaded (recent versions keep few spawn chunks).
                 reach = min(24 + snapshots * 8 + 4, 120)  # /forceload allows at most 256 chunks
@@ -220,6 +289,8 @@ def main():
     parser.add_argument('--seed', type=int, default=20260929)
     parser.add_argument('--property', action='append', default=[], metavar='KEY=VALUE',
                         help='extra server.properties entry, e.g. region-file-compression=lz4')
+    parser.add_argument('--radius', type=int, default=0, metavar='CHUNKS',
+                        help='generate every chunk within CHUNKS of the spawn first (1.14+)')
     parser.add_argument('--missing', action='store_true', help='only versions whose last snapshot is not there yet')
     args = parser.parse_args()
     for version in args.versions:
@@ -227,7 +298,7 @@ def main():
             print(f'{version}: already there')
             continue
         extra = dict(item.split('=', 1) for item in args.property)
-        path = generate(version, args.snapshots, args.name, args.seed, extra_properties=extra)
+        path = generate(version, args.snapshots, args.name, args.seed, extra_properties=extra, radius=args.radius)
         print(f'{version}: {args.snapshots} snapshots in {path}')
 
 

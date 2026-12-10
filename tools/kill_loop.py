@@ -13,7 +13,8 @@ so most kills land in the work and not in Java's start.
 
 server, singleplayer: a Fabric dedicated server, or a singleplayer game driven by the test
 autopilot (a window opens), on the medium-1.21.11 world (about 90 MB) Sample Worlds/samples.json
-names if this machine has it (tools/samples.py), else on a world the server generates.
+names, or the one generate_series.py pregenerates for that role, if this machine has either
+(tools/samples.py), else on a world the server generates.
 Each round writes a new token into the world (a marker block and a file) and into the game
 folder (a file in config/ and one in a folder of its own), then backs up, restores the world
 or restores the environment, and kills at a random moment: the game's JVM alone (its engine

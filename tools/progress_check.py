@@ -7,12 +7,14 @@ what it read as traces. Then core's ProgressEstimateTraceTest replays them throu
 estimate (ProgressEstimate): from the first minute on (or a quarter of an operation that is
 shorter), each estimate must be within a factor of 2 of the time that really remained (2.5
 for an operation under 30 s), on a first operation and with the rates measured on it. Default WORLD: the first "large" world
-Sample Worlds/samples.json names that is on this machine, with its environment (tools/samples.py).
-The generated series are too small to test it (a few seconds). Only reads WORLD.
+Sample Worlds/samples.json names that is on this machine, with its environment, else the 3.7 GB
+world generate_series.py pregenerates for that role (tools/samples.py). The generated series are
+too small to test it (a few seconds). Only reads WORLD.
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -69,8 +71,9 @@ def main():
     if world is None:
         world, environment = samples.world('large')
         if world is None:
-            raise SystemExit('no world to back up: give one (a large one, minutes to back up), or name one in '
-                             'Sample Worlds/samples.json (tools/samples.py)')
+            raise SystemExit('no world to back up: give one (a large one), name one in Sample Worlds/samples.json, '
+                             'or make the generated one: python3 tools/harness/generate_series.py '
+                             + ' '.join(samples.generate_command('large')))
     work = args.work.resolve()
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
@@ -94,6 +97,13 @@ def main():
                           cwd=REPO / 'core', env=env, capture_output=True, text=True)
     report = traces / 'report.txt'
     print(report.read_text() if report.exists() else proc.stdout[-3000:] + proc.stderr[-3000:])
+    checked = sum(int(n) for n in re.findall(r'(\d+) checked', report.read_text())) if report.exists() else 0
+    if proc.returncode == 0 and checked == 0:
+        # Estimates are checked from 5 s in while more than 5 s remain: an operation under about
+        # 10 s has none to check, and passing then would say nothing.
+        print('NOTHING CHECKED: every operation was too short to check an estimate (under about 10 s); '
+              'give a larger world, or one on a slower disk')
+        sys.exit(1)
     if proc.returncode == 0:
         shutil.rmtree(work, ignore_errors=True)
         print('OK: every estimate within a factor of 2 (2.5 under 30 s)')

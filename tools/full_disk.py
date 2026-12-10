@@ -15,8 +15,9 @@ free, given half the room it needs above that, stops about when it reaches that 
     python3 tools/full_disk.py --large WORLD
     python3 tools/full_disk.py --small WORLD --large WORLD --free 1 5 20 50 --size-mb 400
 
---large defaults to the "medium-1.21.11" world Sample Worlds/samples.json names (tools/samples.py):
-about 90 MB, against the 400 MB disk image. The generated series are too small for it; --small
+--large defaults to the "medium-1.21.11" world Sample Worlds/samples.json names, else the one
+generate_series.py pregenerates for that role (tools/samples.py): about 90 MB, against the 400 MB
+disk image. The generated series are too small for it; --small
 defaults to the first generated 1.21.11 snapshot.
 
 Results: OUT/report.json and OUT/report.txt (OUT defaults to tmp/full-disk/<time>).
@@ -24,6 +25,7 @@ Results: OUT/report.json and OUT/report.txt (OUT defaults to tmp/full-disk/<time
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import shutil
@@ -77,7 +79,7 @@ def fill_to(volume: Path, free: int) -> None:
     # Shortening a file on a full APFS volume can itself fail for want of space: write it again shorter.
     size = filler.stat().st_size - free
     filler.unlink()
-    with open(filler, 'wb') as f:
+    with reopened(filler) as f:
         try:
             while size > 0:
                 f.write(block[:min(size, len(block))])
@@ -86,6 +88,20 @@ def fill_to(volume: Path, free: int) -> None:
         except OSError:
             pass
     settle(volume)
+
+
+def reopened(path: Path, limit: float = 60):
+    """Opens path to write once the volume has room for it: APFS frees a deleted file's space
+    a while after the delete (macOS 14: even creating the new file failed for want of space)."""
+    deadline = time.monotonic() + limit
+    while True:
+        try:
+            return open(path, 'wb')
+        except OSError as e:
+            if e.errno != errno.ENOSPC or time.monotonic() > deadline:
+                raise
+            os.sync()
+            time.sleep(0.5)
 
 
 def settle(volume: Path, limit: float = 30) -> None:
@@ -129,7 +145,8 @@ def main():
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
     if args.large is None:
-        parser.error('give --large WORLD (about 90 MB), or name a medium-1.21.11 world in Sample Worlds/samples.json')
+        parser.error('give --large WORLD (about 90 MB), name a medium-1.21.11 world in Sample Worlds/samples.json, or make '
+                     'the generated one: python3 tools/harness/generate_series.py ' + ' '.join(samples.generate_command('medium-1.21.11')))
     if sys.platform != 'darwin':
         sys.exit('full_disk.py makes its disk image with hdiutil (macOS only, for now)')
     out = (args.out or REPO / 'tmp' / 'full-disk' / time.strftime('%Y-%m-%d-%H%M')).resolve()

@@ -80,8 +80,15 @@ def builtin_steps(args) -> list:
     thresholds = ['--thresholds', 'off', '0.3', '0.5', '0.7', '0.9', '1.0']
     gen12111 = [GENERATED / '1.21.11' / 'series' / f'gen-{i}' for i in range(8)]
     gen1710 = [GENERATED / '1.7.10' / 'series' / f'gen-{i}' for i in range(8)]
-    medium = samples.worlds('medium-1.21.11')[:1]  # [(world, environment)] or []
-    large = samples.worlds('large')[:1]
+    # [(world, environment)]: a world of your own on this machine, else the generated one, which a
+    # generate-* step makes first if it is missing (tools/samples.py).
+    medium = [samples.first('medium-1.21.11')]
+    large = [samples.first('large')]
+    own_medium = [(w, e) for w, e in medium if w != samples.generated('medium-1.21.11')]
+    make = {role: [dict(name=f'generate-{role.split("-")[0]}', group=group, disk_gb=gb,
+                        cmd=[py, 'tools/harness/generate_series.py', *samples.generate_command(role)])]
+                  if samples.first(role)[0] == samples.generated(role) else []
+            for role, group, gb in (('medium-1.21.11', 'build', 1), ('large', 'large', 5))}
     soak = [py, 'tools/soak.py', '--hours', str(args.soak_hours), '--players', str(args.soak_players), '--out', '{out}/soak',
             '--lag-log', '{out}/soak-lag.log']  # beside summary.txt: soak/ is large
     return [
@@ -89,6 +96,7 @@ def builtin_steps(args) -> list:
         # The generated series later steps use, on a machine that has not made them yet.
         dict(name='generate-series', group='build',
              cmd=[py, 'tools/harness/generate_series.py', '1.21.11', '1.7.10', '1.16.5', '--missing']),
+        *make['medium-1.21.11'],
         dict(name='ci', group='ci', cmd=[py, '-m', 'pytest', 'tests/ci', '-q', '-rs'], pytest=True),
         dict(name='unit', group='unit', cmd=[GRADLE, '--no-daemon', '-q', 'test'], cwd=REPO / 'core'),
         # Windows behavior the hosted runners cannot show (run without administrator rights, so
@@ -104,7 +112,7 @@ def builtin_steps(args) -> list:
                   '--out', '{out}/upgrade-gen-12111']),
         *[dict(name='upgrade-own-12111', group='upgrades', inputs=[world],
                cmd=[py, 'tools/upgrade_series.py', world, '1.21.11', '26.1.2', '26.3', '--out', '{out}/upgrade-own-12111'])
-          for world, _ in medium],
+          for world, _ in own_medium],
         dict(name='upgrade-gen-1710', group='upgrades', inputs=[GENERATED / '1.7.10' / 'series' / 'gen-7'],
              cmd=[py, 'tools/upgrade_series.py', GENERATED / '1.7.10' / 'series' / 'gen-7', '1.7.10', '1.8.9', '1.12.2',
                   '1.13.2', '1.14.4', '--out', '{out}/upgrade-gen-1710']),
@@ -137,6 +145,7 @@ def builtin_steps(args) -> list:
         # --big: a FAT32 disk image a 4 GB file is restored onto (4.1 GB at most, measured).
         dict(name='filesystems', group='disk', platforms=['darwin'], disk_gb=5,
              cmd=[py, 'tools/filesystems.py', '--big', '--work', '{out}/filesystems']),
+        *make['large'],  # about 75 minutes, once per machine
         *[dict(name='progress-check', group='large', inputs=[world],
                cmd=[py, 'tools/progress_check.py', world, *(['--environment', env] if env else []),
                     '--work', '{out}/progress-check']) for world, env in large],
