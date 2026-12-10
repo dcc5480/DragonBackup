@@ -12,7 +12,7 @@ import java.nio.file.Paths;
 /**
  * Test-only driver for a Minecraft 26.x singleplayer client in Mojang names, controlled by
  * the test harness (same protocol as src/main's Autopilot): the harness writes "<id> <op> <argument>" to
- * autopilot/request.txt, with ops open_world, command, leave_world, screenshot, press, screen and quit; each runs once
+ * autopilot/request.txt, with ops open_world, command, leave_world, screenshot, press, screen, keys, key and quit; each runs once
  * on the client thread and is acknowledged in the log as "[Autopilot] ack <id> ok|error",
  * and state changes are logged as "[Autopilot] event title_screen|joined|left".
  */
@@ -79,6 +79,25 @@ public final class Autopilot {
                         return;
                     }
                     break;
+                case "keys": {
+                    // The names of every key binding, the game's and the mods' (for "key").
+                    StringBuilder names = new StringBuilder();
+                    for (net.minecraft.client.KeyMapping mapping : client.options.keyMappings) {
+                        names.append(names.length() == 0 ? "" : ",").append(mapping.getName());
+                    }
+                    log("ack " + id + " ok keys " + names);
+                    return;
+                }
+                case "key": {
+                    // Presses a key binding once by its name, as pressing its key does.
+                    net.minecraft.client.KeyMapping mapping = net.minecraft.client.KeyMapping.get(argument);
+                    if (mapping == null) {
+                        log("ack " + id + " error no key binding " + argument);
+                        return;
+                    }
+                    net.minecraft.client.KeyMapping.click(com.mojang.blaze3d.platform.InputConstants.getKey(mapping.saveString()));
+                    break;
+                }
                 case "screen":
                     Object screen = screen(client);
                     log("ack " + id + " ok screen " + (screen == null ? "none" : screen.getClass().getSimpleName()));

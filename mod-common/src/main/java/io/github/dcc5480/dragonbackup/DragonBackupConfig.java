@@ -102,6 +102,8 @@ public class DragonBackupConfig {
         "/coretweaks/cache/",
         "/config/dragonbackup/cli/",
         "/plugins/DragonBackup/cli/",
+        "/xaero/world-map/*/*/cache*/",
+        "/xaero/world-map/*/*/caves/*/cache*/",
         "/launcher_*",
         ".ReAuth.cfg",
         "/config/oauth.cfg",

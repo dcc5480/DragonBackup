@@ -91,7 +91,15 @@ the old path is removed too. Following moves would settle that as well.
 **Mods that rewrite rebuildable caches.** Some mods keep large caches they can rebuild
 (map mods' rendered tiles, for example), rewritten as play goes on and stored whole each
 time. Leaving such folders out by default, mod by mod and after checking that each mod
-rebuilds them, would save that space; to be collected as cases turn up.
+rebuilds them, saves that space; one world map mod's rendered map is left out so far
+(checked in a client: it is drawn again from the world's region files). Data that cannot
+be rebuilt but defeats diffs (already compressed, rewritten whole) could instead be stored
+decompressed and diffed, where a mod's license allows reading its formats. Beyond cases
+turning up, a broad survey: the most used mods (by downloads and by how many modpacks
+include them), the folders and files each writes, how large they grow and how they
+change, and whether each is rebuilt, from mod descriptions, source repositories where
+open, and backups of test worlds played with each. Like the survey of other backup mods, the
+reading could be split among several agents, each reviewing a share of the mods.
 
 - **Online-only files** (a world or game folder in iCloud Drive, OneDrive or Google Drive
   with files kept in the cloud only): a backup reads a small sample of each unchanged file

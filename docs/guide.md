@@ -386,8 +386,12 @@ rest: see [the command-line guide](command-line.md#restoring-single-files).
 Both leave out other backup folders (`backup/`, `backups/`) and Dragon Backup's own files.
 Environment backups also leave out the worlds (`saves/`, and a server's world folders),
 which have their own backups, a launcher's download cache at the top of the game folder
-(`cache/`: copies of the pack's mods and of the game) and CoreTweaks' class caches
-(`coretweaks/cache/`), which are rebuilt. Other folders named `cache` are backed up, as
+(`cache/`: copies of the pack's mods and of the game), CoreTweaks' class caches
+(`coretweaks/cache/`), the engine the mod unpacks from its jar (`config/dragonbackup/cli/`;
+the mod jar itself in `mods/` is backed up), and the rendered map of a world map mod
+(`cache*` folders under `xaero/world-map/`; in singleplayer the map is drawn again from the
+world, and on servers from the map's own region files, which are backed up), all of which
+are rebuilt. Other folders named `cache` are backed up, as
 some hold what cannot be made again, such as JourneyMap's and VoxelMap's explored maps;
 VoxelMap's goes to the private part, as it names servers by address. A world found anywhere else in the
 game folder, such as an old copy, is backed up with the environment, and operators get a

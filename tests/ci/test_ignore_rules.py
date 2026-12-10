@@ -71,7 +71,7 @@ def test_world_rules_and_defaults(tmp_path):
     assert not {'backups/other-mod.zip', 'keep.tmp'} & files
 
 
-def test_cache_folders_are_backed_up_except_a_launchers_and_class_caches(tmp_path):
+def test_cache_folders_are_backed_up_except_those_made_again(tmp_path):
     env = tmp_path / 'game'
     write(env, {
         'cache/somepack-1.0.zip': 'a copy of the pack',              # a launcher's download cache
@@ -79,6 +79,16 @@ def test_cache_folders_are_backed_up_except_a_launchers_and_class_caches(tmp_pat
         'config/somemod/cache/settings.bin': 'kept',
         'config/dragonbackup/cli/dragonbackup-cli-0123abcd-42.jar': 'the engine, unpacked from the mod again',
         'config/dragonbackup/dragonbackup.json': '{}',
+        # A world map mod's rendered map: drawn again from the world (singleplayer) or from its
+        # region zips (servers, private by the server's name); its settings and waypoints stay.
+        'xaero/world-map/My World/null/cache_1/0_0.xwmc': 'drawn again',
+        'xaero/world-map/My World/null/cache_1/0_1.xwmc.outdated': 'drawn again',
+        'xaero/world-map/My World/null/cache/3/0_0.xwmc': 'drawn again',
+        'xaero/world-map/My World/null/caves/4/cache_1/0_0.xwmc': 'drawn again',
+        'xaero/world-map/My World/null/dimension_config.txt': 'kept',
+        'xaero/world-map/Multiplayer_example.org/null/cache_1/0_0.xwmc': 'drawn again',
+        'xaero/world-map/Multiplayer_example.org/null/mw$default/0_0.zip': 'the map itself',
+        'xaero/minimap/My World/dim%0/waypoints.txt': 'kept',
         'mods/VoxelMods/voxelMap/cache/10.0.0.1~colon~25565/Overworld/0,0.zip': 'explored map',
         'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip': 'explored map',
     })
@@ -86,10 +96,13 @@ def test_cache_folders_are_backed_up_except_a_launchers_and_class_caches(tmp_pat
     proc = cli('--store', str(stores / 'world'), 'backup', str(world(tmp_path / 'world')), '--environment', str(env),
                '--environment-name', 'game')
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert backed_up_files(stores / '_environments' / 'game') == {'config/somemod/cache/settings.bin'}
+    assert backed_up_files(stores / '_environments' / 'game') == {
+        'config/somemod/cache/settings.bin', 'xaero/world-map/My World/null/dimension_config.txt',
+        'xaero/minimap/My World/dim%0/waypoints.txt'}
     # VoxelMap's explored map names servers by address: all of it in the private part.
     assert backed_up_files(stores / '_environments' / 'game' / 'private' / 'store') == {
         'config/dragonbackup/dragonbackup.json',
+        'xaero/world-map/Multiplayer_example.org/null/mw$default/0_0.zip',
         'mods/VoxelMods/voxelMap/cache/10.0.0.1~colon~25565/Overworld/0,0.zip',
         'mods/VoxelMods/voxelMap/cache/My World/Overworld/0,0.zip'}
 
