@@ -1388,6 +1388,22 @@ Windows' scanning of each opened file, gain more. Reading everything once a day 
 backup made the first backup of a day's play three times as long, which the rolling read
 spreads over 24.
 
+### Live logs, measured
+
+A backup stores what was added to `latest.log` since the last one, compressed, so the live
+log costs about what its rotated `.gz` costs a session later:
+
+| Sample | Cost of keeping `latest.log` |
+|---|---|
+| A NeoForge 1.21.1 pack, one session replayed three times, a backup every 1 or 5 minutes | 153-197 KB per session (the session's log as gzip: 161 KB); `debug.log`, kept too, about 1.6 MB per session |
+| A Forge 1.7.10 pack, 150 server and 436 client sessions | 0.27 MB and 20.6 MB in all, the size of their rotated `.gz` files |
+| A vanilla 1.14.1 client, 24 sessions, a small world backed up after each | 1.5 KB more per backup, next to 335 KB for the world and 44 KB for the rest of the game folder |
+| A lightly modded 1.21.11 client, 3 sessions | 42 KB per session |
+
+Small worlds are where the log weighs most, and it stays a few percent of a backup, except
+after a session that logs an error over and over, which adds about that session's log as
+gzip once.
+
 ### Jars, measured
 
 A large public modpack over eight consecutive releases (about 450 jars). In the jars that

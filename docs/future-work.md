@@ -109,14 +109,33 @@ and its folder names escape some characters of world names, so the match needs c
 same mod keeps its maps of servers in region zips of its own (not the game's region files,
 and on a client the only copy), kept and stored whole: how large they grow, how often they
 are rewritten, and whether storing their contents decompressed is worth it are open. Its
-older layout (`XaeroWorldMap/` in older versions) is not checked and is backed up whole. Data that cannot
-be rebuilt but defeats diffs (already compressed, rewritten whole) could instead be stored
+older layout (`XaeroWorldMap/` in older versions) is not checked and is backed up whole.
+Data that cannot be rebuilt but defeats diffs (already compressed, rewritten whole) could instead be stored
 decompressed and diffed, where a mod's license allows reading its formats. Beyond cases
 turning up, a broad survey: the most used mods (by downloads and by how many modpacks
 include them), the folders and files each writes, how large they grow and how they
 change, and whether each is rebuilt, from mod descriptions, source repositories where
 open, and backups of test worlds played with each. Like the survey of other backup mods, the
 reading could be split among several agents, each reviewing a share of the mods.
+
+**Chunk formats of mods that store chunks their own way.** Cubic Chunks (Minecraft
+1.10-1.12.2) keeps worlds in `region2d/*.2dr` (32x32 columns) and `region3d/*.3dr`
+(16x16x16 cubes of 16x16x16 blocks): a header of 4-byte entries (sector offset and count,
+512-byte sectors, no timestamps), then per entry a 4-byte length and a gzip-compressed NBT
+compound. The engine knows only `.mca`/`.mcr`, so these are plain files: restored exactly,
+but each one changed is stored whole again, up to a few MiB for one changed cube (a few
+blocks changed added about 19 MB where a vanilla world adds tens of KB). Handling them as
+regions would touch every place that assumes 32x32 chunks, 4 KiB sectors, a timestamp
+table and zlib (scanning, rebuilding, chunk-range restores, search, the store's keys).
+Smaller: a file diff encoding for such containers, beside the append and shared-content
+diffs, storing the header, each changed entry as an NBT diff against the same key in the
+previous version, and any bytes between entries, and rebuilding the file byte for byte
+(the gzip NBT files' exact reproduction already does the entries). That needs a store
+format of its own. Other mods and plugins that change how chunks are stored (some in
+formats of their own, some compressing region files differently) are to be looked at
+in the survey of other backup mods, so their worlds back up well.
+
+## Reading worlds
 
 - **Online-only files** (a world or game folder in iCloud Drive, OneDrive or Google Drive
   with files kept in the cloud only): a backup reads a small sample of each unchanged file
@@ -134,29 +153,13 @@ reading could be split among several agents, each reviewing a share of the mods.
 - **Files changed without a new modification time.** A file written through a memory map
   keeps its time on Windows (Applied Energistics 2's compass files on Minecraft 1.7.10-1.12.2
   are written so), and a backup trusts an unchanged size and time. Today: on Windows, files
-  of 1-16 MiB are read whole each time, but for archives, images and native libraries; a file of any size found changed with the same time
-  is read by every backup after (`read_always`); every file is read in turn within 24 backups (the rolling read). A small file
-  written so is still missed until the first full read, and one changed that way and then
+  of 1-16 MiB are read whole each time, but for archives, images and native libraries; a
+  file of any size found changed with the same time is read by every backup after
+  (`read_always`); every file is read in turn within 24 backups (the rolling read). A small
+  file written so is still missed until the first full read, and one changed that way and then
   again with a new time before a full read is never marked. Ways to close it: knowing the
   mods that write so (by folder), or reading the volume's change journal (NTFS's USN
   journal, which should record such writes, to be checked, but needs administrator rights).
-
-- **Chunk formats of mods that store chunks their own way.** Cubic Chunks (Minecraft
-  1.10-1.12.2) keeps worlds in `region2d/*.2dr` (32x32 columns) and `region3d/*.3dr`
-  (16x16x16 cubes of 16x16x16 blocks): a header of 4-byte entries (sector offset and count,
-  512-byte sectors, no timestamps), then per entry a 4-byte length and a gzip-compressed NBT
-  compound. The engine knows only `.mca`/`.mcr`, so these are plain files: restored exactly,
-  but each one changed is stored whole again, up to a few MiB for one changed cube (a few
-  blocks changed added about 19 MB where a vanilla world adds tens of KB). Handling them as
-  regions would touch every place that assumes 32x32 chunks, 4 KiB sectors, a timestamp
-  table and zlib (scanning, rebuilding, chunk-range restores, search, the store's keys).
-  Smaller: a file diff encoding for such containers, beside the append and shared-content
-  diffs, storing the header, each changed entry as an NBT diff against the same key in the
-  previous version, and any bytes between entries, and rebuilding the file byte for byte
-  (the gzip NBT files' exact reproduction already does the entries). That needs a store
-  format of its own. Other mods and plugins that change how chunks are stored (some in
-  formats of their own, some compressing region files differently) are to be looked at
-  in the survey of other backup mods, so their worlds back up well.
 
 ## File metadata
 
@@ -319,7 +322,7 @@ restores need the merge.
   chunks stored whole byte for byte, but a chunk rebuilt from a diff is compressed again,
   matching its old bytes only if the restoring zlib behaves like the one that wrote it.
   The engine keeps Java's zlib where it writes standard zlib's bytes and otherwise uses its
-  own port (`ExactDeflate`, about 18% slower). Where the port does not reproduce chunks but
+  own port (`ExactDeflate`, 1.2-1.3 times as slow). Where the port does not reproduce chunks but
   the JVM's own zlib does (its game wrote them), diffs record that and restores use the
   JVM's zlib. Left: a world restored on another machine than the one whose zlib wrote it
   (zlib-ng there, standard zlib here, or the reverse), or written by a third library,
@@ -346,7 +349,7 @@ restores need the merge.
 - **An upgrade path from the first release on.** Before the first public release, stores,
   settings and rule files from test builds need not carry over. After it, each change needs
   one: the store records its format (`STORE_FORMAT_VERSION`), and the engine reads every
-  older format, but settings have no version, so a changed default reaches only new
+  format from 9 on (`OLDEST_FORMAT`; older test-build stores are refused), but settings have no version, so a changed default reaches only new
   settings files (an existing one keeps the old value it wrote). Rule files are written only
   when missing: a new built-in rule applies anyway (the defaults come from the engine), but
   the copy of the defaults in an existing file's comments goes stale. A settings version

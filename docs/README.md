@@ -17,10 +17,13 @@ For players and server operators:
   importing old backups, moving stores between computers
 - [Version coverage](versions.md): which jar runs which Minecraft version
 - [Validation](validation.md): what "restores exactly" means and how it is checked
+- [Test results](results.md): what the latest long run showed: exact restores, store sizes
+  of long-played worlds, Minecraft updates, cut-off commands, full disks
 
 For developers:
 
-- [Building](building.md) and [testing](testing.md)
+- [Building](building.md) and [testing](testing.md); every command, option, setting and
+  class the code offers is named in some doc, which `tools/docs_coverage.py` checks
 - [Mod architecture](mod-architecture.md): how the mods for every loader and version share
   their code
 - [How the mods run the engine](mod-interface.md): commands, exit codes, notification files

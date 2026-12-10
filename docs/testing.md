@@ -97,7 +97,7 @@ tested without Minecraft). Besides hashes, ignore patterns and the formats' buil
 - **Progress** (`test_progress.py`): the progress file the mods read. A mod backup and its check, and a restore, end with each phase's files and work (lengths plus 64 KiB a file) done equal to their totals, private files included; `snapshot-counts --json` gives a restore's work; a restore keeps totals the mod wrote first; no progress line when the output is not a terminal.
 - **Other commands the mods run** (`test_mod_commands.py`): `restore-files` with names and patterns, file permissions kept by restores, the world swap after a restore (one folder, and Bukkit's several), a swap cut short at each of its steps undone while it moved folders and finished from there while it carried over (two folders, also journaled folder by folder as earlier versions did; a game folder, keeping what it already moved), one whose restored copy is gone putting everything back, a world folder that is a link swapped where it leads, temporary copies queued and deleted (`advance-tempcopy-queue`) or pruned, and the world a restore replaced kept until the second backup start after it (or `prune orphaned all`).
 - **Command-line help** (`test_cli_help.py`): every command has a help page (`help COMMAND`, `--help`, `-h`), usage errors exit with 2, a mistyped option is refused, help and command-line.md name only known options, commands that read a store create none and change nothing in one from an older format (no upgrade, no log) or on read-only media, and `restore` takes `latest`.
-- **The tests' own tools**: `test_ci_areas.py` (which CI jobs a set of changed files runs), `test_harness_versions.py` (the harness's reading of the CI matrix, the ranges jars declare, and the jars builds make), `test_harness_housekeeping.py` (a finished server's pipes closed, the CurseForge API retried through an outage, a mod build's own Java release before macOS 11), `test_client_jar_check.py` (jars that changed under a running game are named), `test_lean_cache.py` (`tools/harness/lean.py`), `test_long_run.py` (the long run's free-space guard), `test_ingest_tool.py` (`tools/ingest_series.py`'s archives without 7-Zip or bsdtar, or with one too old), `test_mod_sources.py` (only `ProcessExit` ends the process, see [mod architecture](mod-architecture.md#ending-the-process)), `test_sample_paths.py` (tools and tests name only generated worlds).
+- **The tests' own tools**: `test_ci_areas.py` (which CI jobs a set of changed files runs), `test_harness_versions.py` (the harness's reading of the CI matrix, the ranges jars declare, and the jars builds make), `test_harness_housekeeping.py` (a finished server's pipes closed, the CurseForge API retried through an outage, a mod build's own Java release before macOS 11), `test_client_jar_check.py` (jars that changed under a running game are named), `test_lean_cache.py` (`tools/harness/lean.py`), `test_long_run.py` (the long run's free-space guard), `test_ingest_tool.py` (`tools/ingest_series.py`'s archives without 7-Zip or bsdtar, or with one too old), `test_mod_sources.py` (only `ProcessExit` ends the process, see [mod architecture](mod-architecture.md#ending-the-process)), `test_sample_paths.py` (tools and tests name only generated worlds), `test_docs_coverage.py` (everything `tools/docs_coverage.py` lists is named in some doc; a docs-only push starts no CI run, so a gap it makes shows at the next push that changes code).
 
 ### The fixture corpus
 
@@ -414,8 +414,9 @@ threshold sweeps, your own series, the soak, and the server and client matrices.
 the machine awake, goes on after a failure, reruns a failed in-game test once by itself
 (reported as "passed on rerun"), skips a step whose sample worlds are not on this machine,
 and writes a log per step and a summary into `tmp/overnight/<date>-<time>/`, appending it
-to `docs/test-results.md` (gitignored). What matters from a step's own folder is on the top
-level too (the soak's per-backup ticks in `soak-lag.log`, the update chains' tables at the
+to `tmp/test-results.md`. [results.md](results.md) is written by hand from that record,
+from generated worlds and our own. What matters from a step's own folder is
+on the top level too (the soak's per-backup ticks in `soak-lag.log`, the update chains' tables at the
 end of their logs), so the large folders (`soak/`, `upgrade-*/`, `modpack-series/`) can be
 left behind when moving results between machines.
 
@@ -555,6 +556,7 @@ in [Java engine: Properties](java-engine.md#properties).
 | `tools/make_store_fixture.py COMMIT OUT.zip` | Makes a store with an earlier engine, for `test_store_upgrades.py`. |
 | `tools/build_fabric_matrix.py [versions]` | Compiles or builds the Fabric mod for entries of the CI matrix. |
 | `tools/ci_areas.py FILE...` | Which CI jobs a set of changed files starts. |
+| `tools/docs_coverage.py [--missing\|--tests]` | What the code offers (commands, options, settings, properties, environment variables, tools, test files, autopilot ops, Java classes) and which docs name each; `--tests` lists test names per file, the edge cases the developer docs account for. |
 | `tools/set_version.py VERSION` | Sets the version everywhere ([building](building.md#versions)). |
 | `tools/harness/` | Game tests: `fetch.py` (downloads), `server.py`, `client.py`, `portablemc_run.py`, `world.py`, `generate_series.py`, `make_legacy_worlds.py`, `lean.py`, `failure_logs.py`. |
 | `tools/run_series.py`, `ingest_series.py`, `upgrade_series.py`, `rebuild_store.py`, `threshold_sweep.py`, `bench.py` | World series ([above](#3-long-tests)). |

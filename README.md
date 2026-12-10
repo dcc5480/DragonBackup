@@ -54,7 +54,8 @@ For players and server operators:
 - [Where backups are kept](docs/storage.md): space, other drives, mirrors, a full disk
 - [Troubleshooting](docs/troubleshooting.md)
 - [Files and folders](docs/files.md), [the command-line tool](docs/command-line.md),
-  [version coverage](docs/versions.md), [validation](docs/validation.md)
+  [version coverage](docs/versions.md), [validation](docs/validation.md),
+  [test results](docs/results.md)
 
 For developers: [building](docs/building.md), [testing](docs/testing.md),
 [mod architecture](docs/mod-architecture.md), [how the mods run the engine](docs/mod-interface.md),

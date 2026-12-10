@@ -34,7 +34,7 @@ deletes cached games, servers and loaders, oldest first, whenever less than 6 GB
 
 Each run writes one log per step, summary.txt and summary.json into OUT (default
 tmp/overnight/<date>-<time>) and appends the summary and the steps' reports to --record
-(default docs/test-results.md, gitignored). Ctrl-C stops the running step and still writes
+(default tmp/test-results.md, gitignored). Ctrl-C stops the running step and still writes
 both.
 
 More steps for one machine only (for worlds of your own, say) can be
@@ -368,7 +368,7 @@ def main():
     parser.add_argument('--lean', action='store_true',
                         help='delete cached games, servers and loaders, oldest first, when less than 6 GB is free '
                              '(tools/harness/lean.py), before each in-game test and each step')
-    parser.add_argument('--record', type=Path, default=REPO / 'docs' / 'test-results.md')
+    parser.add_argument('--record', type=Path, default=REPO / 'tmp' / 'test-results.md')
     parser.add_argument('--steps-file', type=Path, default=LOCAL_STEPS, help='extra steps for this machine (see above)')
     args = parser.parse_args()
 

@@ -6,53 +6,19 @@ default) and need restore verification that ignores exactly what was dropped.
 
 ## Lossless
 
-### Done in store format 13
-
-Mod jars stored by entries: each entry once, new versions as diffs, in deflated groups, rebuilt
-byte for byte: see [Jars](java-engine.md#jars) in java-engine.md.
-
-### Done in store format 5
-
-Chunks saved again with only `LastUpdate`/`InhabitedTime` changed, and oversized chunks
-(`.mcc` files) stored as chunks: see [Region files and chunks](java-engine.md#region-files-and-chunks) in java-engine.md.
-
-### Done in store format 8
-
-Files other than region files are compressed, logs that only grew are stored as their
-added bytes, logs renamed on a restart as the bytes added to the file they were, large
-files' parts are compressed, and identical files are stored once: see "Store format 8" in
-[java-engine.md](java-engine.md#files).
-
-`latest.log` used to be left out by default. Minecraft already keeps every finished log:
-on each start it compresses the previous `latest.log` into `logs/<date>-<n>.log.gz`,
-which backups keep. Backing up the live log as well stored the same lines twice, once
-uncompressed under a name whose contents are replaced on every start, and every backup
-stored the whole file again. Since format 8 a backup stores only a log's added bytes,
-compressed, so the live log now costs about what its `.gz` costs a session later, and it
-holds what happened since the last start, which is often what someone restoring wants to
-read. It is backed up by default now. Measured cost:
-
-| Sample | Cost of keeping `latest.log` |
-|---|---|
-| A NeoForge 1.21.1 pack (418 mods), one real session replayed three times, a backup every 1 or 5 minutes | 153–197 KB per session (the session's log is 161 KB as gzip); `debug.log`, already kept, costs about 1.6 MB per session |
-| The same pack's first environment backup (1.29 GB) | 131 KB |
-| A Forge 1.7.10 pack's server, 150 sessions (the full log goes to `fml-server-latest.log`) | 0.27 MB in all, the size of its rotated `.gz` files |
-| The same pack's client, 436 sessions | 20.6 MB in all (the size of its rotated `.gz` files) |
-| A vanilla 1.14.1 client, 24 real sessions | 1.6 KB per session (median); 12 KB on average, most of it from two sessions full of errors (57 and 149 KB) |
-| The same sessions with a small vanilla 1.14.1 world (4 snapshots), a backup at the end of each session | 1.5 KB more per backup, next to 335 KB for the world and 44 KB for the rest of the game folder |
-| The longest session, a backup every 5 minutes, world unchanged | 0.7 KB more per backup (5.8 KB instead of 5.1 KB) |
-| A lightly modded 1.21.11 client, 3 sessions | 42 KB per session |
-
-Small worlds are where the log weighs most, and it stays a few percent of a backup, except
-in a session that logs an error over and over, which adds about that session's log as gzip
-once.
-
-Leaving Forge's live logs (`fml-server-latest.log`, `fml-client-latest.log`, `debug.log`)
-out by default would remove most of what remains of the log cost, but changes what an
-environment backup keeps.
+Done so far, and described where they now live: chunks saved again with only their
+timestamps changed and oversized chunks ([Region files and
+chunks](java-engine.md#region-files-and-chunks)); files other than chunks compressed, logs
+stored as their added bytes and identical files stored once ([Files](java-engine.md#files));
+mod jars stored by their entries ([Jars](java-engine.md#jars)). The live `latest.log` is backed
+up since logs are stored as their added bytes; what that costs is
+[measured](java-engine.md#live-logs-measured).
 
 ### Not done yet
 
+- **Forge's live logs left out** (`fml-server-latest.log`, `fml-client-latest.log`,
+  `debug.log`) by default: most of what remains of the logs' cost, but it changes what an
+  environment backup keeps.
 - **Large files changed in the middle,** such as a plugin's database: only the 8 MiB parts
   that changed are stored again. Smaller or content-defined parts (cut where a rolling
   hash says, so an insertion does not move every later boundary) would store less per
