@@ -90,8 +90,9 @@ the old path is removed too. Following moves would settle that as well.
 
 **A player's own data from servers.** Backups run where a world runs: on the game's own
 server in singleplayer (the game folder backed up with the world), or on a dedicated server
-(its folder). A player who only joins other people's servers gets no backups of what their
-game keeps locally for them: map mods' maps of those servers (Xaero's World Map's region
+(its folder). A player who only joins other people's servers (dedicated servers, Realms, or a
+world another player opened to LAN; the LAN host is backed up as in singleplayer) gets no
+backups of what their game keeps locally for them: map mods' maps of those servers (Xaero's World Map's region
 zips under `xaero/world-map/Multiplayer_*`, JourneyMap's `journeymap/data/mp/`), waypoints,
 settings, screenshots. A backup of the game folder alone, on a schedule while connected or as
 the game closes, would cover them (the private part already takes what names a server).
@@ -100,7 +101,15 @@ the game closes, would cover them (the private part already takes what names a s
 (map mods' rendered tiles, for example), rewritten as play goes on and stored whole each
 time. Leaving such folders out by default, mod by mod and after checking that each mod
 rebuilds them, saves that space; one world map mod's rendered map is left out so far
-(checked in a client: it is drawn again from the world's region files). Data that cannot
+(checked in a client: it is drawn again from the world's region files). A world restore leaves
+that rendered map as it was drawn from the newer world, since it lives in the game folder (a
+restore of the game folder drops it): deleting the restored world's cache folders after a
+world restore would have it drawn again, but means changing another mod's files from ours,
+and its folder names escape some characters of world names, so the match needs care. The
+same mod keeps its maps of servers in region zips of its own (not the game's region files,
+and on a client the only copy), kept and stored whole: how large they grow, how often they
+are rewritten, and whether storing their contents decompressed is worth it are open. Its
+older layout (`XaeroWorldMap/` in older versions) is not checked and is backed up whole. Data that cannot
 be rebuilt but defeats diffs (already compressed, rewritten whole) could instead be stored
 decompressed and diffed, where a mod's license allows reading its formats. Beyond cases
 turning up, a broad survey: the most used mods (by downloads and by how many modpacks
