@@ -145,7 +145,9 @@ public class DragonBackupConfig {
         "/plugins/DragonBackup/",
         "/.dragonbackup-restore-sessions/",
         "!.temp-copies/",
-        "!/coretweaks/cache/"
+        "!/coretweaks/cache/",
+        "!/xaero/world-map/*/*/cache*/",
+        "!/xaero/world-map/*/*/caves/*/cache*/"
     };
     /**
      * The version whose defaults and syntax the rule files' comments describe. Files are
@@ -257,8 +259,9 @@ public class DragonBackupConfig {
     public boolean storeLocationNoticeShown = false;
     public boolean validate = true;
     // Read every file at every backup. By default a file whose size and modification time are
-    // as the last backup found them is not read again, except once a day, when it was
-    // modified shortly before that backup, or after a validation found a difference.
+    // as the last backup found them is not read again, except in turn (each backup reads
+    // about 1/24 of such files, those read longest ago), when it was modified shortly before
+    // that backup, or after a validation found a difference.
     public boolean readAllFiles = false;
     // A backup cut off before it finished (the game or computer stopped mid-backup): false
     // deletes what it wrote; true keeps it as a partial snapshot ("Partial: cut-off backup"),

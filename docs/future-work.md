@@ -88,6 +88,14 @@ last one names the old path's stored region through nothing else; after an earli
 entries there do, and those versions stay (nothing is lost; the space is not freed) until
 the old path is removed too. Following moves would settle that as well.
 
+**A player's own data from servers.** Backups run where a world runs: on the game's own
+server in singleplayer (the game folder backed up with the world), or on a dedicated server
+(its folder). A player who only joins other people's servers gets no backups of what their
+game keeps locally for them: map mods' maps of those servers (Xaero's World Map's region
+zips under `xaero/world-map/Multiplayer_*`, JourneyMap's `journeymap/data/mp/`), waypoints,
+settings, screenshots. A backup of the game folder alone, on a schedule while connected or as
+the game closes, would cover them (the private part already takes what names a server).
+
 **Mods that rewrite rebuildable caches.** Some mods keep large caches they can rebuild
 (map mods' rendered tiles, for example), rewritten as play goes on and stored whole each
 time. Leaving such folders out by default, mod by mod and after checking that each mod
@@ -118,7 +126,7 @@ reading could be split among several agents, each reviewing a share of the mods.
   keeps its time on Windows (Applied Energistics 2's compass files on Minecraft 1.7.10-1.12.2
   are written so), and a backup trusts an unchanged size and time. Today: on Windows, files
   of 1-16 MiB are read whole each time, but for archives, images and native libraries; a file of any size found changed with the same time
-  is read by every backup after (`read_always`); everything is read once a day. A small file
+  is read by every backup after (`read_always`); every file is read in turn within 24 backups (the rolling read). A small file
   written so is still missed until the first full read, and one changed that way and then
   again with a new time before a full read is never marked. Ways to close it: knowing the
   mods that write so (by folder), or reading the volume's change journal (NTFS's USN

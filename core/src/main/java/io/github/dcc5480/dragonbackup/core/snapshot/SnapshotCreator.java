@@ -129,8 +129,14 @@ public final class SnapshotCreator {
         public CopyIndex.Carried carried;
     }
 
-    /** Store format 12: every file is read again when the last snapshot that did so is this old. */
-    static final long FULL_READ_EVERY_MS = 24L * 60 * 60 * 1000;
+    /**
+     * The rolling read (java-engine.md "Files not read again"): each backup marks for the next
+     * one the files it would not read again that were read longest ago, about this fraction of
+     * their bytes (1/24: with hourly backups, everything about once a day), so every file is
+     * read whole at least once in this many backups, a little at each instead of all at once.
+     * dragonbackup.rereadEvery: another number of backups (tests); 0 marks none.
+     */
+    static final int REREAD_EVERY = Integer.getInteger("dragonbackup.rereadEvery", 24);
     /** A file modified this little before the previous snapshot read it is read again (coarse
      *  file times: FAT's are 2 s, Java 8 on macOS reads whole seconds). */
     static final long SKIP_MARGIN_MS = 3000;
@@ -180,9 +186,14 @@ public final class SnapshotCreator {
     private Integer loadedPrevVersion;
     /** The files and region files the next backup may leave out of its copy (CopyIndex), as this one recorded them. */
     public final Map<String, CopyIndex.Entry> copyIndex = new java.util.concurrent.ConcurrentHashMap<>();
-    /** For CopyIndex.write: the next backup's skipBefore (0: it reads everything), and when it reads everything. */
+    /** For CopyIndex.write: the next backup's skipBefore (0: it reads everything), and when it reads
+     *  everything (never by time since the rolling read; the files it reads are left out of copyIndex). */
     public long nextSkipBefore;
-    public long fullReadDue;
+    public long fullReadDue = Long.MAX_VALUE;
+    /** The rolling read: the files (and their bytes) this snapshot marked for the next backup, and those it read as the one before marked them. */
+    private long rereadNextFiles;
+    private long rereadNextBytes;
+    private final java.util.concurrent.atomic.AtomicLong rereadFiles = new java.util.concurrent.atomic.AtomicLong();
     /** The snapshot this one was made against (null: none), and for a chunk range backup the region files it merged. */
     public Integer previousVersion;
     public final Set<String> rangeRegions = new java.util.TreeSet<>();
@@ -604,7 +615,6 @@ public final class SnapshotCreator {
         Long readAtWritten = isoMillis(manifest.get(Manifests.READ_AT_KEY));
         Long fullAtWritten = isoMillis(manifest.get(Manifests.FULL_READ_AT_KEY));
         nextSkipBefore = readAtWritten == null ? 0 : readAtWritten - SKIP_MARGIN_MS;
-        fullReadDue = fullAtWritten == null ? 0 : fullAtWritten + FULL_READ_EVERY_MS;
         manifest.put("keys_exact", true);
         manifest.put("metadata", opt.metadata != null ? opt.metadata : new LinkedHashMap<>());
         manifest.put("engine", "java");
@@ -683,10 +693,18 @@ public final class SnapshotCreator {
                         rangeKeys.remove(rr.key);
                     }
                     writeRegion(rr);
+                    rr.entry.remove(Manifests.REGION_REREAD_KEY);  // marks are the next backup's, set below
                     if (range != null) {
                         rr.entry.remove(Manifests.REGION_MTIME_KEY);  // chunks from two times
                         rr.entry.remove(Manifests.REGION_SAMPLE_KEY);
-                    } else if (rr.mtime != null) {
+                        rr.entry.remove(Manifests.REGION_READ_IN_KEY);
+                    } else if (rr.marked || !rr.notRead && !rr.entry.containsKey(Manifests.REGION_READ_IN_KEY)) {
+                        // Read in its turn, or stored anew. A file read again for another reason
+                        // (modified just before) and found unchanged keeps its entry as it was,
+                        // so a snapshot where nothing changed is the one before.
+                        rr.entry.put(Manifests.REGION_READ_IN_KEY, (long) version);
+                    }
+                    if (range == null && rr.mtime != null) {
                         rr.entry.put(Manifests.REGION_MTIME_KEY, rr.mtime);
                         if (rr.sample != null) {
                             rr.entry.put(Manifests.REGION_SAMPLE_KEY, rr.sample);
@@ -732,6 +750,16 @@ public final class SnapshotCreator {
                 FileResult fr = (FileResult) result;
                 writeFile(fr);
                 Object entry = Manifests.withFileMeta(fr.entry, fr.mtime, fr.attrs, fr.sample);
+                if (entry instanceof Map && !((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY)) {
+                    // When it was last read in its turn, if not when it was stored (the rolling
+                    // read); a file read again for another reason and found unchanged keeps it.
+                    Integer stored = Manifests.parseFileRef(fr.entry).version;
+                    Long readIn = stored != null && stored == version ? null
+                            : fr.marked ? Long.valueOf(version) : Manifests.readIn(prevFiles.get(fr.key), false);
+                    if (readIn != null) {
+                        ((Map<String, Object>) entry).put(Manifests.READ_IN_KEY, readIn);
+                    }
+                }
                 otherFiles.put(fr.key, fr.readAlways ? Manifests.withReadAlways(entry) : entry);
                 if (range == null && !opt.partial && fr.mtime != null && !fr.readAlways && !fr.key.endsWith(".mcc")) {
                     // (.mcc files: a region file that changed reads its chunks' from the source)
@@ -769,6 +797,7 @@ public final class SnapshotCreator {
                     carryMissingFiles(otherFiles);
                 }
                 addRemovedFiles(otherFiles);
+                markRollingRead(regions, otherFiles);
             }
         } finally {
             pool.shutdownNow();
@@ -996,6 +1025,10 @@ public final class SnapshotCreator {
 
     static final class RegionResult {
         String key;
+        /** Not read again: its entry is the previous snapshot's. */
+        boolean notRead;
+        /** Read as the snapshot before marked it (the rolling read). */
+        boolean marked;
         /** The region its chunks are stored under: key, unless Manifests.ROWS_KEY says otherwise. */
         String storedAs;
         /** The source file's length. */
@@ -1125,12 +1158,18 @@ public final class SnapshotCreator {
             Map<String, Object> prevEntry = prevEntryObj instanceof Map ? (Map<String, Object>) prevEntryObj : null;
             boolean reusable = prevEntry != null && !prevEntry.containsKey(Manifests.ERROR_KEY)
                     && !prevEntry.containsKey(Manifests.EXTERNAL_KEY);  // its .mcc files may have changed
-            if (reusable && opt.range == null && unchanged(rr.mtime, regionSize, Manifests.mtime(prevEntry, true), prevEntry.get(Manifests.FILE_SIZE_KEY))
+            boolean marked = reusable && skipBefore != null && Manifests.reread(prevEntry, true);
+            if (marked) {
+                rereadFiles.incrementAndGet();
+                rr.marked = true;
+            }
+            if (reusable && !marked && opt.range == null && unchanged(rr.mtime, regionSize, Manifests.mtime(prevEntry, true), prevEntry.get(Manifests.FILE_SIZE_KEY))
                     && (carried != null ? carried.sample : sample(path, regionSize)).equals(Manifests.sample(prevEntry, true))) {
                 // Not read again: as in the previous snapshot.
                 rr.entry = new ChunkMap(prevEntry);
                 rr.sample = Manifests.sample(prevEntry, true);
                 rr.sourceBytes = regionSize;
+                rr.notRead = true;
                 skipped(rr.key, regionSize);
                 int n = countChunkRefs(prevEntry);
                 double t = (System.nanoTime() - regionStart) / 1e9;
@@ -1881,6 +1920,10 @@ public final class SnapshotCreator {
 
     static final class FileResult {
         String key;
+        /** Not read again: its entry is the previous snapshot's. */
+        boolean notRead;
+        /** Read as the snapshot before marked it (the rolling read). */
+        boolean marked;
         /** The source file's length. */
         long sourceBytes;
         Object entry;
@@ -2077,7 +2120,7 @@ public final class SnapshotCreator {
      * or more must also have the same sample): the instant the previous snapshot read its
      * files, less SKIP_MARGIN_MS, as a file changed later has a later time. Null (every file
      * read): with readAll, for a chunk range backup or without a previous snapshot of this
-     * format, and once a day (FULL_READ_EVERY_MS since the last snapshot that read every file).
+     * format. The rolling read (REREAD_EVERY) reads the rest a little at each backup.
      */
     private Long skipBefore(Map<String, Object> prev) {
         if (opt.readAll || opt.range != null || prev == null) {
@@ -2086,10 +2129,55 @@ public final class SnapshotCreator {
         Long fullAt = isoMillis(prev.get(Manifests.FULL_READ_AT_KEY));
         Long readAt = isoMillis(prev.get(Manifests.READ_AT_KEY));
         long now = opt.createdAt != null ? opt.createdAt.toInstant().toEpochMilli() : System.currentTimeMillis();
-        if (fullAt == null || readAt == null || now < fullAt || now - fullAt >= FULL_READ_EVERY_MS) {
+        if (fullAt == null || readAt == null || now < fullAt) {
             return null;
         }
         return readAt - SKIP_MARGIN_MS;
+    }
+
+    /**
+     * The rolling read: marks for the next backup (Manifests.REREAD_KEY) the files and region
+     * files it would not read again (copyIndex: unchanged in size and time) that were read
+     * longest ago, about a REREAD_EVERY-th of their bytes, and leaves them out of copyIndex,
+     * so the mods' copy takes them. By bytes and by when each was last read, so the share stays
+     * even as files are added, grow or change (a file read because it changed goes to the back);
+     * a file larger than the share is read alone when its turn comes.
+     */
+    @SuppressWarnings("unchecked")
+    private void markRollingRead(Map<String, Object> regions, Map<String, Object> otherFiles) {
+        if (REREAD_EVERY <= 0 || opt.partial || copyIndex.isEmpty()) {
+            return;
+        }
+        List<String> keys = new ArrayList<>(copyIndex.keySet());
+        Map<String, Long> lastRead = new HashMap<>();
+        long total = 0;
+        for (String key : keys) {
+            CopyIndex.Entry e = copyIndex.get(key);
+            total += e.size;
+            Object entry = e.region ? regions.get(key) : otherFiles.get(key);
+            Long readIn = Manifests.readIn(entry, e.region);
+            if (readIn == null && !e.region && entry != null) {
+                Integer stored = Manifests.parseFileRef(entry).version;
+                readIn = stored == null ? null : stored.longValue();
+            }
+            lastRead.put(key, readIn == null ? -1L : readIn);
+        }
+        keys.sort(java.util.Comparator.comparing((String k) -> lastRead.get(k)).thenComparing(k -> k));
+        long share = (total + REREAD_EVERY - 1) / REREAD_EVERY;
+        for (String key : keys) {
+            if (rereadNextBytes >= share) {
+                break;
+            }
+            CopyIndex.Entry e = copyIndex.get(key);
+            Object entry = e.region ? regions.get(key) : otherFiles.get(key);
+            if (!(entry instanceof Map)) {
+                continue;
+            }
+            ((Map<String, Object>) entry).put(e.region ? Manifests.REGION_REREAD_KEY : Manifests.REREAD_KEY, Boolean.TRUE);
+            copyIndex.remove(key);
+            rereadNextFiles++;
+            rereadNextBytes += e.size;
+        }
     }
 
     private boolean unchanged(long mtime, long size, Long prevMtime, Object prevSize) {
@@ -2302,7 +2390,12 @@ public final class SnapshotCreator {
                 prev = null;
             }
             BackupStore reader = reader();
-            if (prev != null && !prev.removed && skipBefore != null && !Manifests.readAlways(prevInfo)
+            boolean marked = prev != null && !prev.removed && skipBefore != null && Manifests.reread(prevInfo, false);
+            if (marked) {
+                rereadFiles.incrementAndGet();
+                fr.marked = true;
+            }
+            if (prev != null && !prev.removed && skipBefore != null && !Manifests.readAlways(prevInfo) && !marked
                     && unchanged(fr.mtime, size, Manifests.mtime(prevInfo, false), reader.getFileSize(fr.key, prev.version))) {
                 String prevSample = Manifests.sample(prevInfo, false);
                 if (carried != null ? sampleRuleHolds(fr.key, size, prevSample, carried.sample)
@@ -2314,6 +2407,7 @@ public final class SnapshotCreator {
                     fr.sample = prevSample;
                     fr.result = "unchanged";
                     fr.nbt = ChunkDiffs.isNbtFile(fr.key);
+                    fr.notRead = true;
                     skipped(fr.key, size);
                     fr.time = (System.nanoTime() - t0) / 1e9;
                     return fr;
@@ -2824,6 +2918,9 @@ public final class SnapshotCreator {
         m.put("unchanged_chunks", s.unchangedChunks);
         m.put("files_not_read_again", skippedFiles.get());
         m.put("bytes_not_read_again", skippedBytes.get());
+        m.put("files_reread", rereadFiles.get());
+        m.put("files_reread_next", rereadNextFiles);
+        m.put("bytes_reread_next", rereadNextBytes);
         m.put("total_chunks_time_sec", s.chunksTime);
         m.put("added_chunks_time_sec", s.addedChunksTime);
         m.put("updated_chunks_time_sec", s.updatedChunksTime);

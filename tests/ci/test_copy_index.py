@@ -10,7 +10,7 @@ import shutil
 import time
 import zipfile
 
-from conftest import cli, corpus_versions, manifest
+from conftest import cli, corpus_versions, manifest, payload
 from test_end_to_end import write_world
 
 
@@ -68,7 +68,7 @@ def copy_world(world, dest, idx):
     return carried
 
 
-def backup(tmp_path, world, game, store, n, carried=None, version=None):
+def backup(tmp_path, world, game, store, n, carried=None, version=None, jvm_args=()):
     copy = tmp_path / f'copy-{n}'
     started = int(time.time() * 1000)
     if carried is None:
@@ -84,7 +84,7 @@ def backup(tmp_path, world, game, store, n, carried=None, version=None):
         listed.write_text(json.dumps({'format': 1, 'version': version if version is not None else index(store)['version'],
                                       'files': carried}))
         args += ['--carried', str(listed)]
-    return cli(*args), carried
+    return cli(*args, jvm_args=jvm_args), carried
 
 
 def test_unchanged_files_stay_out_of_both_copies(tmp_path):
@@ -176,4 +176,60 @@ def test_a_chunk_range_backup_keeps_the_index_but_for_its_range(tmp_path):
     out = tmp_path / 'restored'
     restore = cli('--store', str(store), 'restore', '2', str(out))
     assert restore.returncode == 0, restore.stdout + restore.stderr
+    assert files(out) == files(world)
+
+
+def _last_read(entry, region):
+    """When a file was last read whole: its read_in, or the snapshot it is stored from."""
+    if region:
+        return entry.get('_read_in', -1)
+    if 'read_in' in entry:
+        return entry['read_in']
+    ref = entry['ref']
+    return int(ref.split(':')[1]) if isinstance(ref, str) and ref.startswith('D:') else int(ref)
+
+
+def _marked(snapshot):
+    return ({k for k, e in snapshot['regions'].items() if isinstance(e, dict) and e.get('_reread')}
+            | {k for k, e in snapshot['other_files'].items() if isinstance(e, dict) and e.get('reread')})
+
+
+def test_the_rolling_read_takes_a_share_of_the_unchanged_files_at_each_backup(tmp_path):
+    """Each backup marks for the next the unchanged files read longest ago, about a
+    rereadEvery-th of their bytes: the copy index leaves them out, so the copy takes them, and
+    the next backup reads them whole. Nothing changes here, yet within rereadEvery backups
+    every file has been read again; no backup reads everything at once."""
+    every = 3
+    jvm = (f'-Ddragonbackup.rereadEvery={every}',)
+    world, game, store = make(tmp_path)
+    proc, _ = backup(tmp_path, world, game, store, 0, jvm_args=jvm)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for n in range(1, 3 * every + 1):
+        if n == every:
+            # A file added (larger than the rest) and one grown: read as changed, then in turn.
+            (world / 'data' / 'big.dat').write_bytes(os.urandom(300_000))
+            with open(world / 'data' / 'scores.dat', 'ab') as f:
+                f.write(b'more' * 5000)
+            for p in (world / 'data' / 'big.dat', world / 'data' / 'scores.dat'):
+                t = time.time() - 600
+                os.utime(p, (t, t))
+        total = sum(p.stat().st_size for p in world.rglob('*') if p.is_file())
+        marked = _marked(payload(store, n - 1))
+        assert marked, n
+        assert not marked & set(index(store)['files']), 'what the next backup reads is left out of the copy index'
+        proc, carried = backup(tmp_path, world, game, store, n, jvm_args=jvm)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert not marked & set(carried), 'the copy took them'
+        stats = manifest(store, n)['stats']
+        assert stats['files_reread'] == len(marked), n
+        assert 0 < stats['files_reread_next'] and stats['files_not_read_again'] > 0, n
+        assert stats['bytes_reread_next'] < total, 'never everything at once'
+        if n >= every:
+            snapshot = payload(store, n)
+            for region in (True, False):
+                entries = snapshot['regions' if region else 'other_files']
+                stale = {k: _last_read(e, region) for k, e in entries.items() if isinstance(e, dict) and ('_mtime' in e or 'mtime' in e)}
+                assert all(n - v <= every for v in stale.values()), (n, {k: v for k, v in stale.items() if n - v > every})
+    out = tmp_path / 'restored'
+    assert cli('--store', str(store), 'restore', str(3 * every), str(out)).returncode == 0
     assert files(out) == files(world)

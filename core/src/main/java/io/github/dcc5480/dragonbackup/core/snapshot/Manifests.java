@@ -68,6 +68,17 @@ public final class Manifests {
      *  written through a memory map on Windows does): true, and it is read whole by every
      *  backup from then on. Kept from snapshot to snapshot; readers that do not know it ignore it. */
     public static final String READ_ALWAYS_KEY = "read_always";
+    /** The rolling read (java-engine.md "Files not read again"): the snapshot whose backup last
+     *  read the file whole, when it is not the one the file is stored from (a file read and found
+     *  unchanged). Readers that do not know it ignore it. */
+    public static final String READ_IN_KEY = "read_in";
+    /** The rolling read: true, the next backup reads the file whole whatever its size and time
+     *  (and the mods' copy before it takes it). Readers that do not know it ignore it. */
+    public static final String REREAD_KEY = "reread";
+    /** {@link #READ_IN_KEY} of a region file: the snapshot whose backup last read it whole. */
+    public static final String REGION_READ_IN_KEY = "_read_in";
+    /** {@link #REREAD_KEY} of a region file. */
+    public static final String REGION_REREAD_KEY = "_reread";
     /** Store format 12. A region file's sample, as {@link #SAMPLE_KEY}. */
     public static final String REGION_SAMPLE_KEY = "_sample";
     /** Store format 12. A region file's modification time, as {@link #MTIME_KEY}. */
@@ -365,6 +376,17 @@ public final class Manifests {
     }
 
     /** A file or region file entry's sample, or null. */
+    /** Whether the snapshot before marked the file to be read whole ({@link #REREAD_KEY}). */
+    public static boolean reread(Object entry, boolean region) {
+        return entry instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) entry).get(region ? REGION_REREAD_KEY : REREAD_KEY));
+    }
+
+    /** The snapshot whose backup last read the file whole, as {@link #READ_IN_KEY} records it, or null. */
+    public static Long readIn(Object entry, boolean region) {
+        Object v = entry instanceof Map ? ((Map<?, ?>) entry).get(region ? REGION_READ_IN_KEY : READ_IN_KEY) : null;
+        return v instanceof Long ? (Long) v : v instanceof Integer ? Long.valueOf((Integer) v) : null;
+    }
+
     public static String sample(Object entry, boolean region) {
         Object s = entry instanceof Map ? ((Map<?, ?>) entry).get(region ? REGION_SAMPLE_KEY : SAMPLE_KEY) : null;
         return s instanceof String ? (String) s : null;

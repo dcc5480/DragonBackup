@@ -62,7 +62,7 @@ Java engine (the mods' default):
 - **Carried-over versions** (unchanged since an earlier snapshot) are compared through their recorded hash: full versions by the hash of the world's compressed bytes, without decompressing them, and diffs by the hash of the world's uncompressed NBT. They were validated when they were written.
 - **Region fast path.** A region file whose size and hash equal the manifest's, and that holds no new versions, is accepted without reading its chunks.
 - **Files** are compared byte for byte.
-- **Not read again.** After a backup (`mod-backup`), the files and region files it did not read again, unchanged in size and modification time since the snapshot before (see [the engine notes](java-engine.md#files-not-read-again)), are not read by its validation either: their entries are the earlier snapshot's, validated then. A change that keeps both size and time is then backed up by the next backup that reads everything: once a day, with `--read-all` (`readAllFiles`), or after a validation fails.
+- **Not read again.** After a backup (`mod-backup`), the files and region files it did not read again, unchanged in size and modification time since the snapshot before (see [the engine notes](java-engine.md#files-not-read-again)), are not read by its validation either: their entries are the earlier snapshot's, validated then. A change that keeps both size and time is then backed up when the file's turn comes in the rolling read (within 24 backups), with `--read-all` (`readAllFiles`), or after a validation fails.
 - `--full-validate` rebuilds carried-over versions too, and reads every file.
 
 

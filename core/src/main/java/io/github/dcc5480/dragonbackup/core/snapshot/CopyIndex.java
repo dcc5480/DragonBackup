@@ -28,18 +28,19 @@ import java.util.regex.Pattern;
  *
  * <p>After each backup the mods run, the engine writes the store's copy index
  * ({@code private/copy-index.json}, replaced each time): every file and region file it may
- * skip next time, with the size, modification time, sample and mode the snapshot recorded,
- * and until when that holds (the daily read of everything). Before the next copy, a file
+ * skip next time (but those the rolling read marked for it to read), with the size,
+ * modification time, sample and mode the snapshot recorded, and until when that holds (no
+ * limit since the rolling read; an older index names the daily read of everything). Before the next copy, a file
  * still matching it by the same rules SnapshotCreator applies (sample read from the file
  * itself) is left out of the copy and listed in a carried file instead; the engine takes
  * those files' entries from the previous snapshot, checking each against it, and fails the
  * backup (deleting the index, so the next copy takes everything) if one does not match. A
- * stale index (another snapshot since, none, or the daily full read due) leaves nothing out.
+ * stale index (another snapshot since, none, or an older index's daily read due) leaves nothing out.
  */
 public final class CopyIndex {
     static final String FILE = "copy-index.json";
     private static final long FORMAT = 1;
-    /** The index is not used this close to the daily read of everything (the engine's clock decides it later). */
+    /** An older index (before the rolling read) is not used this close to the daily read of everything it names. */
     private static final long DUE_MARGIN_MS = 10L * 60 * 1000;
     private static final Pattern MANIFEST_NAME = Pattern.compile("(.+)_(\\d+)\\.json");
 
@@ -133,7 +134,7 @@ public final class CopyIndex {
 
     /**
      * What a copy of the store's next backup may leave out, or null if nothing (no index, a
-     * stale one, or the daily read of everything about due). The returned object's test
+     * stale one, or an older index's daily read of everything about due). The returned object's test
      * (the folder copied, a path relative to it as the copy filters take it: '/'-separated,
      * folders ending in '/') leaves out a file the next backup would not read again, and
      * close() writes those it left out to carriedOut, for mod-backup's --carried. bundle: the

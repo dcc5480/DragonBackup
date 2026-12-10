@@ -334,7 +334,8 @@ deleted at the second backup after that (the first says so). Move it elsewhere t
 replaced. Anything the backup left
 out on purpose (such as a mod's own `backups/` folder) is moved over from it whole,
 replacing any copy an older backup held, so old and new files are never mixed; only
-temporary copies and CoreTweaks' class caches are dropped. Dragon Backup's own settings (`config/dragonbackup/`, on Bukkit
+temporary copies, CoreTweaks' class caches and a world map mod's rendered map (drawn again from the
+worlds) are dropped. Dragon Backup's own settings (`config/dragonbackup/`, on Bukkit
 `plugins/DragonBackup/`) and permission levels (`dragonbackup-ops.json`) are backed up, so
 older ones can be looked at, but a restore keeps the current ones the same way.
 
@@ -463,7 +464,8 @@ kept. More paths a restore should keep, even though backups keep them, go in
 restores); a rule there starting with `!`, such as `!mods/somemod/cache/`, makes the restore
 drop a path backups leave out instead of keeping it. Here too the last matching rule
 decides: the defaults below, then the shared file, then the world's own `restore.txt`. By default temporary copies and
-CoreTweaks' class caches (which describe the mods they were built from) are dropped, and the backup
+CoreTweaks' class caches (which describe the mods they were built from) and a world map mod's
+rendered map (which would show the worlds as they are now) are dropped, and the backup
 stores, other mods' `backup/` and `backups/` folders, saved logins, Dragon Backup's settings
 and a world's `dragonbackup/` folder (its rules and levels), and (for environment restores)
 every world are kept, even if a rule lets them into backups.

@@ -33,6 +33,10 @@ def java_executable():
     return 'java'
 
 
+# JVM arguments every CLI run gets (the CI tests' conftest adds to them).
+DEFAULT_JVM_ARGS = []
+
+
 def java_command(extra_jvm_args=()):
     """[java, ..., -jar, jar] for the CLI. The jar is copied once per run, so rebuilding it
     (e.g. by a mod build) cannot change the engine under a running test."""
@@ -47,8 +51,10 @@ def java_command(extra_jvm_args=()):
         flag = '--enable-native-access=ALL-UNNAMED'  # Java 17+; 24+ warns about sqlite-jdbc without it
         ok = subprocess.run([java, flag, '-version'], capture_output=True).returncode == 0
         _command = [java, *([flag] if ok else []), '-jar', str(_frozen_jar)]
-    if extra_jvm_args:
-        return [_command[0], *extra_jvm_args, *_command[1:]]
+    # DEFAULT_JVM_ARGS first: a later -D of the same property (extra_jvm_args) wins.
+    extra = [*DEFAULT_JVM_ARGS, *extra_jvm_args]
+    if extra:
+        return [_command[0], *extra, *_command[1:]]
     return _command
 
 

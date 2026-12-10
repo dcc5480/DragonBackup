@@ -50,10 +50,13 @@ public final class Preserve {
     public static final List<String> SHARED_DROPPED_ON_RESTORE = Collections.unmodifiableList(Arrays.asList(
             ".temp-copies/"));
     /**
-     * Also CoreTweaks' class caches, which describe the mods they were built from. (A
-     * launcher's download cache, /cache/, is kept: it is the launcher's.)
+     * Also CoreTweaks' class caches, which describe the mods they were built from, and a world
+     * map mod's rendered map, which would show the worlds as they are now over the restored
+     * ones until each place is seen again (drawn again from the worlds instead). (A launcher's
+     * download cache, /cache/, is kept: it is the launcher's.)
      */
-    public static final List<String> ENVIRONMENT_DROPPED_ON_RESTORE = Collections.unmodifiableList(Arrays.asList("/coretweaks/cache/"));
+    public static final List<String> ENVIRONMENT_DROPPED_ON_RESTORE = Collections.unmodifiableList(Arrays.asList("/coretweaks/cache/",
+            "/xaero/world-map/*/*/cache*/", "/xaero/world-map/*/*/caves/*/cache*/"));
     public static final List<String> DEFAULT_RESTORE_PATTERNS;
     public static final List<String> DEFAULT_ENVIRONMENT_RESTORE_PATTERNS;
 

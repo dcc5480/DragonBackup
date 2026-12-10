@@ -869,10 +869,22 @@ read again: its entry is the previous one (`files_not_read_again` and
   stayed the same is marked (`read_always` in its entry, kept from snapshot to snapshot) and
   read by every backup from then on. Small files are not read again otherwise, as reading
   thousands of them takes a few milliseconds each on a hard disk or with Windows' scanning
-  of each opened file; such a file is found by the first backup that reads everything.
-- Every file is read once a day (`full_read_at`: the last snapshot that read everything),
-  with `--read-all` (the mods' `readAllFiles`), for a chunk range backup, and for the first
-  backup after a validation failed (`read_all_next` in `store_meta`).
+  of each opened file; such a file is found by the rolling read below.
+- The rolling read (since 2026-12-09; before, every file was read once a day, all in one
+  backup, which made the first backup of a day's play three times as long and could stall
+  the game). Each backup marks for the next one the files and region files it would not
+  read again that were read longest ago, about 1/24 of their bytes (`reread` in a file's
+  entry, `_reread` in a region file's), and the next backup reads those whole; the mods'
+  copy takes them (they are left out of the copy index). Each entry records when the file
+  was last read whole where that is not the snapshot it is stored from (`read_in`,
+  `_read_in`). By bytes and by when each file was last read, so the share stays even as
+  files are added (read as new, then in turn), grow or change (read because they changed,
+  which puts them at the back); one larger than the share is read alone when its turn
+  comes. So every file is read whole at least once in 24 backups (about a day of hourly
+  backups); the stats count `files_reread`, `files_reread_next` and `bytes_reread_next`.
+- Every file is read with `--read-all` (the mods' `readAllFiles`), for a chunk range
+  backup, and for the first backup after a validation failed (`read_all_next` in
+  `store_meta`); `full_read_at` records the last snapshot that read everything.
 - The validation after a mod's backup does not read them either (`Validator.notReadAgain`),
   and reads everything when the backup did; a validation that fails makes the next backup
   read everything.
@@ -895,7 +907,7 @@ would not read again now stay out of those copies too (`CopyIndex`):
 - After each validated backup the mods run, `mod-backup` writes the store's copy index,
   `private/copy-index.json` (replaced each time): each file and region file the next
   backup may skip, with the size, modification time, sample and mode its snapshot
-  recorded, the next backup's `skipBefore`, and when the daily read of everything is due.
+  recorded (but those the rolling read marked for it), and the next backup's `skipBefore`.
   A failed backup or a failed validation leaves none (`mod-backup` deletes it as it starts,
   and writes it again only at the end). A chunk range backup keeps the one before, but for
   the region files it merged: outside its range it is the snapshot before it, and it keeps
@@ -905,8 +917,7 @@ would not read again now stay out of those copies too (`CopyIndex`):
   A file that matches stays out. The world's copy (in the game) writes those files to a
   carried file passed as `--carried`; the game folder's copy, made by the engine, keeps
   them in memory. Nothing stays out with `readAllFiles`, when the index is for another
-  snapshot than the newest (a command-line backup since, a snapshot deleted), or within
-  10 minutes of the daily read of everything.
+  snapshot than the newest (a command-line backup since, a snapshot deleted).
 - The backup lists the files left out with the rest (`SourceScan.addCarried`) and takes
   their entries from the snapshot before, checking each against it as it checks a file
   it does not read again. One that does not match, or a snapshot before that is not the

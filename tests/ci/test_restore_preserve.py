@@ -2,7 +2,7 @@
 mods run after swapping a restored world or game folder into place): paths the restore
 rules match keep their current version, even where backups keep them (Dragon Backup's own
 settings and dragonbackup-ops.json by default), and paths backups leave out are carried
-over unless a negated restore rule ("!/coretweaks/cache/") drops them. Saved logins are left out of
+over unless a negated restore rule ("!/coretweaks/cache/", a world map's cache) drops them. Saved logins are left out of
 backups by default, so a restore carries the current ones over."""
 import pytest
 
@@ -29,6 +29,8 @@ def test_environment_restore_keeps_dragon_backup_settings(tmp_path):
         'dragon_backups/store.db': 'store',
         'cache/index.bin': 'cache',
         'coretweaks/cache/classes.cache': 'stale',
+        'xaero/world-map/My World/null/cache_1/0_0.xwmc': 'the map as the world is now',
+        'xaero/world-map/My World/null/caves/4/cache_1/0_0.xwmc': 'the caves as they are now',
         'logs/latest.log': 'current log',
         '_SOMEMOD_ACCOUNTS_DO_NOT_SEND_TO_ANYONE/accounts.dat': 'logins',
         'config/somemod/token_do_not_share.txt': 'token',
@@ -56,7 +58,7 @@ def test_environment_restore_keeps_dragon_backup_settings(tmp_path):
         'config/somemod/token_do_not_share.txt': 'token',
         'launcher_accounts.json': 'launcher logins',
         'launcher_msa_credentials.bin': 'launcher tokens',
-    }, 'coretweaks/cache/ is left out of backups but dropped on restore (!/coretweaks/cache/)'
+    }, 'coretweaks/cache/ and the rendered map are left out of backups but dropped on restore'
 
 
 def test_world_restore_keeps_the_worlds_levels(tmp_path):
