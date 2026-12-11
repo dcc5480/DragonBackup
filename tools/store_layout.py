@@ -1,37 +1,53 @@
 """Writes docs/store-layout.md, for developers: the store database's tables (a Mermaid diagram),
 the store format history, what each kind of store keeps (world, environment, private part,
-mirror), the snapshot files' keys and the backup folder's layout.
+mirror), the snapshot files' keys, the forms their values and the rows take, and the backup
+folder's layout.
 
     python3 tools/store_layout.py           write docs/store-layout.md
     python3 tools/store_layout.py --check   exit 1 if it is out of date
 
-The tables, keys and folders come from stores this tool makes with the command-line tool
-(core/build/libs/dragonbackup-cli.jar; build it first), backing up a small split world and
-its game folder the way the mods do, with a mirror. The descriptions are below: a table,
-column, store_meta key or path the stores have and this file does not describe (or the
-reverse) stops it, so the page cannot quietly go stale. tests/ci/test_store_layout.py fails
-when the page differs from what this tool writes.
+Everything listed comes from stores this tool makes with the command-line tool
+(core/build/libs/dragonbackup-cli.jar; build it first): an ordinary sample, a split world
+and its game folder backed up the way the mods do, with a mirror; then the edge cases
+(CASES), each a step on a second store whose new keys, forms, rows and files the page names
+it for. The descriptions are below: a table, column, key, form, row or path the stores have
+and this file does not describe (or the reverse) stops it, and so does a key the engine
+names (a *_KEY constant) that no sample shows and NOT_SHOWN does not explain, so the page
+cannot quietly go stale. tests/ci/test_store_layout.py fails when the page differs from what
+this tool writes.
 """
 import gzip
 import io
 import json
+import os
+import random
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 from java_cli import java_command, java_env  # noqa: E402
-from make_store_fixture import write_world  # noqa: E402
+from make_store_fixture import CORPUS, write_world  # noqa: E402
+from mcdata.chunks import decompress_chunk_blob, engine_reproducible_chunk  # noqa: E402
+from mcdata.nbt import Long, parse_nbt, serialize_nbt  # noqa: E402
+from mcdata.region import EXTERNAL_CHUNK_FLAG, RegionFileWriter  # noqa: E402
 
 OUT = REPO / 'docs' / 'store-layout.md'
-STORE_JAVA = REPO / 'core/src/main/java/io/github/dcc5480/dragonbackup/core/store/BackupStore.java'
 ENGINE_SOURCES = REPO / 'core/src/main/java'
+ENGINE = ENGINE_SOURCES / 'io/github/dcc5480/dragonbackup/core'
+STORE_JAVA = ENGINE / 'store/BackupStore.java'
+MANIFESTS_JAVA = ENGINE / 'snapshot/Manifests.java'
+# Where the engine names the keys of snapshots and store_meta (the constants checked below).
+KEY_SOURCES = [MANIFESTS_JAVA, ENGINE / 'snapshot/SnapshotCreator.java', ENGINE / 'snapshot/CutOffBackups.java',
+               ENGINE / 'store/MirrorSync.java', ENGINE / 'store/StoreSize.java']
 
 # The store format each table, column and index came with (format 1: the rest of its table).
 # Formats before 9 matter only for history: stores created before BackupStore.OLDEST_FORMAT
@@ -104,8 +120,9 @@ META = {
     'store_id': "The store's identity; its private part and its mirrors have the same.",
     'next_version': 'The next snapshot number, kept when the newest snapshot is deleted so numbers are not used again.',
     'writing_snapshot': 'The snapshot a backup is writing (CutOffBackups): the next backup settles one never finished. Nothing clears it.',
+    'read_all_next': "The next backup reads every file: set when a mod's check of a backup found a difference after one that did not.",
     'change_mark': 'Set anew before rows are deleted or changed in place: a mirror synced at an older mark compares every row (MirrorSync).',
-    'recovered_mark': 'The change mark the last recover set, while it is the current one.',
+    'recovered_mark': 'The change mark the last recover set, while it is the current one: rows the store lacks are ones the recover lost, which its mirrors keep.',
     'mirror_of': "A mirror's: the store_id of the store it mirrors.",
     'mirror_state': "A mirror's: what its last whole sync reached (change mark, format, highest rowid of each table).",
     'mirror_verified': "A mirror's: when it was last checked whole, and what the check found.",
@@ -140,33 +157,244 @@ PATHS = {
     '<mirror>/<world>/': "each the same, without logs/ and copy-index.json",
     '<mirror>/_environments/': '',
     '<mirror>/_environments/<game folder>/': '',
+    # Only in the edge cases.
+    'dragon_backups/<world>/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz':
+        'the payload of a snapshot an edit changed (remove, rewrite), written beside the one it replaces',
+    'dragon_backups/<world>/private/store/snapshots/payloads/<time>_<number>.edited-<time>.payload.json.gz':
+        "the private part's payload of a snapshot an edit changed",
+    'dragon_backups/<world>/store.db.damaged-<time>': 'the database recover replaced, kept unchanged (with its -wal and -shm files)',
+    'dragon_backups/<world>/store.db.damaged-<time>-shm': '',
+    'dragon_backups/<world>/store.db.damaged-<time>-wal': '',
+    'dragon_backups/<world>/private/store/store.db.damaged-<time>': "the private part's database recover replaced",
+    'dragon_backups/<world>/private/store/store.db.damaged-<time>-shm': '',
+    'dragon_backups/<world>/private/store/store.db.damaged-<time>-wal': '',
+    'dragon_backups/<world>/private/logs/partial-snapshot-<number>.json': 'what a cut-off zip held, for its partial snapshot',
+}
+# Keys of maps whose keys are data (paths, folders, chunks), shown as a placeholder.
+DATA_KEYS = {
+    'private|symlinks': '<path>',
+    'private|policy_rules': '<folder>',
+    'summary|edits[].chunks': '<region>',
+}
+# What keys mean, where the engine's constant for them has no comment to take it from
+# (those come from Manifests.java), or there is no constant. By the key, or by its last part.
+NOTES = {
+    # Summaries
+    'summary|version': 'the snapshot number',
+    'summary|name': 'its name (backup -n), or null',
+    'summary|snapshot_kind': '"world" or "environment"',
+    'summary|minecraft_version': 'the Minecraft version level.dat names, if any',
+    'summary|data_version': "level.dat's DataVersion, if any",
+    'summary|world_name': "the world's name",
+    'summary|created_at': 'when it was taken (ISO 8601)',
+    'summary|enable_diffs': 'false: changed chunks and files were stored whole (--disable-diffs)',
+    'summary|keys_exact': 'true: a backslash in a path is part of a name, not a separator (format 7; BackupStore.normalizeKey)',
+    'summary|metadata': 'what the backup was given and its links to other snapshots (below)',
+    'summary|engine': '"java"',
+    'summary|dragonbackup_version': 'the version of the jar that wrote it, when run from a built one (Manifests.putWriter)',
+    'summary|store_format': 'the store format it was written in (the store may be upgraded since)',
+    'summary|stats': 'what the backup did: counts, sizes and times, for reports; nothing reads them back',
+    'summary|stats.*': '',
+    'summary|payload_file': 'its payload, relative to snapshots/',
+    'summary|payload_format': '"json.gz"',
+    'summary|payload_delta_of': 'the full payload its payload is a delta of',
+    'summary|regions_count': 'how many region files it lists',
+    'summary|other_files_count': 'how many other files it lists',
+    'summary|chunk_range': 'a chunk range backup\'s range (ChunkRange)',
+    'summary|chunk_range.region_dir': 'the folder of the region files it covers',
+    'summary|chunk_range.from': 'one corner, in chunks',
+    'summary|chunk_range.to': 'the other corner',
+    'summary|chunk_range.base_snapshot': 'the snapshot the rest of the world is listed as',
+    'summary|edits[].at': 'when',
+    'summary|edits[].action': '"removed" or "rewritten"',
+    'summary|edits[].note': 'why (--note)',
+    'summary|edits[].paths_removed': 'how many files and region files it lost, not their names',
+    'summary|edits[].files': 'the files rewritten, which validating the snapshot against its world leaves out',
+    'summary|edits[].chunks': 'the chunks rewritten, by region file',
+    'summary|metadata.note': 'its note (backup --note, the note command)',
+    'summary|metadata.linked_environment_snapshot_version': "a world snapshot's: the environment snapshot taken with it",
+    'summary|metadata.linked_environment_name': "the environment's name",
+    'summary|metadata.linked_environment_store': "a world snapshot's: the environment store, relative to the backup folder when inside it (in full in the private data)",
+    'summary|metadata.linked_world_name': "an environment snapshot's: the world's name",
+    'summary|metadata.linked_world_snapshot_version': "an environment snapshot's: the world snapshot taken with it",
+    'summary|metadata.linked_world_store': "an environment snapshot's: the world store, as linked_environment_store",
+    'summary|metadata.environment_store': "an environment snapshot's: its own store, as linked_environment_store",
+    'summary|metadata.policy_patterns': 'the rules given on the command line (--exclude and the others)',
+    'summary|metadata.world_root_names': "the world folders' names (a Bukkit server's several)",
+    'summary|metadata.primary_world_root_name': "the main world folder's name",
+    'summary|metadata.dragonbackup_mod_loader': 'the mod that ran the backup: its loader',
+    'summary|metadata.dragonbackup_mod_version': 'its version',
+    'summary|metadata.dragonbackup_mod_minecraft_version': 'the Minecraft version it was built for',
+    'summary|metadata.dragonbackup_mod_runtime': 'its jar, by name',
+    'summary|metadata.dragonbackup_engine': '"java"',
+    'summary|metadata.source_size': 'the size of what was backed up, in bytes',
+    'summary|metadata.private_snapshot': "the private part's snapshot holding its private files",
+    'summary|metadata.partial.reason': '"cut-off backup" or "cut-off zip"',
+    'summary|metadata.partial.name': "the cut-off backup's name",
+    'summary|metadata.partial.chunks_written': 'chunks the cut-off backup had written',
+    'summary|metadata.partial.files_written': 'files the cut-off backup had written',
+    'summary|metadata.partial.listed_as_before_from': 'the snapshot what it lacks is listed as',
+    'summary|metadata.partial.archive': 'the zip',
+    'summary|metadata.partial.members_whole': 'how many files the zip held whole',
+    'summary|metadata.partial.member_cut': 'the file the zip was cut in',
+    'summary|metadata.partial.member_cut_bytes_read': 'how much of it the zip held',
+    'summary|metadata.partial.member_cut_kept_as': 'where its start is kept (.dragonbackup-partial/)',
+    'summary|metadata.partial.region_files_as_before': 'region files listed as in the snapshot before',
+    'summary|metadata.partial.files_as_before': 'other files listed as in the snapshot before',
+    'summary|metadata.partial.chunks_as_before': 'chunks listed as in the snapshot before',
+    'summary|metadata.imported_at': 'when it was imported',
+    'summary|metadata.source_saved_at': 'when the imported world was last saved',
+    'summary|metadata.import_validated': 'true once the import checked it against its source',
+    # Payloads
+    'payload|regions': 'region files, by path',
+    'payload|other_files': 'every other file, by path',
+    'payload|delta_of': 'a delta\'s: the full payload it is applied to, relative to snapshots/',
+    'payload|regions.<path>.<x>,<z>': "a chunk, by its place in the region file: its reference",
+    'payload|regions.<path>._ts': 'the snapshot whose region_timestamps row holds its timestamp table',
+    'payload|regions.<path>._file_size': "the region file's length",
+    'payload|regions.<path>._empty': 'true: a region file with no chunks',
+    'payload|other_files.<path>.ref': 'its reference',
+    'payload|other_files.<path>.mode': 'its permission bits (none on Windows)',
+    'payload|other_files.<path>._error': 'why it could not be read: listed, not stored, not restored',
+    # Private data
+    'private|world_root': "a world snapshot's: the world folder, in full",
+    'private|environment_root': "an environment snapshot's: the game folder, in full",
+    'private|linked_world_root': "an environment snapshot's: the world folder, in full",
+    'private|linked_world_roots': "an environment snapshot's: each world folder, in full",
+    'private|linked_environment_root': "a world snapshot's: the game folder, in full",
+    'private|linked_environment_store': "a world snapshot's: the environment store, in full",
+    'private|environment_store': "an environment snapshot's: its own store, in full",
+    'private|linked_world_store': "an environment snapshot's: the world store, in full",
+    'private|policy_files': 'the rules files read, in full',
+    'private|policy_rules.<folder>': 'the rules for one folder ("": the whole folder), in order',
+    'private|symlinks.<path>': "a link's target",
+    'private|import_source': 'what the import read it from',
+    'private|initiated_by': 'who asked for the backup (--initiated-by): kind, and a player\'s name and UUID',
+    'private|initiated_by.kind': 'player, console, schedule, ...',
+    'private|initiated_by.name': '',
+    'private|initiated_by.uuid': '',
+}
+# Value forms in payloads (form()) and what they mean.
+FORMS = {
+    'chunk|N': 'stored whole in snapshot N',
+    'chunk|D:N:N': 'a diff stored in snapshot N against the version of snapshot B (D:N:B)',
+    'chunk|R:N': 'not in the region file any more; was stored whole in N',
+    'file|N': 'stored whole in snapshot N',
+    'file|D:N:N': 'a diff stored in snapshot N against the version of snapshot B (D:N:B)',
+    'file|R:N': 'removed since the previous snapshot; was stored whole in N',
+    'file|RD:N:N': 'removed since the previous snapshot; was a diff (as D:N:B)',
+    'file entry|{"ref": …}': 'its reference with its mode, modification time and the other keys below',
+    'file entry|{"_error": …}': 'listed but not read: why (not restored)',
+    'file entry|null': 'in a delta payload: gone since the full payload',
+    'region entry|null': 'in a delta payload: gone since the full payload',
+    'region key|null': "in a delta payload: a key of the region file's the full payload has and it has not",
+    'file path|.dragonbackup-partial/<path>': 'in a partial snapshot of a cut-off zip: the start of the file the zip was cut in',
+    'summary|payload of an earlier snapshot': "payload_file names an earlier snapshot's payload: nothing changed",
+}
+# Row forms (rows()) and what they mean.
+ROWS = {
+    'chunks|whole': 'a chunk as the region file holds it (compressed)',
+    'chunks|diff': 'a diff against an earlier version, with the compression to rebuild it in',
+    'files|whole, encoding 0': "the file's bytes",
+    'files|whole, encoding 1': 'deflated (raw deflate, level 6)',
+    'files|whole, encoding 2': 'the same as another stored version of 4 KiB or more: its version and path',
+    'files|whole, encoding 3': "a jar's recipe; its entries are in jar_groups",
+    'files|whole, encoding 0, in parts': "a file of 64 MiB or more: its parts' keys, the parts in file_parts",
+    'files|diff, NBT': 'a diff of an NBT file',
+    'files|diff, append': 'tag 0x03: the bytes added to the end of the base version',
+    'files|diff, append to another file': 'tag 0x04: the bytes added to another file (a log renamed on a restart)',
+    'file_parts|encoding 0': 'a part as it is',
+    'file_parts|encoding 1': 'a part, deflated',
+    'jar_groups|stored': 'an entry the jar holds uncompressed',
+    'jar_groups|level': 'its content; a restore compresses it at the level the jar had',
+    'jar_groups|pending': 'kept as the jar has it, until recompress-jars stores its content or makes it verbatim',
+    'jar_groups|verbatim': 'kept as the jar has it: no level of standard zlib writes those bytes',
+    'jar_groups|erased': 'no jar names it any more: overwritten with zeros',
+    'jar_groups|diff': 'a byte diff of an older version of the entry (ByteDiff)',
+    'region_timestamps|row': '',
+    'chunk_volatile|row': '',
+    'regions|row': '',
+}
+# Forms the format allows that no sample shows, and why.
+FORMS_NOT_SHOWN = {
+    'chunk|null': ('in a delta payload: gone since the full payload (Manifests.applyDelta)',
+                   'a backup marks a chunk gone from its region file R:N instead'),
+    'file entry|a reference alone': ('a file with neither mode nor time',
+                                     'Windows records no modes, and only stores before format 12 no times'),
+}
+# Keys the engine names that no sample shows, and why.
+NOT_SHOWN = {
+    '_file_hash': 'written by the first engines for a region file, before _file_xxh3; read and dropped, never written',
+    'attrs': 'only on macOS (a Finder alias keeps its Finder info), so the samples, alike on every system, have none',
+    'read_all_next': "set only when a mod's check of a backup finds a difference; the next backup clears it",
+}
+# The edge cases, in the order they run, each a step on the second sample store (a world in a
+# game folder, backed up with the command-line tool).
+CASES = {
+    'backup': 'a world (with 300 small files and a region file with no chunks) and its game folder (two jars, one compressed by another library), backed up with the command-line tool',
+    'named, with a note': 'backup -n and --note',
+    'chunk in a .mcc file': 'a chunk too large for its region file, in a c.<x>.<z>.mcc file',
+    'file of 64 MiB': 'a file backed up in parts, most of them zeros',
+    'two files alike': 'two files of 8 KiB with the same bytes',
+    'link and empty folder': 'a symbolic link and a folder with nothing in it',
+    'file not readable': 'a file changed that the backup can no longer read',
+    'logs grown and renamed': 'a log that grew, and a log of 1 MiB renamed with lines added',
+    'chunk saved again': 'a chunk Minecraft saved again with only its save and inhabited times changed',
+    'region file moved': "a dimension's region file moved to 26.1's dimensions/ layout",
+    'file changed, time kept': 'a file changed without a new modification time, read by backup --read-all',
+    'NBT file changed': "level.dat saved again with its time one tick later",
+    'files deleted': 'a file, a log stored as a diff, the region file with no chunks and the file not readable deleted',
+    'chunk range': 'backup --from --to: one chunk',
+    'cut-off backup kept': 'a backup cut off before its snapshot was written, kept by the next with --keep-cut-off',
+    'paths removed': 'remove --path of a file from every snapshot',
+    'text rewritten': 'rewrite of a text in every version',
+    'jar entries recompressed': 'recompress-jars on the environment store',
+    'jar removed': 'remove of a jar from every environment snapshot',
+    'recover': 'recover --force',
+    'mirror': 'mod-mirror of both stores',
+    'import of a cut-off zip': 'import of a zip of the world and of a copy of it cut off',
 }
 GENERAL = [
     (r'\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z_\d+', '<time>_<number>'),
     (r'dragonbackup-\d{4}-\d{2}\.log', 'dragonbackup-<year>-<month>.log'),
+    (r'edited-\d{8}T\d{6}Z', 'edited-<time>'),
+    (r'damaged-\d{8}-\d{6}', 'damaged-<time>'),
+    (r'partial-snapshot-\d+\.json', 'partial-snapshot-<number>.json'),
 ]
 KINDS = ('world', 'environment', 'private part', 'mirror')
-SAMPLE_NOTE = 'in the sample stores'
+XZ = re.compile(r'^-?\d+,-?\d+$')
+JAR_FORMS = {0: 'stored', 253: 'pending', 254: 'erased', 255: 'verbatim'}
 
 
-def jar(step):
+def jar(step, level=None):
+    """A mod's jar, version step; level: its entries deflated at that zlib level (0: by a
+    library no standard zlib level matches)."""
     out = io.BytesIO()
+    kind = zipfile.ZIP_STORED if level is None else zipfile.ZIP_DEFLATED
     with zipfile.ZipFile(out, 'w') as z:
         for i in range(3):
-            z.writestr(zipfile.ZipInfo(f'example/C{i}.class', (2026, 1, 2, 3, 4, 6)), b'class %d ' % i * (200 + step))
+            z.writestr(zipfile.ZipInfo(f'example/C{i}.class', (2026, 1, 2, 3, 4, 6)), b'class %d ' % i * (200 + step),
+                       compress_type=kind, compresslevel=level)
     return out.getvalue()
 
 
-def run(*args):
-    proc = subprocess.run([*java_command(), '-q', *map(str, args)], capture_output=True, text=True, env=java_env())
+# The edge cases' store: without the rolling read (java-engine.md), which marks a 24th of the
+# bytes to be read again at each backup, there most of the small files, so that payloads
+# change only where the files do.
+EDGE_JVM = ['-Ddragonbackup.rereadEvery=0']
+
+
+def run(*args, jvm=()):
+    proc = subprocess.run([*java_command(jvm), '-q', *map(str, args)], capture_output=True, text=True, env=java_env())
     if proc.returncode != 0:
         raise SystemExit(f'store_layout: {args[0]} failed ({proc.returncode}):\n{proc.stdout}{proc.stderr}')
 
 
 def make_stores(work: Path) -> dict:
-    """A server game folder with a split world (world, world_nether), a mod jar, a config and
-    a log, backed up three times as the mods do (mod-backup from a copy, with the
-    environment, then mod-mirror), with a note, a deleted snapshot and a mirror check between."""
+    """The ordinary sample: a server game folder with a split world (world, world_nether), a
+    mod jar, a config and a log, backed up three times as the mods do (mod-backup from a
+    copy, with the environment, then mod-mirror), with a note, a deleted snapshot and a
+    mirror check between."""
     game, mirror = work / 'server', work / 'mirror'
     backups = game / 'dragon_backups'
     world, nether = game / 'world', game / 'world_nether'
@@ -186,7 +414,9 @@ def make_stores(work: Path) -> dict:
         run('mod-backup', '--world-path', world, '--additional-world-path', nether, '--store-path', backups / 'world',
             '--restore-path', copy, '--world-name', 'world', '--environment-path', game, '--environment-name', 'server',
             '--exclude-path', world, '--exclude-path', nether, '--exclude-path', backups,
-            '--mod-loader', 'fabric', '--mod-version', '1.0.0', '--mod-minecraft-version', '1.21.11')
+            '--mod-loader', 'fabric', '--mod-version', '1.0.0', '--mod-minecraft-version', '1.21.11',
+            *(['--initiated-by', 'schedule'] if step < 2 else
+              ['--initiated-by', 'player', '--initiated-by-name', 'Player', '--initiated-by-uuid', '0e8b1e9c-1f2a-4c3b-9d4e-5f6a7b8c9d0e']))
         mirror_args = ['mod-mirror', '--store-path', backups / 'world', '--environment-store-path',
                        backups / '_environments' / 'server', '--mirror', mirror]
         if step == 1:
@@ -196,9 +426,166 @@ def make_stores(work: Path) -> dict:
             mirror_args += ['--verify-every-hours', '0.0001']
         run(*mirror_args)
     shutil.rmtree(work / 'copy')
-    return {'world': backups / 'world', 'environment': backups / '_environments' / 'server',
-            'private part': backups / 'world' / 'private' / 'store', 'mirror': mirror / 'world',
-            'backups': backups, 'mirror folder': mirror}
+    world_store, env_store = backups / 'world', backups / '_environments' / 'server'
+    return {
+        'stores': [('world', world_store), ('private part', world_store / 'private' / 'store'),
+                   ('environment', env_store), ('private part', env_store / 'private' / 'store'),
+                   ('mirror', mirror / 'world'), ('mirror', mirror / '_environments' / 'server')],
+        'folders': [(backups, 'dragon_backups/'), (mirror, '<mirror>/')],
+        'names': {'world': '<world>', 'server': '<game folder>'},
+    }
+
+
+def terrain_chunk(later=0):
+    """A terrain chunk of the corpus as the engine compresses it; later: saved again that many
+    ticks later (LastUpdate and InhabitedTime changed, nothing else)."""
+    for path in sorted((CORPUS / 'series').glob('region_*.0.bin')):
+        name, root = parse_nbt(decompress_chunk_blob(path.read_bytes()), compressed=False)
+        if 'LastUpdate' in root and 'InhabitedTime' in root:
+            root['LastUpdate'] = Long(root['LastUpdate'] + later)
+            root['InhabitedTime'] = Long(root['InhabitedTime'] + later)
+            return engine_reproducible_chunk(serialize_nbt(name, root, compress=False), 2)
+    raise SystemExit('store_layout: no terrain chunk in the corpus')
+
+
+def write_region(path: Path, chunks: dict):
+    writer = RegionFileWriter(path)
+    for (x, z), blob in chunks.items():
+        writer.add_chunk(x, z, blob, timestamp=1700000000)
+    writer.finalize()
+
+
+def make_edge_cases(work: Path, observe_sample) -> dict:
+    """The edge cases (CASES), one step each on a second store, observe_sample(sample, case)
+    after each; returns the sample (its stores and folders)."""
+    game = work / 'game'
+    world = game / 'saves' / 'edge'
+    backups = game / 'dragon_backups'
+    store, env, imported, mirror = backups / 'edge', backups / '_environments' / 'game', backups / 'imported', work / 'mirror'
+    sample = {
+        'stores': [('world', store), ('private part', store / 'private' / 'store'),
+                   ('environment', env), ('private part', env / 'private' / 'store'),
+                   ('world', imported), ('private part', imported / 'private' / 'store'),
+                   ('mirror', mirror / 'edge'), ('mirror', mirror / '_environments' / 'game')],
+        'folders': [(backups, 'dragon_backups/'), (mirror, '<mirror>/')],
+        'names': {'edge': '<world>', 'imported': '<world>', 'game': '<game folder>'},
+    }
+    data = world / 'data'
+    observe = lambda case: observe_sample(sample, case)  # noqa: E731
+    fixed = (1700000000 * 10 ** 9,) * 2
+
+    def put(path: Path, content: bytes):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    started = time.time() - 2
+    steps = []
+
+    def settle():
+        """Files written since the last backup get a time of their own, an hour after the last:
+        files saved just now are read again by every backup (as they might still change), which
+        a game's files, older, are not."""
+        steps.append(1700000000 + 3600 * len(steps))
+        for p in game.rglob('*'):
+            if p.is_file() and not p.is_symlink() and backups not in p.parents and p.stat().st_mtime > started:
+                os.utime(p, (steps[-1], steps[-1]))
+
+    def backup(label, *extra, environment=True):
+        settle()
+        run('--store', store, 'backup', world,
+            *(['--environment', game] if environment else ['--no-environment']), *extra, jvm=EDGE_JVM)
+        observe(label)
+
+    write_world(world, 0)
+    write_region(world / 'region' / 'r.1.0.mca', {(0, 0): terrain_chunk()})
+    write_region(world / 'DIM-1' / 'region' / 'r.0.0.mca', {(0, 0): terrain_chunk()})
+    put(world / 'logs' / 'old.log', ''.join(f'[00:00:00] line {i}\n' for i in range(60000)).encode())
+    put(data / 'gone.txt', b'gone\n')
+    put(data / 'locked.dat', b'locked\n')
+    put(world / 'region' / 'r.2.0.mca', bytes(8192))  # a region file with no chunks
+    for i in range(300):  # as worlds have: a full payload large enough for deltas to pay
+        put(data / 'many' / f'{i:03}.txt', b'%d\n' % i)
+    put(data / 'same-time.txt', b'one\n')
+    os.utime(data / 'same-time.txt', ns=fixed)
+    put(game / 'mods' / 'example.jar', jar(0, 6))
+    put(game / 'mods' / 'other.jar', jar(0, 0))
+    put(game / 'config' / 'example.cfg', b'step=0\n')
+    backup('backup')
+    backup('named, with a note', '-n', 'A name', '--note', 'A note')
+    blob = terrain_chunk(1)
+    # In the region file: a length of 1 and the compression byte, flagged; the rest in the .mcc file.
+    write_region(world / 'region' / 'r.3.0.mca', {(0, 0): b'\x00\x00\x00\x01' + bytes([blob[4] | EXTERNAL_CHUNK_FLAG])})
+    put(world / 'region' / 'c.96.0.mcc', blob[5:])
+    backup('chunk in a .mcc file')
+    with open(data / 'large.bin', 'wb') as f:
+        f.truncate(56 << 20)
+        f.seek(56 << 20)
+        f.write(random.Random(0).randbytes(8 << 20))  # one part deflate cannot make smaller
+    backup('file of 64 MiB')
+    put(data / 'a.dat', bytes(range(256)) * 32)
+    put(data / 'b.dat', bytes(range(256)) * 32)
+    backup('two files alike')
+    os.symlink('level.dat', world / 'link.dat')
+    (world / 'empty').mkdir()
+    backup('link and empty folder')
+    put(data / 'locked.dat', b'changed\n')  # read again, as it changed
+    (data / 'locked.dat').chmod(0)  # until it is deleted below, unread
+    backup('file not readable')
+    write_world(world, 1)  # its logs/latest.log grows
+    (world / 'logs' / 'old.log').rename(world / 'logs' / 'old-1.log')
+    with open(world / 'logs' / 'old-1.log', 'a') as f:
+        f.write('[00:00:01] more\n')
+    backup('logs grown and renamed')
+    write_region(world / 'region' / 'r.1.0.mca', {(0, 0): terrain_chunk(5)})
+    backup('chunk saved again')
+    (world / 'dimensions' / 'minecraft' / 'the_nether').mkdir(parents=True)
+    (world / 'DIM-1' / 'region').rename(world / 'dimensions' / 'minecraft' / 'the_nether' / 'region')
+    (world / 'DIM-1').rmdir()
+    backup('region file moved')
+    put(data / 'same-time.txt', b'two\n')
+    os.utime(data / 'same-time.txt', ns=fixed)
+    backup('file changed, time kept', '--read-all')
+    level = world / 'level.dat'
+    name, root = parse_nbt(level.read_bytes())
+    root['Data']['Time'] = Long(root['Data']['Time'] + 1)
+    level.write_bytes(serialize_nbt(name, root, compress=True))
+    backup('NBT file changed')
+    for path in (data / 'gone.txt', world / 'logs' / 'latest.log', world / 'region' / 'r.2.0.mca', data / 'locked.dat'):
+        path.unlink()
+    backup('files deleted')
+    backup('chunk range', '--from', '0,0', '--to', '0,0', environment=False)
+    # A backup cut off before its snapshot was written: its rows stay, its files do not.
+    put(world / 'level.dat', (CORPUS / 'files' / '0_level.dat').read_bytes())
+    settle()
+    run('--store', store, 'backup', world, '--no-environment', jvm=EDGE_JVM)
+    summary = sorted((store / 'snapshots').glob('*.json'))[-1]
+    (store / 'snapshots' / json.loads(summary.read_text(encoding='utf-8'))['payload_file']).unlink()
+    summary.unlink()
+    put(world / 'level.dat', (CORPUS / 'files' / '1_level.dat').read_bytes())
+    backup('cut-off backup kept', '--keep-cut-off', environment=False)
+    run('--store', store, 'remove', '--path', 'data/b.dat', '--note', 'Why', jvm=EDGE_JVM)
+    observe('paths removed')
+    run('--store', store, 'rewrite', 'line 1', 'LINE 1', '--note', 'Why', jvm=EDGE_JVM)
+    observe('text rewritten')
+    run('--store', env, 'recompress-jars', jvm=EDGE_JVM)
+    observe('jar entries recompressed')
+    run('--store', env, 'remove', '--path', 'mods/other.jar', jvm=EDGE_JVM)
+    observe('jar removed')
+    run('--store', store, 'recover', '--force', jvm=EDGE_JVM)
+    observe('recover')
+    run('mod-mirror', '--store-path', store, '--environment-store-path', env, '--mirror', mirror, jvm=EDGE_JVM)
+    observe('mirror')
+    sources = work / 'sources'
+    sources.mkdir()
+    with zipfile.ZipFile(sources / 'a.zip', 'w') as z:
+        for p in sorted(world.rglob('*')):
+            if p.is_file() and not p.is_symlink() and p.name != 'large.bin':
+                z.write(p, 'edge/' + p.relative_to(world).as_posix())
+    whole = (sources / 'a.zip').read_bytes()
+    (sources / 'b.zip').write_bytes(whole[:len(whole) * 2 // 3])
+    run('--store', imported, 'import', sources / 'a.zip', sources / 'b.zip', '--sort', 'given', jvm=EDGE_JVM)
+    observe('import of a cut-off zip')
+    return sample
 
 
 def connect(store: Path):
@@ -220,14 +607,6 @@ def schema(store: Path):
         conn.close()
 
 
-def meta_keys(store: Path):
-    conn = connect(store)
-    try:
-        return {r[0] for r in conn.execute('SELECT key FROM store_meta')}
-    finally:
-        conn.close()
-
-
 def format_history():
     """[(format, text)] from the "Store format history" comment in BackupStore.java."""
     text = STORE_JAVA.read_text(encoding='utf-8')
@@ -245,6 +624,32 @@ def format_history():
         raise SystemExit(f'store_layout: the format history in BackupStore.java lists {numbers}, '
                          f'not 1 to STORE_FORMAT_VERSION ({version})')
     return history
+
+
+def key_constants():
+    """{key: constant name} of the snapshot and store_meta keys the engine names (and the
+    metadata kept private, PrivateData.KEYS)."""
+    out = {}
+    for path in KEY_SOURCES:
+        for name, value in re.findall(r'static final String (\w*KEY|READ_ALL_NEXT) = "([^"]+)";', path.read_text(encoding='utf-8')):
+            out[value] = f'{path.stem}.{name}'
+    text = (ENGINE / 'store/PrivateData.java').read_text(encoding='utf-8')
+    for value in re.findall(r'"(\w+)"', re.search(r'List<String> KEYS = (.*?);', text, re.S).group(1)):
+        out.setdefault(value, 'PrivateData.KEYS')
+    return out
+
+
+def javadoc_notes():
+    """{key: its description} from the comments on Manifests.java's key constants."""
+    out = {}
+    text = MANIFESTS_JAVA.read_text(encoding='utf-8')
+    for name, value in re.findall(r'public static final String (\w+KEY) = "([^"]+)";', text):
+        out['#' + name] = value  # for the names in the comments
+    for doc, value in re.findall(r'/\*\*((?:(?!\*/).)*)\*/\s*public static final String \w+KEY = "([^"]+)";', text, re.S):
+        doc = ' '.join(line.strip().lstrip('*').strip() for line in doc.splitlines()).strip()
+        doc = re.sub(r'\{@(?:link|code) #?([^}]*)\}', r'\1', doc).replace('&lt;', '<').replace('&gt;', '>')
+        out[value] = doc
+    return out
 
 
 def check_schema(tables):
@@ -289,6 +694,11 @@ def tree_paths(root: Path, prefix: str, names: dict) -> list:
     return sorted(out | {prefix})
 
 
+def shown_once(path: str) -> bool:
+    """A mirror's and the environment store's files repeat the world store's: shown once."""
+    return not re.match(r'(dragon_backups/_environments/[^/]+|<mirror>/<world>|<mirror>/_environments/[^/]+)/.', path)
+
+
 def render_tree(paths: list) -> list:
     """Paths (folders ending in /) as an indented tree, each with its description."""
     lines = []
@@ -303,84 +713,247 @@ def render_tree(paths: list) -> list:
     return lines
 
 
-def json_keys(obj, prefix='', depth=2):
-    out = []
+def form(value) -> str:
+    """A reference's form: its numbers as N."""
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, int):
+        return 'N'
+    if isinstance(value, str):
+        return re.sub(r'\d+', 'N', value)
+    return type(value).__name__
+
+
+def walk(obj, ns: str, prefix: str, items: set):
+    """Adds "ns|dotted.key" for each key (lists of objects as key[]), "key|name" for the check
+    of the engine's keys; stats are one item."""
     if isinstance(obj, dict):
         for k, v in obj.items():
-            out.append(prefix + k)
-            if depth > 1 and isinstance(v, dict):
-                out += json_keys(v, prefix + k + '.', depth - 1)
-    return out
-
-
-def newest(folder: Path, pattern: str):
-    files = sorted(folder.glob(pattern))
-    return files[-1] if files else None
-
-
-def snapshot_keys(stores):
-    """{file kind: {key: set of store kinds}} from each store's newest snapshot files."""
-    out = {'summary': {}, 'payload': {}, 'private': {}}
-    for kind in KINDS:
-        store = stores[kind]
-        summary = json.loads(newest(store / 'snapshots', '*.json').read_text(encoding='utf-8'))
-        for key in json_keys(summary):
-            if key.startswith('stats.'):
-                key = 'stats.*'
-            out['summary'].setdefault(key, set()).add(kind)
-        payload = json.loads(gzip.decompress(newest(store / 'snapshots' / 'payloads', '*.gz').read_bytes()))
-        for section, entries in payload.items():
-            out['payload'].setdefault(section, set()).add(kind)
-            if not isinstance(entries, dict):
+            items.add('key|' + k)
+            name = DATA_KEYS.get(f'{ns}|{prefix}', k)
+            key = f'{prefix}.{name}' if prefix else name
+            if ns == 'summary' and key.startswith('stats.'):
+                items.add('summary|stats.*')
+                walk(v, 'stats', key, items)
                 continue
-            for entry in entries.values():
-                # A file entry without modes or times is its reference alone.
-                for key in entry if isinstance(entry, dict) else ['']:
-                    key = re.sub(r'^-?\d+,-?\d+$', '<x>,<z>', key)
-                    out['payload'].setdefault(f'{section}.<path>' + (f'.{key}' if key else ''), set()).add(kind)
-        private = newest(store / 'private' / 'snapshots', '*.json') if (store / 'private').is_dir() else None
-        if private:
-            for key in json_keys(json.loads(private.read_text(encoding='utf-8')), depth=1):
-                out['private'].setdefault(key, set()).add(kind)
-    return out
+            if ns != 'stats':
+                items.add(f'{ns}|{key}')
+            walk(v, ns, key, items)
+    elif isinstance(obj, list):
+        for x in obj:
+            walk(x, ns, prefix + '[]', items)
+
+
+def payload_items(payload: dict, items: set):
+    for k in payload:
+        items.add('payload|' + k)
+        items.add('key|' + k)
+    for path, entry in (payload.get('regions') or {}).items():
+        if entry is None:
+            items.add('form|region entry|null')
+            continue
+        for k, v in entry.items():
+            if XZ.match(k):
+                items.add('payload|regions.<path>.<x>,<z>')
+                items.add('form|chunk|' + form(v))
+            else:
+                items.add('payload|regions.<path>.' + k)
+                items.add('key|' + k)
+                if v is None:
+                    items.add('form|region key|null')
+    for path, entry in (payload.get('other_files') or {}).items():
+        if path.startswith('.dragonbackup-partial/'):
+            items.add('form|file path|.dragonbackup-partial/<path>')
+        if entry is None:
+            items.add('form|file entry|null')
+        elif isinstance(entry, dict):
+            if '_error' in entry:
+                items.add('form|file entry|{"_error": …}')
+            elif 'ref' in entry:
+                items.add('form|file entry|{"ref": …}')
+                items.add('form|file|' + form(entry['ref']))
+            for k in entry:
+                items.add('payload|other_files.<path>.' + k)
+                items.add('key|' + k)
+        else:
+            if not str(entry).startswith('R'):
+                items.add('form|file entry|a reference alone')
+            items.add('form|file|' + form(entry))
+
+
+def leb128(data: bytes, at: int):
+    value = shift = 0
+    while True:
+        b = data[at]
+        at += 1
+        value |= (b & 0x7F) << shift
+        shift += 7
+        if b < 0x80:
+            return value, at
+
+
+def jar_entry_forms(meta: bytes):
+    """The forms of a jar group's entries (JarGroups.Meta.encode)."""
+    d = zlib.decompress(meta, -15)
+    count, at = leb128(d, 0)
+    forms = d[at:at + count]
+    at += count
+    for _ in range(2 * count):
+        _, at = leb128(d, at)
+    at += 12 * count
+    for f in forms:
+        base, at = leb128(d, at)
+        yield 'diff' if base else JAR_FORMS.get(f, 'level')
+
+
+def row_items(store: Path, items: set):
+    conn = connect(store)
+    try:
+        for is_diff, encoding, parts, tag in conn.execute('SELECT DISTINCT is_diff, encoding, parts > 0, hex(substr(data, 1, 1)) FROM files'):
+            if is_diff:
+                items.add('row|files|diff, ' + {'03': 'append', '04': 'append to another file'}.get(tag, 'NBT'))
+            else:
+                items.add(f'row|files|whole, encoding {encoding}' + (', in parts' if parts else ''))
+        for (is_diff,) in conn.execute('SELECT DISTINCT is_diff FROM chunks'):
+            items.add('row|chunks|' + ('diff' if is_diff else 'whole'))
+        for (encoding,) in conn.execute('SELECT DISTINCT encoding FROM file_parts'):
+            items.add(f'row|file_parts|encoding {encoding}')
+        for (meta,) in conn.execute('SELECT meta FROM jar_groups'):
+            items.update('row|jar_groups|' + f for f in jar_entry_forms(meta))
+        for table in ('regions', 'region_timestamps', 'chunk_volatile'):
+            if conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone():
+                items.add(f'row|{table}|row')
+        for (key,) in conn.execute('SELECT key FROM store_meta'):
+            items.add('meta|' + key)
+            items.add('key|' + key)
+    finally:
+        conn.close()
+
+
+def store_items(store: Path) -> set:
+    """What a store shows: keys, forms and rows (see walk)."""
+    items = set()
+    for path in (store / 'snapshots').glob('*.json'):
+        summary = json.loads(path.read_text(encoding='utf-8'))
+        walk(summary, 'summary', '', items)
+        if Path(summary.get('payload_file', '')).name.split('.')[0] != path.stem:
+            items.add('form|summary|payload of an earlier snapshot')
+    for path in (store / 'snapshots' / 'payloads').glob('*.gz'):
+        payload_items(json.loads(gzip.decompress(path.read_bytes())), items)
+    for path in (store / 'private' / 'snapshots').glob('*.json'):
+        walk(json.loads(path.read_text(encoding='utf-8')), 'private', '', items)
+    row_items(store, items)
+    return items
+
+
+class Seen:
+    """Each item, the kinds of store showing it, and the edge case that first did (None: the
+    ordinary sample)."""
+
+    def __init__(self):
+        self.items = {}
+
+    def observe(self, sample: dict, case):
+        for kind, store in sample['stores']:
+            if (store / 'store.db').exists():
+                for item in store_items(store):
+                    self.items.setdefault(item, [set(), case])[0].add(kind)
+        for root, prefix in sample['folders']:
+            for path in tree_paths(root, prefix, sample['names']):
+                self.items.setdefault('path|' + path, [set(), case])
+
+    def of(self, ns: str) -> dict:
+        """{name: (kinds, case)} of one kind of item."""
+        return {k[len(ns) + 1:]: tuple(v) for k, v in self.items.items() if k.startswith(ns + '|')}
 
 
 def marks(kinds):
     return ' | '.join('✓' if k in kinds else '' for k in KINDS)
 
 
-def render(stores) -> str:
-    tables = schema(stores['world'])
+def describe(ns: str, key: str, notes: dict):
+    """NOTES, else the first sentence of the comment on the engine's constant for the key's
+    last part (with the format it came with); None if neither."""
+    if f'{ns}|{key}' in NOTES:
+        return NOTES[f'{ns}|{key}']
+    doc = notes.get(key.rsplit('.', 1)[-1])
+    if doc is None:
+        return None
+    m = re.match(r'Store format (\d+)\.\s*', doc)
+    if m:
+        doc = doc[m.end():]
+    doc = re.sub(r'^(Top level|Metadata|Metadata, in the snapshot\'s private data): ', '', doc)
+    first = re.split(r'(?<=\.)\s+', doc, maxsplit=1)[0].rstrip('.')
+    first = re.sub(r'\b[A-Z_]+_KEY\b', lambda k: notes.get('#' + k.group(0), k.group(0)), first)
+    if not re.match(r'[A-Z0-9_-]{2,}\b', first):  # not an acronym such as XXH3-64
+        first = first[0].lower() + first[1:]
+    return first + (f' (format {m.group(1)})' if m else '')
+
+
+def render(main: dict, seen: Seen, samples: list) -> str:
+    tables = schema(main['stores'][0][1])
     problems = check_schema(tables)
-    for kind in KINDS:
-        if [(n, c) for n, c, _ in schema(stores[kind])] != [(n, c) for n, c, _ in tables]:
-            problems.append(f'the {kind} store has other tables or columns than the world store')
-    meta = {kind: meta_keys(stores[kind]) for kind in KINDS}
-    seen_meta = set().union(*meta.values())
+    for sample in samples:
+        for kind, store in sample['stores']:
+            if (store / 'store.db').exists() and [(n, c) for n, c, _ in schema(store)] != [(n, c) for n, c, _ in tables]:
+                problems.append(f'{store.name} ({kind}) has other tables or columns than the world store')
     sources = '\n'.join(p.read_text(encoding='utf-8') for p in ENGINE_SOURCES.rglob('*.java'))
-    problems += [f'store_meta key {k}: describe it in META' for k in sorted(seen_meta - set(META))]
-    problems += [f'store_meta key {k}: described in META but not in the engine' for k in META if f'"{k}"' not in sources
-                 and f"'{k}'" not in sources]
-    paths = (tree_paths(stores['backups'], 'dragon_backups/', {'world': '<world>', 'server': '<game folder>'})
-             + tree_paths(stores['mirror folder'], '<mirror>/', {'world': '<world>', 'server': '<game folder>'}))
-    # A mirror's and the environment store's files repeat the world store's: shown once.
-    shown = [p for p in paths if not re.match(r'(dragon_backups/_environments/[^/]+|<mirror>/<world>|<mirror>/_environments/[^/]+)/.', p)]
-    problems += [f'{p}: describe it in PATHS' for p in shown if p not in PATHS]
+    meta = seen.of('meta')
+    problems += [f'store_meta key {k}: describe it in META' for k in sorted(set(meta) - set(META))]
+    problems += [f'store_meta key {k}: described in META but not in the engine' for k in META
+                 if f'"{k}"' not in sources and f"'{k}'" not in sources]
+    paths = seen.of('path')
+    problems += [f'{p}: describe it in PATHS' for p in sorted(paths) if shown_once(p) and p not in PATHS]
     problems += [f'{p}: described in PATHS but not in the sample folders' for p in PATHS if p not in paths]
+    for ns, described in (('form', FORMS), ('row', ROWS)):
+        found = seen.of(ns)
+        problems += [f'{ns} {f}: describe it in {ns.upper()}S' for f in sorted(set(found) - set(described))]
+        problems += [f'{ns} {f}: described but not in the samples' for f in described if f not in found]
+    problems += [f'form {f}: in the samples now' for f in FORMS_NOT_SHOWN if f in seen.of('form')]
+    cases = {case for _, case in seen.items.values() if case}
+    problems += [f'case {c}: describe it in CASES' for c in sorted(cases - set(CASES))]
+    problems += [f'case {c}: in CASES but shows nothing new' for c in CASES if c not in cases]
+    javadoc = javadoc_notes()
+    for ns in ('summary', 'payload', 'private'):
+        problems += [f'{ns} key {k}: describe it in NOTES' for k in seen.of(ns) if describe(ns, k, javadoc) is None]
+    problems += [f'NOTES {k}: not in the samples' for k in NOTES if k not in seen.items]
+    constants = key_constants()
+    keys = set(seen.of('key'))
+    for key, constant in sorted(constants.items()):
+        if key not in keys and key not in NOT_SHOWN:
+            problems.append(f'{constant} ("{key}"): in no sample: add a case, or say why in NOT_SHOWN')
+    problems += [f'NOT_SHOWN {k}: in the samples now' for k in NOT_SHOWN if k in keys]
+    problems += [f'NOT_SHOWN {k}: not a key the engine names' for k in NOT_SHOWN if k not in constants]
     if problems:
         raise SystemExit('store_layout: tools/store_layout.py does not match the stores:\n  ' + '\n  '.join(problems))
-    keys = snapshot_keys(stores)
     history = format_history()
+    order = {case: i for i, case in enumerate([None, *CASES])}
 
     out = []
     w = out.append
+
+    def case_note(case):
+        return case or ''
+
+    def key_table(ns):
+        w(f'| Key | {" | ".join(KINDS)} | First in | What it is |')
+        w(f'|---|{"---|" * len(KINDS)}---|---|')
+        for key, (kinds, case) in sorted(seen.of(ns).items(), key=lambda kv: (order[kv[1][1]], kv[0])):
+            w(f'| `{key}` | {marks(kinds)} | {case_note(case)} | {describe(ns, key, javadoc)} |')
+
     w('# Store layout')
     w('')
     w('<!-- Written by tools/store_layout.py: change that, not this page. -->')
     w('')
     w('For developers: what a store holds, in which format, and where. Made by')
-    w('`tools/store_layout.py` from stores it backs up with the engine, the way the mods do (a')
-    w('server with a world split into `world` and `world_nether`, its game folder, a mirror);')
+    w('`tools/store_layout.py` from stores it backs up with the engine: an ordinary sample, a')
+    w('server with a world split into `world` and `world_nether` and its game folder backed up')
+    w('the way the mods do, with a mirror; and [the edge cases](#the-edge-cases), each a step on')
+    w('a second store. "First in" names the edge case that first showed a key, form, row or')
+    w('file; blank: the ordinary sample has it. ✓: a kind of store that has it in the samples.')
+    w('Keys, forms and rows the engine has that no sample shows are listed with the reason.')
     w('`tests/ci/test_store_layout.py` fails when this page no longer matches them (on macOS and')
     w('Linux: Windows records no file modes). The tables are described in')
     w('[the engine](java-engine.md#the-store), the folders players see in')
@@ -421,6 +994,17 @@ def render(stores) -> str:
         for name, i in index_list:
             w(f'Index `{i}` on `{name}` (format {since("index " + i)}): full versions by content hash, to store each content once.')
     w('')
+    w('### Row forms')
+    w('')
+    w('The forms rows take, by table (from `files.is_diff`, `files.encoding`, `files.parts` and')
+    w("a diff's first byte; for jar entries, from each group's `meta`).")
+    w('')
+    w(f'| Table | Form | {" | ".join(KINDS)} | First in | What it is |')
+    w(f'|---|---|{"---|" * len(KINDS)}---|---|')
+    for key, (kinds, case) in sorted(seen.of('row').items(), key=lambda kv: list(ROWS).index(kv[0])):
+        table, f = key.split('|', 1)
+        w(f'| `{table}` | {f} | {marks(kinds)} | {case_note(case)} | {ROWS[key]} |')
+    w('')
     w('## Format history')
     w('')
     w('From the comment on `BackupStore.STORE_FORMAT_VERSION`, with the tables and columns each')
@@ -442,45 +1026,60 @@ def render(stores) -> str:
     w('keep private. A **mirror** is a whole copy of a store and its private part, kept by the')
     w('sync. The world and environment stores of one backup name each other in their snapshots.')
     w('')
-    w(f'### store_meta keys')
+    w('### store_meta keys')
     w('')
-    w(f'✓: {SAMPLE_NOTE}.')
-    w('')
-    w(f'| Key | {" | ".join(KINDS)} | What it is |')
-    w(f'|---|{"---|" * len(KINDS)}---|')
+    w(f'| Key | {" | ".join(KINDS)} | First in | What it is |')
+    w(f'|---|{"---|" * len(KINDS)}---|---|')
     for key, text in META.items():
-        w(f'| `{key}` | {marks({k for k in KINDS if key in meta[k]})} | {text} |')
+        kinds, case = meta.get(key, (set(), None))
+        w(f'| `{key}` | {marks(kinds)} | {case_note(case) if key in meta else "(not in the samples)"} | {text} |')
     w('')
     w('### Snapshot summaries')
     w('')
-    w(f'`snapshots/<time>_<number>.json`: the keys {SAMPLE_NOTE} (others appear when they')
-    w('apply: Manifests.java). `stats.*` is about 90 counts, sizes and times.')
+    w('`snapshots/<time>_<number>.json`. `stats.*` is about 90 counts, sizes and times; `[]`, each')
+    w('object of a list.')
     w('')
-    w(f'| Key | {" | ".join(KINDS)} |')
-    w(f'|---|{"---|" * len(KINDS)}')
-    for key, kinds in keys['summary'].items():
-        w(f'| `{key}` | {marks(kinds)} |')
+    key_table('summary')
     w('')
     w('### Snapshot payloads')
     w('')
     w('`snapshots/payloads/<time>_<number>.payload.json.gz`: each region file (its chunks by')
     w('place, `_`-keys about the file) and each other file. A chunk or file names the version')
-    w('that holds it; the payload may be a delta against an earlier one.')
+    w('that holds it (see [value forms](#value-forms)); the payload may be a delta against an')
+    w('earlier full one.')
     w('')
-    w(f'| Key | {" | ".join(KINDS)} |')
-    w(f'|---|{"---|" * len(KINDS)}')
-    for key, kinds in keys['payload'].items():
-        w(f'| `{key}` | {marks(kinds)} |')
+    key_table('payload')
     w('')
     w('### Private snapshot data')
     w('')
     w('`private/snapshots/<time>_<number>.json`: what stays on this computer. A private part has')
     w('none of its own.')
     w('')
-    w(f'| Key | {" | ".join(KINDS)} |')
-    w(f'|---|{"---|" * len(KINDS)}')
-    for key, kinds in keys['private'].items():
-        w(f'| `{key}` | {marks(kinds)} |')
+    key_table('private')
+    w('')
+    w('### Keys not in the samples')
+    w('')
+    w('Keys the engine names (its `*_KEY` constants) that no sample shows, and why.')
+    w('')
+    w('| Key | Constant | Why |')
+    w('|---|---|---|')
+    for key, why in NOT_SHOWN.items():
+        w(f'| `{key}` | `{constants[key]}` | {why} |')
+    w('')
+    w('## Value forms')
+    w('')
+    w('How payloads name versions: a reference is a snapshot number N, or a string of them (shown')
+    w('with each number as N). A version is read from the snapshot that stored it; a diff is')
+    w('applied to its base, which may itself be a diff.')
+    w('')
+    w(f'| Where | Form | {" | ".join(KINDS)} | First in | What it is |')
+    w(f'|---|---|{"---|" * len(KINDS)}---|---|')
+    for key, (kinds, case) in sorted(seen.of('form').items(), key=lambda kv: list(FORMS).index(kv[0])):
+        where, f = key.split('|', 1)
+        w(f'| {where} | `{f}` | {marks(kinds)} | {case_note(case)} | {FORMS[key]} |')
+    for key, (text, why) in FORMS_NOT_SHOWN.items():
+        where, f = key.split('|', 1)
+        w(f'| {where} | `{f}` | {marks(())} | (not in the samples: {why}) | {text} |')
     w('')
     w('## Folders')
     w('')
@@ -490,15 +1089,40 @@ def render(stores) -> str:
     w('[files and folders](files.md).')
     w('')
     w('```text')
-    out += render_tree(shown)
+    out += render_tree(sorted(p for p, (_, case) in paths.items() if case is None and shown_once(p)))
     w('```')
+    w('')
+    w('Files only the edge cases made:')
+    w('')
+    w('| Path | First in | What it is |')
+    w('|---|---|---|')
+    for p, (_, case) in sorted(paths.items(), key=lambda kv: (order[kv[1][1]], kv[0])):
+        if case is not None and shown_once(p) and PATHS[p]:
+            w(f'| `{p}` | {case} | {PATHS[p]} |')
+    w('')
+    w('## The edge cases')
+    w('')
+    w('Steps on the second sample store, in this order: a world in a game folder, backed up')
+    w('with the command-line tool with its environment, then edited, recovered, mirrored, and')
+    w('a second world store imported. Its backups run without the rolling read (java-engine.md),')
+    w('which would mark most of its small files to be read again at every backup, so that its')
+    w('payloads change only where the files do (and are deltas).')
+    w('')
+    w('| Case | What it does |')
+    w('|---|---|')
+    for case, text in CASES.items():
+        w(f'| {case} | {text} |')
     w('')
     return '\n'.join(out)
 
 
 def generate() -> str:
     with tempfile.TemporaryDirectory(prefix='store-layout-') as tmp:
-        return render(make_stores(Path(tmp)))
+        seen = Seen()
+        main = make_stores(Path(tmp) / 'main')
+        seen.observe(main, None)
+        edge = make_edge_cases(Path(tmp) / 'edge', seen.observe)
+        return render(main, seen, [main, edge])
 
 
 def main():
