@@ -78,6 +78,8 @@ final class SourceTimes {
      */
     /** A zip cut off before its end is read member by member, the whole ones only (import, unless --no-partial). */
     static volatile boolean cutOffZips;
+    /** Passes over cut-off zips, for the test that each is read once however many region files it holds. */
+    static final java.util.concurrent.atomic.AtomicLong cutOffPasses = new java.util.concurrent.atomic.AtomicLong();
 
     static SourceTimes read(String source, boolean world, String worldPath, boolean content) throws IOException {
         Listing listing = listing(source);
@@ -253,6 +255,9 @@ final class SourceTimes {
         @Override
         public byte[] read(Entry e, int max) throws IOException {
             if (cutOff) {
+                if (e.head != null && (e.head.length >= max || e.head.length == e.size)) {
+                    return e.head.length > max ? java.util.Arrays.copyOf(e.head, max) : e.head;
+                }
                 byte[] found = streamed(e.name, max, null);
                 if (found == null) {
                     throw new IOException(path + ": " + e.name + " is not in it whole");
@@ -267,8 +272,12 @@ final class SourceTimes {
         /**
          * One pass over the members of a zip cut off before its end, up to the cut: lists the
          * whole ones in out, or returns the first max bytes of the one named (null if not there whole).
+         * Listing keeps level.dat whole and the first 8 KiB of region files, as the tar listing
+         * does, so reading them after is not a pass each (a pass per region file made the save
+         * times of a large cut-off zip take hours).
          */
         private byte[] streamed(String wanted, int max, List<Entry> out) throws IOException {
+            cutOffPasses.incrementAndGet();
             byte[] buf = new byte[1 << 16];
             try (java.util.zip.ZipInputStream zin = new java.util.zip.ZipInputStream(
                     new BufferedInputStream(Files.newInputStream(path), 1 << 16), names)) {
@@ -286,25 +295,32 @@ final class SourceTimes {
                     if (z.isDirectory()) {
                         continue;
                     }
-                    java.io.ByteArrayOutputStream kept = name.equals(wanted) ? new java.io.ByteArrayOutputStream() : null;
+                    String base = name.substring(name.lastIndexOf('/') + 1);
+                    int keep = out == null ? (name.equals(wanted) ? max : -1)
+                            : base.equals("level.dat") || base.equals("level.dat_old") ? Integer.MAX_VALUE
+                            : base.endsWith(".mca") || base.endsWith(".mcr") ? 2 * RegionFile.SECTOR : -1;
+                    java.io.ByteArrayOutputStream kept = keep >= 0 ? new java.io.ByteArrayOutputStream() : null;
                     long size = 0;
                     try {
                         int n;
                         while ((n = zin.read(buf)) > 0) {
-                            if (kept != null && kept.size() < max) {
-                                kept.write(buf, 0, Math.min(n, max - kept.size()));
+                            if (kept != null && kept.size() < keep) {
+                                kept.write(buf, 0, Math.min(n, keep - kept.size()));
                             }
                             size += n;
                         }
                     } catch (IOException cut) {
                         return null;  // the member the zip was cut in, and nothing after it
                     }
-                    if (kept != null) {
-                        return kept.toByteArray();
+                    if (out == null) {
+                        if (kept != null) {
+                            return kept.toByteArray();
+                        }
+                        continue;
                     }
-                    if (out != null) {
-                        out.add(new Entry(name, size, z.getTime()));
-                    }
+                    Entry e = new Entry(name, size, z.getTime());
+                    e.head = kept == null ? null : kept.toByteArray();
+                    out.add(e);
                 }
             }
         }
