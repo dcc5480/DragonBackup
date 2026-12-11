@@ -157,8 +157,8 @@ def test_multi_layer_diff_chains_restore_exactly(tmp_path, version):
         problems, summary = compare(expected, out)
         assert not problems, f'snapshot {index}: {summary}: {problems[:5]}'
 
-    # Stores from before jump chains were the only kind name a diff's version alone ("D:7");
-    # its base is read from the diff itself.
+    # A manifest naming a diff by its version alone ("D:7", no base) still restores: the
+    # base is read from the diff itself.
     import gzip
     import re
     for payload in (store / 'snapshots').rglob('*.gz'):
