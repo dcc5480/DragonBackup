@@ -178,19 +178,22 @@ change mark and the end (`EditFinish`).
 ```mermaid
 flowchart TD
     start(["remove or delete"]) --> lock["the store's write lock"]
-    lock --> read["what every snapshot that stays names (Collector)"]
+    backup(["the next backup, or another edit"]) -- "an edit cut short:<br>UnfinishedEdit.finishLocked" --> lock
+    lock --> record["the edit recorded in private/unfinished-edit.json<br>(UnfinishedEdit.begin)"]
+    record --> read["what every snapshot that stays names (Collector)"]
     read --> manifests["the manifests first: delete removes its snapshots',<br>remove names new payloads in each, then payloads<br>no manifest names go (PayloadEdits)"]
     manifests --> rows["each chunk and file in one transaction: versions<br>no snapshot names deleted, or kept as placeholders,<br>the first with a new change_mark (BackupStore.markChanged),<br>so mirrors compare every row next time"]
-    rows --> finish["EditFinish: deleted bytes overwritten, free pages given back"]
+    rows --> finish["EditFinish: payloads no manifest names deleted,<br>deleted bytes overwritten, free pages given back"]
     finish --> compact{"--no-compact, or not enough space?"}
     compact -- "no" --> vacuum["VACUUM INTO a new file, which replaces the store"]
     compact -- "yes" --> done(["done"])
     vacuum --> done
+    done --> unrecord(["the record deleted (UnfinishedEdit.end),<br>once the private part is done too"])
 ```
 
 Cut short anywhere, the store is consistent and every snapshot it lists restores; running
 the same command again finishes the job (`delete` takes the numbers already gone as such a
-run, `deleteSelection`).
+run, `deleteSelection`), and so does the next backup or edit, from the record.
 
 Tests: `test_store_editing.py`, `test_private_store.py`, `test_move_parts.py`.
 

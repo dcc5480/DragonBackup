@@ -217,6 +217,12 @@ the old one, which the progress line follows (on an SSD, about a gigabyte a seco
 needs free space on its disk about the size of what the store holds; with less, the command
 skips compacting with a warning, and later backups reuse the space. `--no-compact` skips it.
 
+Cut short (the computer stopping, the command killed), an edit leaves the store consistent,
+and every snapshot it lists restores; running the same command again finishes it. You need
+not notice: a `remove` or `delete` cut short is finished by the next backup of the store (in
+game too, and chat says so) or the next edit, before anything else. Commands that only read
+the store, such as `list` and `restore`, say that one was cut short.
+
 ### Removing files from backups
 
 ```bash
@@ -326,7 +332,8 @@ where a remaining snapshot's versions were built on them, as `remove` does. Snap
 are not used again. Deleting an environment snapshot that a world snapshot links to is
 refused, deleting nothing, unless `--force`: delete the world snapshot first. Cut short
 (the computer stopping), the store stays consistent: run the same `delete` again, and it
-erases what the snapshots already gone held. [Deleting backups](storage.md#deleting-backups)
+erases what the snapshots already gone held (the next backup does it too: see
+[above](#editing-a-store)). [Deleting backups](storage.md#deleting-backups)
 compares this with deleting from the game.
 
 ### Replacing a player's UUID, a name or a path

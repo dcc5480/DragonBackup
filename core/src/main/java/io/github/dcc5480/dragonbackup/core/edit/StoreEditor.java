@@ -25,7 +25,9 @@ import java.util.TreeSet;
  * first (PayloadEdits); then the Collector deletes the versions of those paths no snapshot
  * names, leaving placeholders where kept versions are built on them; then the store is
  * compacted (EditFinish). Interrupted, the store stays consistent, and removing again
- * finishes the job. The store's write lock keeps backups out meanwhile.
+ * finishes the job; the remove is recorded until it is done (UnfinishedEdit), so the next
+ * backup or edit finishes it even if nobody runs it again. The store's write lock keeps
+ * backups out meanwhile.
  */
 public final class StoreEditor {
     public static final class Result {
@@ -78,7 +80,7 @@ public final class StoreEditor {
         this.store = store;
         this.patternList = patterns;
         this.selects = selects;
-        this.selected = selected;
+        this.selected = new TreeSet<>(selected);
         this.note = note == null || note.trim().isEmpty() ? null : note.trim();
         this.compact = compact;
     }
@@ -89,12 +91,38 @@ public final class StoreEditor {
 
     /** Removes the paths from the chosen snapshots, in the store and in its private part (same numbers). */
     public Result remove(boolean dryRun) throws IOException {
-        Result result;
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: remove once it is done");
             }
-            result = removeLocked(dryRun);
+            return removeAll(dryRun);
+        }
+    }
+
+    /**
+     * remove, with the store's write lock held: in both parts. Not a dry run, another edit cut
+     * short is finished first (this same one is finished by this run), and this one is
+     * recorded until it is done (UnfinishedEdit).
+     */
+    Result removeAll(boolean dryRun) throws IOException {
+        boolean recorded = !dryRun && UnfinishedEdit.recorded(store);
+        String finished = null;
+        if (recorded) {
+            Map<String, Object> edit = UnfinishedEdit.of(UnfinishedEdit.REMOVE, selected, compact);
+            edit.put("paths", new ArrayList<Object>(patternList));
+            if (note != null) {
+                edit.put("note", note);
+            }
+            Map<String, Object> pending = UnfinishedEdit.read(store.root);
+            if (pending != null && !UnfinishedEdit.same(pending, edit)) {
+                finished = UnfinishedEdit.finishLocked(store);
+                selected.retainAll(store.manifestFiles().keySet());
+            }
+            UnfinishedEdit.begin(store, edit);
+        }
+        Result result = removeLocked(dryRun);
+        if (finished != null) {
+            result.warnings.add(0, finished);
         }
         Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         if (java.nio.file.Files.isDirectory(privateStore)) {
@@ -111,6 +139,9 @@ public final class StoreEditor {
                     result.warnings.add("private part: " + w);
                 }
             }
+        }
+        if (recorded) {
+            UnfinishedEdit.end(store);
         }
         return result;
     }

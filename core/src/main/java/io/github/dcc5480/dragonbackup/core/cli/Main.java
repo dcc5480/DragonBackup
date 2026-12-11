@@ -293,6 +293,7 @@ public final class Main {
         storePath = Paths.get(a.one("--store") != null ? a.one("--store") : "dragon_backups").toAbsolutePath().normalize();
         if (READ_COMMANDS.contains(command)) {
             requireStore(storePath);
+            noteCutShortEdit();
         }
         ModCommands mod = new ModCommands(out, err, quiet, threads);
         switch (command) {
@@ -356,6 +357,27 @@ public final class Main {
                 return recompressJars(a);
             default:
                 throw new UsageException("unknown command " + command);
+        }
+    }
+
+    /** Commands that only read a store: they say if an edit of it was cut short, which they leave to the next backup or edit. */
+    private static final List<String> READ_ONLY_COMMANDS = Arrays.asList("list", "info", "stats", "verify", "validate", "restore",
+            "restore-files", "restore-chunks", "find");
+
+    /**
+     * Says, before a command that only reads the store, that an edit of it was cut short:
+     * the store is consistent and restores, but what the edit was to erase may still be there
+     * until the next backup or edit finishes it (edit.UnfinishedEdit).
+     */
+    private void noteCutShortEdit() {
+        if (!READ_ONLY_COMMANDS.contains(command)) {
+            return;
+        }
+        Map<String, Object> edit = io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.read(storePath);
+        if (edit != null) {
+            err.println("Note: " + io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.describe(edit) + " of this store was cut short."
+                    + " Every snapshot it lists restores, but what it was to erase may still be there: the next backup, or the next"
+                    + " edit, finishes it.");
         }
     }
 

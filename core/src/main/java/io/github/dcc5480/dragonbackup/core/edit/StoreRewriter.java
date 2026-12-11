@@ -134,7 +134,11 @@ public final class StoreRewriter {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: rewrite once it is done");
             }
+            String finished = dryRun ? null : UnfinishedEdit.finishLocked(store);
             result = rewriteLocked(dryRun);
+            if (finished != null) {
+                result.warnings.add(0, finished);
+            }
         }
         java.nio.file.Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         if (java.nio.file.Files.isDirectory(privateStore)) {

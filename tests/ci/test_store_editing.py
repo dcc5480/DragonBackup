@@ -484,24 +484,88 @@ def row_counts(store):
         conn.close()
 
 
-def test_a_remove_cut_short_is_finished_by_removing_again(tmp_path):
-    """Stopped after the manifests named their new payloads and before the rows went: no
-    snapshot names the player's file, but its versions are still in the store; removing
-    again erases them."""
-    store, copies = backed_up(tmp_path, steps=3)
+def cut_short_remove(tmp_path, steps=3):
+    """A store as a remove of the player's file leaves it when stopped after the manifests
+    named their new payloads, before the old payloads and the rows went, with the record of
+    the edit it leaves; and the store as the remove leaves it when it runs through."""
+    store, copies = backed_up(tmp_path, steps=steps)
     player_file = f'playerdata/{PLAYER}.dat'
     done = tmp_path / 'done'
     shutil.copytree(store, done)
     remove(done, '--path', player_file)
+    assert not (done / 'private' / 'unfinished-edit.json').exists(), 'gone once done'
     for part in ('snapshots', 'private/snapshots'):
-        shutil.rmtree(store / part)
-        shutil.copytree(done / part, store / part)
-    assert player_file.encode() in stored_bytes(store), 'its rows are still there'
+        shutil.copytree(done / part, store / part, dirs_exist_ok=True)
+    (store / 'private' / 'unfinished-edit.json').write_text(json.dumps(
+        {'command': 'remove', 'snapshots': list(range(steps)), 'compact': True, 'paths': [player_file]}))
+    assert player_file.encode() in stored_bytes(store), 'its rows and old payloads are still there'
+    return store, copies, done, player_file
+
+
+def payload_names(store):
+    return sorted(p.name for p in (store / 'snapshots' / 'payloads').iterdir())
+
+
+def named_payloads(store):
+    names = set()
+    for m in (store / 'snapshots').glob('*.json'):
+        main = json.loads(m.read_text())
+        names.update(Path(main[k]).name for k in ('payload_file', 'payload_delta_of', 'regions_file') if isinstance(main.get(k), str))
+    return sorted(names)
+
+
+def test_a_remove_cut_short_is_finished_by_removing_again(tmp_path):
+    """Stopped after the manifests named their new payloads: no snapshot names the player's
+    file, but its versions, and the old payloads naming it, are still in the store; removing
+    again erases both."""
+    store, copies, done, player_file = cut_short_remove(tmp_path)
+    proc = cli('--store', str(store), 'list')
+    assert proc.returncode == 0 and 'a remove of 1 pattern(s) from snapshot(s) [0, 1, 2] of this store was cut short' in proc.stderr, \
+        proc.stderr
     result = remove(store, '--path', player_file)
     assert result['file_versions_deleted'] == 3, result
     assert player_file.encode() not in stored_bytes(store)
+    assert payload_names(store) == payload_names(done)
     assert row_counts(store) == row_counts(done)
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
+    assert 'cut short' not in cli('--store', str(store), 'list').stderr
     restores_as(store, tmp_path, copies, lambda i, rel: rel == player_file)
+
+
+def test_an_edit_cut_short_is_finished_by_the_next_backup_or_edit(tmp_path):
+    """Nobody need notice: the next backup finishes a remove cut short before it backs up,
+    and says so; the next edit (here a remove of something else) finishes a delete cut short."""
+    store, copies, done, player_file = cut_short_remove(tmp_path)
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+               '--policy-file', str(tmp_path / 'public.txt'))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'Finished a remove of 1 pattern(s) from snapshot(s) [0, 1, 2] first' in proc.stdout + proc.stderr, \
+        proc.stdout + proc.stderr
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
+    conn = sqlite3.connect(store / 'store.db')
+    try:
+        assert [r[0] for r in conn.execute('SELECT version FROM files WHERE path = ?', (player_file,))] == [3], \
+            'only the new backup\'s version'
+    finally:
+        conn.close()
+    assert set(payload_names(done)) < set(payload_names(store))
+
+    # A delete of 2 cut short after its manifests went; finished by the next edit.
+    whole = tmp_path / 'whole'
+    shutil.copytree(store, whole)
+    assert cli('--store', str(whole), 'delete', '2').returncode == 0
+    for p in [*(store / 'snapshots').glob('*_2.json'), *(store / 'private' / 'snapshots').glob('*_2.json')]:
+        p.unlink()
+    (store / 'private' / 'unfinished-edit.json').write_text(json.dumps(
+        {'command': 'delete', 'snapshots': [2], 'compact': True, 'force': False}))
+    result = remove(store, '--path', 'no/such/file')
+    assert result['warnings'][0] == 'Finished a delete of snapshot(s) [2] first: it had been cut short', result
+    assert row_counts(store) == row_counts(whole)
+    # Snapshot 3's delta stays based on 2's payload (a delete that ran through gives it one of
+    # its own); every payload left is one a manifest names.
+    assert payload_names(store) == named_payloads(store)
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
+    restores_as(store, tmp_path, copies[:2], lambda i, rel: rel == player_file)
 
 
 def test_a_delete_cut_short_is_finished_by_deleting_again(tmp_path):
@@ -520,6 +584,8 @@ def test_a_delete_cut_short_is_finished_by_deleting_again(tmp_path):
     conn.close()
     for p in [*(store / 'snapshots').glob('*_[34].json'), *(store / 'private' / 'snapshots').glob('*_[34].json')]:
         p.unlink()
+    (store / 'private' / 'unfinished-edit.json').write_text(json.dumps(
+        {'command': 'delete', 'snapshots': [3, 4], 'compact': True, 'force': False}))
     assert row_counts(store) != row_counts(whole)
 
     proc = cli('--store', str(store), 'delete', '3-4', '--json')
@@ -532,6 +598,7 @@ def test_a_delete_cut_short_is_finished_by_deleting_again(tmp_path):
         sorted(p.name for p in (whole / 'snapshots' / 'payloads').iterdir())
     if (whole / 'private' / 'store' / 'store.db').exists():
         assert row_counts(store / 'private' / 'store') == row_counts(whole / 'private' / 'store')
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
     restores_as(store, tmp_path, copies[:3], lambda i, rel: False)
 
     assert cli('--store', str(store), 'delete', '9').returncode != 0, 'never a snapshot'
@@ -540,6 +607,60 @@ def test_a_delete_cut_short_is_finished_by_deleting_again(tmp_path):
     assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
                '--policy-file', str(tmp_path / 'public.txt')).returncode == 0
     assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) == [0, 1, 2, 5]
+
+
+def killed_until_done(store, *args):
+    """Runs the command, killing it (as a power cut would) a little later each time, until a
+    run gets through; returns how many runs were killed with the edit under way."""
+    import subprocess
+    import time
+    from java_cli import java_command, java_env
+    record = store / 'private' / 'unfinished-edit.json'
+    cut = 0
+    delay = 0.2
+    for _ in range(80):
+        proc = subprocess.Popen([*java_command(), '-q', '--store', str(store), *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=java_env())
+        try:
+            out, errs = proc.communicate(timeout=delay)
+            assert proc.returncode == 0 or record.exists(), errs.decode()
+            if proc.returncode == 0:
+                return cut
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            cut += record.exists()
+        delay += 0.05
+        time.sleep(0.05)
+    raise AssertionError('never got through')
+
+
+@pytest.mark.parametrize('edit', ['delete', 'remove'])
+def test_an_edit_killed_anywhere_is_finished_by_running_it_again(tmp_path, edit):
+    """Killed at any point, an edit leaves a store whose snapshots all restore exactly; run
+    again until it gets through, it leaves the rows a run that was not stopped leaves (the
+    versions built on deleted ones computed again, once)."""
+    store, copies = backed_up(tmp_path, steps=5)
+    player_file = f'playerdata/{PLAYER}.dat'
+    args = ['delete', '1-2'] if edit == 'delete' else ['remove', '--path', player_file]
+    clean = tmp_path / 'clean'
+    shutil.copytree(store, clean)
+    assert cli('--store', str(clean), *args).returncode == 0
+    cut = killed_until_done(store, *args)
+    assert cut > 0, 'no run was killed with the edit under way'
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
+    assert row_counts(store) == row_counts(clean)
+    assert payload_names(store) == named_payloads(store)
+    if edit == 'delete':
+        restores_as(store, tmp_path, [copies[0]], lambda i, rel: False)
+        for index in (3, 4):
+            out = Path(tempfile.mkdtemp(dir=tmp_path)) / 'restored'
+            assert cli('--store', str(store), 'restore', str(index), str(out)).returncode == 0
+            problems, summary = compare(copies[index], out, exact=True)
+            assert not problems, f'snapshot {index}: {summary}'
+    else:
+        assert player_file.encode() not in stored_bytes(store)
+        restores_as(store, tmp_path, copies, lambda i, rel: rel == player_file)
 
 
 def test_deleting_an_environment_snapshot_a_world_snapshot_needs(tmp_path):

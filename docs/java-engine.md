@@ -656,8 +656,15 @@ through, `.mcc` files and region files with chunks stored outside them are alway
 
 ### Files that cannot be read
 
-A file a backup cannot read (one this user may not read, say) is named in a warning and
-left out of the snapshot. Reads that time out, or end before the file's length while that
+A file a backup cannot read (one this user may not read, say) is named in a warning, with
+the reason, and listed in the snapshot without content: its entry gives why (`_error`, see
+[the store layout](store-layout.md)), and restores leave it out. The payload goes with
+copies of a store shared without `private/`, so the reason is put in words a player can act
+on ("permission denied: this account may not read it", "gone while the backup read it", or
+the system's own reason, such as a file another program has open on Windows), any path in
+it given as the file's path in the snapshot, never the absolute path an error message
+often holds (`SnapshotCreator.errorEntry`); the warning and the store's log name the file
+in full. Reads that time out, or end before the file's length while that
 length does not change, are tried again for up to 5 minutes (`FileOps.readWithRetries`, 1
 to 10 s apart): OneDrive's online-only files on macOS refuse reads at once ("Operation
 timed out") in bursts, seen for most of a minute after many files were made online-only,
@@ -986,13 +993,24 @@ world.
 
 What each editing command does for its user is in
 [command-line.md](command-line.md#editing-a-store). They share the write lock, the order
-below, and their end (`EditFinish`): deleted rows are overwritten (`secure_delete`), free
-pages given back, and the store compacted unless `--no-compact`.
+below, and their end (`EditFinish`): the payload files no manifest names and the temporary
+files a run cut short left are deleted (`PayloadEdits.dropUnnamed`), deleted rows are
+overwritten (`secure_delete`), free pages given back, and the store compacted unless
+`--no-compact`.
 
 ### Removing files and deleting snapshots
 
 `remove` (`StoreEditor`) and `delete` (`SnapshotDeleter`) work in an order that leaves a
-consistent store at every step, so an interrupted run is finished by running it again:
+consistent store at every step, so an interrupted run is finished by running it again. Each
+is recorded first (`UnfinishedEdit`: `private/unfinished-edit.json`, written whole and on
+the disk for good before anything changes, deleted when both parts are done; in `private/`,
+as `remove`'s patterns may name a player), so it is finished even if nobody runs it again:
+the next backup (`SnapshotCreator.create`, under the write lock, before it reads anything)
+and the next edit finish it first, as it was asked. A `delete` folds a recorded delete as
+forced as itself into its own run, and a `remove` the same remove; any other recorded edit
+is finished before. A backup that cannot finish it warns, goes on, and tries again next
+time. Commands that only read the store (`list`, `restore`, `verify` and the like) say that
+an edit was cut short and leave it: the store restores meanwhile.
 
 1. They read every snapshot that stays, as it will be: what each names of the paths in
    question (for `delete`, everything), including the removed-chunk markers of chunk range
@@ -1042,7 +1060,10 @@ snapshots are gone but not what only they named: `delete` takes a number below t
 one whose snapshot is gone as such a run to finish (`deleteSelection`), and erases what no
 snapshot names, up to the last number a snapshot took (rows above it are a failed backup's,
 which the next takes over), the private part's too. Each run also deletes the payload files
-no manifest names (`dropUnnamedPayloads`). Keys are compared as stored.
+no manifest names (`PayloadEdits.dropUnnamed`), as every edit's end does. Finishing a delete
+whose snapshots were already gone, a remaining snapshot whose payload was a delta based on a
+deleted one's keeps it as its base (a run that went through gives it a payload of its own).
+Keys are compared as stored.
 
 ### Rewriting
 

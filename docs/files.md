@@ -98,6 +98,8 @@ same layout:
     ├── store/                           files the rules back up privately ("?" rules: logs,
     │                                    player files), a store of its own in this layout
     ├── copy-index.json                  what the last backup read, so the next can skip unchanged files
+    ├── unfinished-edit.json             only while a remove or delete runs: one cut short is
+    │                                    finished by the next backup or edit
     └── logs/
         ├── dragonbackup-<year>-<month>.log    every command run for this store (a world
         │                                      backup's environment part logs in the world's)

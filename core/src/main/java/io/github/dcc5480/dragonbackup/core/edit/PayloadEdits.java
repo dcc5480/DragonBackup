@@ -2,10 +2,12 @@ package io.github.dcc5480.dragonbackup.core.edit;
 
 import io.github.dcc5480.dragonbackup.core.snapshot.Manifests;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
+import io.github.dcc5480.dragonbackup.core.store.PrivateData;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -147,6 +149,45 @@ final class PayloadEdits {
             }
         }
         return written;
+    }
+
+    /**
+     * Deletes the payload files no manifest names (as its payload, the base of its delta, or
+     * an older format's regions file): those an edit cut short left (the old payloads of the
+     * snapshots it had moved on, which may name what it removed, or a new one written before
+     * its manifest), or a backup's that failed before its manifest; and the temporary files
+     * of a payload, a manifest or a snapshot's private file being written when a run was cut
+     * short. With the store's write lock held, so no backup is writing one. Returns how many
+     * payload files.
+     */
+    static long dropUnnamed(BackupStore store) throws IOException {
+        for (Path dir : new Path[]{store.payloadsDir, store.snapshotsDir, PrivateData.dir(store.root).resolve("snapshots")}) {
+            if (Files.isDirectory(dir)) {
+                try (java.nio.file.DirectoryStream<Path> ds = Files.newDirectoryStream(dir, "*.json*.tmp")) {
+                    for (Path p : ds) {
+                        Files.deleteIfExists(p);
+                    }
+                }
+            }
+        }
+        if (!Files.isDirectory(store.payloadsDir)) {
+            return 0;
+        }
+        Set<String> named = new HashSet<>();
+        for (int v : store.manifestFiles().keySet()) {
+            for (String f : payloadFiles(Manifests.loadMain(store, v))) {
+                named.add(Paths.get(f).getFileName().toString());
+            }
+        }
+        long dropped = 0;
+        try (java.nio.file.DirectoryStream<Path> ds = Files.newDirectoryStream(store.payloadsDir, "*.payload.json.gz")) {
+            for (Path p : ds) {
+                if (!named.contains(p.getFileName().toString()) && Files.deleteIfExists(p)) {
+                    dropped++;
+                }
+            }
+        }
+        return dropped;
     }
 
     /** A new edit note: {"at": now, "action": action}, with the note if there is one. */

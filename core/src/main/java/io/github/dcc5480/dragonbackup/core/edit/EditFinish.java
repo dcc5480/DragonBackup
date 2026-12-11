@@ -18,12 +18,14 @@ final class EditFinish {
     }
 
     /**
-     * Gives free pages back where the store allows it and empties the write-ahead log; then,
+     * Deletes the payload files no manifest names (PayloadEdits.dropUnnamed: a run cut short
+     * may have left some), gives free pages back where the store allows it and empties the write-ahead log; then,
      * with compact, rebuilds the database without its free pages if the disk has room
      * (BackupStore.compact), else adds a warning: the freed space is then reused by later
      * backups, and deleted data was overwritten in any case (secure_delete).
      */
     static void finish(BackupStore store, boolean compact, List<String> warnings, EditProgress progress) throws IOException {
+        PayloadEdits.dropUnnamed(store);
         store.finishErasure();
         if (!compact) {
             return;

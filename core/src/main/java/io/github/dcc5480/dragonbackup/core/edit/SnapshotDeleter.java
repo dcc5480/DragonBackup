@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * Deletes whole snapshots (the delete command), and every stored version only they named.
@@ -28,8 +29,9 @@ import java.util.TreeMap;
  * is compacted. Interrupted, the store stays consistent, and deleting again finishes the job:
  * with the snapshots already gone, chosen is empty, and the run erases what no snapshot
  * names (the command line takes numbers below the next snapshot's that are gone as such).
- * Each run also deletes the payload files no manifest names (an interrupted run's, or a
- * failed backup's). Snapshot numbers are not used again: deleting the latest snapshot
+ * The delete is recorded until it is done (UnfinishedEdit), so the next backup or edit
+ * finishes it even if nobody runs it again. Each run also deletes the payload files no
+ * manifest names (an interrupted run's, or a failed backup's). Snapshot numbers are not used again: deleting the latest snapshot
  * leaves the next backup a number above it, recorded before any manifest goes.
  *
  * <p>An environment snapshot that a remaining world snapshot links to is not deleted unless
@@ -70,7 +72,8 @@ public final class SnapshotDeleter {
     }
 
     private final BackupStore store;
-    private final Set<Integer> chosen;
+    /** The snapshots to delete; deleteLocked adds those of a delete cut short. */
+    private Set<Integer> chosen;
     private final boolean force;
     private final boolean compact;
     /** Told how far the edit has got (the command line's progress meter). */
@@ -92,9 +95,34 @@ public final class SnapshotDeleter {
         }
     }
 
-    private Result deleteLocked(boolean dryRun) throws IOException {
+    /**
+     * delete, with the store's write lock held. Not a dry run, a delete cut short is finished
+     * too: within this one if it is a delete as forced as this one (its snapshots that are
+     * still there join chosen), else first; and this one is recorded until it is done
+     * (UnfinishedEdit).
+     */
+    Result deleteLocked(boolean dryRun) throws IOException {
         Result result = new Result();
         result.dryRun = dryRun;
+        boolean recorded = !dryRun && UnfinishedEdit.recorded(store);
+        Set<Integer> record = new TreeSet<>(chosen);
+        if (recorded) {
+            Map<String, Object> pending = UnfinishedEdit.read(store.root);
+            if (pending != null && UnfinishedEdit.DELETE.equals(pending.get("command")) && UnfinishedEdit.flag(pending, "force") == force) {
+                Set<Integer> was = UnfinishedEdit.snapshots(pending);
+                record.addAll(was);
+                chosen = new TreeSet<>(chosen);
+                for (int v : was) {
+                    if (store.manifestPath(v) != null) {
+                        chosen.add(v);
+                    }
+                }
+            } else if (pending != null) {
+                result.warnings.add(UnfinishedEdit.finishLocked(store));
+                chosen = new TreeSet<>(chosen);
+                chosen.removeIf(v -> store.manifestPath(v) == null);  // the edit just finished deleted them
+            }
+        }
         result.sizeBefore = EditFinish.storeSize(store);
         TreeMap<Integer, Path> manifests = store.manifestFiles();
         int lastSnapshot = manifests.isEmpty() ? -1 : manifests.lastKey();
@@ -137,6 +165,11 @@ public final class SnapshotDeleter {
             result.sizeAfter = result.sizeBefore;
             return result;
         }
+        if (recorded) {
+            Map<String, Object> edit = UnfinishedEdit.of(UnfinishedEdit.DELETE, record, compact);
+            edit.put("force", force);
+            UnfinishedEdit.begin(store, edit);
+        }
         store.secureDelete();
         // Before any manifest goes: cut short after the latest one went, the next backup
         // must not take its number, and deleting again must still know it was one.
@@ -152,42 +185,15 @@ public final class SnapshotDeleter {
         FileOps.force(store.snapshotsDir);
         result.payloadsWritten = PayloadEdits.rewrite(store, remaining, new HashSet<>(), (v, regions, files) -> {
         }, v -> null, dropFiles);
-        result.payloadsDropped = dropUnnamedPayloads();
+        result.payloadsDropped = PayloadEdits.dropUnnamed(store);
         result.collected = collector.run();
         EditFinish.finish(store, compact, result.warnings, progress);
         result.sizeAfter = EditFinish.storeSize(store);
         deletePrivatePart(privateNamed, false, result);
+        if (recorded) {
+            UnfinishedEdit.end(store);
+        }
         return result;
-    }
-
-    /**
-     * Deletes the payload files no manifest names (as its payload, the base of its delta, or
-     * an older format's regions file): the deleted snapshots' that an interrupted run left,
-     * or a backup's that failed before its manifest. Under the write lock, so no backup is
-     * writing one. Returns how many.
-     */
-    private long dropUnnamedPayloads() throws IOException {
-        Set<String> named = new HashSet<>();
-        for (int v : store.manifestFiles().keySet()) {
-            Map<String, Object> main = Manifests.loadMain(store, v);
-            for (String k : new String[]{"payload_file", "payload_delta_of", "regions_file"}) {
-                if (main.get(k) instanceof String) {
-                    named.add(Paths.get((String) main.get(k)).getFileName().toString());
-                }
-            }
-        }
-        long dropped = 0;
-        if (!Files.isDirectory(store.payloadsDir)) {
-            return 0;
-        }
-        try (java.nio.file.DirectoryStream<Path> ds = Files.newDirectoryStream(store.payloadsDir, "*.payload.json.gz")) {
-            for (Path p : ds) {
-                if (!named.contains(p.getFileName().toString()) && Files.deleteIfExists(p)) {
-                    dropped++;
-                }
-            }
-        }
-        return dropped;
     }
 
     /** Deletes the private store's snapshots not in named, adding its counts and sizes to result's. */

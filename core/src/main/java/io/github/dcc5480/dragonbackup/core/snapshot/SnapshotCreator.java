@@ -257,9 +257,29 @@ public final class SnapshotCreator {
     // Entry point
     // ------------------------------------------------------------------------------
 
+    /**
+     * A remove or delete of this store that was cut short is finished before the backup
+     * (UnfinishedEdit), so what it was to erase goes even if nobody noticed it stopped. One
+     * that fails again is a warning: the backup goes on, and the next one tries again.
+     */
+    private void finishCutShortEdit() {
+        try {
+            String finished = io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.finishLocked(store);
+            if (finished != null) {
+                warnings.add(finished);
+                alerts.add(finished);  // shown in chat: the edit someone asked for is done now
+            }
+        } catch (IOException | RuntimeException e) {
+            Map<String, Object> edit = io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.read(store.root);
+            warn("Could not finish " + (edit != null ? io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.describe(edit)
+                    : "an edit") + ", which was cut short: " + e.getMessage() + ". The next backup tries again");
+        }
+    }
+
     /** Takes a snapshot of source (waiting while the store is being edited); returns its version. */
     public int create(Path source) throws IOException {
         try (java.io.Closeable lock = store.writeLock(true)) {
+            finishCutShortEdit();
             if (opt.carried != null && !opt.carried.files.isEmpty()) {
                 if (opt.scan == null) {
                     opt.scan = SourceScan.scan(source.toAbsolutePath().normalize(), true, opt.policy);

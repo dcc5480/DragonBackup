@@ -207,6 +207,12 @@ public final class PartMover {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: move once it is done");
             }
+            if (!dryRun) {
+                String finished = UnfinishedEdit.finishLocked(store);
+                if (finished != null) {
+                    result.warnings.add(finished);
+                }
+            }
             TreeMap<Integer, Path> manifests = store.manifestFiles();
             // Which private snapshot each snapshot names.
             Map<Integer, Integer> parts = new TreeMap<>();
@@ -334,6 +340,7 @@ public final class PartMover {
             edit.put("from", toPrivate ? "main" : "private");
             return edit;
         }, null);
+        PayloadEdits.dropUnnamed(target);  // a move cut short may have left some
 
         // 3. Checked where they are now, before anything goes from where they were.
         progress.stage("Checking", changed.size(), 0);
