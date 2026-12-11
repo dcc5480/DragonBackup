@@ -1035,8 +1035,13 @@ consistent store at every step, so an interrupted run is finished by running it 
    by another connection skips the compaction with a warning.
 
 `delete` records the next snapshot number in `store_meta` (`next_version`) when it deletes
-the latest snapshots, so numbers are not used again; a backup's previous snapshot is the
-latest one there is. Keys are compared as stored.
+the latest snapshots, before any manifest goes, so numbers are not used again; a backup's
+previous snapshot is the latest one there is. Cut short after the manifests went, the
+snapshots are gone but not what only they named: `delete` takes a number below the next
+one whose snapshot is gone as such a run to finish (`deleteSelection`), and erases what no
+snapshot names, up to the last number a snapshot took (rows above it are a failed backup's,
+which the next takes over), the private part's too. Each run also deletes the payload files
+no manifest names (`dropUnnamedPayloads`). Keys are compared as stored.
 
 ### Rewriting
 

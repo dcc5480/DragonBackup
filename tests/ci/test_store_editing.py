@@ -476,6 +476,72 @@ def test_deleting_snapshots(tmp_path):
     assert cli('--store', str(store), 'delete', '9').returncode != 0, 'no such snapshot'
 
 
+def row_counts(store):
+    conn = sqlite3.connect(store / 'store.db')
+    try:
+        return {t: conn.execute(f'SELECT count(*) FROM {t}').fetchone()[0] for t in ('files', 'chunks', 'regions')}
+    finally:
+        conn.close()
+
+
+def test_a_remove_cut_short_is_finished_by_removing_again(tmp_path):
+    """Stopped after the manifests named their new payloads and before the rows went: no
+    snapshot names the player's file, but its versions are still in the store; removing
+    again erases them."""
+    store, copies = backed_up(tmp_path, steps=3)
+    player_file = f'playerdata/{PLAYER}.dat'
+    done = tmp_path / 'done'
+    shutil.copytree(store, done)
+    remove(done, '--path', player_file)
+    for part in ('snapshots', 'private/snapshots'):
+        shutil.rmtree(store / part)
+        shutil.copytree(done / part, store / part)
+    assert player_file.encode() in stored_bytes(store), 'its rows are still there'
+    result = remove(store, '--path', player_file)
+    assert result['file_versions_deleted'] == 3, result
+    assert player_file.encode() not in stored_bytes(store)
+    assert row_counts(store) == row_counts(done)
+    restores_as(store, tmp_path, copies, lambda i, rel: rel == player_file)
+
+
+def test_a_delete_cut_short_is_finished_by_deleting_again(tmp_path):
+    """Stopped right after the manifests (and their private files) went: the snapshots are
+    gone, what only they named is not. Deleting the same snapshots again erases it, and
+    their payloads, as a delete that ran through; a number never used is still refused,
+    and the next backup does not take the deleted numbers."""
+    store, copies = backed_up(tmp_path, steps=5)
+    whole = tmp_path / 'whole'
+    shutil.copytree(store, whole)
+    assert cli('--store', str(whole), 'delete', '3-4').returncode == 0
+    # The cut: the next number recorded (the latest goes), then the manifests, nothing else.
+    conn = sqlite3.connect(store / 'store.db')
+    conn.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('next_version', '5')")
+    conn.commit()
+    conn.close()
+    for p in [*(store / 'snapshots').glob('*_[34].json'), *(store / 'private' / 'snapshots').glob('*_[34].json')]:
+        p.unlink()
+    assert row_counts(store) != row_counts(whole)
+
+    proc = cli('--store', str(store), 'delete', '3-4', '--json')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads(proc.stdout)
+    assert result['deleted'] == [] and result['already_deleted'] == [3, 4], result
+    assert result['payloads_dropped'] == 2 and result['file_versions_deleted'] > 0, result
+    assert row_counts(store) == row_counts(whole)
+    assert sorted(p.name for p in (store / 'snapshots' / 'payloads').iterdir()) == \
+        sorted(p.name for p in (whole / 'snapshots' / 'payloads').iterdir())
+    if (whole / 'private' / 'store' / 'store.db').exists():
+        assert row_counts(store / 'private' / 'store') == row_counts(whole / 'private' / 'store')
+    restores_as(store, tmp_path, copies[:3], lambda i, rel: False)
+
+    assert cli('--store', str(store), 'delete', '9').returncode != 0, 'never a snapshot'
+    proc = cli('--store', str(store), 'delete', '4')
+    assert proc.returncode == 0 and 'already deleted' in proc.stdout, proc.stdout + proc.stderr
+    assert cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+               '--policy-file', str(tmp_path / 'public.txt')).returncode == 0
+    assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*_*.json')) == [0, 1, 2, 5]
+
+
 def test_deleting_an_environment_snapshot_a_world_snapshot_needs(tmp_path):
     world, env = tmp_path / 'world', tmp_path / 'server'
     world.mkdir()

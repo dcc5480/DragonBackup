@@ -1534,9 +1534,13 @@ public final class Main {
         boolean dryRun = a.flag("--dry-run");
         Log.setup(storePath, "delete");
         try (BackupStore store = BackupStore.open(storePath)) {
-            java.util.Set<Integer> chosen = snapshotSelection(a.positional().get(0), store.snapshotVersions());
-            if (chosen.isEmpty()) {
+            java.util.Set<Integer> gone = new java.util.TreeSet<>();
+            java.util.Set<Integer> chosen = deleteSelection(a.positional().get(0), store.snapshotVersions(), store.nextVersion(), gone);
+            if (chosen.isEmpty() && gone.isEmpty()) {
                 throw new UsageException("no snapshot matches " + a.positional().get(0));
+            }
+            if (!gone.isEmpty() && !a.flag("--json")) {
+                out.println("Snapshot(s) " + gone + " already deleted: erasing what no snapshot names, as a delete cut short leaves it.");
             }
             io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter deleter = new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(
                     store, chosen, a.flag("--force"), !a.flag("--no-compact"));
@@ -1554,9 +1558,17 @@ public final class Main {
             }
             Log.info((dryRun ? "Would delete snapshots " : "Deleted snapshots ") + r.deleted);
             if (a.flag("--json")) {
-                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(r.toMap(), true));
+                Map<String, Object> m = r.toMap();
+                List<Object> already = new ArrayList<>();
+                for (int v : gone) {
+                    already.add((long) v);
+                }
+                m.put("already_deleted", already);
+                out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(m, true));
             } else {
-                out.println((dryRun ? "Would delete " : "Deleted ") + r.deleted.size() + " snapshot(s): " + r.deleted);
+                if (!r.deleted.isEmpty() || gone.isEmpty()) {
+                    out.println((dryRun ? "Would delete " : "Deleted ") + r.deleted.size() + " snapshot(s): " + r.deleted);
+                }
                 for (String w : r.warnings) {
                     err.println("Warning: " + w);
                 }
@@ -1660,6 +1672,44 @@ public final class Main {
             } catch (NumberFormatException e) {
                 throw new UsageException("invalid snapshots " + spec + " (all, latest, N, A-B, or a list of those)");
             }
+        }
+        return out;
+    }
+
+    /**
+     * As snapshotSelection, for delete: a number (or a range with no snapshot left in it)
+     * below the next snapshot's whose snapshots are gone is added to gone instead, as a
+     * delete cut short after removing their manifests leaves them: deleting again finishes
+     * the job. A number at or above the next snapshot's is refused, as no snapshot.
+     */
+    static java.util.Set<Integer> deleteSelection(String spec, List<Integer> versions, int next, java.util.Set<Integer> gone) {
+        java.util.Set<Integer> out = new java.util.TreeSet<>();
+        for (String part : spec.split(",")) {
+            String p = part.trim();
+            try {
+                if (p.indexOf('-', 1) > 0 && !p.equals("all")) {
+                    int from = Integer.parseInt(p.substring(0, p.indexOf('-', 1)).trim());
+                    int to = Integer.parseInt(p.substring(p.indexOf('-', 1) + 1).trim());
+                    java.util.Set<Integer> in = snapshotSelection(p, versions);
+                    if (in.isEmpty()) {
+                        for (int v = Math.max(from, 0); v <= Math.min(to, next - 1); v++) {
+                            gone.add(v);
+                        }
+                    }
+                    out.addAll(in);
+                    continue;
+                }
+                if (!p.equals("all") && !p.equals("latest")) {
+                    int v = Integer.parseInt(p);
+                    if (!versions.contains(v) && v >= 0 && v < next) {
+                        gone.add(v);
+                        continue;
+                    }
+                }
+            } catch (NumberFormatException e) {
+                // refused below, as by snapshotSelection
+            }
+            out.addAll(snapshotSelection(p, versions));
         }
         return out;
     }

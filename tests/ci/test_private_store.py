@@ -102,16 +102,35 @@ def test_rule_order_for_private_paths(tmp_path):
 
 
 def test_deleting_a_snapshot_deletes_its_private_part(tmp_path):
+    """Also when the delete was cut short right after the snapshot's manifest and private
+    file went: deleting it again deletes its private part as a delete that ran through."""
     env, copies = backed_up(tmp_path, steps=3)
     assert cli('--store', str(tmp_path / 'dragon_backups' / 'world'), 'delete', '1').returncode == 0
-    result = json.loads(cli('--store', str(env), 'delete', '1', '--json').stdout)
+    whole = tmp_path / 'whole'
+    shutil.copytree(env, whole)
+    result = json.loads(cli('--store', str(whole), 'delete', '1', '--json').stdout)
     assert result['deleted'] == [1]
+    for p in [*(env / 'snapshots').glob('*_1.json'), *(env / 'private' / 'snapshots').glob('*_1.json')]:
+        p.unlink()
+    result = json.loads(cli('--store', str(env), 'delete', '1', '--json').stdout)
+    assert result['deleted'] == [] and result['already_deleted'] == [1], result
     private = env / 'private' / 'store'
     assert sorted(int(p.stem.rsplit('_', 1)[1]) for p in (private / 'snapshots').glob('*_*.json')) == [0, 2]
+    for part in ('store.db', 'private/store/store.db'):
+        assert rows(env / part) == rows(whole / part), part
     assert cli('--store', str(env), 'verify', 'all', '--deep').returncode == 0
     for index in (0, 2):
         out, _ = restored(env, tmp_path, index, f'out-{index}')
         assert tree(out) == tree(copies[index])
+
+
+def rows(db):
+    import sqlite3
+    conn = sqlite3.connect(db)
+    try:
+        return {t: conn.execute(f'SELECT count(*) FROM {t}').fetchone()[0] for t in ('files', 'chunks', 'file_parts')}
+    finally:
+        conn.close()
 
 
 def test_remove_and_rewrite_reach_the_private_part(tmp_path):

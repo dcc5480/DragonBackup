@@ -324,7 +324,9 @@ dragonbackup --store dragon_backups/world delete 3,7
 `delete` removes whole snapshots and every stored version only they held, with placeholders
 where a remaining snapshot's versions were built on them, as `remove` does. Snapshot numbers
 are not used again. Deleting an environment snapshot that a world snapshot links to is
-refused, deleting nothing, unless `--force`: delete the world snapshot first. [Deleting backups](storage.md#deleting-backups)
+refused, deleting nothing, unless `--force`: delete the world snapshot first. Cut short
+(the computer stopping), the store stays consistent: run the same `delete` again, and it
+erases what the snapshots already gone held. [Deleting backups](storage.md#deleting-backups)
 compares this with deleting from the game.
 
 ### Replacing a player's UUID, a name or a path

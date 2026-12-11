@@ -25,10 +25,12 @@ import java.util.TreeMap;
  * payload is, or is based on, a deleted one's get payloads of their own (PayloadEdits), and
  * the deleted ones' payloads go; then the Collector deletes what no remaining snapshot
  * names, leaving placeholders where kept versions are built on deleted ones; then the store
- * is compacted. Interrupted, the store stays consistent, and deleting again finishes the job
- * (the snapshots are then already gone; their data goes with any later delete or remove).
- * Snapshot numbers are not used again: deleting the latest snapshot leaves the next backup
- * a number above it.
+ * is compacted. Interrupted, the store stays consistent, and deleting again finishes the job:
+ * with the snapshots already gone, chosen is empty, and the run erases what no snapshot
+ * names (the command line takes numbers below the next snapshot's that are gone as such).
+ * Each run also deletes the payload files no manifest names (an interrupted run's, or a
+ * failed backup's). Snapshot numbers are not used again: deleting the latest snapshot
+ * leaves the next backup a number above it, recorded before any manifest goes.
  *
  * <p>An environment snapshot that a remaining world snapshot links to is not deleted unless
  * forced: that world snapshot would restore without its game folder.
@@ -42,6 +44,8 @@ public final class SnapshotDeleter {
         public final List<Integer> deleted = new ArrayList<>();
         public Collector.Stats collected = new Collector.Stats();
         public long payloadsWritten;
+        /** Payload files no manifest named, deleted. */
+        public long payloadsDropped;
         public long sizeBefore;
         public long sizeAfter;
         public boolean dryRun;
@@ -56,6 +60,7 @@ public final class SnapshotDeleter {
             m.put("deleted", list);
             EditFinish.put(m, collected);
             m.put("payloads_written", payloadsWritten);
+            m.put("payloads_dropped", payloadsDropped);
             m.put("store_size_before", sizeBefore);
             m.put("store_size_after", sizeAfter);
             m.put("warnings", new ArrayList<Object>(warnings));
@@ -109,7 +114,9 @@ public final class SnapshotDeleter {
             remaining.remove(v);
             result.deleted.add(v);
         }
-        Collector collector = new Collector(store, lastSnapshot, key -> true);
+        // Rows above the last number a snapshot took are a failed backup's, kept for the next to
+        // take over; below it, finishing a delete cut short, they are the deleted snapshots'.
+        Collector collector = new Collector(store, Math.max(lastSnapshot, store.nextVersion() - 1), key -> true);
         collector.progress = progress;
         for (int v : remaining.keySet()) {
             Map<String, Object> m = Manifests.load(store, v);
@@ -131,23 +138,56 @@ public final class SnapshotDeleter {
             return result;
         }
         store.secureDelete();
+        // Before any manifest goes: cut short after the latest one went, the next backup
+        // must not take its number, and deleting again must still know it was one.
+        if (lastSnapshot >= 0 && (remaining.isEmpty() || chosen.contains(lastSnapshot))) {
+            store.reserveVersionsBelow(lastSnapshot + 1);
+            store.flush();
+        }
         for (int v : chosen) {
             Files.deleteIfExists(PrivateData.snapshotFile(store.root, manifests.get(v)));
             Files.delete(manifests.get(v));
         }
         // Gone for good before their data is: a power cut must not leave a listed snapshot without it.
         FileOps.force(store.snapshotsDir);
-        if (remaining.isEmpty() || chosen.contains(lastSnapshot)) {
-            store.reserveVersionsBelow(lastSnapshot + 1);
-            store.flush();
-        }
         result.payloadsWritten = PayloadEdits.rewrite(store, remaining, new HashSet<>(), (v, regions, files) -> {
         }, v -> null, dropFiles);
+        result.payloadsDropped = dropUnnamedPayloads();
         result.collected = collector.run();
         EditFinish.finish(store, compact, result.warnings, progress);
         result.sizeAfter = EditFinish.storeSize(store);
         deletePrivatePart(privateNamed, false, result);
         return result;
+    }
+
+    /**
+     * Deletes the payload files no manifest names (as its payload, the base of its delta, or
+     * an older format's regions file): the deleted snapshots' that an interrupted run left,
+     * or a backup's that failed before its manifest. Under the write lock, so no backup is
+     * writing one. Returns how many.
+     */
+    private long dropUnnamedPayloads() throws IOException {
+        Set<String> named = new HashSet<>();
+        for (int v : store.manifestFiles().keySet()) {
+            Map<String, Object> main = Manifests.loadMain(store, v);
+            for (String k : new String[]{"payload_file", "payload_delta_of", "regions_file"}) {
+                if (main.get(k) instanceof String) {
+                    named.add(Paths.get((String) main.get(k)).getFileName().toString());
+                }
+            }
+        }
+        long dropped = 0;
+        if (!Files.isDirectory(store.payloadsDir)) {
+            return 0;
+        }
+        try (java.nio.file.DirectoryStream<Path> ds = Files.newDirectoryStream(store.payloadsDir, "*.payload.json.gz")) {
+            for (Path p : ds) {
+                if (!named.contains(p.getFileName().toString()) && Files.deleteIfExists(p)) {
+                    dropped++;
+                }
+            }
+        }
+        return dropped;
     }
 
     /** Deletes the private store's snapshots not in named, adding its counts and sizes to result's. */
@@ -159,8 +199,8 @@ public final class SnapshotDeleter {
         try (BackupStore priv = PrivateData.open(store)) {
             Set<Integer> unnamed = new java.util.TreeSet<>(priv.manifestFiles().keySet());
             unnamed.removeAll(named);
-            if (unnamed.isEmpty()) {
-                return;
+            if (unnamed.isEmpty() && !chosen.isEmpty()) {
+                return;  // finishing an interrupted delete (none chosen), the private part's leftovers go too
             }
             Result r = new SnapshotDeleter(priv, unnamed, true, compact).delete(dryRun);
             result.collected.add(r.collected);
