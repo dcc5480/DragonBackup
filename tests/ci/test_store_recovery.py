@@ -178,6 +178,7 @@ def test_an_undamaged_store_is_left_alone_or_rebuilt_exactly(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'Nothing was lost.' in proc.stdout
     assert len(kept(store)) == 1
+    assert not list(store.glob('store.db.recovering*')), 'the rebuilt copy left files under its old name'
     for table in ('regions', 'chunks', 'files', 'store_meta', 'sqlite_sequence'):
         # store_meta but its change mark, which a rebuild sets anew (rows are numbered anew: a mirror compares them all)
         sql = f"SELECT * FROM {table}" + (" WHERE key NOT IN ('change_mark', 'recovered_mark')" if table == 'store_meta' else '')

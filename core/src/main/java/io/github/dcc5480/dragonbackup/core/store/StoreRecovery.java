@@ -108,6 +108,13 @@ public final class StoreRecovery {
         if (!left.isEmpty()) {
             throw new IOException("The rebuilt database does not read cleanly either (" + left.get(0) + "); the store is unchanged");
         }
+        // The read-only check leaves an empty -wal and a -shm (written without a journal, the
+        // copy has nothing in them), which would stay beside the store under the old name.
+        Path wal = sibling(rebuilt, "-wal");
+        if (Files.exists(wal) && Files.size(wal) == 0) {
+            Files.delete(wal);
+        }
+        Files.deleteIfExists(sibling(rebuilt, "-shm"));
         String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT));
         Path kept = root.resolve(BackupStore.DB_FILENAME + ".damaged-" + stamp);
         for (String suffix : new String[] {"", "-wal", "-shm"}) {

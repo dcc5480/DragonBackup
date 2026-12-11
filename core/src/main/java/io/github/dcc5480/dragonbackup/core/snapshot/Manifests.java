@@ -88,10 +88,12 @@ public final class Manifests {
      *  goes on with the versions of its old path, which earlier snapshots name (see
      *  SnapshotCreator.movedFrom, {@link #rowsRegion}). */
     public static final String ROWS_KEY = "_rows";
-    /** Store format 12. Metadata of a partial snapshot, imported from a zip cut off before its
-     *  end: {"reason": "cut-off zip", "archive", "member_cut", ...}. What the zip lost is listed
-     *  as in the previous snapshot (as a chunk range backup lists what is outside its range);
-     *  restores refuse it unless asked (--allow-partial), and the mods never ask. */
+    /** Store format 12. Metadata of a partial snapshot: one imported from a zip cut off before
+     *  its end, {"reason": "cut-off zip", "archive", "member_cut", ...}, or a backup cut off
+     *  before it finished and kept (CutOffBackups), {"reason": "cut-off backup", ...}. What it
+     *  lacks is listed as in the previous snapshot (as a chunk range backup lists what is
+     *  outside its range); restores refuse it unless asked (--allow-partial), and the mods
+     *  never ask. */
     public static final String PARTIAL_KEY = "partial";
     /** Store format 12. In a partial snapshot, where the start of the file the zip was cut in
      *  is kept (as .dragonbackup-partial/&lt;its path&gt;): restored only when named. */

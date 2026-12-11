@@ -2016,9 +2016,7 @@ public final class SnapshotCreator {
             } catch (FileOps.Unavailable e) {
                 throw new java.io.UncheckedIOException(unavailable(fr.key, e));
             } catch (IOException | RuntimeException e) {
-                Map<String, Object> err = new LinkedHashMap<>();
-                err.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
-                fr.entry = err;
+                fr.entry = errorEntry(e, fr.large, fr.key);
                 fr.result = "";
             }
         } else if (fr.data != null) {
@@ -2537,9 +2535,7 @@ public final class SnapshotCreator {
         } catch (Exception | StackOverflowError e) {
             fr.data = null;
             fr.result = "";
-            Map<String, Object> err = new LinkedHashMap<>();
-            err.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
-            fr.entry = err;
+            fr.entry = errorEntry(e, path, fr.key);
         }
         fr.time = (System.nanoTime() - t0) / 1e9;
         return fr;
@@ -2679,9 +2675,7 @@ public final class SnapshotCreator {
         } catch (FileOps.Unavailable e) {
             throw new java.io.UncheckedIOException(unavailable(fr.key, e));
         } catch (IOException | RuntimeException e) {
-            Map<String, Object> err = new LinkedHashMap<>();
-            err.put(Manifests.ERROR_KEY, String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString()));
-            fr.entry = err;
+            fr.entry = errorEntry(e, path, fr.key);
             fr.result = "";
         }
     }
@@ -2861,6 +2855,33 @@ public final class SnapshotCreator {
             }
             return;
         }
+    }
+
+    /**
+     * The entry of a file that could not be read: {"_error": why}, in words a player can act on
+     * (the warning and the store's log name the file with it). The payload is not private, so
+     * the file's absolute path, which an exception's message often is or holds, becomes its
+     * path in the snapshot.
+     */
+    static Map<String, Object> errorEntry(Throwable e, Path path, String key) {
+        String text;
+        if (e instanceof java.nio.file.AccessDeniedException) {
+            text = "permission denied: this account may not read it";
+        } else if (e instanceof java.nio.file.NoSuchFileException) {
+            text = "gone while the backup read it";
+        } else if (e instanceof java.nio.file.FileSystemException) {
+            // Its reason is the system's own words (on Windows: in use by another program, ...).
+            String reason = ((java.nio.file.FileSystemException) e).getReason();
+            text = reason != null ? reason : "the system refused to read it";
+        } else {
+            text = e.getMessage() != null ? e.getMessage() : e.toString();
+        }
+        if (path != null) {
+            text = text.replace(path.toAbsolutePath().toString(), key).replace(path.toString(), key);
+        }
+        Map<String, Object> err = new LinkedHashMap<>();
+        err.put(Manifests.ERROR_KEY, text);
+        return err;
     }
 
     private static String folder(String key) {

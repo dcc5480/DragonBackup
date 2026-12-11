@@ -154,6 +154,9 @@ def test_a_file_that_cannot_be_read_is_named(tmp_path):
         locked.chmod(0o644)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert '1 file(s) could not be read and are not in this backup: data/secret.dat (' in proc.stdout + proc.stderr
+    # The payload is not private: why it was not read, without the folder's absolute path.
+    error = payload(tmp_path / 'store', 0)['other_files']['data/secret.dat']['_error']
+    assert error == 'permission denied: this account may not read it', error
 
 
 def test_outside_links_are_made_again_only_when_allowed(tmp_path, linked_world):
