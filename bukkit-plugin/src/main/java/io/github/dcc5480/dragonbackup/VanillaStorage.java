@@ -18,8 +18,8 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * The save before a backup without the disk flush on servers whose chunk storage is
- * Minecraft's own (Spigot 1.18 and later), which take no mixins (see UnforcedSave). "save-all flush" waits on the server thread for every storage thread
- * (chunks, entities, points of interest: Minecraft's IOWorker) and forces every region file
+ * Minecraft's own (Spigot 1.18 and later), which take no mixins (see UnforcedSave). "save-all
+ * flush" waits on the server thread for every storage thread (chunks, entities, points of interest: Minecraft's IOWorker) and forces every region file
  * to the disk; "save-all" only queues the writes. So after "save-all" each IOWorker's wait
  * without the force (its one method taking a boolean, synchronize(false)) is handed to
  * UnforcedSave, and the backup waits for it on its own thread.

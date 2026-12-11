@@ -13,7 +13,7 @@ public final class VersionCompat {
 
     /** Absolute, normalized directory of the world the server is running. */
     public static Path worldRoot(MinecraftServer server) {
-        // WorldSavePath.ROOT is "." so the raw result ends in "/."; normalize it away.
+        // LevelResource.ROOT is "." so the raw result ends in "/."; normalize it away.
         return server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
     }
 

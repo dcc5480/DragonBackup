@@ -18,6 +18,7 @@ public class DragonBackupServerMod implements DedicatedServerModInitializer {
         // Register /dragonbackup across Fabric API variants:
         // - v2: net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
         // - v1: net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback
+        // - v0: net.fabricmc.fabric.api.registry.CommandRegistry (commands-v0)
         registerCommandsCompat();
     }
 

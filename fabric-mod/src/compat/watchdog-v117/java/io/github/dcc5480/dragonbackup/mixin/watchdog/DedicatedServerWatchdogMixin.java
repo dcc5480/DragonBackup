@@ -8,9 +8,10 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 /**
- * Vanilla's watchdog (max-tick-time) is shown the time now as the server's next tick time
- * while the save before a backup runs (SaveKeepAlive), so a long save is not taken for a hung
- * server; outside it, and after SaveKeepAlive.MAX_MS, it reads the real one.
+ * Vanilla's watchdog (max-tick-time) is shown the server's next tick time plus the time the
+ * save before a backup has taken, while that save runs (SaveKeepAlive.nextTickTime), so a
+ * long save is not taken for a hung server; outside it, and after SaveKeepAlive.MAX_MS, it
+ * reads the real one.
  */
 @Mixin(DedicatedServerWatchdog.class)
 public class DedicatedServerWatchdogMixin {

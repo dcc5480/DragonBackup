@@ -17,8 +17,9 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * {@link ServerPlatform} for Forge 1.17+. Calls whose names changed between Minecraft versions
- * live in ../mojang-compat.
+ * {@link ServerPlatform} for Forge 1.14.4+ (../forge-1165 builds this code for 1.14.4-1.16.5).
+ * Calls whose names changed between Minecraft versions live in ../mojang-compat (and for
+ * 1.15, ../forge-1165's compat-v115).
  */
 final class ForgeServerPlatform implements ServerPlatform {
     private static final Map<MinecraftServer, ForgeServerPlatform> INSTANCES =
