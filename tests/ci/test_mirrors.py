@@ -114,8 +114,10 @@ def test_the_environment_store_is_mirrored_beside_the_world_store(tmp_path):
 
 def test_the_logs_and_the_copy_index_are_mirrored_too(tmp_path):
     """For troubleshooting if the store is lost: a log added to gets only the bytes added, one
-    changed otherwise is copied whole, one the store compressed away is removed; the status
-    files of a running command are not copied; the copy index follows the store's."""
+    changed otherwise is copied whole, one the store compressed away is removed; of the status
+    files, those of runs that failed (any status but success, or unreadable) are copied, as the
+    mod keeps them for good, and not those of runs that succeeded nor progress files; the copy
+    index follows the store's."""
     import os
     world, store, mirrors = tmp_path / 'world', tmp_path / 'backups' / 'MyWorld', tmp_path / 'mirrors'
     world.mkdir()
@@ -127,6 +129,9 @@ def test_the_logs_and_the_copy_index_are_mirrored_too(tmp_path):
     (logs / 'lag.log').write_text('tick\n' * 2000)
     (logs / 'notify').mkdir()
     (logs / 'notify' / 'dragonbackup_progress_1.json').write_text('{}')
+    (logs / 'notify' / 'dragonbackup_notify_1.json').write_text('{"status": "success"}')
+    (logs / 'notify' / 'dragonbackup_notify_2.json').write_text('{"status": "backup_failed", "error": "disk full"}')
+    (logs / 'notify' / 'dragonbackup_notify_3.json').write_text('{"status": ')
     (store / 'private' / 'copy-index.json').parent.mkdir(parents=True, exist_ok=True)
     (store / 'private' / 'copy-index.json').write_text('{"format": 1}')
     backup(store, world, [mirrors])
@@ -139,7 +144,9 @@ def test_the_logs_and_the_copy_index_are_mirrored_too(tmp_path):
 
     names = sorted(p.name for p in mirror_logs.iterdir())
     assert 'dragonbackup-2020-01.log.gz' in names and 'dragonbackup-2020-01.log' not in names, names
-    assert 'notify' not in names
+    assert sorted(p.name for p in (mirror_logs / 'notify').iterdir()) == [
+        'dragonbackup_notify_2.json', 'dragonbackup_notify_3.json']
+    assert (mirror_logs / 'notify' / 'dragonbackup_notify_2.json').read_text() == '{"status": "backup_failed", "error": "disk full"}'
     assert (mirror_logs / 'lag.log').read_bytes() == (logs / 'lag.log').read_bytes()
     assert (mirror / 'private' / 'copy-index.json').read_text() == '{"format": 1}'
     # The month's log: what the mirror has is the start of the store's (the sync's own lines come after).
@@ -165,8 +172,12 @@ def test_the_logs_and_the_copy_index_are_mirrored_too(tmp_path):
     # Removed from the store: removed from the mirror.
     (logs / 'lag.log').unlink()
     (store / 'private' / 'copy-index.json').unlink()
+    (logs / 'notify' / 'dragonbackup_notify_2.json').unlink()
+    # Written again as a success: the mirror's copy goes.
+    (logs / 'notify' / 'dragonbackup_notify_3.json').write_text('{"status": "success"}')
     sync()
     assert not copy.exists() and not (mirror / 'private' / 'copy-index.json').exists()
+    assert list((mirror_logs / 'notify').iterdir()) == []
     same_store(store, mirror)
 
 

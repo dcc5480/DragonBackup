@@ -385,7 +385,7 @@ files, temporary copies and what restores leave beside the game folder are in
 
 ```text
 <mirror>/                                            a mirror (setting mirrors)
-    <world>/                                         each the same, without logs/notify/
+    <world>/                                         each the same, but of logs/notify/ only failed runs' status files
     _environments/
         <game folder>/
 dragon_backups/                                      the backup folder (setting backupStore)

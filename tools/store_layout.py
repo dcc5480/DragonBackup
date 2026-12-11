@@ -154,7 +154,7 @@ PATHS = {
     'dragon_backups/_environments/': '',
     'dragon_backups/_environments/<game folder>/': 'the environment store: the same (logs/ once a command runs for it alone)',
     '<mirror>/': 'a mirror (setting mirrors)',
-    '<mirror>/<world>/': "each the same, without logs/notify/",
+    '<mirror>/<world>/': "each the same, but of logs/notify/ only failed runs' status files",
     '<mirror>/_environments/': '',
     '<mirror>/_environments/<game folder>/': '',
     # Only in the edge cases.
@@ -390,6 +390,20 @@ def run(*args, jvm=()):
         raise SystemExit(f'store_layout: {args[0]} failed ({proc.returncode}):\n{proc.stdout}{proc.stderr}')
 
 
+def mirror_skips(store, path):
+    """Whether a mirror leaves out a store's path: a status file of a run that succeeded, or a
+    progress file (MirrorSync keeps only failed runs' status files, as the mod does)."""
+    if not path.startswith('private/logs/notify/'):
+        return False
+    name = path.rsplit('/', 1)[-1]
+    if not name.startswith('dragonbackup_notify_') or not name.endswith('.json'):
+        return True
+    try:
+        return json.loads((store / path).read_text()).get('status') == 'success'
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def make_stores(work: Path) -> dict:
     """The ordinary sample: a server game folder with a split world (world, world_nether), a
     mod jar, a config and a log, backed up three times as the mods do (mod-backup from a
@@ -427,9 +441,9 @@ def make_stores(work: Path) -> dict:
         run(*mirror_args)
     shutil.rmtree(work / 'copy')
     world_store, env_store = backups / 'world', backups / '_environments' / 'server'
-    # PATHS says each mirror is its store but for the status files: so it must be.
+    # PATHS says each mirror is its store but for some status files: so it must be.
     for store, copy in ((world_store, mirror / 'world'), (env_store, mirror / '_environments' / 'server')):
-        mine = {p for p in tree_paths(store, '', {}) if not p.startswith('private/logs/notify/')}
+        mine = {p for p in tree_paths(store, '', {}) if not mirror_skips(store, p)}
         theirs = set(tree_paths(copy, '', {}))
         if mine != theirs:
             raise SystemExit(f'store_layout: the mirror of {store.name} is not the same: only in the store '

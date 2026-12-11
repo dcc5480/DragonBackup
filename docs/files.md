@@ -129,8 +129,9 @@ short-lived copies go there instead of `.temp-copies/`.
 
 Each folder in `mirrorFolders` ([mirrors](storage.md#mirrors)) keeps a complete copy of every
 store, private parts and logs included: a mirror is there to keep the backups safe, not to
-share them (share a copy of a store without its `private/` folder instead). Only the status
-files under `private/logs/notify/` stay with the store. A folder inside the game folder
+share them (share a copy of a store without its `private/` folder instead). Of the status
+files under `private/logs/notify/`, only those of runs that failed go with it, as the store
+keeps them for good; the others stay with the store. A folder inside the game folder
 holds the mirrors directly; one elsewhere gets a folder per game folder, as `backupStore`
 does:
 

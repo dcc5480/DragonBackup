@@ -160,7 +160,7 @@ flowchart TD
     mark -- "no (an edit)" --> whole["every row compared: one that fails its check<br>is not copied over the mirror's"]
     newer --> sfiles["snapshot files copied, then old ones removed"]
     whole --> sfiles
-    sfiles --> local["the logs (only the bytes added) and the copy index"]
+    sfiles --> local["the logs (only the bytes added), failed runs' status files<br>and the copy index"]
     local --> verify{"checked whole within<br>mirrorVerifyHours?"}
     verify -- "no" --> deep["every chunk and file rebuilt and checked<br>(compareFiles too)"] --> done
     verify -- "yes" --> done(["each mirror's result in the notify file"])

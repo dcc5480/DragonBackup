@@ -46,7 +46,8 @@ import java.util.TreeMap;
  * state of the last one that finished, so the next sync does again what it did not (whole if
  * the interrupted one was). The private part (private/store) is synced
  * the same way as a store of its own, and private/snapshots with it. Last, the store's logs
- * (private/logs, for troubleshooting if the store is lost) and its copy index: a log only
+ * (private/logs, for troubleshooting if the store is lost: the status files of runs that
+ * failed with them, not those of runs that succeeded) and its copy index: a log only
  * added to since the last sync gets the bytes added, any other file changed is copied whole;
  * neither is needed to restore, so neither is checked, and a failure to copy them is reported
  * without failing the sync.
@@ -173,9 +174,10 @@ public final class MirrorSync {
     }
 
     /**
-     * The store's logs (the files of private/logs, not the status files under it, which last
-     * only while a command runs) and its copy index, into the mirror's: added to, copied or
-     * removed as the store's are. Under the mirror's write lock; skipped if another holds it.
+     * The store's logs (the files of private/logs, and of the status files under it those of
+     * runs that failed, which the mod keeps for good) and its copy index, into the mirror's:
+     * added to, copied or removed as the store's are. Under the mirror's write lock; skipped if
+     * another holds it.
      */
     private static void syncLocal(Path root, Path mirror, Result result) throws IOException {
         try (Closeable lock = BackupStore.writeLock(mirror, false)) {
@@ -195,6 +197,28 @@ public final class MirrorSync {
             for (Map.Entry<String, Listed> e : there.entrySet()) {
                 if (!source.containsKey(e.getKey())) {
                     Files.deleteIfExists(e.getValue().path);  // compressed into a month's .gz, or a copy cut short
+                }
+            }
+            // The status files of runs that failed, which the mod keeps for good (any status but
+            // success, or unreadable); a success's is pruned, and a progress file lasts only a run.
+            Path notify = logs.resolve(NOTIFY_DIR);
+            Path mirrorNotify = mirrorLogs.resolve(NOTIFY_DIR);
+            Map<String, Listed> failures = files(notify);
+            Map<String, Listed> kept = files(mirrorNotify);
+            failures.keySet().removeIf(name -> !name.startsWith(NOTIFY_PREFIX) || !name.endsWith(".json"));
+            for (java.util.Iterator<Map.Entry<String, Listed>> it = failures.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, Listed> e = it.next();
+                Listed have = kept.get(e.getKey());
+                boolean same = have != null && have.size == e.getValue().size && have.seconds == e.getValue().seconds;
+                if (!same && succeeded(e.getValue().path)) {
+                    it.remove();
+                } else if (copyLocal(e.getValue(), mirrorNotify.resolve(e.getKey()), have)) {
+                    result.localFilesCopied++;
+                }
+            }
+            for (Map.Entry<String, Listed> e : kept.entrySet()) {
+                if (!failures.containsKey(e.getKey())) {
+                    Files.deleteIfExists(e.getValue().path);
                 }
             }
             Path index = PrivateData.dir(root).resolve(PrivateData.COPY_INDEX);
@@ -260,6 +284,20 @@ public final class MirrorSync {
             }
         }
         return !x.hasRemaining() && !y.hasRemaining() && java.util.Arrays.equals(x.array(), y.array());
+    }
+
+    /** The folder in private/logs where the mods find a run's status and progress files. */
+    static final String NOTIFY_DIR = "notify";
+    /** A run's status file (dragonbackup_notify_&lt;time&gt;.json); progress files are named otherwise. */
+    static final String NOTIFY_PREFIX = "dragonbackup_notify_";
+
+    /** Whether a status file says its run succeeded, as the mod decides which to keep for good. */
+    private static boolean succeeded(Path file) {
+        try {
+            return "success".equals(Json.parseObject(Files.readAllBytes(file)).get("status"));
+        } catch (IOException | RuntimeException e) {
+            return false;  // unreadable: kept, as the mod keeps it
+        }
     }
 
     /** A regular file as files() lists it, or null if there is none. */
