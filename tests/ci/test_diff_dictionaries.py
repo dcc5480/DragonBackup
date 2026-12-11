@@ -1,7 +1,7 @@
 """The built-in diff dictionary and layout: every new chunk diff is in the compact layout
 compressed with dictionary 2, tagged 0x03 with its block palette form, the shipped dictionary
 never changes, and damaged diffs are reported with the chunk and versions involved. (Encoding
-and decoding diffs is tested in DiffCodecTest.java.)
+and decoding diffs is tested in StoreFormatsTest.java.)
 """
 import hashlib
 import shutil

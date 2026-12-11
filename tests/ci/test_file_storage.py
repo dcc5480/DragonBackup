@@ -1,6 +1,6 @@
 """Store format 8 (FileEncoding.java): how versions of files other than region files are
 stored. (Which formats count as already compressed, and when a full version is deflated,
-are tested in FileEncodingTest.java.)
+are tested in StoreFormatsTest.java.)
 
 - Full versions of files not already compressed are kept deflated; archives, jars, images
   and gzip NBT files as they are.

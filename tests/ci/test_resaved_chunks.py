@@ -1,7 +1,7 @@
 """Store format 5: chunks Minecraft saved again with only LastUpdate/InhabitedTime changed
 keep their stored version; the two values go into one small row per region and snapshot,
 and every snapshot still restores exactly. (The row format and finding the fields are
-tested in VolatileFieldsTest.java.)"""
+tested in StoreFormatsTest.java.)"""
 import shutil
 import sqlite3
 import struct
