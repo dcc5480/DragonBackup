@@ -386,8 +386,8 @@ brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyon
 - **Mirrors on their own schedule**: synced less often than backups (daily to a slow
   share), or only when the drive is connected, not at every backup.
 - **The private part left out** of a mirror in a synced folder, so player data and logs
-  stay off the cloud (today the mirror holds the private part, as the store does; logs
-  stay local).
+  stay off the cloud (today the mirror holds the private part and the logs, as the store
+  does).
 - **A store written from two computers**: a mirror is written only by its store's syncs
   (a mirror backed up into becomes a store of its own, which its store's syncs then refuse);
   two computers backing up into one store, each syncing its own mirrors, is unsupported.

@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
  * stale index (another snapshot since, none, or an older index's daily read due) leaves nothing out.
  */
 public final class CopyIndex {
-    static final String FILE = "copy-index.json";
+    static final String FILE = PrivateData.COPY_INDEX;
     private static final long FORMAT = 1;
     /** An older index (before the rolling read) is not used this close to the daily read of everything it names. */
     private static final long DUE_MARGIN_MS = 10L * 60 * 1000;

@@ -154,7 +154,7 @@ PATHS = {
     'dragon_backups/_environments/': '',
     'dragon_backups/_environments/<game folder>/': 'the environment store: the same (logs/ once a command runs for it alone)',
     '<mirror>/': 'a mirror (setting mirrors)',
-    '<mirror>/<world>/': "each the same, without logs/ and copy-index.json",
+    '<mirror>/<world>/': "each the same, without logs/notify/",
     '<mirror>/_environments/': '',
     '<mirror>/_environments/<game folder>/': '',
     # Only in the edge cases.
@@ -427,6 +427,13 @@ def make_stores(work: Path) -> dict:
         run(*mirror_args)
     shutil.rmtree(work / 'copy')
     world_store, env_store = backups / 'world', backups / '_environments' / 'server'
+    # PATHS says each mirror is its store but for the status files: so it must be.
+    for store, copy in ((world_store, mirror / 'world'), (env_store, mirror / '_environments' / 'server')):
+        mine = {p for p in tree_paths(store, '', {}) if not p.startswith('private/logs/notify/')}
+        theirs = set(tree_paths(copy, '', {}))
+        if mine != theirs:
+            raise SystemExit(f'store_layout: the mirror of {store.name} is not the same: only in the store '
+                             f'{sorted(mine - theirs)}, only in the mirror {sorted(theirs - mine)}')
     return {
         'stores': [('world', world_store), ('private part', world_store / 'private' / 'store'),
                    ('environment', env_store), ('private part', env_store / 'private' / 'store'),

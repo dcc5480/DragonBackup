@@ -45,7 +45,11 @@ import java.util.TreeMap;
  * removed, then rows it no longer has, then {@link #STATE_KEY}; a sync cut short leaves the
  * state of the last one that finished, so the next sync does again what it did not (whole if
  * the interrupted one was). The private part (private/store) is synced
- * the same way as a store of its own, and private/snapshots with it; the logs stay local.
+ * the same way as a store of its own, and private/snapshots with it. Last, the store's logs
+ * (private/logs, for troubleshooting if the store is lost) and its copy index: a log only
+ * added to since the last sync gets the bytes added, any other file changed is copied whole;
+ * neither is needed to restore, so neither is checked, and a failure to copy them is reported
+ * without failing the sync.
  */
 public final class MirrorSync {
     /** In a store: set anew before rows are deleted or changed in place. */
@@ -91,6 +95,10 @@ public final class MirrorSync {
         public final List<String> storeDamaged = new ArrayList<>();
         /** Rows the store no longer has kept in the mirror: the store was recovered since the last sync. */
         public long rowsKept;
+        /** Logs and the copy index copied or added to (not shown: every command adds to the log). */
+        public int localFilesCopied;
+        /** Why the logs or the copy index were not copied, or null. */
+        public String localProblem;
 
         void add(Result r) {
             storeDamaged.addAll(r.storeDamaged);
@@ -107,13 +115,14 @@ public final class MirrorSync {
         public String toString() {
             String made = created ? "made (" + FileOps.formatBytes(seededBytes) + " of database copied whole)" : null;
             if (rowsCopied == 0 && rowsDeleted == 0 && filesCopied == 0 && filesDeleted == 0) {
-                return made != null ? made : "already up to date";
+                return (made != null ? made : "already up to date") + (localProblem == null ? "" : "; logs not copied: " + localProblem);
             }
             return (made != null ? made + ", " : "") + rowsCopied + " row(s) and " + filesCopied + " file(s) copied"
                     + (rowsDeleted + filesDeleted > 0 ? ", " + rowsDeleted + " row(s) and " + filesDeleted + " file(s) removed" : "")
                     + (whole ? " (compared whole: the store was edited)" : "")
                     + (rowsKept > 0 ? "; " + rowsKept + " row(s) the recovered store no longer has kept" : "")
-                    + (storeDamaged.isEmpty() ? "" : "; " + storeDamaged.size() + " damaged row(s) of the store not copied (the mirror keeps its own)");
+                    + (storeDamaged.isEmpty() ? "" : "; " + storeDamaged.size() + " damaged row(s) of the store not copied (the mirror keeps its own)")
+                    + (localProblem == null ? "" : "; logs not copied: " + localProblem);
         }
     }
 
@@ -155,7 +164,112 @@ public final class MirrorSync {
             result.add(main);
             result.created = main.created;
         }
+        try {
+            syncLocal(root, target, result);
+        } catch (IOException | RuntimeException e) {
+            result.localProblem = e.getMessage() != null ? e.getMessage() : e.toString();
+        }
         return result;
+    }
+
+    /**
+     * The store's logs (the files of private/logs, not the status files under it, which last
+     * only while a command runs) and its copy index, into the mirror's: added to, copied or
+     * removed as the store's are. Under the mirror's write lock; skipped if another holds it.
+     */
+    private static void syncLocal(Path root, Path mirror, Result result) throws IOException {
+        try (Closeable lock = BackupStore.writeLock(mirror, false)) {
+            if (lock == null) {
+                return;  // another sync or check: the next sync copies them
+            }
+            Path logs = PrivateData.logsDir(root);
+            Path mirrorLogs = PrivateData.logsDir(mirror);
+            Map<String, Listed> source = files(logs);
+            source.keySet().removeIf(name -> name.contains(".tmp"));  // a log being compressed
+            Map<String, Listed> there = files(mirrorLogs);
+            for (Map.Entry<String, Listed> e : source.entrySet()) {
+                if (copyLocal(e.getValue(), mirrorLogs.resolve(e.getKey()), there.get(e.getKey()))) {
+                    result.localFilesCopied++;
+                }
+            }
+            for (Map.Entry<String, Listed> e : there.entrySet()) {
+                if (!source.containsKey(e.getKey())) {
+                    Files.deleteIfExists(e.getValue().path);  // compressed into a month's .gz, or a copy cut short
+                }
+            }
+            Path index = PrivateData.dir(root).resolve(PrivateData.COPY_INDEX);
+            Path mirrorIndex = PrivateData.dir(mirror).resolve(PrivateData.COPY_INDEX);
+            Listed have = listed(index);
+            if (have == null) {
+                Files.deleteIfExists(mirrorIndex);
+            } else if (copyLocal(have, mirrorIndex, listed(mirrorIndex))) {
+                result.localFilesCopied++;
+            }
+        }
+    }
+
+    /**
+     * Brings dest up to the source file as listed (from): nothing if the same size and time;
+     * the bytes added if dest is shorter and ends as the source does at that length (a log
+     * appended to); otherwise copied whole. Returns whether anything was written.
+     */
+    private static boolean copyLocal(Listed from, Path dest, Listed have) throws IOException {
+        if (have != null && have.size == from.size && have.seconds == from.seconds) {
+            return false;
+        }
+        try {
+            if (have != null && have.size > 0 && have.size < from.size && sameEnd(from.path, have.path, have.size)) {
+                try (java.nio.channels.FileChannel in = java.nio.channels.FileChannel.open(from.path);
+                     java.nio.channels.FileChannel out = java.nio.channels.FileChannel.open(dest, java.nio.file.StandardOpenOption.WRITE)) {
+                    long at = have.size;
+                    out.position(at);
+                    while (at < from.size) {
+                        long n = in.transferTo(at, from.size - at, out);
+                        if (n <= 0) {
+                            break;  // cut short since listed: the next sync copies it whole
+                        }
+                        at += n;
+                    }
+                }
+                Files.setLastModifiedTime(dest, java.nio.file.attribute.FileTime.fromMillis(from.seconds * 1000));
+                return true;
+            }
+            Files.createDirectories(dest.getParent());
+            Path tmp = dest.resolveSibling(".mirror-" + dest.getFileName() + ".tmp");
+            Files.copy(from.path, tmp, StandardCopyOption.REPLACE_EXISTING);
+            Files.setLastModifiedTime(tmp, Files.getLastModifiedTime(from.path));
+            move(tmp, dest);
+            return true;
+        } catch (java.nio.file.NoSuchFileException e) {
+            return false;  // removed from the store since listed (a log compressed): the next sync follows
+        }
+    }
+
+    /** Whether a and b hold the same bytes in the 4 KiB (or fewer) before length. */
+    private static boolean sameEnd(Path a, Path b, long length) throws IOException {
+        int n = (int) Math.min(4096, length);
+        java.nio.ByteBuffer x = java.nio.ByteBuffer.allocate(n);
+        java.nio.ByteBuffer y = java.nio.ByteBuffer.allocate(n);
+        try (java.nio.channels.FileChannel ca = java.nio.channels.FileChannel.open(a);
+             java.nio.channels.FileChannel cb = java.nio.channels.FileChannel.open(b)) {
+            while (x.hasRemaining() && ca.read(x, length - n + x.position()) > 0) {
+                // fill
+            }
+            while (y.hasRemaining() && cb.read(y, length - n + y.position()) > 0) {
+                // fill
+            }
+        }
+        return !x.hasRemaining() && !y.hasRemaining() && java.util.Arrays.equals(x.array(), y.array());
+    }
+
+    /** A regular file as files() lists it, or null if there is none. */
+    private static Listed listed(Path file) throws IOException {
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return attrs.isRegularFile() ? new Listed(file, attrs) : null;
+        } catch (java.nio.file.NoSuchFileException e) {
+            return null;
+        }
     }
 
     /**

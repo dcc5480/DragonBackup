@@ -114,8 +114,9 @@ or give `backup --mirror <folder>` on the command line. Each folder holds the mi
 out as the backup folder is: `<folder>/<world>` and `<folder>/_environments/<name>`, in a
 folder per game folder (`<folder>/<pack name>/<world>`) when the folder is outside the game
 folder, as for `backupStore`. A mirror
-holds the private parts too, so keep it where only you can read it, as the store itself
-([files and folders](files.md#mirrors)).
+holds the private parts and the logs too, so keep it where only you can read it, as the
+store itself ([files and folders](files.md#mirrors)). The logs are there to find out what
+happened if the store is lost.
 
 - **A mirror is a store like any other.** `verify`, `list` and `restore` read it as they read
   the store (`--store <folder>/<world>`). If the store is lost, restore from the mirror, or

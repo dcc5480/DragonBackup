@@ -112,6 +112,64 @@ def test_the_environment_store_is_mirrored_beside_the_world_store(tmp_path):
     same_store(tmp_path / 'backups' / '_environments' / 'pack', mirrors / '_environments' / 'pack')
 
 
+def test_the_logs_and_the_copy_index_are_mirrored_too(tmp_path):
+    """For troubleshooting if the store is lost: a log added to gets only the bytes added, one
+    changed otherwise is copied whole, one the store compressed away is removed; the status
+    files of a running command are not copied; the copy index follows the store's."""
+    import os
+    world, store, mirrors = tmp_path / 'world', tmp_path / 'backups' / 'MyWorld', tmp_path / 'mirrors'
+    world.mkdir()
+    write_world(world, 0)
+    logs = store / 'private' / 'logs'
+    logs.mkdir(parents=True)
+    # A month long past: the next command compresses it into its .gz.
+    (logs / 'dragonbackup-2020-01.log').write_text('2020-01-05 10:00:00 old line\n')
+    (logs / 'lag.log').write_text('tick\n' * 2000)
+    (logs / 'notify').mkdir()
+    (logs / 'notify' / 'dragonbackup_progress_1.json').write_text('{}')
+    (store / 'private' / 'copy-index.json').parent.mkdir(parents=True, exist_ok=True)
+    (store / 'private' / 'copy-index.json').write_text('{"format": 1}')
+    backup(store, world, [mirrors])
+    mirror = mirrors / 'MyWorld'
+    mirror_logs = mirror / 'private' / 'logs'
+
+    def sync():
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    names = sorted(p.name for p in mirror_logs.iterdir())
+    assert 'dragonbackup-2020-01.log.gz' in names and 'dragonbackup-2020-01.log' not in names, names
+    assert 'notify' not in names
+    assert (mirror_logs / 'lag.log').read_bytes() == (logs / 'lag.log').read_bytes()
+    assert (mirror / 'private' / 'copy-index.json').read_text() == '{"format": 1}'
+    # The month's log: what the mirror has is the start of the store's (the sync's own lines come after).
+    month = [n for n in names if n.endswith('.log') and n != 'lag.log']
+    assert len(month) == 1, names
+    assert (logs / month[0]).read_bytes().startswith((mirror_logs / month[0]).read_bytes())
+
+    # Added to: only the bytes added are written. A mark at the mirror's start (time kept) stays.
+    copy = mirror_logs / 'lag.log'
+    st = copy.stat()
+    copy.write_bytes(b'T' + copy.read_bytes()[1:])
+    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+    with open(logs / 'lag.log', 'a') as f:
+        f.write('late\n')
+    sync()
+    assert copy.read_bytes() == b'T' + (logs / 'lag.log').read_bytes()[1:]
+    # Changed otherwise (its end differs): copied whole.
+    (logs / 'lag.log').write_text('other\n' * 3000)
+    (store / 'private' / 'copy-index.json').write_text('{"format": 1, "files": {}}')
+    sync()
+    assert copy.read_bytes() == (logs / 'lag.log').read_bytes()
+    assert (mirror / 'private' / 'copy-index.json').read_text() == '{"format": 1, "files": {}}'
+    # Removed from the store: removed from the mirror.
+    (logs / 'lag.log').unlink()
+    (store / 'private' / 'copy-index.json').unlink()
+    sync()
+    assert not copy.exists() and not (mirror / 'private' / 'copy-index.json').exists()
+    same_store(store, mirror)
+
+
 def test_a_folder_that_is_not_this_stores_mirror_is_refused(tmp_path):
     world = tmp_path / 'world'
     world.mkdir()

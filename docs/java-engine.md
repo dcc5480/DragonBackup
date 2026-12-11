@@ -1127,7 +1127,13 @@ environment store leads to the mirrored one. A mirror is a store: its tables, ro
 snapshot files are the store's, its `store_meta` too (the same `store_id`) with
 `mirror_of` (whose mirror it is) and `mirror_state` (what the last sync to finish reached).
 The private part (`private/store`) is synced as a store of its own, with
-`private/snapshots`; the logs stay local. What users see:
+`private/snapshots`. Last come the logs (the files of `private/logs`, not the mods' status
+files under `notify/`), for troubleshooting if the store is lost, and the copy index: a log
+only added to since the last sync gets the bytes added (the mirror's copy ends as the
+store's does at that length, its last 4 KiB compared), any other file changed is copied
+whole, and one the store no longer has (a month's log compressed into its `.gz`) is
+removed. Neither is needed to restore, so the check leaves them out, and a failure to copy
+them is reported in the sync's line without failing it. What users see:
 [storage.md](storage.md#mirrors).
 
 **What a sync copies.** A store records a new `change_mark` in `store_meta` before it first

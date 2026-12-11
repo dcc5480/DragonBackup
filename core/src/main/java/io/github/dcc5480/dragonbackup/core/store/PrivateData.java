@@ -99,6 +99,9 @@ public final class PrivateData {
                 && parent.getFileName() != null && parent.getFileName().toString().equals(DIR);
     }
 
+    /** The copy index's name in {@code private/} (CopyIndex). */
+    public static final String COPY_INDEX = "copy-index.json";
+
     public static Path logsDir(Path storeRoot) {
         return dir(storeRoot).resolve("logs");
     }
