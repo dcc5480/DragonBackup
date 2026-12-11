@@ -82,10 +82,15 @@ same layout:
     ├── snapshots/<time>_<number>.json   full paths it came from, who asked, symbolic links
     ├── store/                           files the rules back up privately ("?" rules: logs,
     │                                    player files), a store of its own in this layout
+    ├── copy-index.json                  what the last backup read, so the next can skip unchanged files
     └── logs/
-        ├── dragonbackup-<year>-<month>.log    every backup, restore and edit of this store
+        ├── dragonbackup-<year>-<month>.log    every command run for this store (a world
+        │                                      backup's environment part logs in the world's)
         └── notify/                      progress and result files the mod reads while it runs
 ```
+
+For developers, [the store layout](store-layout.md) shows each table, key and file, made
+from stores the engine writes.
 
 ## When backupStore is a path outside the game folder
 

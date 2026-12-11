@@ -82,6 +82,8 @@ A version is numbered by the snapshot that stored it. A snapshot names, for each
 file, the version it holds; an unchanged chunk names the version an earlier snapshot
 stored.
 
+Each column, the format it came with and every store_meta key: [the store layout](store-layout.md).
+
 ### Page size
 
 New stores use 64 KiB SQLite pages instead of SQLite's default 4 KiB. Most stored chunks

@@ -28,5 +28,7 @@ For developers:
   their code
 - [How the mods run the engine](mod-interface.md): commands, exit codes, notification files
 - [The engine](java-engine.md): store formats, speed
+- [The store layout](store-layout.md): the database's tables, the format history, the
+  snapshot files' keys and the store folders, made from stores the engine writes
 - [Chunk diffs](chunk_diff.md): how changed chunks and NBT files are diffed
 - [Future work](future-work.md) and [ideas for smaller backups](size-ideas.md)
