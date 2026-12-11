@@ -59,7 +59,8 @@ threads, so a command that ends ends them.
 | `dragonbackup-download` | `import`: one thread downloads the next source while the current one is backed up. |
 | `DragonBackup-CompactWatcher` | Reports the new file's size every 250 ms while an edit compacts the store. |
 
-The mods' own threads are in [mod-architecture.md](mod-architecture.md#threads).
+The mods' own threads are in [mod-architecture.md](mod-architecture.md#threads); both, and
+how each command's work passes between them, are drawn in [code flows](code-flows.md).
 
 ## The store
 

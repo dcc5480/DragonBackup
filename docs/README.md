@@ -30,5 +30,7 @@ For developers:
 - [The engine](java-engine.md): store formats, speed
 - [The store layout](store-layout.md): the database's tables, the format history, the
   snapshot files' keys and the store folders, made from stores the engine writes
+- [Code flows](code-flows.md): backups, restores, mirrors, edits and the threads they run
+  on, as diagrams
 - [Chunk diffs](chunk_diff.md): how changed chunks and NBT files are diffed
 - [Future work](future-work.md) and [ideas for smaller backups](size-ideas.md)

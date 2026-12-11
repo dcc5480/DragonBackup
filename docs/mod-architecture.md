@@ -201,7 +201,8 @@ mod keeps everything slow off it. Each slow part is a thread of its own, named
 | `RegionForce` | Forces to the disk the region files a Bukkit 1.16-1.17 save wrote without `DSYNC`. |
 | `Shutdown`, `StopRecompression`, `WorldRestoreShutdownHook` | Shutdown hooks: stop a running backup, kill a recompression (a group is replaced whole or not at all), start the restore helper once the game exits. |
 
-The engine's own threads are in [java-engine.md](java-engine.md#threads).
+The engine's own threads are in [java-engine.md](java-engine.md#threads); both, and how a
+backup and a restore pass between them, are drawn in [code flows](code-flows.md).
 
 ## Ending the process
 
