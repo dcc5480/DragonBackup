@@ -30,8 +30,8 @@ import java.util.List;
  * {@code minecraftOpLevels}, the lowest op level each Dragon Backup level needs (default
  * 2, 3, 3, 4, 4; -1 or 5 for a level no op level reaches), unless dragonbackup-ops.json
  * lists them: an entry there sets their level, higher or lower, and -1 takes every command
- * away. The server console and a singleplayer
- * world's host have every level, and only they can give or take level 4.
+ * away. The server console and a singleplayer world's host have every level, and only they
+ * can give or take level 4.
  *
  * <p>On a singleplayer world opened to LAN, minecraftOpLevels does not apply: opening it with
  * cheats allowed makes every guest op level 4, so guests get {@code lanGuestLevel} (default

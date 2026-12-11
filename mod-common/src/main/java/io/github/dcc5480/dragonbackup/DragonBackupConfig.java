@@ -320,8 +320,8 @@ public class DragonBackupConfig {
     // Singleplayer: open the world again after a world restore (the game stays open either way).
     public boolean reopenWorldAfterRestore = true;
 
-    // Worker threads for the backup engine during backups: 0 = automatic (2, or 1 on a computer
-    // with fewer than 4 cores, so the game keeps up).
+    // Worker threads for the backup engine during backups: 0 = automatic (a quarter of the CPU
+    // cores, from 1 to 4, so the game keeps up; EmbeddedEngine.defaultThreads).
     public int backupThreads = 0;
     // Worker threads for the backup engine during restores: 0 = automatic (half the CPU cores,
     // at most 8: nobody plays during a restore, and more threads restore diffs much faster).
@@ -569,7 +569,6 @@ public class DragonBackupConfig {
         }
     }
 
-    /** restoreOutsideLinks as the engine takes it: off, ignore or on (true and false as on and off; anything else, off). */
     /** --mirror FOLDER for each mirrorFolders entry, resolved (StoreLocation.mirror). */
     public java.util.List<String> mirrorArguments() {
         java.util.List<String> out = new java.util.ArrayList<String>();
@@ -584,6 +583,7 @@ public class DragonBackupConfig {
         return out;
     }
 
+    /** restoreOutsideLinks as the engine takes it: off, ignore or on (true and false as on and off; anything else, off). */
     public String outsideLinksMode() {
         String mode = restoreOutsideLinks == null ? "off" : restoreOutsideLinks.trim().toLowerCase(java.util.Locale.ROOT);
         if (mode.equals("true")) {

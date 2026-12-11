@@ -21,8 +21,8 @@ import java.util.function.Predicate;
 /**
  * Copies a world folder in Java: for Windows backups, and for moving a folder to another
  * drive (BackupProcess.moveByCopying); and plans the cp commands that copy a world elsewhere.
- * A world's copy leaves out what its backup will (EmbeddedEngine.worldCopyFilter). A running game holds an OS lock on the world's
- * session.lock, and Windows locks are mandatory: reading the file fails, which stops xcopy
+ * A world's copy leaves out what its backup will (EmbeddedEngine.worldCopyFilter). A running
+ * game holds an OS lock on the world's session.lock, and Windows locks are mandatory: reading the file fails, which stops xcopy
  * part way. session.lock is skipped here (backups leave it out anyway); Files.copy uses the
  * system's CopyFileEx, so the copy is as fast as xcopy's.
  */
@@ -104,12 +104,7 @@ final class TreeCopy {
     }
 
     /**
-     * As above, also copying what the links {@code follows} names lead to in their place
-     * (paths relative to source, no trailing '/'; see EmbeddedEngine.worldCopyFollows), as the
-     * backup goes through them.
-     */
-    /**
-     * As above, also leaving out the files {@code unchanged} names (since the last backup,
+     * As above (with follows, below), also leaving out the files {@code unchanged} names (since the last backup,
      * which takes them from its snapshot: EmbeddedEngine.copySkips), not logged as left out.
      */
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut,
@@ -117,6 +112,11 @@ final class TreeCopy {
         return copy(source, dest, canceller, true, leaveOut, follows, unchanged);
     }
 
+    /**
+     * As copy with leaveOut, also copying what the links {@code follows} names lead to in their place
+     * (paths relative to source, no trailing '/'; see EmbeddedEngine.worldCopyFollows), as the
+     * backup goes through them.
+     */
     static boolean copy(Path source, Path dest, BackupProcess.Canceller canceller, Predicate<String> leaveOut,
                         Predicate<String> follows) throws IOException {
         return copy(source, dest, canceller, true, leaveOut, follows, null);

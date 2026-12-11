@@ -14,8 +14,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A region file's channel that passes every call on to the one it replaces, except force()
- * while a backup's save runs ({@link #skipping}): see the Bukkit plugin's UnforcedRegionFiles. Outside that
- * window it forces as the original would, so it can stay in place after the save.
+ * while a backup's save runs ({@link #skipping}): see the Bukkit plugin's UnforcedRegionFiles.
+ * Outside that window it forces as the original would, so it can stay in place after the save.
  *
  * <p>Given the file's path, it also writes without waiting for the disk while the save runs:
  * a server with sync-chunk-writes (on by default) opens region files with DSYNC, so each

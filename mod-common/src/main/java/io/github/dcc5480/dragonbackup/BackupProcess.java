@@ -180,7 +180,6 @@ public class BackupProcess {
     /**
      * A chunk range backup: saving pauses while only the range's chunks are copied, and the
      * engine stores them as a snapshot that lists the rest of the world as the one before it.
-     * Needs the Java engine.
      */
     public static synchronized boolean startChunkBackup(ServerPlatform server, ChunkRestoreRequest range, BackupRequest request) {
         if (isOperationRunning()) {
@@ -253,8 +252,8 @@ public class BackupProcess {
      * link leads to, outside the game folder, and a link someone else made (in a world or
      * pack of theirs) could choose that folder: only with linkedWorlds "on", and never
      * together with the game folder, whose swap would put a real folder in the link's place
-     * (docs/what-is-backed-up.md, "Symbolic links"). A chunk restore rewrites region files where the game does, and
-     * is not refused.
+     * (docs/what-is-backed-up.md, "Symbolic links"). A chunk restore rewrites region files
+     * where the game does, and is not refused.
      */
     static String linkedWorldRefusal(ServerPlatform server, boolean world, boolean environment) {
         if (!world) {
@@ -1549,13 +1548,13 @@ public class BackupProcess {
         return TempCopyQueueSummary.fromJson(output);
     }
 
+    private static final String HELPER_PREFIX = "[restore-helper] ";
+
     /**
      * Runs an engine command whose standard output is JSON (--json) and returns that output.
      * Its standard error is read apart (a notice there, or a JVM warning, must not end up in
      * the JSON) and only goes into the message when the command fails.
      */
-    private static final String HELPER_PREFIX = "[restore-helper] ";
-
     static String runStructuredMaintenanceCommand(
         List<String> command,
         long timeoutMinutes,
@@ -2868,9 +2867,7 @@ public class BackupProcess {
         }
     }
 
-    /**
-     * Background task for running the backup.
-     */
+    /** Background task for a restore: of a world, its game folder, or a range of chunks. */
     static class RestoreTask extends Thread {
         private final ServerPlatform server;
         private final Integer snapshotVersion;
@@ -3173,7 +3170,7 @@ public class BackupProcess {
         }
 
         /**
-         * A chunk restore with the Java engine: backs up only the range (saving pauses just
+         * A chunk restore: backs up only the range (saving pauses just
          * while its chunks are copied), then puts the snapshot's chunks into the live world's
          * region files once the world has closed (the engine's complete-restore-swap,
          * "prepared_chunks"). Only the range's region files are rewritten, and everything
@@ -4830,7 +4827,6 @@ public class BackupProcess {
             return false;
         }
 
-        /** The server's further world folders, other than the main one (empty for most loaders). */
         /**
          * Folder a chunk restore works in: the world folder, or for a world kept in several
          * folders (Bukkit before 26.1) the folder holding them, as the snapshot bundles them.
@@ -4866,6 +4862,7 @@ public class BackupProcess {
             return process.waitFor();
         }
 
+        /** The server's further world folders, other than the main one (empty for most loaders). */
         private List<Path> additionalWorldRoots(Path worldRoot) {
             List<Path> out = new ArrayList<Path>();
             Path main = worldRoot.toAbsolutePath().normalize();
@@ -5549,7 +5546,7 @@ public class BackupProcess {
             return safe.isEmpty() ? fallback : safe;
         }
 
-        /** The command prefix that runs the configured backup engine's CLI, or null. */
+        /** The command prefix that runs the embedded engine's CLI for a backup (config backupThreads, engineMemoryMB). */
         private List<String> engineCommand(DragonBackupConfig cfg) throws IOException {
             return EmbeddedEngine.command(DragonBackupConfig.getModDirectory(), cfg.backupThreads, cfg.engineMemoryMB);
         }
@@ -5719,7 +5716,6 @@ public class BackupProcess {
         private void notifyFailure(String reason) {
             reason = withForceHint(reason);
             notifyOps("Backup failed: " + reason);
-            //Keep temp copy for analysis
             Log.error("Backup failed: {}", reason);
             recordScheduledBackupFailureIfNeeded();
         }

@@ -366,10 +366,6 @@ public final class DragonBackupCommands {
         }
     }
 
-    /**
-     * The words from {@code from} on as a note (one pair of quotes around it is dropped, so a
-     * note can start with a word the command would otherwise read), or null if there are none.
-     */
     /** Whether the word being typed (the last) is where restore's force goes. */
     private static boolean isRestoreForceSpot(String[] args) {
         int last = args.length - 1;
@@ -383,6 +379,10 @@ public final class DragonBackupCommands {
         return args.length > at && args[at].equalsIgnoreCase("force");
     }
 
+    /**
+     * The words from {@code from} on as a note (one pair of quotes around it is dropped, so a
+     * note can start with a word the command would otherwise read), or null if there are none.
+     */
     static String note(String[] args, int from) {
         if (args.length <= from) {
             return null;
@@ -527,7 +527,7 @@ public final class DragonBackupCommands {
     /**
      * A backup of a rectangle of chunks (block coordinates, as on the F3 screen): saving
      * pauses only while those chunks are copied, and the snapshot lists the rest of the
-     * world as the one before it. Needs the Java engine.
+     * world as the one before it.
      */
     private static int startChunkBackup(ServerPlatform server, CommandSender source, String[] args, int level) {
         if (args.length < 6) {
