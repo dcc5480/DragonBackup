@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Diffs are small (often under 200 bytes of msgpack) and repeat the same keys, NBT
  * paths, tag names and block names from chunk to chunk, which plain zlib cannot exploit
  * within one diff. A 32 KiB dictionary trained on diffs from Minecraft Alpha to 1.21
- * (by tools/build_diff_dictionary.py, removed with the Python engine) ships with the engine as
+ * (by a tool retired with the Python engine) ships with the engine as
  * {@code dragonbackup/diff-dictionary-<id>.bin}. A stored diff is in the compact layout
  * ({@link DiffCodec}): {@code 0x02} (or 0x03, see NAMED_TAG), the dictionary id (LEB128),
  * then a raw deflate stream. Dictionary 2 was trained on that layout; dictionary 1, for an

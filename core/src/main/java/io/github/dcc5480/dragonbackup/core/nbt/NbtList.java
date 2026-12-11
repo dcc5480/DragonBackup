@@ -8,8 +8,8 @@ import java.util.Collection;
  * written. An empty list read from NBT remembers its declared element type
  * ({@link #emptyType}); an empty list with element type 0 is a plain empty list.
  *
- * <p>The distinction mirrors the Python engine, where an empty list with a declared type
- * is an {@code EmptyList} (a different type from a plain list for diff purposes).
+ * <p>Diffs treat the two as different types (the retired Python engine's {@code EmptyList},
+ * which stored diffs still name as extension 9; see DiffCodec).
  */
 public final class NbtList extends ArrayList<Object> {
     private static final long serialVersionUID = 1L;
@@ -40,7 +40,7 @@ public final class NbtList extends ArrayList<Object> {
         return elemType == 0 ? new NbtList() : new NbtList(elemType, true);
     }
 
-    /** Whether this is an EmptyList in the Python engine's type system. */
+    /** Whether this is an empty list with a declared element type (an EmptyList to diffs). */
     public boolean isTypedEmpty() {
         return emptyType != 0;
     }

@@ -625,7 +625,7 @@ public final class Nbt {
         }
     }
 
-    /** Python int(value) of a numeric NBT value. */
+    /** A numeric NBT value as an integer (Python's int(), as diffs define it; see DiffEngine). */
     static long intValue(Object v) {
         if (v instanceof UntypedInt) {
             return ((UntypedInt) v).value;
@@ -668,14 +668,14 @@ public final class Nbt {
     }
 
     // ------------------------------------------------------------------------------
-    // Type identity and exact equality (the Python engine's semantics)
+    // Type identity and exact equality (the diff semantics; see DiffEngine)
     // ------------------------------------------------------------------------------
 
     public static final int T_NONE = 0, T_BYTE = 1, T_SHORT = 2, T_INT = 3, T_LONG = 4, T_FLOAT = 5,
             T_DOUBLE = 6, T_BYTES = 7, T_STR = 8, T_LIST = 9, T_DICT = 10, T_INTS = 11, T_LONGS = 12,
             T_RAWSTR = 13, T_EMPTYLIST = 14, T_PLAININT = 15, T_BOOL = 16, T_OTHER = 17;
 
-    /** The Python engine's type() of a value: two values diff as the same type iff equal. */
+    /** A value's type as diffs see it (Python's type()): two values diff as the same type iff these are equal. */
     public static int pyType(Object v) {
         if (v == null) {
             return T_NONE;
@@ -737,7 +737,7 @@ public final class Nbt {
                 || v instanceof UntypedInt || v instanceof Boolean;
     }
 
-    /** Type-, order- and float-bit-strict equality (nbt_equals in the Python engine). */
+    /** Type-, order- and float-bit-strict equality. */
     public static boolean exactEquals(Object a, Object b) {
         int ta = pyType(a);
         if (ta != pyType(b)) {

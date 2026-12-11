@@ -389,7 +389,7 @@ public final class StoreRewriter {
         return rewritten.size();
     }
 
-    /** A diff's base version: the one it names, or (the oldest diffs) the version before it. */
+    /** A diff's base version: the one it names, or if it names none (damaged) the version before it. */
     private static int diffBase(byte[] diffData, List<BackupStore.VersionInfo> versions, int version) throws IOException {
         Integer b = DiffCodec.deserialize(diffData).baseVersion();
         if (b == null) {

@@ -47,7 +47,7 @@ public final class Level2 {
     private static final long PLAINS_HASH = hashString("minecraft:plains");
 
     // ------------------------------------------------------------------------------
-    // Python truthiness and dict.get helpers
+    // Truthiness and lookup helpers (Python's, as canonicalization defines them)
     // ------------------------------------------------------------------------------
 
     /** Python truthiness of an NBT value. */
@@ -79,7 +79,7 @@ public final class Level2 {
         if (v instanceof Number) {
             return ((Number) v).longValue() != 0;
         }
-        // byte[]/int[]/long[] are always-true dataclass wrappers in the Python engine.
+        // Arrays are true even when empty (they were objects in the Python engine).
         return true;
     }
 
@@ -179,8 +179,9 @@ public final class Level2 {
         throw new IllegalStateException("Unsupported value in block state: " + (v == null ? "None" : v.getClass().getSimpleName()));
     }
 
-    /** Hash of a block state compound: xxh64 of "Name[k=v,...]" (properties sorted). */
     /**
+     * Hash of a block state: xxh64 of "Name[k=v,...]" (keys sorted, values as pyStr), or of
+     * the name alone when it has no properties.
      * Minecraft 26.1 writes block states as {id, properties} rather than {Name, Properties},
      * and one without properties as just its name (a string); a list that mixes strings
      * and compounds stores each string wrapped as {"": name}. All forms of the same block
@@ -374,7 +375,7 @@ public final class Level2 {
     }
 
     /**
-     * Canonicalizes a freshly parsed chunk in place (canonicalize_chunk_level2). A section
+     * Canonicalizes a freshly parsed chunk in place. A section
      * whose palette names the same block state or biome twice (Minecraft's upgrade of
      * pre-1.18 chunks can write one) keeps its packed data: hashes do not say which of the
      * two entries a cell used.
@@ -679,7 +680,7 @@ public final class Level2 {
         return reencode(nbt);
     }
 
-    /** Packs block_hashes/biome_hashes back into palette indices (_reencode_blocks). */
+    /** Packs block_hashes/biome_hashes back into palette indices. */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> reencode(Map<String, Object> nbt) {
         Object lv = level(nbt);
@@ -738,8 +739,8 @@ public final class Level2 {
 
     /**
      * Palette index of each hash. Palettes of up to 64 entries use the first matching
-     * entry, larger ones the last (as numpy broadcasting vs a dict do in the Python
-     * engine); unknown hashes map to index 0.
+     * entry, larger ones the last (the Python engine's rule, kept so restores re-encode as
+     * before; it matters only for a palette naming a state twice); unknown hashes map to index 0.
      */
     static int[] mapToIndices(long[] hashes, long[] paletteHashes) {
         int[] out = new int[hashes.length];

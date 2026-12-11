@@ -137,7 +137,7 @@ public final class ChunkDiffs {
         return new ChainState(root.name, state, diffs.isEmpty() ? baseRaw : null, baseBlob[4] & 0xFF, mode[0] == 1, mode[1]);
     }
 
-    /** Uncompressed NBT rebuilt from a base blob and diffs (rebuild_chunk_raw). */
+    /** Uncompressed NBT rebuilt from a base blob and diffs. */
     public static byte[] rebuildRaw(byte[] baseBlob, List<Diff> diffs) throws IOException {
         byte[] baseRaw = Compression.decompressChunk(baseBlob);
         if (baseRaw == null) {

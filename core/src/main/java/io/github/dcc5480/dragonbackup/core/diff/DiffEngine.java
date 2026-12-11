@@ -60,7 +60,7 @@ public final class DiffEngine {
         return parent.isEmpty() ? escaped : parent + "." + escaped;
     }
 
-    /** Python untyped(): strip the tag type from a scalar whose type is unchanged. */
+    /** A scalar whose type is unchanged, without its tag type: integers as UntypedInt, floats as doubles. */
     static Object untyped(Object v) {
         if (v instanceof Byte || v instanceof Short || v instanceof Integer || v instanceof Long) {
             return new UntypedInt(((Number) v).longValue());
@@ -72,7 +72,7 @@ public final class DiffEngine {
     }
 
     // ------------------------------------------------------------------------------
-    // compute_nbt_diff
+    // Compounds
     // ------------------------------------------------------------------------------
 
     @SuppressWarnings("unchecked")

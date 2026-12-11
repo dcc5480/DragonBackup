@@ -32,8 +32,8 @@ public final class SourceScan {
     /**
      * EXCLUDED_NAMES, and the AppleDouble files macOS keeps a file's extended attributes in
      * where the filesystem has no place for them (._name beside name, on SMB shares, FAT and
-     * exFAT): backups keep no extended attributes, and ._.DS_Store, whose file is left out,
-     * could not be restored.
+     * exFAT): a backup records the few attributes it keeps in the manifest (FileAttrs), and
+     * ._.DS_Store, whose file is left out, could not be restored.
      */
     public static boolean excluded(String name) {
         return EXCLUDED_NAMES.contains(name) || name.startsWith("._");
@@ -288,7 +288,7 @@ public final class SourceScan {
         }
     }
 
-    /** Orders paths by their name components (as Python sorts Path objects). */
+    /** Orders paths name by name (a folder before what is in it), each name by UTF-16 order. */
     static int compareParts(Path a, Path b) {
         int n = Math.min(a.getNameCount(), b.getNameCount());
         for (int i = 0; i < n; i++) {

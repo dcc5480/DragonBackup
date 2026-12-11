@@ -533,7 +533,7 @@ public final class FileOps {
     }
 
     /**
-     * Copies the files a policy includes (copy_filtered_tree); link=true hard-links when
+     * Copies the files a policy includes; link=true hard-links when
      * possible. Links are copied as links, except those its ">" rules go through (as
      * SourceScan does), whose folder or file is copied in their place.
      */

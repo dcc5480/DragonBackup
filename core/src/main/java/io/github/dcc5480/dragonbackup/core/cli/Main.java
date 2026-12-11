@@ -441,11 +441,6 @@ public final class Main {
     }
 
     /**
-     * --from X,Z --to X,Z [--blocks] [--dimension D]: the chunks of a chunk range backup, or
-     * null. The dimension is found as restore-chunks finds it, in the store's latest snapshot
-     * or else in the world folder.
-     */
-    /**
      * --keep-free SIZE: the space a backup keeps free on the store's disk (SpaceGuard): bytes,
      * or with KB, MB, GB or TB; "auto" (the default) for 1 GB or a tenth of what is backed up,
      * whichever is more; 0 for none.
@@ -463,6 +458,11 @@ public final class Main {
         return bytes > 0 ? bytes : null;
     }
 
+    /**
+     * --from X,Z --to X,Z [--blocks] [--dimension D]: the chunks of a chunk range backup, or
+     * null. The dimension is found as restore-chunks finds it, in the store's latest snapshot
+     * or else in the world folder.
+     */
     static ChunkRange chunkRangeArgs(ArgsView a, BackupStore store, Path world) throws IOException {
         if (a.one("--from") == null && a.one("--to") == null) {
             return null;
@@ -649,8 +649,8 @@ public final class Main {
      * Brings the mirrors of a backup's stores up to date (MirrorSync): in each folder of dirs,
      * the world store's at DIR/<its folder name> and the environment store's (if any) at
      * DIR/_environments/<its folder name>, as in the backup folder (store null: an environment
-     * backup alone). Secondary to the backup: a
-     * mirror that cannot be synced is reported, not thrown, and the next backup syncs it again.
+     * backup alone). Secondary to the backup: a mirror that cannot be synced is reported, not
+     * thrown, and the next backup syncs it again.
      * Returns one {path, ok, message} per mirror, each also logged.
      */
     static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore) {
@@ -732,11 +732,10 @@ public final class Main {
      * The mirror deep-verified if its last check is verifyEveryHours old or more (a new mirror
      * is checked at its first sync after it is made): one line per snapshot that fails, then
      * what was done about it, empty if all pass; null if not due, or another sync or check
-     * holds the mirror. The mirror's sync state is then cleared, so the next sync compares it
-     * whole and copies over what differs each store row that passes its check (RowCheck);
-     * the first snapshot that fails is checked in the store too, to say whether the store's
-     * copy is sound. The check's time and outcome go
-     * into the mirror's store_meta, so a damaged mirror is reported again at the next check,
+     * holds the mirror. When one fails, the mirror's sync state is cleared, so the next sync
+     * compares it whole and copies each store row that passes its check (RowCheck) over what
+     * differs; the first snapshot that fails is checked in the store too, to say whether the
+     * store's copy is sound. The check's time and outcome go into the mirror's store_meta, so a damaged mirror is reported again at the next check,
      * not at every sync.
      */
     private static List<String> verifyMirrorIfDue(Path store, Path mirror, double verifyEveryHours, int threads,

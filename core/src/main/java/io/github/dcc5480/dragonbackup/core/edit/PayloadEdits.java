@@ -124,8 +124,7 @@ final class PayloadEdits {
             } else {
                 main.remove("payload_delta_of");
             }
-            // keys_exact stays as it was: the keys are as Manifests.load gave them, which loading
-            // a manifest without it gives again, and it tells the editing tools about legacy keys.
+            // keys_exact stays as it was: the keys are as Manifests.load gave them, unchanged.
             Map<String, Object> edit = changed.contains(v) ? editNote.apply(v) : null;
             if (edit != null) {
                 List<Object> edits = main.get(Manifests.EDITS_KEY) instanceof List

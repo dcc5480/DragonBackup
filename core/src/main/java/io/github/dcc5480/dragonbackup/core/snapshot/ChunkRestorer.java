@@ -23,8 +23,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Restores a rectangle of chunks from a snapshot into an existing world, in place. Chunks outside the range keep their exact bytes; chunks inside
- * are replaced by the snapshot's version or removed if it had none. Original region
+ * Restores a rectangle of chunks from a snapshot into an existing world, in place. Chunks
+ * outside the range keep their exact bytes; chunks inside are replaced by the snapshot's
+ * version or removed if it had none. Original region
  * files are copied to a backup folder first; 1.17+ entities/ and poi/ chunks follow.
  *
  * <p>Safety checks (skipped with force): chunks saved by a newer Minecraft version than
@@ -133,7 +134,7 @@ public final class ChunkRestorer {
      * The region folder (store key prefix) to restore. A value containing '/' (or plain
      * "region") is a folder and used as given. Otherwise it names a dimension, found in the
      * snapshot either at the top level or inside one save folder of a multi-folder snapshot
-     * (Bukkit keeps {@code <world>_nether/DIM-1/region} before 26.1). Same as the Python engine.
+     * (Bukkit keeps {@code <world>_nether/DIM-1/region} before 26.1).
      */
     public static String resolveRegionDir(Map<String, Object> regions, Path world, String dimension) {
         if (dimension.contains("/") || dimension.equals("region")) {
@@ -194,7 +195,7 @@ public final class ChunkRestorer {
         return keys.contains("level.dat") || !keys.contains("level.dat_old") ? "level.dat" : "level.dat_old";
     }
 
-    /** Exit code of restore-chunks when a safety check refuses the restore (same as Python). */
+    /** Exit code of restore-chunks when a safety check refuses the restore. */
     public static final int REFUSED_EXIT_CODE = 3;
 
     /** A safety check failed (newer Minecraft version, conflicting block ids); force restores anyway. */
@@ -206,7 +207,6 @@ public final class ChunkRestorer {
         }
     }
 
-    /** What a restore did (or would do, for a dry run). */
     /** A chunk too large for its region file lives in c.<x>.<z>.mcc beside it; its entry's compression byte has this bit. */
     static final int EXTERNAL_CHUNK_FLAG = 0x80;
     private static final java.util.regex.Pattern REGION_NAME = java.util.regex.Pattern.compile("r\\.(-?\\d+)\\.(-?\\d+)\\.mc[ar]");
@@ -233,6 +233,7 @@ public final class ChunkRestorer {
         return key == null ? null : regionPath.resolveSibling(key);
     }
 
+    /** What a restore did (or would do, for a dry run). */
     public static final class Report {
         public int chunksRestored;
         public int chunksRemoved;

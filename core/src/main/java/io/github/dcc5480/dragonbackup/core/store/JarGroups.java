@@ -615,7 +615,7 @@ public final class JarGroups {
     private static final int BUDGET_KIB = (int) Math.min(Integer.MAX_VALUE, Runtime.getRuntime().maxMemory() / 3 / 1024);
     private static final Semaphore BUDGET = new Semaphore(BUDGET_KIB, true);
     private static final long BUDGET_FROM = 1 << 20;
-    /** Jars of BUDGET_FROM or more rebuilt at once: one per 256 MB of heap, at least two. */
+    /** Jars of BUDGET_FROM or more rebuilt at once: one per 256 MB of heap, from two to 64. */
     private static final Semaphore BUILDERS = new Semaphore((int) Math.max(2, Math.min(64, Runtime.getRuntime().maxMemory() >> 28)), true);
 
     /** Holds a rebuilt jar's share of the budget until closed. */

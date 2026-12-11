@@ -551,7 +551,7 @@ public final class BackupStore implements AutoCloseable {
                 return rs.next() ? rs.getString(1) : null;
             }
         } catch (SQLException e) {
-            return null;  // a store from before store_meta
+            return null;  // no store_meta yet: a store a command cut short, opened read-only
         }
     }
 
@@ -721,7 +721,8 @@ public final class BackupStore implements AutoCloseable {
 
     /**
      * compression: for a diff, the compression type a restore writes the chunk with (store
-     * format 9; null for diffs written before, which take their full version's type).
+     * format 9); null for a full version, whose blob holds it. A diff without one takes its
+     * full version's type.
      */
     public void putChunk(String region, int cx, int cz, int version, byte[] data, boolean isDiff, byte[] contentHash, byte[] blobHash,
                          Integer compression) {
@@ -871,7 +872,7 @@ public final class BackupStore implements AutoCloseable {
         try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT value FROM store_meta WHERE key = 'store_id'")) {
             return rs.next() ? rs.getString(1) : null;
         } catch (SQLException e) {
-            return null;  // no store_meta: a store from before formats were recorded
+            return null;  // no store_meta yet: a store a command cut short, opened read-only
         }
     }
 

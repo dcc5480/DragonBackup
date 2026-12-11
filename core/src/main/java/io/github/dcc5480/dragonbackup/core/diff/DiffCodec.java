@@ -15,7 +15,7 @@ import java.util.Map;
 /**
  * Stored diff formats (see {@link DiffDictionaries} for the compression around them).
  *
- * <p>Store format 4 (what this engine writes, tag 0x02): the compact layout
+ * <p>Store format 4 (tag 0x02): the compact layout
  * {@code [base, ops]} or {@code [base, ops, file]}, base ":N" as the integer N, each op
  * {@code [shared, code, piece, ..., value]}: the path cut before each '.' and '[' (a
  * backslash escapes the next character), listing only the pieces after the first
@@ -127,7 +127,7 @@ public final class DiffCodec {
                 writePiece(w, pieces.get(i), i);
             }
             if (op.kind == Op.Kind.ARRAY_PATCH && writeCompactPatch(w, op.value)) {
-                // written
+                // written by writeCompactPatch
             } else if (op.kind.hasNbtValue()) {
                 writeNbt(w, op.value);
             } else {
@@ -233,7 +233,7 @@ public final class DiffCodec {
     }
 
     private static void writeNbtString(MsgPack.Writer w, Object s) {
-        // A root name that is not valid text is packed by Python as its lossy text.
+        // A root name that is not valid text is packed as its lossy text, as diffs always were.
         w.string(s instanceof RawString ? s.toString() : (String) s);
     }
 
@@ -522,7 +522,7 @@ public final class DiffCodec {
         return v;
     }
 
-    /** Converts decoded msgpack to NBT values (_deserialize_value plus the ext hook). */
+    /** Converts decoded msgpack to NBT values (extension types to typed scalars, arrays and lists). */
     @SuppressWarnings("unchecked")
     static Object toNbt(Object v) throws IOException {
         if (v instanceof Map) {

@@ -39,7 +39,7 @@ public final class Manifests {
     }
 
     public static final String FILE_HASH_KEY = "_file_hash";
-    /** XXH3-64 of the whole region file (hex), written by the Java engine. */
+    /** XXH3-64 of the whole region file (hex). */
     public static final String FILE_XXH3_KEY = "_file_xxh3";
     public static final String FILE_SIZE_KEY = "_file_size";
     public static final String TIMESTAMPS_KEY = "_ts";
@@ -375,7 +375,6 @@ public final class Manifests {
         return m;
     }
 
-    /** A file or region file entry's sample, or null. */
     /** Whether the snapshot before marked the file to be read whole ({@link #REREAD_KEY}). */
     public static boolean reread(Object entry, boolean region) {
         return entry instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) entry).get(region ? REGION_REREAD_KEY : REREAD_KEY));
@@ -387,6 +386,7 @@ public final class Manifests {
         return v instanceof Long ? (Long) v : v instanceof Integer ? Long.valueOf((Integer) v) : null;
     }
 
+    /** A file or region file entry's sample, or null. */
     public static String sample(Object entry, boolean region) {
         Object s = entry instanceof Map ? ((Map<?, ?>) entry).get(region ? REGION_SAMPLE_KEY : SAMPLE_KEY) : null;
         return s instanceof String ? (String) s : null;
@@ -752,7 +752,7 @@ public final class Manifests {
         return load(store, version, null);
     }
 
-    /** load, and the full payload it read in full if not null (see loadPayload; unset for older stores). */
+    /** load, and the full payload it read in full if not null (see loadPayload). */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> load(BackupStore store, int version, FullPayload full) throws IOException {
         Map<String, Object> manifest = loadMain(store, version);
@@ -811,7 +811,6 @@ public final class Manifests {
         return Files.size(path);
     }
 
-    /** Writes a manifest's main JSON file (compact: listing reads every one of them). */
     /**
      * Refuses a store key that would lead outside the folder it is restored into (an
      * absolute path, a drive, or a ".." part): a store from someone else must not write
@@ -828,6 +827,7 @@ public final class Manifests {
         }
     }
 
+    /** Writes a manifest's main JSON file (compact: listing reads every one of them). */
     public static long writeJson(Path path, Object value) throws IOException {
         Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
         try (OutputStream out = Files.newOutputStream(tmp)) {

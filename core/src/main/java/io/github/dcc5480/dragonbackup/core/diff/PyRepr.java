@@ -3,7 +3,11 @@ package io.github.dcc5480.dragonbackup.core.diff;
 import java.math.BigDecimal;
 import java.util.Locale;
 
-/** Python-compatible text forms used where the Python engine formats values. */
+/**
+ * Python's text forms of values, where stored diffs depend on them: block state names hashed
+ * into block_hashes (Level2) and section Y keys (DiffEngine). They come from the retired
+ * Python engine and cannot change without changing what stored diffs mean.
+ */
 final class PyRepr {
     private PyRepr() {
     }

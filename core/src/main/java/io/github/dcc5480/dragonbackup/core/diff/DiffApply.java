@@ -282,7 +282,7 @@ public final class DiffApply {
             {"TileEntities", "block_entities"}, {"Entities", "entities"},
     };
 
-    /** Case-insensitive/alias key lookup (_get_key_ci). */
+    /** The value of the first of keys the compound has, as written, in lowercase or by an alias (KEY_ALIASES); else null. */
     private static Object getCi(Map<String, Object> d, String... keys) {
         for (String key : keys) {
             if (d.containsKey(key)) {
@@ -365,7 +365,7 @@ public final class DiffApply {
             }
         }
         if (l < min || l > max) {
-            // Python keeps the out-of-range value and fails when writing it.
+            // Fails here; the Python engine kept the value and failed when writing it.
             throw new ApplyException("Value out of range for tag type");
         }
         return l;

@@ -504,7 +504,6 @@ public final class Collector {
         return true;
     }
 
-    /** {base path, base version} of a file diff, or null. */
     /**
      * Writes version d as a placeholder, an empty append diff of keep, if keep is not a
      * large file's and its chain not already long; keep's content if it then rebuilds that,
@@ -598,6 +597,7 @@ public final class Collector {
         return keep;
     }
 
+    /** {base path, base version} of a file diff, or null. */
     private String[] fileDiffBase(String path, int version) throws IOException {
         if (!Boolean.TRUE.equals(store.isFileDiff(path, version))) {
             return null;
@@ -949,7 +949,7 @@ public final class Collector {
         return keep;
     }
 
-    /** A chunk diff's base version: the one it names, or (the oldest diffs) the version before it. */
+    /** A chunk diff's base version: the one it names, or if it names none (damaged) the version before it. */
     private static int diffBase(byte[] diffData, List<BackupStore.VersionInfo> versions, int version) throws IOException {
         Integer b = DiffCodec.baseVersion(diffData);
         if (b == null) {

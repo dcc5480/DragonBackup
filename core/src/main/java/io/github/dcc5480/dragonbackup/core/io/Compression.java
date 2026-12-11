@@ -14,8 +14,8 @@ import java.util.zip.Inflater;
  * Chunk blob and NBT file containers, reproducing Minecraft's (Java's) compressed bytes.
  *
  * <p>A chunk blob is a region-file entry: 4-byte big-endian length, 1-byte compression
- * type (1 gzip, 2 zlib, 3 none, 4 LZ4), then the data. NBT file containers are named as
- * in the Python engine: {@code gzip:<os>}, {@code gziph:<header hex>}, {@code gzip},
+ * type (1 gzip, 2 zlib, 3 none, 4 LZ4), then the data. NBT file containers are named (as
+ * diffs record them) {@code gzip:<os>}, {@code gziph:<header hex>}, {@code gzip},
  * {@code zlib} or {@code raw}.
  *
  * <p>A chunk's compression code (what a restore compresses it with) is its type,
@@ -310,7 +310,7 @@ public final class Compression {
                 if (first) {
                     throw new IOException("Not a gzipped file");
                 }
-                // Trailing zero padding after the last member is tolerated, as by Python.
+                // Trailing zero padding after the last member is tolerated, as Python's gzip module does.
                 for (int i = pos; i < end; i++) {
                     if (data[i] != 0) {
                         throw new IOException("Not a gzipped file (trailing garbage)");

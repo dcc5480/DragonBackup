@@ -36,10 +36,11 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * Commands the mods run as a subprocess: mod-backup, mod-backup-environment, restore
- * (with --restore-environment/--progress-file), snapshot-counts, list --json,
- * restore-files, restore-preserve-ignored, complete-restore-swap, prune and
- * advance-tempcopy-queue. Arguments, exit codes and JSON outputs follow the Python CLI.
+ * Commands the mods and the plugin run as a subprocess (Help.MOD_COMMANDS: mod-backup,
+ * mod-backup-environment, mod-mirror, snapshot-counts, restore-preserve-ignored,
+ * complete-restore-swap, prune, advance-tempcopy-queue, estimate-size), and restore and
+ * restore-files, which people run too. Their arguments, exit codes and JSON outputs are
+ * what the mods rely on (mod-interface.md).
  */
 final class ModCommands {
     private final PrintStream out;
@@ -180,7 +181,7 @@ final class ModCommands {
         }
     }
 
-    /** Low-space warnings before a backup (same thresholds as the Python engine). */
+    /** Low-space warnings before a backup. */
     private List<String> spaceWarnings(Path source, Path store, boolean firstBackup, long estimatedSize) {
         List<String> warnings = new ArrayList<>();
         long worldSize = estimatedSize;
@@ -2087,12 +2088,6 @@ final class ModCommands {
         }
     }
 
-    /**
-     * One move of a swap. Cut short, it is finished: FileOps.moveWithRetries renames (all or
-     * nothing) or, across drives, copies beside the target, renames the copy into place once
-     * complete and only then deletes the source, so a target that exists is complete and a
-     * source still beside it is what was left to delete.
-     */
     private static final String EVERYTHING_PUT_BACK = "; everything was put back as it was before the restore";
 
     /** Which sides of an environment swap's entry existed (swap_entry_sides; a world's are all BOTH). */
@@ -2107,6 +2102,12 @@ final class ModCommands {
         }
     }
 
+    /**
+     * One move of a swap. Cut short, it is finished: FileOps.moveWithRetries renames (all or
+     * nothing) or, across drives, copies beside the target, renames the copy into place once
+     * complete and only then deletes the source, so a target that exists is complete and a
+     * source still beside it is what was left to delete.
+     */
     private static void swapMove(Path from, Path to, boolean cutShort) throws IOException {
         if (cutShort) {
             FileOps.deleteWithRetries(to.resolveSibling(to.getFileName() + ".dragonbackup-moving"));

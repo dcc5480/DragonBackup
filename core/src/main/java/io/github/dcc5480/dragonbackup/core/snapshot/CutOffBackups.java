@@ -123,7 +123,7 @@ public final class CutOffBackups {
                 if (isDiff) {
                     Integer base = DiffCodec.baseVersion(head);
                     if (base == null) {
-                        return;  // the oldest diffs name no base: left as before
+                        return;  // names no base version (damaged): left as before
                     }
                     ref = "D:" + version + ":" + base;
                 }

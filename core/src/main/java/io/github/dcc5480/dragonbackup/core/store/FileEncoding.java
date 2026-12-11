@@ -16,7 +16,7 @@ import java.util.Arrays;
  * its size; {@link #SAME_AS}, the same content as another stored full version of 4 KiB or
  * more: LEB128 version, then that version's UTF-8 path (never itself a SAME_AS one).
  * {@link #JAR}, a jar's recipe, its entries being stored once each in jar_groups.
- * files.size is the file's length (rows written from format 8 on).
+ * files.size is the file's length, where the writer gave it (null otherwise).
  *
  * <p>A file that only grew since its previous version (a log) is stored as a diff of
  * {@link #APPEND_TAG}, the base version (LEB128) and a raw deflate stream of the appended

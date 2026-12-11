@@ -72,15 +72,15 @@ final class SourceTimes {
         byte[] read(Entry e, int max) throws IOException;
     }
 
-    /**
-     * Reads source. world: whether it holds a world (else an environment); worldPath: the
-     * world folder inside it, if given; content: also read chunk save times (for ties).
-     */
     /** A zip cut off before its end is read member by member, the whole ones only (import, unless --no-partial). */
     static volatile boolean cutOffZips;
     /** Passes over cut-off zips, for the test that each is read once however many region files it holds. */
     static final java.util.concurrent.atomic.AtomicLong cutOffPasses = new java.util.concurrent.atomic.AtomicLong();
 
+    /**
+     * Reads source. world: whether it holds a world (else an environment); worldPath: the
+     * world folder inside it, if given; content: also read chunk save times (for ties).
+     */
     static SourceTimes read(String source, boolean world, String worldPath, boolean content) throws IOException {
         Listing listing = listing(source);
         List<Entry> entries = listing.entries();

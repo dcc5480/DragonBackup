@@ -67,7 +67,11 @@ public final class SnapshotCreator {
         public boolean enableDiffs = true;
         /** A diff is stored only if smaller than this fraction of the full version. */
         public double diffThreshold = 0.5;
-        /** "world" or "environment" (environment snapshots do not treat .mca specially). */
+        /**
+         * "world" or "environment" (recorded as snapshot_kind): an environment's snapshot reads
+         * no Minecraft version and warns of a world in it the rules keep. Both store region
+         * files by chunks.
+         */
         public String snapshotKind = "world";
         public String name;
         public String worldName;
@@ -1348,7 +1352,8 @@ public final class SnapshotCreator {
                     prevReplayed = raw != null ? replayOrNull(reader, rr.storedAs, x, z, prev.version) : null;
                     identical = prevReplayed != null && Arrays.equals(raw, prevReplayed.state.raw());
                 } else {
-                    // Versions stored before content hashes existed: compare contents.
+                    // A version with neither hash (a placeholder diff of the store editing tools,
+                    // Collector.chunkPlaceholder): compare contents.
                     byte[] prevBlob = Chains.chunkBlob(reader, rr.storedAs, x, z, prev.version);
                     identical = prevBlob != null && (Arrays.equals(prevBlob, blob)
                             || (raw != null && Arrays.equals(raw, Compression.decompressChunk(prevBlob))));
@@ -2018,7 +2023,7 @@ public final class SnapshotCreator {
             }
         } else if (fr.data != null) {
             // Here, in the order snapshots record files, so a file can share the content of
-            // one stored earlier in the same snapshot, as in the Python engine.
+            // one stored earlier in the same snapshot.
             FileEncoding.SameAs same = fr.raw == null ? null : store.findSameContent(fr.key, fr.hash, fr.raw);
             if (same != null) {
                 fr.data = FileEncoding.encodeSameAs(same.path, same.version);
@@ -2298,7 +2303,10 @@ public final class SnapshotCreator {
         }
     }
 
-    /** Permission bits as Python's st_mode & 0o7777 reports them. */
+    /**
+     * The file's permission bits (st_mode & 07777); on Windows 0444 or 0666 by its read-only
+     * flag; null if neither can be read.
+     */
     static Integer fileMode(Path path) {
         try {
             Set<PosixFilePermission> perms = Files.getPosixFilePermissions(path);
@@ -2780,11 +2788,11 @@ public final class SnapshotCreator {
      * version with bytes added at the end (a growing log) and the diff is small enough.
      */
     private byte[] appendDiff(BackupStore reader, String key, int base, byte[] data) {
-        // The base's recorded length and hash, without reading it (large files record none).
+        // The base's recorded length and hash, without reading it.
         Long baseSize = reader.getFileSize(key, base);
         int length;
         if (baseSize == null) {
-            // A version stored in parts (no recorded length): compare its bytes.
+            // No recorded length: compare its bytes.
             byte[] baseData = resolveOrNull(reader, key, base);
             if (baseData == null || data.length <= baseData.length || !startsWith(data, baseData)) {
                 return null;
@@ -2806,7 +2814,7 @@ public final class SnapshotCreator {
      * An append diff of data against another file's version (the previous snapshot's files
      * in the same folder), if data is that version with bytes added: a log renamed on a
      * restart. The longest such version is chosen; its hash must match the first bytes of
-     * data, then its bytes. As the Python engine's _other_path_append.
+     * data, then its bytes.
      */
     private void otherPathAppend(BackupStore reader, FileResult fr, byte[] data, Integer mode) {
         List<Object[]> candidates = sameFolder.get(folder(fr.key));
