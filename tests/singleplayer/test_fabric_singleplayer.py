@@ -13,6 +13,7 @@ from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
                             held_lock, wait_for_restore_state)
 from harness.world import block_at, day_time
+from files_doc import assert_documented
 
 # Every Fabric target, plus the ends of each jar's declared range (see test_fabric_server).
 FABRIC_TARGETS = sorted(fabric_runtime_versions(), key=lambda v: [int(p) for p in v.split('.')])
@@ -92,6 +93,8 @@ def test_singleplayer_backup_and_restore(tmp_path, mc_version):
         assert not errors, errors[:5]
     finally:
         client.quit()
+    # Every file Dragon Backup left, in and beside the game folder, is named in files.md.
+    assert_documented(client.root, 'singleplayer', worlds=[world])
 
 
 def test_restore_closes_the_game_when_the_world_stays_in_use(tmp_path):

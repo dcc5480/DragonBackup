@@ -111,7 +111,11 @@ that creeps in takes every backup in it. A **mirror** is a second, complete copy
 store in another place (another drive, a network share, a synced folder), brought up to
 date after each backup. List the folders in `mirrorFolders` in the [settings](settings.md),
 or give `backup --mirror <folder>` on the command line. Each folder holds the mirrors laid
-out as the backup folder is: `<folder>/<world>` and `<folder>/_environments/<name>`.
+out as the backup folder is: `<folder>/<world>` and `<folder>/_environments/<name>`, in a
+folder per game folder (`<folder>/<pack name>/<world>`) when the folder is outside the game
+folder, as for `backupStore`. A mirror
+holds the private parts too, so keep it where only you can read it, as the store itself
+([files and folders](files.md#mirrors)).
 
 - **A mirror is a store like any other.** `verify`, `list` and `restore` read it as they read
   the store (`--store <folder>/<world>`). If the store is lost, restore from the mirror, or

@@ -21,6 +21,7 @@ import pytest
 from harness.client import TestClient, built_autopilot_jar, install_world
 from harness.server import TestServer, built_fabric_mod_jar, fabric_api_jar_for
 from harness.world import block_at
+from files_doc import assert_documented
 from java_cli import cli
 from test_fabric_singleplayer import chat_after, fresh_world
 
@@ -142,6 +143,10 @@ def test_backups_in_game_keep_the_mirrors_up_to_date(tmp_path, where):
                 assert restored(mirror, version, tmp_path) == restored(store, version, tmp_path), (mirror, version)
             assert (cli('--store', str(mirror), 'list').stdout == cli('--store', str(store), 'list').stdout), mirror
         print(f'{where}: {len(mirrors)} mirrors verified and restored exactly')
+        # Outside the game folder: a folder for this game folder, laid out as files.md says.
+        packs = list(folder.iterdir())
+        assert len(packs) == 1, packs
+        assert_documented(client.root, 'singleplayer', worlds=[world], mirror_root=packs[0])
     finally:
         shutil.rmtree(root, ignore_errors=True)
         if where != 'local':

@@ -15,6 +15,7 @@ import pytest
 from harness.fetch import release
 from harness.server import TestServer, built_bukkit_plugin_jar, wait_for_restore_state
 from harness.world import block_at, day_time, dimension
+from files_doc import assert_documented
 from java_cli import cli
 
 LEVEL = 'survival'
@@ -127,6 +128,7 @@ def test_paper_backs_up_and_restores_every_world_folder(tmp_path, loader, mc_ver
     assert block_at(server.world, X, Y, Z) == 'minecraft:gold_block'
     assert block_at(nether(server.world), X, Y, Z) == 'minecraft:gold_block'
     assert dragonbackup_cli('--store', str(root / 'dragon_backups' / LEVEL), 'verify', 'all', '--deep').returncode == 0
+    assert_documented(root, 'bukkit', worlds=[p for p in root.iterdir() if (p / 'level.dat').is_file()])
 
     # The server starts again on the restored worlds.
     restarted = TestServer(root, mc_version, loader=loader, properties=dict(server.properties))

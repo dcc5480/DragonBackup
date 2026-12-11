@@ -29,10 +29,22 @@ a page of their own.
 │       ├── rules/backup.txt             this world's own rules, after world-backup.txt (optional)
 │       ├── rules/restore.txt            after world-restore.txt (optional)
 │       └── dragonbackup-ops.json        permission levels in this world (LAN guests)
+├── saves/.dragonbackup-restore-sessions/  a world restore prepared beside the world, when the
+│                                        short-lived copies are on another drive (as restore-sessions/)
 ├── dragon_backups/                      the backups (setting backupStore)
 │   ├── <world>/                         one store per world, named after its folder
 │   ├── _environments/<game folder>/     the environment store (the game folder: mods, configs)
 │   ├── .temp-copies/                    short-lived copies made during backups and restores (tempCopyBase)
+│   │   ├── dragonbackup_<time>_<n>/     a backup's copy of the world, deleted when the backup ends
+│   │   │   ├── <world>/, worlds/        the copy (worlds/<world>/ for each of a server's world folders)
+│   │   │   └── carried.json             the files the copy left out, unchanged since the last backup
+│   │   └── restore-sessions/dragonbackup_restore_<time>/    a world restore
+│   │       ├── <world>/                 the restored world, until it is swapped in
+│   │       ├── rollback/                the world it replaced, until the second backup after it
+│   │       ├── rollback-chunks/         a chunk restore's: the chunks it replaced
+│   │       ├── dragonbackup-cli-<id>.jar    a server's: the engine copy that swaps the world in after
+│   │       │                                the server stops
+│   │       └── world-restore-helper.log     what that swap did
 │   └── orphaned-data.json               what the next backup starts delete (leftovers, replaced folders)
 └── logs/latest.log                      the game's log, with Dragon Backup's lines
 ```
@@ -57,15 +69,17 @@ The same as singleplayer, with these differences:
 │   └── cli/dragonbackup-cli-<id>.jar
 ├── world/, world_nether/, world_the_end/, <plugin worlds>/
 │                                        each its own world, with its own store
+├── .dragonbackup-restore-sessions/      as for singleplayer
 └── dragon_backups/
     ├── world/, world_nether/, ...       one store per world folder
-    ├── _environments/<server folder>/
-    ├── .temp-copies/
+    ├── _environments/<server folder>/   the environment store
+    ├── .temp-copies/                    as for singleplayer
     └── orphaned-data.json
 ```
 
-Each world folder may have its own `dragonbackup/rules/backup.txt`, read when it exists; the
-plugin creates it only in the main world.
+Each world folder may have its own `dragonbackup/rules/backup.txt` and
+`dragonbackup/rules/restore.txt`, read when they exist; the plugin creates them only in the
+main world.
 
 ## Inside a store
 
@@ -75,6 +89,7 @@ same layout:
 ```text
 <store>/
 ├── store.db                             chunks and files, every version (SQLite)
+├── write.lock                           held by the backup or command writing the store
 ├── snapshots/
 │   ├── <time>_<number>.json             each snapshot's summary: name, note, time, statistics
 │   └── payloads/<...>.payload.json.gz   each snapshot's list of chunks and files
@@ -86,7 +101,11 @@ same layout:
     └── logs/
         ├── dragonbackup-<year>-<month>.log    every command run for this store (a world
         │                                      backup's environment part logs in the world's)
-        └── notify/                      progress and result files the mod reads while it runs
+        ├── lag.log                      a world store's: how the game kept up during each backup
+        │                                ([lag](troubleshooting.md#lag))
+        └── notify/                      what the engine tells the mod while it runs
+            ├── dragonbackup_notify_<time>.json      a backup's or restore's result
+            └── dragonbackup_progress_<time>.json    its progress
 ```
 
 For developers, [the store layout](store-layout.md) shows each table, key and file, made
@@ -106,6 +125,21 @@ launcher instance), holding what `dragon_backups/` would:
 A game folder with the same name gets `<pack name> (2)`. If `tempCopyBase` is set, the
 short-lived copies go there instead of `.temp-copies/`.
 
+## Mirrors
+
+Each folder in `mirrorFolders` ([mirrors](storage.md#mirrors)) keeps a complete copy of every
+store, private parts included: a mirror is there to keep the backups safe, not to share
+them (share a copy of a store without its `private/` folder instead). Only the store's
+`private/logs/` and `copy-index.json` stay with it. A folder inside the game folder holds
+the mirrors directly; one elsewhere gets a folder per game folder, as `backupStore` does:
+
+```text
+<mirror folder>/<pack name>/
+├── <world>/                             the world store's mirror, in the layout above
+├── _environments/<game folder>/         the environment store's
+└── dragonbackup-game-folder.txt         which game folder this one belongs to
+```
+
 ## Beside the game folder, during and after restores
 
 A restore writes these next to the game folder (in its parent folder), never inside other
@@ -115,7 +149,8 @@ folders:
 |---|---|
 | `dragonbackup_restore_state_<game folder>.json` | a restore prepared, swapped or failed: read when the game or server starts again |
 | `dragonbackup_restore_state_<game folder>.json.lock` | held while the restore is swapped in after the game exits; a server started meanwhile waits |
-| `dragonbackup_env_restore_<time>/` | an environment restore being prepared |
+| `dragonbackup_env_restore_<time>/` | an environment restore being prepared (with the engine copy that swaps it in, and its log) |
+| `dragonbackup_restore_state_<game folder>.json.helper/` | where a game folder restore that must wait for the game to exit (on Windows) is settled from: the engine copy and `restore-helper.log` |
 | `<game folder>__dragonbackup_old_<time>/` | the game folder as it was before an environment restore; deleted at the second backup after it |
 
 A world restore keeps what it replaced in `dragon_backups/.temp-copies/restore-sessions/`

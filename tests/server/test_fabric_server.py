@@ -20,6 +20,7 @@ import pytest
 from harness.server import (TestServer, built_fabric_mod_jar, fabric_api_jar_for, fabric_runtime_versions,
                             held_lock, wait_for_restore_state)
 from harness.world import block_at, day_time, entities_in_chunk
+from files_doc import assert_documented
 from java_cli import cli
 
 # Every Fabric target in the CI matrix, plus the versions at the ends of each jar's declared
@@ -179,6 +180,8 @@ def test_world_and_environment_restore_on_dedicated_server(tmp_path, mc_version)
     assert not explored.exists(), 'a region file written after the snapshot leaked into the restored world'
     assert (root / 'config' / 'marker_a.txt').read_text() == 'v1\n'
     assert (root / 'config' / 'dragonbackup' / 'note.txt').read_text() == 'current\n', "Dragon Backup's settings are kept"
+    # Every file Dragon Backup left, in and beside the server folder, is named in files.md.
+    assert_documented(root, 'server', worlds=[server.world], allow=['config/dragonbackup/note.txt'])
 
 
 @pytest.mark.parametrize('mc_version', ['1.21.11'])
@@ -248,6 +251,8 @@ def test_a_store_outside_the_game_folder(tmp_path, mc_version):
         assert any((pack / '_environments').iterdir())
         proc = dragonbackup_cli('--store', str(pack / 'survival'), 'verify', 'all', '--deep')
         assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert [p.name for p in store_root.iterdir()] == ['server']
+        assert_documented(root, 'server', worlds=[server.world], backup_root=pack)
     finally:
         if other:
             shutil.rmtree(outside, ignore_errors=True)
