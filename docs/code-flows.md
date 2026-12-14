@@ -172,14 +172,17 @@ Tests: `test_jar_storage.py`, `test_mirrors.py`, `test_mirror_singleplayer.py`.
 
 [Editing a store](java-engine.md#editing-a-store).
 
-`remove` and `delete`; `rewrite` and the moves between the parts share the write lock, the
-change mark and the end (`EditFinish`).
+`remove` and `delete`; `rewrite`, the moves between the parts and `apply-private-rules`
+share the write lock, the record, the check for missing manifests, the change mark and the
+end (`EditFinish`).
 
 ```mermaid
 flowchart TD
     start(["remove or delete"]) --> lock["the store's write lock"]
     backup(["the next backup, or another edit"]) -- "an edit cut short:<br>UnfinishedEdit.finishLocked" --> lock
-    lock --> record["the edit recorded in private/unfinished-edit.json<br>(UnfinishedEdit.begin)"]
+    lock --> guard{"a snapshot the store holds whose manifest is missing?<br>(EditGuard, BackupStore.missingSnapshots)"}
+    guard -- "yes" --> refuse(["refused: nothing changed"])
+    guard -- "no" --> record["the edit recorded in private/unfinished-edit.json<br>(UnfinishedEdit.begin)"]
     record --> read["what every snapshot that stays names (Collector)"]
     read --> manifests["the manifests first: delete removes its snapshots',<br>remove names new payloads in each, then payloads<br>no manifest names go (PayloadEdits)"]
     manifests --> rows["each chunk and file in one transaction: versions<br>no snapshot names deleted, or kept as placeholders,<br>the first with a new change_mark (BackupStore.markChanged),<br>so mirrors compare every row next time"]
@@ -193,9 +196,12 @@ flowchart TD
 
 Cut short anywhere, the store is consistent and every snapshot it lists restores; running
 the same command again finishes the job (`delete` takes the numbers already gone as such a
-run, `deleteSelection`), and so does the next backup or edit, from the record.
+run, `deleteSelection`), and so does the next backup or edit, from the record (with
+`rewrite --random`'s seed, so the same replacements). A `rewrite` stores its rows in one
+transaction per part, recording what changed just before the commit.
 
-Tests: `test_store_editing.py`, `test_private_store.py`, `test_move_parts.py`.
+Tests: `test_store_editing.py`, `test_private_store.py`, `test_move_parts.py`,
+`test_missing_manifests.py`.
 
 ## The checks
 

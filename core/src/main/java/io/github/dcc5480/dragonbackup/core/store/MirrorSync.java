@@ -45,7 +45,9 @@ import java.util.TreeMap;
  * removed, then rows it no longer has, then {@link #STATE_KEY}; a sync cut short leaves the
  * state of the last one that finished, so the next sync does again what it did not (whole if
  * the interrupted one was). The private part (private/store) is synced
- * the same way as a store of its own, and private/snapshots with it. Last, the store's logs
+ * the same way as a store of its own, and private/snapshots with it. While the store holds
+ * snapshots whose manifests are missing (BackupStore.missingSnapshots: lost, never deleted),
+ * no snapshot file is removed from the mirror, which keeps theirs. Last, the store's logs
  * (private/logs, for troubleshooting if the store is lost: the status files of runs that
  * failed with them, not those of runs that succeeded) and its copy index: a log only
  * added to since the last sync gets the bytes added, any other file changed is copied whole;
@@ -100,9 +102,16 @@ public final class MirrorSync {
         public int localFilesCopied;
         /** Why the logs or the copy index were not copied, or null. */
         public String localProblem;
+        /**
+         * Snapshots the store holds whose manifests it is missing ("snapshot(s) [7]",
+         * BackupStore.missingSnapshots): the mirror keeps its copies of their files (no file is
+         * removed from it meanwhile), from which they can be put back.
+         */
+        public final List<String> missingKept = new ArrayList<>();
 
         void add(Result r) {
             storeDamaged.addAll(r.storeDamaged);
+            missingKept.addAll(r.missingKept);
             rowsKept += r.rowsKept;
             seededBytes += r.seededBytes;
             rowsCopied += r.rowsCopied;
@@ -123,6 +132,7 @@ public final class MirrorSync {
                     + (whole ? " (compared whole: the store was edited)" : "")
                     + (rowsKept > 0 ? "; " + rowsKept + " row(s) the recovered store no longer has kept" : "")
                     + (storeDamaged.isEmpty() ? "" : "; " + storeDamaged.size() + " damaged row(s) of the store not copied (the mirror keeps its own)")
+                    + (missingKept.isEmpty() ? "" : "; the store is missing " + String.join(" and ", missingKept) + ": the mirror keeps its files")
                     + (localProblem == null ? "" : "; logs not copied: " + localProblem);
         }
     }
@@ -356,6 +366,12 @@ public final class MirrorSync {
             List<String[]> fileCopies = new ArrayList<>();
             List<Path> fileDeletes = new ArrayList<>();
             planFiles(store.root, mirror, fileCopies, fileDeletes);
+            java.util.TreeSet<Integer> missing = store.missingSnapshots();
+            if (!missing.isEmpty()) {
+                // The store lost manifests it never deleted: the mirror's copies are how they come back.
+                fileDeletes.clear();
+                result.missingKept.add((PrivateData.isPrivateStore(store.root) ? "private snapshot(s) " : "snapshot(s) ") + missing);
+            }
             if (!exists) {
                 result.seededBytes = seed(store, mirror, id);
                 result.created = true;
@@ -922,8 +938,10 @@ public final class MirrorSync {
      * only by damage on one side. Whichever side still reads cleanly wins: a mirror's file
      * that does not is replaced by the store's that does; a store's that does not is
      * reported, and the mirror keeps its own (a sync never writes the store); both readable
-     * yet different, or both unreadable, are reported and left alone. Returns what it found,
-     * one line each; call it holding the mirror's write lock.
+     * yet different, or both unreadable, are reported and left alone. The logs (with the
+     * status files of runs that failed) and the copy index too, which record no hash: where
+     * they differ the mirror's is made the store's again, unless only the mirror's reads
+     * cleanly. Returns what it found, one line each; call it holding the mirror's write lock.
      */
     public static List<String> compareFiles(Path storeRoot, Path mirror) throws IOException {
         List<String> out = new ArrayList<>();
@@ -932,7 +950,47 @@ public final class MirrorSync {
         if (Files.isDirectory(privateStore)) {
             compareFilesOf(privateStore, PrivateData.store(mirror), out);
         }
+        compareLocal(storeRoot, mirror, out);
         return out;
+    }
+
+    /** compareFiles for the logs, the failed runs' status files and the copy index: the store's copy wins unless only the mirror's reads. */
+    private static void compareLocal(Path storeRoot, Path mirror, List<String> out) throws IOException {
+        Path logs = PrivateData.logsDir(storeRoot);
+        Path mirrorLogs = PrivateData.logsDir(mirror);
+        Map<String, Listed[]> pairs = new TreeMap<>();
+        pair(pairs, PrivateData.DIR + "/logs/", files(logs), files(mirrorLogs));
+        pair(pairs, PrivateData.DIR + "/logs/" + NOTIFY_DIR + "/", files(logs.resolve(NOTIFY_DIR)), files(mirrorLogs.resolve(NOTIFY_DIR)));
+        Listed index = listed(PrivateData.dir(storeRoot).resolve(PrivateData.COPY_INDEX));
+        Listed mirrorIndex = listed(PrivateData.dir(mirror).resolve(PrivateData.COPY_INDEX));
+        if (index != null && mirrorIndex != null) {
+            pairs.put(PrivateData.DIR + "/" + PrivateData.COPY_INDEX, new Listed[]{index, mirrorIndex});
+        }
+        for (Map.Entry<String, Listed[]> e : pairs.entrySet()) {
+            Listed source = e.getValue()[0];
+            Listed have = e.getValue()[1];
+            if (source.size != have.size || source.seconds != have.seconds || sameBytes(source.path, have.path)) {
+                continue;  // changed since the last sync (the next copies it), or the same
+            }
+            if (readsCleanly(source.path) || !readsCleanly(have.path)) {
+                Path tmp = have.path.resolveSibling(".mirror-" + have.path.getFileName() + ".tmp");
+                Files.copy(source.path, tmp, StandardCopyOption.REPLACE_EXISTING);
+                Files.setLastModifiedTime(tmp, Files.getLastModifiedTime(source.path));
+                move(tmp, have.path);
+                out.add(e.getKey() + ": differed from the store's, copied again");
+            } else {
+                out.add(e.getKey() + ": damaged in the store (the mirror keeps its sound copy)");
+            }
+        }
+    }
+
+    private static void pair(Map<String, Listed[]> pairs, String prefix, Map<String, Listed> source, Map<String, Listed> there) {
+        for (Map.Entry<String, Listed> e : source.entrySet()) {
+            Listed have = there.get(e.getKey());
+            if (have != null && !e.getKey().contains(".tmp")) {
+                pairs.put(prefix + e.getKey(), new Listed[]{e.getValue(), have});
+            }
+        }
     }
 
     private static void compareFilesOf(Path root, Path mirror, List<String> out) throws IOException {

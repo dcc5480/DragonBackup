@@ -264,6 +264,18 @@ public final class SnapshotCreator {
      */
     private void finishCutShortEdit() {
         try {
+            // Snapshots whose manifests went missing: said at every backup until they are back
+            // (or given up), and no edit runs meanwhile, so nothing of theirs is erased.
+            String missing = opt.privatePart ? null : io.github.dcc5480.dragonbackup.core.edit.EditGuard.missing(store,
+                    java.util.Collections.<Integer>emptySet());
+            if (missing != null) {
+                Map<String, Object> edit = io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.read(store.root);
+                String line = missing + (edit == null ? "" : ". Finishing "
+                        + io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.describe(edit) + ", which was cut short, waits until then");
+                warnings.add(line);
+                alerts.add(line);
+                return;
+            }
             String finished = io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.finishLocked(store);
             if (finished != null) {
                 warnings.add(finished);
@@ -469,10 +481,21 @@ public final class SnapshotCreator {
 
     /** Deletes the private snapshot under a number the store has not used yet (left by a backup that failed after taking it). */
     private static void deleteOrphan(BackupStore priv, int version) throws IOException {
-        if (priv.manifestFiles().containsKey(version)) {
-            new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(priv, java.util.Collections.singleton(version), true, false)
-                    .delete(false);
+        Path manifest = priv.manifestFiles().get(version);
+        if (manifest == null) {
+            return;
         }
+        if (io.github.dcc5480.dragonbackup.core.edit.EditGuard.missing(priv, java.util.Collections.singleton(version)) != null) {
+            // Private snapshots are missing (their manifests lost): only this one's files go, and
+            // its rows stay, as a delete would erase theirs too; a delete takes them once they are back.
+            priv.releaseSnapshots(java.util.Collections.singleton(version));
+            priv.flush();
+            Files.deleteIfExists(io.github.dcc5480.dragonbackup.core.store.PrivateData.snapshotFile(priv.root, manifest));
+            Files.delete(manifest);
+            return;
+        }
+        new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(priv, java.util.Collections.singleton(version), true, false)
+                .delete(false);
     }
 
     /** Which paths go to the private part (null: none). */
@@ -902,6 +925,9 @@ public final class SnapshotCreator {
             previous = mainSize;
         }
         Manifests.writeMain(store, manifestPath, manifest);
+        // Held from now on: if its manifest goes missing, its rows are kept (BackupStore.missingSnapshots).
+        store.holdSnapshots(java.util.Collections.singleton(version));
+        store.flush();
         int errors = 0;
         for (Object entry : regions.values()) {
             if (entry instanceof Map && ((Map<?, ?>) entry).containsKey(Manifests.ERROR_KEY)) {

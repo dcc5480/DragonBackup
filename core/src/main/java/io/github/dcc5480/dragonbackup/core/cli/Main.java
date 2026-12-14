@@ -166,7 +166,7 @@ public final class Main {
      */
     private static final List<String> FLAG_OPTIONS = Arrays.asList(
             "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
-            "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--no-compact",
+            "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--missing-snapshots", "--no-compact",
             "--no-environment", "--no-partial", "--no-related", "--no-validate", "--validate", "--quiet", "-q", "--random",
             "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable", "--undo", "--verbose", "-v",
             "--help", "-h", "--version");
@@ -294,6 +294,9 @@ public final class Main {
         if (READ_COMMANDS.contains(command)) {
             requireStore(storePath);
             noteCutShortEdit();
+            if (!command.equals("recover")) {
+                noteMissingSnapshots();
+            }
         }
         ModCommands mod = new ModCommands(out, err, quiet, threads);
         switch (command) {
@@ -376,8 +379,27 @@ public final class Main {
         Map<String, Object> edit = io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.read(storePath);
         if (edit != null) {
             err.println("Note: " + io.github.dcc5480.dragonbackup.core.edit.UnfinishedEdit.describe(edit) + " of this store was cut short."
-                    + " Every snapshot it lists restores, but what it was to erase may still be there: the next backup, or the next"
-                    + " edit, finishes it.");
+                    + " Every snapshot it lists restores, but the edit is only part done (what it was to erase or change may still be"
+                    + " there): the next backup, or the next edit, finishes it.");
+        }
+    }
+
+    /**
+     * Says, before any command on an existing store, that snapshots it holds have lost their
+     * manifests (BackupStore.missingSnapshots): what they hold is still in the store, and
+     * edits refuse to run until they are back or given up (edit.EditGuard).
+     */
+    private void noteMissingSnapshots() {
+        if (!Files.isRegularFile(storePath.resolve(BackupStore.DB_FILENAME))) {
+            return;
+        }
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
+            String missing = io.github.dcc5480.dragonbackup.core.edit.EditGuard.missing(store, java.util.Collections.<Integer>emptySet());
+            if (missing != null) {
+                err.println("Warning: " + missing + ".");
+            }
+        } catch (IOException | RuntimeException e) {
+            // a store that cannot be opened: the command says why
         }
     }
 
@@ -654,6 +676,9 @@ public final class Main {
                 if (m.containsKey("storeDamaged")) {
                     err.println("Warning: mirror " + m.get("path") + ": " + m.get("storeDamaged"));
                 }
+                if (m.containsKey("storeMissing")) {
+                    err.println("Warning: mirror " + m.get("path") + ": " + m.get("storeMissing"));
+                }
             }
             Log.commandEnd("backup", true, Collections.singletonMap("version", version));
             return 0;
@@ -717,6 +742,12 @@ public final class Main {
                         + " the store; restore from the mirror, or use the mirror in its place)");
                 Log.warning("Mirror " + mirror + ": " + m.get("storeDamaged"));
             }
+            if (!r.missingKept.isEmpty()) {
+                m.put("storeMissing", "the store " + store + " is missing " + String.join(" and ", r.missingKept) + " (their manifests are"
+                        + " gone, though Dragon Backup never deleted them): the mirror keeps its copies of their files; copy them back"
+                        + " into the store's snapshots/ folder (or private/store/snapshots/), or see recover --missing-snapshots");
+                Log.warning("Mirror " + mirror + ": " + m.get("storeMissing"));
+            }
         } catch (IOException | RuntimeException e) {
             m.put("ok", false);
             m.put("message", e.getMessage() + " (the backup itself is done; the next backup brings the mirror up to date)");
@@ -728,7 +759,7 @@ public final class Main {
                 List<String> fileNotes = new ArrayList<>();
                 List<String> problems = verifyMirrorIfDue(store, mirror, verifyEveryHours, threads, fileNotes);
                 if (!fileNotes.isEmpty()) {
-                    m.put("files", fileNotes.size() + " snapshot file" + (fileNotes.size() == 1 ? "" : "s") + " differed from the store's: "
+                    m.put("files", fileNotes.size() + " file" + (fileNotes.size() == 1 ? "" : "s") + " differed from the store's: "
                             + String.join("; ", fileNotes.subList(0, Math.min(3, fileNotes.size()))) + (fileNotes.size() > 3 ? "; and more" : ""));
                     Log.warning("Mirror " + mirror + ": " + m.get("files"));
                 }
@@ -1091,6 +1122,15 @@ public final class Main {
         try (java.io.Closeable lock = BackupStore.writeLock(storePath, false)) {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: recover once it is done");
+            }
+            if (a.flag("--missing-snapshots")) {
+                // Snapshots the store holds whose manifests were lost: rebuilt from their payloads, or their rows.
+                List<String> rebuilt = io.github.dcc5480.dragonbackup.core.snapshot.SnapshotRebuild.rebuildMissing(storePath);
+                out.println(rebuilt.isEmpty() ? "No snapshot is missing its manifest." : "Rebuilt " + rebuilt.size() + " snapshot(s):");
+                for (String line : rebuilt) {
+                    out.println("  " + line);
+                }
+                rebuiltAny |= !rebuilt.isEmpty();
             }
             Path privateStore = PrivateData.store(storePath);
             List<Path> parts = new ArrayList<>(Collections.singletonList(storePath));
@@ -1517,7 +1557,7 @@ public final class Main {
         boolean dryRun = a.flag("--dry-run");
         Log.setup(storePath, "apply-private-rules");
         try (BackupStore store = BackupStore.open(storePath)) {
-            java.util.function.Predicate<String> rules = io.github.dcc5480.dragonbackup.core.edit.PartMover.privateRules(store, last, files, privately);
+            Map<String, List<String>> rules = io.github.dcc5480.dragonbackup.core.edit.PartMover.privateRuleLines(store, last, files, privately);
             TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
             io.github.dcc5480.dragonbackup.core.edit.PartMover.Result[] r;
             try {
@@ -1558,14 +1598,24 @@ public final class Main {
         try (BackupStore store = BackupStore.open(storePath)) {
             java.util.Set<Integer> gone = new java.util.TreeSet<>();
             java.util.Set<Integer> chosen = deleteSelection(a.positional().get(0), store.snapshotVersions(), store.nextVersion(), gone);
-            if (chosen.isEmpty() && gone.isEmpty()) {
+            // Named (or "all"), snapshots whose manifests went missing are given up, with what only they hold.
+            java.util.Set<Integer> forget = new java.util.TreeSet<>(store.missingSnapshots());
+            if (!java.util.Arrays.asList(a.positional().get(0).replace(" ", "").split(",")).contains("all")) {
+                forget.retainAll(gone);
+            }
+            gone.removeAll(forget);
+            if (chosen.isEmpty() && gone.isEmpty() && forget.isEmpty()) {
                 throw new UsageException("no snapshot matches " + a.positional().get(0));
             }
             if (!gone.isEmpty() && !a.flag("--json")) {
                 out.println("Snapshot(s) " + gone + " already deleted: erasing what no snapshot names, as a delete cut short leaves it.");
             }
+            if (!forget.isEmpty() && !a.flag("--json")) {
+                out.println("Snapshot(s) " + forget + " lost their manifests: " + (dryRun ? "would give" : "giving") + " them up,"
+                        + " with what only they hold.");
+            }
             io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter deleter = new io.github.dcc5480.dragonbackup.core.edit.SnapshotDeleter(
-                    store, chosen, a.flag("--force"), !a.flag("--no-compact"));
+                    store, chosen, a.flag("--force"), !a.flag("--no-compact")).forget(forget);
             TerminalProgress.Stages meter = TerminalProgress.stages(err, quiet || a.flag("--json"));
             if (meter != null) {
                 deleter.progress = meter;
@@ -1586,6 +1636,11 @@ public final class Main {
                     already.add((long) v);
                 }
                 m.put("already_deleted", already);
+                List<Object> givenUp = new ArrayList<>();
+                for (int v : forget) {
+                    givenUp.add((long) v);
+                }
+                m.put("missing_given_up", givenUp);
                 out.println(io.github.dcc5480.dragonbackup.core.util.Json.write(m, true));
             } else {
                 if (!r.deleted.isEmpty() || gone.isEmpty()) {

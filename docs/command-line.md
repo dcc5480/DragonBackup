@@ -127,8 +127,43 @@ hold the lost chunks.
 
 Damage SQLite cannot see, such as a changed byte inside the stored data, is found by the
 hashes recorded at backup time, but cannot be repaired from the store. A copy of the store on
-another drive is the remedy ([mirrors](storage.md#mirrors)). A damaged file in `snapshots/`
-loses that snapshot. `recover --force` rebuilds a database that reads cleanly too.
+another drive is the remedy ([mirrors](storage.md#mirrors)). `recover --force` rebuilds a
+database that reads cleanly too.
+
+### A snapshot whose manifest is missing
+
+A snapshot's manifest (`snapshots/<time>_<n>.json`) can go missing without Dragon Backup
+deleting it: deleted by hand, lost on a failing disk, or left behind when the store was
+copied. Its data is still in `store.db`, and the store records which snapshots it holds, so
+it knows the snapshot was not deleted:
+
+- **Every command warns**, naming the missing snapshots.
+- **The editing commands refuse to run** (`remove`, the moves, `rewrite`, `delete`), as each
+  erases what no snapshot names, and only the missing one may name some of it. Nothing is
+  changed.
+- **Backups go on** and say so each time (in chat too). They leave the missing snapshot's data
+  alone, and never take its number.
+- **Mirrors keep their copy** of its files: a [mirror](storage.md#mirrors) removes no snapshot
+  file while one is missing, and its sync says so.
+
+To get it back, copy the files from a mirror (or from where the store was copied) into
+`snapshots/` (and `snapshots/payloads/`; a private part's into `private/store/snapshots/`).
+Without a copy, `recover --missing-snapshots` rebuilds it:
+
+```bash
+dragonbackup --store dragon_backups/world recover --missing-snapshots
+```
+
+- **Its payload still there** (`snapshots/payloads/<time>_<n>.payload.json.gz`, which lists
+  everything it held): the manifest is written again around it. The snapshot restores
+  exactly; only its name, note and statistics are lost ("Rebuilt: manifest lost").
+- **Its payload gone too**: it is rebuilt from what was stored under its number, the rest as
+  in the snapshot before it. That is a partial snapshot ("Partial: manifest lost"), restored
+  only with `--allow-partial`: what changed in it is as it was, but files it no longer held
+  are listed as the snapshot before held them.
+
+Or give it up: `delete` with its number erases what only it held, as for any deleted
+snapshot (`delete all` gives up every missing one too).
 
 ## Finding a player's data or a secret
 
@@ -219,9 +254,14 @@ skips compacting with a warning, and later backups reuse the space. `--no-compac
 
 Cut short (the computer stopping, the command killed), an edit leaves the store consistent,
 and every snapshot it lists restores; running the same command again finishes it. You need
-not notice: a `remove` or `delete` cut short is finished by the next backup of the store (in
-game too, and chat says so) or the next edit, before anything else. Commands that only read
-the store, such as `list` and `restore`, say that one was cut short.
+not notice: an edit cut short (any of these commands) is finished by the next backup of the
+store (in game too, and chat says so) or the next edit, before anything else, as it was asked:
+the same snapshots, paths, rules or replacement. Commands that only read the store, such as
+`list`, `verify` and `restore`, say that one was cut short, and leave it to the next backup or
+edit.
+
+While a snapshot the store holds is missing its manifest, the editing commands refuse to run
+([a snapshot whose manifest is missing](#a-snapshot-whose-manifest-is-missing)).
 
 ### Removing files from backups
 
@@ -333,8 +373,9 @@ are not used again. Deleting an environment snapshot that a world snapshot links
 refused, deleting nothing, unless `--force`: delete the world snapshot first. Cut short
 (the computer stopping), the store stays consistent: run the same `delete` again, and it
 erases what the snapshots already gone held (the next backup does it too: see
-[above](#editing-a-store)). [Deleting backups](storage.md#deleting-backups)
-compares this with deleting from the game.
+[above](#editing-a-store)). A snapshot whose manifest went missing is given up by deleting it
+by number ([above](#a-snapshot-whose-manifest-is-missing)). [Deleting
+backups](storage.md#deleting-backups) compares this with deleting from the game.
 
 ### Replacing a player's UUID, a name or a path
 
@@ -356,10 +397,14 @@ versions no snapshot uses.
   also inside gzip and zip files (a zipped world, its region files' chunks included).
 - **`--random`** puts a random text of the same shape in place of each distinct match
   (letters by letters of the same case, digits by digits), the same one everywhere, so a name
-  or a path made anonymous stays one name or path.
+  or a path made anonymous stays one name or path. The random texts (and a random UUID) are
+  drawn from a random seed the edit keeps in its record while it runs, so a rewrite cut short
+  and finished later makes the same ones. The record (in `private/`) is deleted when the
+  rewrite is done.
 
 The rewritten versions keep their numbers and are stored as diffs where one is exact, so
-snapshots stay small and keep pointing at them. Each snapshot that names a rewritten version
+snapshots stay small and keep pointing at them. They are written in one transaction (one in
+the store, one in its private part), so a rewrite cut short has changed none of them, or all. Each snapshot that names a rewritten version
 records which files and chunks changed, so validating it against its world leaves those out.
 The next backup reads those region files again, so a world that still holds OLD is backed up
 as it is. `find OLD` should find nothing afterwards; the store's own logs still name OLD.

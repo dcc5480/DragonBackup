@@ -41,6 +41,16 @@ kept, and the details are written to
 it ([validation](validation.md)): it means that backup would not have restored the world
 exactly.
 
+## "Snapshot(s) ... of this store are missing"
+
+A file in the store's `snapshots/` folder (or `private/store/snapshots/`) is gone: deleted
+by hand, or left out when the store was copied. What that snapshot holds is still in the
+store, so nothing is lost yet. Backups go on and warn; edits (`delete`, `remove`, `rewrite`,
+moves) are refused, and mirrors keep their copy. Put the file back (from a mirror, or from
+where the store was copied), or rebuild it with `recover --missing-snapshots`; to give the
+snapshot up, delete it by number
+([command line](command-line.md#a-snapshot-whose-manifest-is-missing)).
+
 ## A restore or cleanup fails with "access denied" or "directory not empty"
 
 Another program had a file in the world or backup folder open: on Windows usually

@@ -236,6 +236,7 @@ def test_a_move_leaving_copies_behind_is_refused_unless_asked(tmp_path):
         assert proc.returncode != 0 and '--leave-copies' in out and 'Nothing was moved' in out, out
         assert 'maps/copy.bin' in out and 'maps/original.bin' in out and 'server-1.log' in out
         assert store_state(store) == before
+        assert not (store / 'private' / 'unfinished-edit.json').exists(), 'refused: nothing to finish'
     other = tmp_path / 'other'
     shutil.copytree(store, other)
     result = move(other, 'move-private', '--path', 'maps/original.bin', '--path', 'logs/server.log', '--leave-copies')

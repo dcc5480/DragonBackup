@@ -6,7 +6,7 @@ restores everything else and says so."""
 import json
 import shutil
 
-from conftest import cli
+from conftest import cli, unhold
 
 NAME = 'Alexandria'
 
@@ -110,6 +110,7 @@ def test_deleting_a_snapshot_deletes_its_private_part(tmp_path):
     shutil.copytree(env, whole)
     result = json.loads(cli('--store', str(whole), 'delete', '1', '--json').stdout)
     assert result['deleted'] == [1]
+    unhold(env, 1)  # a delete lets its snapshots go before their manifests
     for p in [*(env / 'snapshots').glob('*_1.json'), *(env / 'private' / 'snapshots').glob('*_1.json')]:
         p.unlink()
     result = json.loads(cli('--store', str(env), 'delete', '1', '--json').stdout)

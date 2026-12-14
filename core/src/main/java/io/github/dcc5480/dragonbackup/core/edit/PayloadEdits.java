@@ -131,6 +131,9 @@ final class PayloadEdits {
             if (edit != null) {
                 List<Object> edits = main.get(Manifests.EDITS_KEY) instanceof List
                         ? new ArrayList<>((List<Object>) main.get(Manifests.EDITS_KEY)) : new ArrayList<>();
+                // An edit cut short and finished names the time it began, and is noted once.
+                edits.removeIf(e -> e instanceof Map && edit.get("at").equals(((Map<?, ?>) e).get("at"))
+                        && edit.get("action").equals(((Map<?, ?>) e).get("action")));
                 edits.add(edit);
                 main.put(Manifests.EDITS_KEY, edits);
             }
@@ -158,7 +161,8 @@ final class PayloadEdits {
      * its manifest), or a backup's that failed before its manifest; and the temporary files
      * of a payload, a manifest or a snapshot's private file being written when a run was cut
      * short. With the store's write lock held, so no backup is writing one. Returns how many
-     * payload files.
+     * payload files. None while a snapshot the store holds has lost its manifest
+     * (BackupStore.missingSnapshots): its payload is unnamed too, and kept for it.
      */
     static long dropUnnamed(BackupStore store) throws IOException {
         for (Path dir : new Path[]{store.payloadsDir, store.snapshotsDir, PrivateData.dir(store.root).resolve("snapshots")}) {
@@ -170,7 +174,7 @@ final class PayloadEdits {
                 }
             }
         }
-        if (!Files.isDirectory(store.payloadsDir)) {
+        if (!Files.isDirectory(store.payloadsDir) || !store.missingSnapshots().isEmpty()) {
             return 0;
         }
         Set<String> named = new HashSet<>();

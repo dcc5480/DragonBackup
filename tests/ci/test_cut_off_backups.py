@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from conftest import cli, manifest, payload
+from conftest import cli, manifest, payload, unhold
 
 from compare_worlds import compare
 from mcdata.region import RegionFile
@@ -30,6 +30,7 @@ def cut_off(store, version, lose_region, lose_file):
     data = json.loads(main.read_text())
     (store / 'snapshots' / data['payload_file']).unlink()
     main.unlink()
+    unhold(store, version)  # cut off before its manifest was written: never held
     conn = sqlite3.connect(store / 'store.db')
     assert json.loads(conn.execute("SELECT value FROM store_meta WHERE key = 'writing_snapshot'").fetchone()[0])['version'] == version
     conn.execute('DELETE FROM chunks WHERE version = ? AND region_id = (SELECT region_id FROM regions WHERE path = ?)',

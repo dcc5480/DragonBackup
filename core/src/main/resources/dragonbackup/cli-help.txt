@@ -370,7 +370,7 @@ Examples:
   PROG --store dragon_backups/MyWorld verify all --deep
 
 @@ recover
-Usage: PROG --store STORE recover [--force]
+Usage: PROG --store STORE recover [--force] [--missing-snapshots]
 
 For a store whose database (store.db) is damaged: by a failing disk, a copy or download
 cut short, or a crash mid-write on a disk that does not keep its promises. SQLite checks
@@ -381,13 +381,24 @@ what they lack. Exits with status 1 if any snapshot is incomplete.
 
 Damage SQLite does not notice (a changed byte inside stored data) is found by the check
 afterwards, from the hashes recorded at backup time, but cannot be repaired from the store
-itself. A damaged manifest or payload file in snapshots/ loses that snapshot.
+itself.
+
+A snapshot whose manifest is missing from snapshots/ (lost, deleted by hand, or left
+behind when the store was copied) keeps its data in store.db: every command warns about
+it, and the editing commands refuse to run until it is back or given up (delete N), as
+they would erase what only it names. Put the file back from a mirror or the copy the
+store came from if you can; else --missing-snapshots rebuilds it. If its payload (in
+snapshots/payloads/) is still there, the rebuilt snapshot is exact but for its name,
+notes and stats; else it is rebuilt from what was stored under its number, the rest as in
+the snapshot before it: a partial snapshot, which restores refuse without --allow-partial.
 
 Options:
-  --force          Rebuild the databases even if they read cleanly
+  --force              Rebuild the databases even if they read cleanly
+  --missing-snapshots  Rebuild the snapshots whose manifests are missing
 
 Examples:
   PROG --store dragon_backups/MyWorld recover
+  PROG --store dragon_backups/MyWorld recover --missing-snapshots
 
 @@ restore
 Usage: PROG --store STORE restore SNAPSHOT OUTPUT [options]

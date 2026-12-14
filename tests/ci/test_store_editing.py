@@ -14,7 +14,7 @@ import zlib
 from pathlib import Path
 
 import pytest
-from conftest import CORPUS, cli, manifest, payload
+from conftest import CORPUS, cli, manifest, payload, unhold
 
 from compare_worlds import compare
 from java_cli import run_with_engine
@@ -554,6 +554,7 @@ def test_an_edit_cut_short_is_finished_by_the_next_backup_or_edit(tmp_path):
     whole = tmp_path / 'whole'
     shutil.copytree(store, whole)
     assert cli('--store', str(whole), 'delete', '2').returncode == 0
+    unhold(store, 2)  # a delete lets its snapshots go before their manifests
     for p in [*(store / 'snapshots').glob('*_2.json'), *(store / 'private' / 'snapshots').glob('*_2.json')]:
         p.unlink()
     (store / 'private' / 'unfinished-edit.json').write_text(json.dumps(
@@ -582,6 +583,7 @@ def test_a_delete_cut_short_is_finished_by_deleting_again(tmp_path):
     conn.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('next_version', '5')")
     conn.commit()
     conn.close()
+    unhold(store, 3, 4)  # a delete lets its snapshots go before their manifests
     for p in [*(store / 'snapshots').glob('*_[34].json'), *(store / 'private' / 'snapshots').glob('*_[34].json')]:
         p.unlink()
     (store / 'private' / 'unfinished-edit.json').write_text(json.dumps(
@@ -635,14 +637,22 @@ def killed_until_done(store, *args):
     raise AssertionError('never got through')
 
 
-@pytest.mark.parametrize('edit', ['delete', 'remove'])
+def log_names(log):
+    """The player names a write_world log gives."""
+    return {line.split(' of player ')[1].split(' is ')[0] for line in log.splitlines() if ' of player ' in line}
+
+
+@pytest.mark.parametrize('edit', ['delete', 'remove', 'rewrite', 'rewrite-random', 'move-private'])
 def test_an_edit_killed_anywhere_is_finished_by_running_it_again(tmp_path, edit):
     """Killed at any point, an edit leaves a store whose snapshots all restore exactly; run
     again until it gets through, it leaves the rows a run that was not stopped leaves (the
-    versions built on deleted ones computed again, once)."""
+    versions built on deleted ones computed again, once). A rewrite's rows are rewritten in
+    one transaction, each snapshot is noted once, and a random replacement is the same in
+    every snapshot (drawn from the seed the record keeps)."""
     store, copies = backed_up(tmp_path, steps=5)
     player_file = f'playerdata/{PLAYER}.dat'
-    args = ['delete', '1-2'] if edit == 'delete' else ['remove', '--path', player_file]
+    args = {'delete': ['delete', '1-2'], 'remove': ['remove', '--path', player_file], 'rewrite': ['rewrite', str(PLAYER), str(NEW)],
+            'rewrite-random': ['rewrite', 'Alex', '--random'], 'move-private': ['move-private', '--path', '*.log']}[edit]
     clean = tmp_path / 'clean'
     shutil.copytree(store, clean)
     assert cli('--store', str(clean), *args).returncode == 0
@@ -650,8 +660,33 @@ def test_an_edit_killed_anywhere_is_finished_by_running_it_again(tmp_path, edit)
     assert cut > 0, 'no run was killed with the edit under way'
     assert not (store / 'private' / 'unfinished-edit.json').exists()
     assert row_counts(store) == row_counts(clean)
+    if (clean / 'private' / 'store' / 'store.db').exists():
+        assert row_counts(store / 'private' / 'store') == row_counts(clean / 'private' / 'store')
     assert payload_names(store) == named_payloads(store)
-    if edit == 'delete':
+    if edit.startswith('rewrite'):
+        assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
+        names = set()
+        for index in range(5):
+            assert [e['action'] for e in manifest(store, index)['edits']].count('rewritten') == 1, 'noted once'
+            out = restore(store, tmp_path, index)
+            if edit == 'rewrite':
+                expected = tmp_path / f'expected-{index}'
+                expected.mkdir()
+                write_world(expected, index, player=NEW)
+                same_contents(expected, out)
+            else:
+                names |= log_names((out / 'logs' / 'latest.log').read_text())
+                names.add(gzip.decompress((out / 'logs' / '2026-10-01-1.log.gz').read_bytes()).decode().split('] ')[1].split(' joined')[0])
+        if edit == 'rewrite-random':
+            assert len(names) == 1 and 'Alex' not in names and len(next(iter(names))) == 4, names
+    elif edit == 'move-private':
+        conn = sqlite3.connect(store / 'store.db')
+        try:
+            assert conn.execute("SELECT count(*) FROM files WHERE path = 'logs/latest.log'").fetchone()[0] == 0
+        finally:
+            conn.close()
+        restores_as(store, tmp_path, copies, lambda i, rel: False)
+    elif edit == 'delete':
         restores_as(store, tmp_path, [copies[0]], lambda i, rel: False)
         for index in (3, 4):
             out = Path(tempfile.mkdtemp(dir=tmp_path)) / 'restored'
@@ -661,6 +696,70 @@ def test_an_edit_killed_anywhere_is_finished_by_running_it_again(tmp_path, edit)
     else:
         assert player_file.encode() not in stored_bytes(store)
         restores_as(store, tmp_path, copies, lambda i, rel: rel == player_file)
+
+
+def seeded_like(seed, text):
+    """The random text of text's shape a rewrite draws from seed (Replacement.randomLike):
+    HMAC-SHA256(seed, "text\\0" + text, 0, block number); a byte at or past the last whole
+    multiple of the range (234 for letters) is drawn again."""
+    import hashlib
+    import hmac
+    label = b'text\0' + text.encode()
+    stream = (b for n in range(64) for b in hmac.new(seed, label + bytes([0]) + n.to_bytes(4, 'big'), hashlib.sha256).digest())
+
+    def below(k):
+        limit = 256 - 256 % k
+        return next(b for b in stream if b < limit) % k
+    return ''.join(chr(ord('A' if c.isupper() else 'a') + below(26)) if c.isalpha() else chr(ord('0') + below(10)) if c.isdigit() else c
+                   for c in text)
+
+
+def test_a_refused_rewrite_leaves_nothing_to_finish(tmp_path):
+    """A rewrite that stops before its rows are committed (here: a file it would rename to a
+    name the store has) changed nothing: its record goes too, so later backups and edits are
+    not held up finishing it."""
+    def write(world, step):
+        write_world(world, step)
+        (world / 'data').mkdir(exist_ok=True)
+        (world / 'data' / 'alpha.txt').write_text('alpha\n')
+        (world / 'data' / 'beta.txt').write_text('beta\n')
+
+    store, _ = backed_up(tmp_path, write=write)
+    before = row_counts(store)
+    proc = rewrite(store, 'alpha', 'beta', ok=False)
+    assert proc.returncode != 0 and 'Cannot rename a file to data/beta.txt' in proc.stdout + proc.stderr, \
+        proc.stdout + proc.stderr
+    assert row_counts(store) == before
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+               '--policy-file', str(tmp_path / 'public.txt'))
+    assert proc.returncode == 0 and 'cut short' not in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+    remove(store, '--path', 'data/alpha.txt')
+
+
+def test_a_rewrite_cut_short_is_finished_by_the_next_backup_with_its_seed(tmp_path):
+    """A random rewrite recorded but cut short before its rows were committed: the next
+    backup finishes it, drawing the random name from the recorded seed (the same in every
+    snapshot, whatever order it meets them in), and notes each snapshot once."""
+    store, copies = backed_up(tmp_path, steps=3)
+    seed = bytes(range(32))
+    (store / 'private' / 'unfinished-edit.json').write_text(json.dumps(
+        {'command': 'rewrite', 'from': 'Alex', 'to': None, 'regex': False, 'ignore_case': False, 'random': True,
+         'compact': True, 'seed': seed.hex(), 'note_at': '2026-12-14T00:00:00Z'}))
+    proc = cli('--store', str(store), 'list')
+    assert 'a rewrite of this store was cut short' in proc.stderr, proc.stderr
+    proc = cli('--store', str(store), 'backup', str(tmp_path / 'world'), '--no-environment',
+               '--policy-file', str(tmp_path / 'public.txt'))
+    assert proc.returncode == 0 and 'Finished a rewrite first' in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+    assert not (store / 'private' / 'unfinished-edit.json').exists()
+    expected = seeded_like(seed, 'Alex')
+    for index in range(3):
+        out = restore(store, tmp_path, index)
+        assert log_names((out / 'logs' / 'latest.log').read_text()) == {expected}, index
+        edits = [e for e in manifest(store, index)['edits'] if e['action'] == 'rewritten']
+        assert len(edits) == 1 and edits[0]['at'] == '2026-12-14T00:00:00Z', edits
+    # The backup after it stores the world as it is.
+    assert log_names((restore(store, tmp_path, 3) / 'logs' / 'latest.log').read_text()) == {'Alex'}
 
 
 def test_deleting_an_environment_snapshot_a_world_snapshot_needs(tmp_path):

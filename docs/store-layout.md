@@ -196,6 +196,7 @@ sync. The world and environment stores of one backup name each other in their sn
 | `created_format_version` | ✓ | ✓ | ✓ | ✓ |  | The format it was created in; below BackupStore.OLDEST_FORMAT it is refused. |
 | `store_id` | ✓ | ✓ | ✓ | ✓ |  | The store's identity; its private part and its mirrors have the same. |
 | `next_version` | ✓ |  | ✓ | ✓ |  | The next snapshot number, kept when the newest snapshot is deleted so numbers are not used again. |
+| `snapshots` | ✓ | ✓ | ✓ | ✓ |  | The snapshots the store holds, as ranges ("0-5,7"): one without its summary was lost, not deleted, so its rows are kept (BackupStore.missingSnapshots). |
 | `writing_snapshot` | ✓ | ✓ | ✓ | ✓ |  | The snapshot a backup is writing (CutOffBackups): the next backup settles one never finished. Nothing clears it. |
 | `read_all_next` |  |  |  |  | (not in the samples) | The next backup reads every file: set when a mod's check of a backup found a difference after one that did not. |
 | `change_mark` | ✓ | ✓ | ✓ | ✓ |  | Set anew before rows are deleted or changed in place: a mirror synced at an older mark compares every row (MirrorSync). |

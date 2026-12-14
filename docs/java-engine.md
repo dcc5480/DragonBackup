@@ -859,6 +859,43 @@ next backup finds it, and if no snapshot has that number (`CutOffBackups.settle`
   `"partial": {"reason": "cut-off backup", "name", "chunks_written", "files_written",
   "listed_as_before_from"}`; restores refuse it unless `--allow-partial`.
 
+A snapshot the store holds (below) is never taken for a cut-off one: if its manifest is
+missing, its rows stay.
+
+## Missing manifests
+
+A store records the snapshots it holds (`store_meta` `snapshots`, as ranges such as
+`0-5,7`, `BackupStore.heldSnapshots`): a backup adds its snapshot once its manifest is
+written (with every manifest there is, so one a run cut short wrote is held too), and a
+delete takes its snapshots out, after its record (`UnfinishedEdit`) and before their
+manifests go; a store from an earlier version starts with the manifests it has. A held
+snapshot without a manifest (`missingSnapshots`) was not deleted by Dragon Backup: deleted
+by hand, lost, or left behind in a copy. Its rows are still there, and only it may name
+some of them, so:
+
+- every editing command refuses to begin (`EditGuard`, in both parts), as each erases what
+  no snapshot names, and `PayloadEdits.dropUnnamed` deletes no payload (its payload is
+  unnamed too);
+- a backup goes on, with a warning (in chat too), finishes no edit cut short meanwhile, never
+  takes its number (`nextVersion` is above every held one), and `CutOffBackups.settle`
+  leaves its rows; a private snapshot left by a failed backup is removed without its rows
+  being erased;
+- a mirror sync removes no snapshot file from the mirror (`MirrorSync`, `missingKept`), and
+  says so (`storeMissing`);
+- every command on the store warns (`Main.noteMissingSnapshots`).
+
+`delete` given its number (or `all`) gives it up: it is released and what only it named
+erased, with the private part's missing one of that number (`SnapshotDeleter.forget`).
+`recover --missing-snapshots` (`SnapshotRebuild`) rebuilds them instead, the private part's
+first, oldest first: around its payload if that is still there and reads (the newest of
+those named for its number: `<time>_<n>.payload.json.gz`, or an edit's `.edited-` one),
+which lists everything it held, so it restores exactly, with what does not change between
+snapshots from the snapshot before (or after), its time from the payload's name, and
+`"rebuilt": {"reason": "manifest lost", "from": "payload"}` in its metadata ("Rebuilt:
+manifest lost"); else from its rows as a cut-off backup is kept (`CutOffBackups.fromRows`),
+a partial snapshot, "Partial: manifest lost", `"from": "rows"`, its time the snapshot
+before's (`created_at_estimated`).
+
 ## The check after a backup
 
 `mod-backup` validates each snapshot against its source (the temporary copy), and
@@ -1002,15 +1039,22 @@ overwritten (`secure_delete`), free pages given back, and the store compacted un
 
 `remove` (`StoreEditor`) and `delete` (`SnapshotDeleter`) work in an order that leaves a
 consistent store at every step, so an interrupted run is finished by running it again. Each
-is recorded first (`UnfinishedEdit`: `private/unfinished-edit.json`, written whole and on
-the disk for good before anything changes, deleted when both parts are done; in `private/`,
-as `remove`'s patterns may name a player), so it is finished even if nobody runs it again:
-the next backup (`SnapshotCreator.create`, under the write lock, before it reads anything)
-and the next edit finish it first, as it was asked. A `delete` folds a recorded delete as
-forced as itself into its own run, and a `remove` the same remove; any other recorded edit
-is finished before. A backup that cannot finish it warns, goes on, and tries again next
-time. Commands that only read the store (`list`, `restore`, `verify` and the like) say that
-an edit was cut short and leave it: the store restores meanwhile.
+editing command is recorded first (`UnfinishedEdit`: `private/unfinished-edit.json`,
+written whole and on the disk for good before anything changes, deleted when both parts
+are done; in `private/`, as patterns and texts may name a player): what was asked (the
+snapshots, patterns, `rewrite`'s texts and options, `apply-private-rules`' rules as lines,
+read from the rule files at the start), so it is finished even if nobody runs it again: the
+next backup (`SnapshotCreator.create`, under the write lock, before it reads anything) and
+the next edit finish it first, as it was asked. A `delete` folds a recorded delete as
+forced as itself into its own run, and any other command the same edit cut short (compared
+without what the record keeps on the side: its start, compaction, seed, and what a rewrite
+changed); any other recorded edit is finished before. A backup that cannot finish it warns,
+goes on, and tries again next time. A command that stops before it has changed anything
+(a move that would leave copies behind, a rewrite that fails before its rows are committed)
+takes its record away again: there is nothing to finish. Commands that only read the store (`list`, `restore`,
+`verify` and the like) say that an edit was cut short and leave it: the store restores
+meanwhile. Each edit refuses to begin while the store holds a snapshot whose manifest is
+missing ([missing manifests](#missing-manifests)).
 
 1. They read every snapshot that stays, as it will be: what each names of the paths in
    question (for `delete`, everything), including the removed-chunk markers of chunk range
@@ -1087,6 +1131,22 @@ taking the entry over), with the edit notes. Deleted and replaced bytes are over
 with `remove`. A player's UUID is replaced in each form the search finds it (`Replacement`:
 text with or without dashes, and each form NBT keeps a UUID in).
 
+The rows (chunks, files, renames) are stored again in one transaction per part
+(`BackupStore.holdCommits`; undone on a failure, `abandonHeld`): a version's diff is only
+right with the base it was computed against, so none may be committed without the rest.
+Just before the commit, what changed (chunk and file versions, renames) goes into the
+record (`changed_main`, `changed_private`), and the edit notes take the record's time
+(`note_at`). Cut short, the rewrite run again (or finished from its record) finds the rows
+not yet rewritten, adds what the record says an earlier run changed, renames what is not
+renamed yet, deletes the large-file parts no version names (an earlier run's replaced
+ones), and writes the notes, replacing a note of the same time and action, so each
+snapshot is noted once. The private part is rewritten under the store's write lock too.
+Random replacements (`--random`) are drawn from a 32-byte seed the record keeps: each
+match's text from HMAC-SHA256 of the match under the seed (bytes past the last whole
+multiple of 26 or 10 drawn again), a random UUID likewise, so the same match gets the same
+replacement whatever order a run meets it in, and a rewrite finished later makes the same
+ones.
+
 `find` and `rewrite` look into files: NBT (also inside gzip), gzip files that are not NBT
 (old logs), region files stored as files (each chunk's NBT), and zip files (not jars), each
 entry as a file of its own (`ZipEntries`). A zip over 64 MiB (a zipped world) is read as
@@ -1121,7 +1181,9 @@ deep where they now are (`Verifier.verifyPaths`); a main snapshot with a new pri
 snapshot is made to name it; and only then does the source part lose the paths, through
 `StoreEditor` and `Collector` with the edit note `"moved"`. Interrupted anywhere, a path is
 at worst in both parts with the same content, which restores the same, and moving again
-finishes.
+finishes. Finishing a move cut short after the source part's snapshots stopped naming the
+paths, there is nothing left to move, and what is left of them in the source part is
+erased as `remove` erases (`finishing`).
 
 A snapshot sharing an earlier one's private part (a chunk range backup names its base's)
 goes on sharing it when the entries it moves are exactly those the earlier snapshot moves
@@ -1138,11 +1200,12 @@ then stored as a reference to the same content in the target part where there is
 reports what it finds (`Result.copiesLeft`).
 
 `apply-private-rules` decides each path by `Compiled.isPrivate` of the rules
-`PartMover.privateRules` assembles: the latest snapshot's recorded rules
+`PartMover.privateRuleLines` assembles: the latest snapshot's recorded rules
 (`Manifests.POLICY_RULES_KEY`: every backup records `ScanPolicy.rules`, the deduplicated
 list it compiled, in its private data, per folder for a snapshot of several folders) or
-this version's defaults, then rule files, then `--private` patterns as `?` rules. It runs
-the move into the private part first, then the one out of it.
+this version's defaults, then rule files, then `--private` patterns as `?` rules. These
+lines are what its record keeps. It runs the move into the private part first, then the
+one out of it, both under one hold of the write lock and one record.
 
 ## Mirrors
 
@@ -1161,9 +1224,8 @@ and the copy index: a log
 only added to since the last sync gets the bytes added (the mirror's copy ends as the
 store's does at that length, its last 4 KiB compared), any other file changed is copied
 whole, and one the store no longer has (a month's log compressed into its `.gz`) is
-removed. Neither is needed to restore, so the check leaves them out, and a failure to copy
-them is reported in the sync's line without failing it. What users see:
-[storage.md](storage.md#mirrors).
+removed. Neither is needed to restore, and a failure to copy them is reported in the
+sync's line without failing it. What users see: [storage.md](storage.md#mirrors).
 
 **What a sync copies.** A store records a new `change_mark` in `store_meta` before it first
 deletes or changes a row in place, or compacts (`VACUUM INTO` may number rows anew), in the
@@ -1190,6 +1252,8 @@ before the manifests that list the snapshots (each written beside its place and 
 it; a file is the same if its size and modification time are, as a copy takes its
 source's), then snapshot files the store no longer has removed (manifests first), then rows
 it no longer has. Cut short anywhere, the mirror still restores every snapshot it lists.
+While the store holds a snapshot whose manifest is missing, no snapshot file is removed from
+the mirror, which keeps that snapshot's ([missing manifests](#missing-manifests)).
 Nothing is forced onto the disk beyond SQLite's own commits: after a power cut the newest
 copies may be lost, and the next sync puts them back. A new mirror's database is written
 beside its place, records `mirror_of` and its state, and only then takes its place.
@@ -1215,7 +1279,10 @@ but whose bytes differ was damaged on one side. Payloads are gzip (their CRC che
 end) and top-level manifests JSON (parsed): if only the store's reads, it replaces the
 mirror's; if only the mirror's, the store's damage is reported and the mirror keeps its
 copy; if both read (a damaged note or time in a manifest, which no hash covers) or neither
-does, both are left as they are and it is reported. A mirror that fails the check has its
+does, both are left as they are and it is reported. The logs, the failed runs' status
+files and the copy index, which record no hash, are compared the same way, and where they
+differ the mirror's is made the store's again unless only the mirror's reads cleanly. A
+mirror that fails the check has its
 sync state cleared, so the next sync compares it whole, and the first failing snapshot is
 checked in the store to say whether the store's copy is sound. Nothing here writes the
 store: a store damaged where its mirror is sound is reported, and is restored from the

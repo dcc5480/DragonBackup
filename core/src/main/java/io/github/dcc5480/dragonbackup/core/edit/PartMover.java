@@ -41,7 +41,9 @@ import java.util.function.Predicate;
  * for remove (StoreEditor, Collector).
  *
  * <p>Interrupted, the store stays consistent (at worst a path is in both parts, with the same
- * content), and moving again finishes the job. The store's write lock keeps backups out.
+ * content), and moving again finishes the job; the move is recorded until it is done
+ * (UnfinishedEdit), so the next backup or edit finishes it even if nobody runs it again,
+ * erasing what it left in the part it moved from. The store's write lock keeps backups out.
  * Later backups put a path where the rules say: change the rules too, or the next backup
  * stores it in the old part again.
  */
@@ -97,6 +99,17 @@ public final class PartMover {
     public EditProgress progress = EditProgress.NONE;
     /** Move even when versions of paths that stay hold what is moving (Result.copiesLeft). */
     public boolean leaveCopies;
+    /** Recorded on its own (UnfinishedEdit); not within apply-private-rules, whose record covers both its moves. */
+    private boolean ownRecord = true;
+
+    /** A move refused before it changed anything: the record it began goes with it. */
+    static final class Refused extends IOException {
+        Refused(String message) {
+            super(message);
+        }
+    }
+    /** Finishing a move cut short: what it left in the part it moved from goes, even with nothing more to move. */
+    private boolean finishing;
 
     /**
      * @param store     the store (its main part)
@@ -125,12 +138,23 @@ public final class PartMover {
      * else the defaults for the store's kind; then each rule file's lines, then privately as
      * "?" rules, in that order, so later ones win. True: the private part.
      */
-    @SuppressWarnings("unchecked")
     public static Predicate<String> privateRules(BackupStore store, boolean lastBackup, List<Path> files, List<String> privately)
             throws IOException {
+        return privateRules(privateRuleLines(store, lastBackup, files, privately));
+    }
+
+    /**
+     * The rules privateRules applies, resolved to their lines (rule files read): {folder of a
+     * snapshot of several, or "" for the whole: [rules]}, as apply-private-rules records them
+     * (UnfinishedEdit), so finishing it later applies the same rules whatever the files say then.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, List<String>> privateRuleLines(BackupStore store, boolean lastBackup, List<Path> files, List<String> privately)
+            throws IOException {
+        Map<String, List<String>> resolved = new LinkedHashMap<>();
         TreeMap<Integer, Path> manifests = store.manifestFiles();
         if (manifests.isEmpty()) {
-            return key -> false;
+            return resolved;
         }
         int latest = manifests.lastKey();
         Map<String, Object> main = Manifests.loadMain(store, latest);
@@ -158,10 +182,21 @@ public final class PartMover {
         for (String p : privately) {
             more.add("?" + p);
         }
-        Map<String, ScanPolicy.Compiled> compiled = new HashMap<>();
         for (Map.Entry<String, List<String>> e : base.entrySet()) {
             ScanPolicy policy = new ScanPolicy(e.getValue(), more, files, java.util.Collections.<Path>emptyList());
-            compiled.put(e.getKey(), ScanPolicy.compileRules(policy.rules(store.root)));
+            resolved.put(e.getKey(), policy.rules(store.root));
+        }
+        return resolved;
+    }
+
+    /** Which part each stored path goes in by rule lines (privateRuleLines): true, the private part. */
+    public static Predicate<String> privateRules(Map<String, List<String>> lines) {
+        if (lines.isEmpty()) {
+            return key -> false;
+        }
+        Map<String, ScanPolicy.Compiled> compiled = new HashMap<>();
+        for (Map.Entry<String, List<String>> e : lines.entrySet()) {
+            compiled.put(e.getKey(), ScanPolicy.compileRules(e.getValue()));
         }
         ScanPolicy.Compiled whole = compiled.get("");
         if (whole != null) {
@@ -175,20 +210,81 @@ public final class PartMover {
     }
 
     /**
-     * apply-private-rules: every stored path goes to the part isPrivate chooses, in every
-     * snapshot: into the private part first (refused, before anything changes, if copies
-     * would stay behind, unless leaveCopies), then out of it. Returns both moves' results.
+     * apply-private-rules: every stored path goes to the part the rules (privateRuleLines)
+     * choose, in every snapshot: into the private part first (refused, before anything
+     * changes, if copies would stay behind, unless leaveCopies), then out of it, both under
+     * the store's write lock. Returns both moves' results.
      */
-    public static Result[] applyRules(BackupStore store, Predicate<String> isPrivate, String note, boolean compact, int threads,
+    public static Result[] applyRules(BackupStore store, Map<String, List<String>> rules, String note, boolean compact, int threads,
                                       boolean leaveCopies, boolean dryRun, EditProgress progress) throws IOException {
+        try (Closeable lock = store.writeLock(false)) {
+            if (lock == null) {
+                throw new IOException("A backup is writing to the store: apply the rules once it is done");
+            }
+            return applyRulesHoldingLock(store, rules, note, compact, threads, leaveCopies, dryRun, progress);
+        }
+    }
+
+    /**
+     * applyRules with the store's write lock held: refused while snapshots are missing
+     * (EditGuard); not a dry run, recorded until done (the rules as lines), another edit cut
+     * short finished first, and this same one cut short gone on with.
+     */
+    static Result[] applyRulesHoldingLock(BackupStore store, Map<String, List<String>> rules, String note, boolean compact, int threads,
+                                          boolean leaveCopies, boolean dryRun, EditProgress progress) throws IOException {
+        EditGuard.refuse(store, "apply-private-rules");
+        boolean recorded = !dryRun && UnfinishedEdit.recorded(store);
+        boolean finishing = false;
+        String finished = null;
+        if (recorded) {
+            Map<String, Object> edit = new LinkedHashMap<>();
+            edit.put("command", UnfinishedEdit.APPLY_RULES);
+            Map<String, Object> recordedRules = new LinkedHashMap<>();
+            for (Map.Entry<String, List<String>> e : rules.entrySet()) {
+                recordedRules.put(e.getKey(), new ArrayList<Object>(e.getValue()));
+            }
+            edit.put("rules", recordedRules);
+            if (note != null && !note.trim().isEmpty()) {
+                edit.put("note", note.trim());
+            }
+            edit.put("compact", compact);
+            edit.put("leave_copies", leaveCopies);
+            Map<String, Object> pending = UnfinishedEdit.read(store.root);
+            if (pending != null && UnfinishedEdit.same(pending, edit)) {
+                finishing = true;
+            } else if (pending != null) {
+                finished = UnfinishedEdit.finishLocked(store);
+            }
+            UnfinishedEdit.begin(store, edit);
+        }
+        Predicate<String> isPrivate = privateRules(rules);
         List<String> none = java.util.Collections.emptyList();
         PartMover in = new PartMover(store, true, isPrivate, none, note, compact, threads);
         in.leaveCopies = leaveCopies;
         in.progress = progress;
-        Result into = in.move(dryRun);
+        in.ownRecord = false;
+        in.finishing = finishing;
+        Result into;
+        try {
+            into = in.moveHoldingLock(dryRun);
+        } catch (Refused e) {
+            if (recorded && !finishing) {
+                UnfinishedEdit.end(store);  // nothing was moved: no edit to finish
+            }
+            throw e;
+        }
+        if (finished != null) {
+            into.warnings.add(0, finished);
+        }
         PartMover out = new PartMover(store, false, isPrivate.negate(), none, note, compact, threads);
         out.progress = progress;
-        return new Result[]{into, out.move(dryRun)};
+        out.ownRecord = false;
+        out.finishing = finishing;
+        Result[] both = {into, out.moveHoldingLock(dryRun)};
+        if (recorded) {
+            UnfinishedEdit.end(store);
+        }
+        return both;
     }
 
     private String target() {
@@ -200,58 +296,94 @@ public final class PartMover {
     }
 
     public Result move(boolean dryRun) throws IOException {
-        Result result = new Result();
-        result.dryRun = dryRun;
-        Path privatePath = PrivateData.store(store.root);
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: move once it is done");
             }
-            if (!dryRun) {
-                String finished = UnfinishedEdit.finishLocked(store);
-                if (finished != null) {
-                    result.warnings.add(finished);
-                }
+            return moveHoldingLock(dryRun);
+        }
+    }
+
+    /**
+     * move, with the store's write lock held: refused while snapshots are missing
+     * (EditGuard); not a dry run, recorded until done (but within apply-private-rules),
+     * another edit cut short finished first, and this same one cut short gone on with.
+     */
+    Result moveHoldingLock(boolean dryRun) throws IOException {
+        Result result = new Result();
+        result.dryRun = dryRun;
+        EditGuard.refuse(store, toPrivate ? "move-private" : "move-main");
+        boolean recorded = !dryRun && ownRecord && UnfinishedEdit.recorded(store);
+        if (recorded) {
+            Map<String, Object> edit = new LinkedHashMap<>();
+            edit.put("command", toPrivate ? UnfinishedEdit.MOVE_PRIVATE : UnfinishedEdit.MOVE_MAIN);
+            edit.put("paths", new ArrayList<Object>(patternList));
+            if (note != null) {
+                edit.put("note", note);
             }
-            TreeMap<Integer, Path> manifests = store.manifestFiles();
-            // Which private snapshot each snapshot names.
-            Map<Integer, Integer> parts = new TreeMap<>();
-            for (int v : manifests.keySet()) {
-                Object meta = Manifests.loadMain(store, v).get("metadata");
-                Object named = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
-                if (named instanceof Number) {
-                    parts.put(v, ((Number) named).intValue());
-                }
+            edit.put("compact", compact);
+            edit.put("leave_copies", leaveCopies);
+            Map<String, Object> pending = UnfinishedEdit.read(store.root);
+            if (pending != null && UnfinishedEdit.same(pending, edit)) {
+                finishing = true;
+            } else if (pending != null) {
+                result.warnings.add(UnfinishedEdit.finishLocked(store));
             }
-            if (!Files.isDirectory(privatePath)) {
-                if (!parts.isEmpty()) {
-                    throw new IOException("The snapshots name private parts, but the store's (" + PrivateData.DIR + "/store) is missing,"
-                            + " as when it was copied without " + PrivateData.DIR + "/: nothing was moved");
-                }
-                if (!toPrivate) {
-                    return result;
-                }
-                if (dryRun) {
-                    Set<String> fileKeys = new TreeSet<>();
-                    plan(null, manifests, parts, result, new TreeMap<>(), new TreeSet<>(), fileKeys);
-                    result.copiesLeft.addAll(copiesLeftBehind(store, fileKeys));
-                    return result;
-                }
+            UnfinishedEdit.begin(store, edit);
+        }
+        try {
+            moveBody(dryRun, result);
+        } catch (Refused e) {
+            if (recorded && !finishing) {
+                UnfinishedEdit.end(store);  // nothing was moved: no edit to finish
             }
-            result.sizeBefore = EditFinish.storeSize(store);
-            try (BackupStore priv = PrivateData.open(store); Closeable privateLock = priv.writeLock(false)) {
-                if (privateLock == null) {
-                    throw new IOException("Another edit is writing to the store's private part: move once it is done");
-                }
-                result.sizeBefore += EditFinish.storeSize(priv);
-                moveLocked(priv, manifests, parts, dryRun, result);
-                result.sizeAfter = EditFinish.storeSize(store) + EditFinish.storeSize(priv);
+            throw e;
+        }
+        if (recorded) {
+            UnfinishedEdit.end(store);
+        }
+        return result;
+    }
+
+    private void moveBody(boolean dryRun, Result result) throws IOException {
+        Path privatePath = PrivateData.store(store.root);
+        TreeMap<Integer, Path> manifests = store.manifestFiles();
+        // Which private snapshot each snapshot names.
+        Map<Integer, Integer> parts = new TreeMap<>();
+        for (int v : manifests.keySet()) {
+            Object meta = Manifests.loadMain(store, v).get("metadata");
+            Object named = meta instanceof Map ? ((Map<?, ?>) meta).get(SnapshotCreator.PRIVATE_SNAPSHOT_KEY) : null;
+            if (named instanceof Number) {
+                parts.put(v, ((Number) named).intValue());
             }
+        }
+        if (!Files.isDirectory(privatePath)) {
+            if (!parts.isEmpty()) {
+                throw new Refused("The snapshots name private parts, but the store's (" + PrivateData.DIR + "/store) is missing,"
+                        + " as when it was copied without " + PrivateData.DIR + "/: nothing was moved");
+            }
+            if (!toPrivate) {
+                return;
+            }
+            if (dryRun) {
+                Set<String> fileKeys = new TreeSet<>();
+                plan(null, manifests, parts, result, new TreeMap<>(), new TreeSet<>(), fileKeys);
+                result.copiesLeft.addAll(copiesLeftBehind(store, fileKeys));
+                return;
+            }
+        }
+        result.sizeBefore = EditFinish.storeSize(store);
+        try (BackupStore priv = PrivateData.open(store); Closeable privateLock = priv.writeLock(false)) {
+            if (privateLock == null) {
+                throw new Refused("Another edit is writing to the store's private part: move once it is done");
+            }
+            result.sizeBefore += EditFinish.storeSize(priv);
+            moveLocked(priv, manifests, parts, dryRun, result);
+            result.sizeAfter = EditFinish.storeSize(store) + EditFinish.storeSize(priv);
         }
         if (dryRun) {
             result.sizeAfter = result.sizeBefore;
         }
-        return result;
     }
 
     private void moveLocked(BackupStore priv, TreeMap<Integer, Path> manifests, Map<Integer, Integer> parts, boolean dryRun, Result result)
@@ -264,6 +396,16 @@ public final class PartMover {
         Set<String> fileKeys = new TreeSet<>();
         plan(priv, manifests, parts, result, plan, regionKeys, fileKeys);
         if (plan.isEmpty()) {
+            if (finishing && !dryRun) {
+                // A move cut short after its snapshots stopped naming the paths where they were:
+                // what is left of them there goes, as remove leaves nothing of what it removes.
+                StoreEditor editor = new StoreEditor(source, selects, patternList, source.manifestFiles().keySet(), note, compact);
+                editor.action = "moved";
+                editor.progress = progress;
+                StoreEditor.Result removed = editor.removeLocked(false);
+                result.collected = removed.collected;
+                result.warnings.addAll(removed.warnings);
+            }
             return;
         }
         result.copiesLeft.addAll(copiesLeftBehind(source, fileKeys));
@@ -279,7 +421,7 @@ public final class PartMover {
                 Log.warning("Not moved: " + c);
             }
             int shown = Math.min(100, result.copiesLeft.size());
-            throw new IOException(result.copiesLeft.size() + " stored version(s) of paths that would stay in " + source()
+            throw new Refused(result.copiesLeft.size() + " stored version(s) of paths that would stay in " + source()
                     + " hold what is moving (the same content, or a log renamed with lines added), so it would not be only in "
                     + target() + ":\n  " + String.join("\n  ", result.copiesLeft.subList(0, shown))
                     + (shown < result.copiesLeft.size() ? "\n  (and " + (result.copiesLeft.size() - shown) + " more, all in the store's log)" : "")
@@ -534,12 +676,16 @@ public final class PartMover {
             m.put("payload_delta_of", deltaOf);
         }
         Manifests.writeMain(priv, path, m);
+        priv.holdSnapshots(java.util.Collections.singleton(version));
+        priv.flush();
     }
 
     /** Deletes a private snapshot no snapshot names (its manifest, and its payload unless another names it); its versions stay. */
     private static void dropUnnamed(BackupStore priv, int version, Path manifest) throws IOException {
         Map<String, Object> main = Manifests.loadMain(priv, version);
         Object file = main.get("payload_file");
+        priv.releaseSnapshots(java.util.Collections.singleton(version));
+        priv.flush();
         Files.deleteIfExists(PrivateData.snapshotFile(priv.root, manifest));
         Files.delete(manifest);
         if (file instanceof String) {

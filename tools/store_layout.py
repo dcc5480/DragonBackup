@@ -36,6 +36,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 from java_cli import java_command, java_env  # noqa: E402
 from make_store_fixture import CORPUS, write_world  # noqa: E402
+from storeinfo import unhold  # noqa: E402
 from mcdata.chunks import decompress_chunk_blob, engine_reproducible_chunk  # noqa: E402
 from mcdata.nbt import Long, parse_nbt, serialize_nbt  # noqa: E402
 from mcdata.region import EXTERNAL_CHUNK_FLAG, RegionFileWriter  # noqa: E402
@@ -119,6 +120,7 @@ META = {
     'created_format_version': 'The format it was created in; below BackupStore.OLDEST_FORMAT it is refused.',
     'store_id': "The store's identity; its private part and its mirrors have the same.",
     'next_version': 'The next snapshot number, kept when the newest snapshot is deleted so numbers are not used again.',
+    'snapshots': 'The snapshots the store holds, as ranges ("0-5,7"): one without its summary was lost, not deleted, so its rows are kept (BackupStore.missingSnapshots).',
     'writing_snapshot': 'The snapshot a backup is writing (CutOffBackups): the next backup settles one never finished. Nothing clears it.',
     'read_all_next': "The next backup reads every file: set when a mod's check of a backup found a difference after one that did not.",
     'change_mark': 'Set anew before rows are deleted or changed in place: a mirror synced at an older mark compares every row (MirrorSync).',
@@ -582,6 +584,7 @@ def make_edge_cases(work: Path, observe_sample) -> dict:
     summary = sorted((store / 'snapshots').glob('*.json'))[-1]
     (store / 'snapshots' / json.loads(summary.read_text(encoding='utf-8'))['payload_file']).unlink()
     summary.unlink()
+    unhold(store, int(summary.stem.rsplit('_', 1)[1]))
     put(world / 'level.dat', (CORPUS / 'files' / '1_level.dat').read_bytes())
     backup('cut-off backup kept', '--keep-cut-off', environment=False)
     run('--store', store, 'remove', '--path', 'data/b.dat', '--note', 'Why', jvm=EDGE_JVM)

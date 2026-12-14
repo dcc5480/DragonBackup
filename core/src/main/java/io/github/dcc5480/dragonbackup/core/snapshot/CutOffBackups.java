@@ -65,8 +65,11 @@ public final class CutOffBackups {
         Integer kept = null;
         if (v instanceof Number && !store.manifestFiles().containsKey(((Number) v).intValue())) {
             int version = ((Number) v).intValue();
-            if (keep) {
-                kept = keep(store, version, head);
+            if (store.heldSnapshots().contains(version)) {
+                // It was written, and its manifest has gone missing since: not cut off, and its rows stay.
+                Log.warning("Snapshot " + version + "'s manifest is missing, but the snapshot was written: its rows are kept");
+            } else if (keep) {
+                kept = fromRows(store, version, head, "cut-off backup");
             } else {
                 long n = store.deleteVersionRows(version);
                 if (n > 0) {
@@ -82,8 +85,14 @@ public final class CutOffBackups {
         return kept;
     }
 
+    /**
+     * A partial snapshot under version from what the store holds: the snapshot before it, with
+     * what was stored under its number in place (Manifests.PARTIAL_KEY, reason as given: a
+     * cut-off backup, or one whose manifest and payload were lost, SnapshotRebuild). head: its
+     * manifest without regions and files, as far as known. Returns version.
+     */
     @SuppressWarnings("unchecked")
-    private static int keep(BackupStore store, int version, Map<String, Object> head) throws IOException {
+    static int fromRows(BackupStore store, int version, Map<String, Object> head, String reason) throws IOException {
         Integer prevVersion = store.manifestFiles().lowerKey(version);
         Map<String, Object> prev = prevVersion != null ? Manifests.load(store, prevVersion) : null;
         Map<String, Object> regions = new LinkedHashMap<>();
@@ -179,11 +188,11 @@ public final class CutOffBackups {
         Map<String, Object> manifest = new LinkedHashMap<>(head);
         manifest.put("version", (long) version);
         Object name = manifest.get("name");
-        manifest.put("name", "Partial: cut-off backup");
+        manifest.put("name", "Partial: " + reason);
         Map<String, Object> meta = manifest.get("metadata") instanceof Map
                 ? new LinkedHashMap<>((Map<String, Object>) manifest.get("metadata")) : new LinkedHashMap<>();
         Map<String, Object> partial = new LinkedHashMap<>();
-        partial.put("reason", "cut-off backup");
+        partial.put("reason", reason);
         partial.put("name", name);
         partial.put("chunks_written", counts[0]);
         partial.put("files_written", counts[1]);
@@ -230,8 +239,10 @@ public final class CutOffBackups {
         manifest.put("regions_count", (long) regions.size());
         manifest.put("other_files_count", (long) files.size());
         Manifests.writeMain(store, manifestPath, manifest);
-        Log.info("A backup was cut off before snapshot " + version + " was written: kept as a partial snapshot ("
-                + counts[0] + " chunk(s) and " + counts[1] + " file(s) it wrote, the rest as in snapshot " + prevVersion + ")");
+        store.holdSnapshots(java.util.Collections.singleton(version));
+        store.flush();
+        Log.info("Snapshot " + version + " (" + reason + ") kept as a partial snapshot (" + counts[0] + " chunk(s) and " + counts[1]
+                + " file(s) stored under its number, the rest as in snapshot " + prevVersion + ")");
         return version;
     }
 }

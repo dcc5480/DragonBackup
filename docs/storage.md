@@ -129,13 +129,18 @@ backups and restores that failed, are there to find out what happened if the sto
   the mirror up.
 - **It is checked.** Once a day (`mirrorVerifyHours`), and right after it is made, the
   mirror is checked whole: every chunk and file rebuilt and compared with the hash recorded
-  when it was backed up. A damaged mirror is a warning in chat, and the next sync copies the
+  when it was backed up, and the logs, status files and copy index compared with the
+  store's (one that differs is copied again). A damaged mirror is a warning in chat, and the next sync copies the
   store's data over the damage, but only data that passes the store's own check, so damage
   in the store never replaces a sound copy in the mirror. Damage found in the store is a
   warning too: restore from the mirror (`--store <folder>/<world>`), or move the damaged store
   aside and copy the mirror in its place.
 - **After an edit** of the store on the command line (`remove`, `rewrite`, `delete` and the
   like), the next backup compares the whole mirror with the store, reading the mirror once.
+- **A snapshot whose manifest is missing** from the store (its file in `snapshots/` deleted
+  by hand or lost in a copy) is kept in the mirror: while the store misses one, a sync
+  removes no snapshot from the mirror, and says so. Copy the file back from the mirror
+  ([command line](command-line.md#a-snapshot-whose-manifest-is-missing)).
 - **A sync cut short** (the game closed, a drive pulled) is caught up by the next one; until
   then the mirror's newest backup may not restore.
 - To start a mirror afresh, move its folder aside: the next backup makes a new one. A folder

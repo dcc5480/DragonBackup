@@ -12,7 +12,7 @@ import java_cli  # noqa: E402
 # The rolling read re-reads a share of the unchanged files at every backup; tests counting the
 # files not read again turn it off, and those of the rolling read pass their own number.
 java_cli.DEFAULT_JVM_ARGS.append('-Ddragonbackup.rereadEvery=0')
-from storeinfo import manifest, payload  # noqa: E402,F401
+from storeinfo import manifest, payload, unhold  # noqa: E402,F401
 
 CORPUS = REPO / 'tests' / 'fixtures' / 'corpus'
 

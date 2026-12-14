@@ -1,6 +1,7 @@
 """Reading a store's snapshot manifests (plain JSON; docs/java-engine.md) from tests and tools."""
 import gzip
 import json
+import sqlite3
 
 
 def manifest(store, version):
@@ -95,3 +96,35 @@ def diff_savings(store):
     ratios.sort()
     return {'added_bytes': added, 'added_without_diffs_bytes': without,
             'median_snapshot_ratio': round(ratios[len(ratios) // 2], 3) if ratios else None}
+
+
+def unhold(store, *versions):
+    """Takes snapshots out of the ones a store and its private part hold (store_meta
+    'snapshots', ranges as "0-5,7"), as a backup cut off before its manifest was written, or
+    a delete cut short after its manifests went, leaves them: tests and tools that make such a
+    store by deleting manifests use this, or the store takes them as lost and keeps their rows."""
+    for db_path in (store / 'store.db', store / 'private' / 'store' / 'store.db'):
+        if not db_path.exists():
+            continue
+        db = sqlite3.connect(db_path)
+        try:
+            row = db.execute("SELECT value FROM store_meta WHERE key = 'snapshots'").fetchone()
+            if row is None:
+                continue
+            held = set()
+            for part in filter(None, row[0].split(',')):
+                low, _, high = part.partition('-')
+                held.update(range(int(low), int(high or low) + 1))
+            held.difference_update(versions)
+            ranges, run = [], []
+            for v in sorted(held) + [None]:
+                if run and v is not None and v == run[-1] + 1:
+                    run.append(v)
+                    continue
+                if run:
+                    ranges.append(str(run[0]) if len(run) == 1 else f'{run[0]}-{run[-1]}')
+                run = [v]
+            db.execute("UPDATE store_meta SET value = ? WHERE key = 'snapshots'", (','.join(ranges),))
+            db.commit()
+        finally:
+            db.close()  # with no connection left, SQLite removes the -wal and -shm files

@@ -1398,6 +1398,10 @@ public class BackupProcess {
                 out.add("Mirror " + ChatPaths.show(m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?")
                     + ": " + ChatPaths.redact(m.get("storeDamaged").getAsString()));
             }
+            if (ok && m.has("storeMissing") && m.get("storeMissing").isJsonPrimitive()) {
+                out.add("Mirror " + ChatPaths.show(m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?")
+                    + ": " + ChatPaths.redact(m.get("storeMissing").getAsString()));
+            }
             if (ok && m.has("files") && m.get("files").isJsonPrimitive()) {
                 out.add("Mirror " + ChatPaths.show(m.has("path") && !m.get("path").isJsonNull() ? m.get("path").getAsString() : "?")
                     + ": " + ChatPaths.redact(m.get("files").getAsString()));

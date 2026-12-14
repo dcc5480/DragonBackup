@@ -78,6 +78,18 @@ public final class SnapshotDeleter {
     private final boolean compact;
     /** Told how far the edit has got (the command line's progress meter). */
     public EditProgress progress = EditProgress.NONE;
+    /**
+     * Snapshots the store holds whose manifests are missing (BackupStore.missingSnapshots)
+     * that this delete gives up, as asked by number: what only they name goes too. While
+     * others are missing, a delete refuses to begin (EditGuard).
+     */
+    private Set<Integer> forget = new TreeSet<>();
+
+    /** Gives up these missing snapshots too (see forget); returns this. */
+    public SnapshotDeleter forget(Set<Integer> versions) {
+        forget = new TreeSet<>(versions);
+        return this;
+    }
 
     public SnapshotDeleter(BackupStore store, Set<Integer> chosen, boolean force, boolean compact) {
         this.store = store;
@@ -112,9 +124,12 @@ public final class SnapshotDeleter {
                 Set<Integer> was = UnfinishedEdit.snapshots(pending);
                 record.addAll(was);
                 chosen = new TreeSet<>(chosen);
+                Set<Integer> missing = store.missingSnapshots();
                 for (int v : was) {
                     if (store.manifestPath(v) != null) {
                         chosen.add(v);
+                    } else if (missing.contains(v)) {
+                        forget.add(v);  // given up, cut short before it was let go
                     }
                 }
             } else if (pending != null) {
@@ -123,6 +138,10 @@ public final class SnapshotDeleter {
                 chosen.removeIf(v -> store.manifestPath(v) == null);  // the edit just finished deleted them
             }
         }
+        record.addAll(forget);
+        Set<Integer> letGo = new TreeSet<>(chosen);
+        letGo.addAll(forget);
+        EditGuard.refuse(store, letGo, "delete");
         result.sizeBefore = EditFinish.storeSize(store);
         TreeMap<Integer, Path> manifests = store.manifestFiles();
         int lastSnapshot = manifests.isEmpty() ? -1 : manifests.lastKey();
@@ -161,7 +180,7 @@ public final class SnapshotDeleter {
         }
         if (dryRun) {
             result.collected = collector.plan();
-            deletePrivatePart(privateNamed, true, result);
+            deletePrivatePart(privateNamed, true, result, letGo);
             result.sizeAfter = result.sizeBefore;
             return result;
         }
@@ -177,6 +196,9 @@ public final class SnapshotDeleter {
             store.reserveVersionsBelow(lastSnapshot + 1);
             store.flush();
         }
+        // No longer held: from here on a missing manifest of theirs is one this delete took.
+        store.releaseSnapshots(letGo);
+        store.flush();
         for (int v : chosen) {
             Files.deleteIfExists(PrivateData.snapshotFile(store.root, manifests.get(v)));
             Files.delete(manifests.get(v));
@@ -189,7 +211,7 @@ public final class SnapshotDeleter {
         result.collected = collector.run();
         EditFinish.finish(store, compact, result.warnings, progress);
         result.sizeAfter = EditFinish.storeSize(store);
-        deletePrivatePart(privateNamed, false, result);
+        deletePrivatePart(privateNamed, false, result, letGo);
         if (recorded) {
             UnfinishedEdit.end(store);
         }
@@ -197,7 +219,7 @@ public final class SnapshotDeleter {
     }
 
     /** Deletes the private store's snapshots not in named, adding its counts and sizes to result's. */
-    private void deletePrivatePart(Set<Integer> named, boolean dryRun, Result result) throws IOException {
+    private void deletePrivatePart(Set<Integer> named, boolean dryRun, Result result, Set<Integer> letGo) throws IOException {
         Path path = PrivateData.store(store.root);
         if (!Files.isDirectory(path)) {
             return;
@@ -205,10 +227,13 @@ public final class SnapshotDeleter {
         try (BackupStore priv = PrivateData.open(store)) {
             Set<Integer> unnamed = new java.util.TreeSet<>(priv.manifestFiles().keySet());
             unnamed.removeAll(named);
-            if (unnamed.isEmpty() && !chosen.isEmpty()) {
+            Set<Integer> lost = priv.missingSnapshots();
+            lost.retainAll(letGo);
+            if (unnamed.isEmpty() && lost.isEmpty() && !chosen.isEmpty()) {
                 return;  // finishing an interrupted delete (none chosen), the private part's leftovers go too
             }
-            Result r = new SnapshotDeleter(priv, unnamed, true, compact).delete(dryRun);
+            // The private parts of the snapshots let go, missing there too, are given up with them.
+            Result r = new SnapshotDeleter(priv, unnamed, true, compact).forget(lost).delete(dryRun);
             result.collected.add(r.collected);
             result.payloadsWritten += r.payloadsWritten;
             result.sizeBefore += r.sizeBefore;

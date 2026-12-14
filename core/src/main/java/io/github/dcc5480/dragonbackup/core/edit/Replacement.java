@@ -22,7 +22,10 @@ import java.util.regex.Pattern;
  * expression, in any case if asked. A text or expression is replaced by a text (for an
  * expression, $1 and so on name its groups), or with random: each distinct match by a
  * random string of its shape (letters by letters of the same case, digits by digits, the
- * rest kept), the same everywhere, so a path or a name made anonymous stays one.
+ * rest kept), the same everywhere, so a path or a name made anonymous stays one. Random
+ * replacements are drawn from a seed (HMAC-SHA256 of each match under it), so a rewrite cut
+ * short and finished later (UnfinishedEdit records the seed) makes the same ones, whatever
+ * order it meets the matches in.
  *
  * <p>In files, text that is valid UTF-8 is matched as text, anything else byte for byte
  * (an expression's non-ASCII characters then match only as bytes).
@@ -44,10 +47,11 @@ final class Replacement {
     private final boolean random;
     private final int longest;
     private final Map<String, String> randomized = new HashMap<>();
-    private final SecureRandom rng = new SecureRandom();
+    /** What random replacements are drawn from (null without random). */
+    final byte[] seed;
 
     private Replacement(UUID fromUuid, UUID toUuid, Pattern pattern, Pattern bytePattern, String to, boolean regex, boolean random,
-                        int longest) {
+                        int longest, byte[] seed) {
         this.fromUuid = fromUuid;
         this.toUuid = toUuid;
         this.pattern = pattern;
@@ -56,6 +60,7 @@ final class Replacement {
         this.regex = regex;
         this.random = random;
         this.longest = longest;
+        this.seed = seed;
     }
 
     /**
@@ -64,14 +69,26 @@ final class Replacement {
      * they do not fit.
      */
     static Replacement of(String from, String to, boolean regex, boolean ignoreCase, boolean random) {
+        return of(from, to, regex, ignoreCase, random, null);
+    }
+
+    /** As above, random replacements drawn from seed (a new one if null). */
+    static Replacement of(String from, String to, boolean regex, boolean ignoreCase, boolean random, byte[] seed) {
         if (from.isEmpty()) {
             throw new IllegalArgumentException("nothing to replace");
         }
         random |= "random".equals(to);
+        if (random && seed == null) {
+            seed = new byte[32];
+            new SecureRandom().nextBytes(seed);
+        }
+        if (!random) {
+            seed = null;
+        }
         if (!regex && UUID_TEXT.matcher(from).matches()) {
             UUID target;
             if (random) {
-                target = UUID.randomUUID();
+                target = randomUuid(seed);
             } else if (to != null && UUID_TEXT.matcher(to).matches()) {
                 target = parseUuid(to);
             } else {
@@ -83,7 +100,7 @@ final class Replacement {
             }
             String dashed = source.toString();
             Pattern p = Pattern.compile("(?i)" + Pattern.quote(dashed) + "|" + Pattern.quote(dashed.replace("-", "")));
-            return new Replacement(source, target, p, p, null, false, false, 36);
+            return new Replacement(source, target, p, p, null, false, false, 36, seed);
         }
         if (to == null && !random) {
             throw new IllegalArgumentException("what to put in its place is missing (a text, or --random)");
@@ -105,7 +122,7 @@ final class Replacement {
             throw new IllegalArgumentException("the expression matches empty text");
         }
         return new Replacement(null, null, text, bytes, random ? null : to, regex, random,
-                regex ? MAX_STREAMED_MATCH : from.getBytes(StandardCharsets.UTF_8).length);
+                regex ? MAX_STREAMED_MATCH : from.getBytes(StandardCharsets.UTF_8).length, seed);
     }
 
     static UUID parseUuid(String text) {
@@ -167,24 +184,86 @@ final class Replacement {
         return latin1 ? new String(out.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1) : out;
     }
 
-    /** A random string of text's shape: letters by letters of the same case, digits by digits. */
+    /**
+     * A random string of text's shape: letters by letters of the same case, digits by digits;
+     * drawn from the seed and text alone, so the same text always gets the same one.
+     */
     private String randomLike(String text) {
+        Draws rng = new Draws(seed, "text\0" + text);
         StringBuilder sb = new StringBuilder(text.length());
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             if (c >= 'a' && c <= 'z') {
-                sb.append((char) ('a' + rng.nextInt(26)));
+                sb.append((char) ('a' + rng.below(26)));
             } else if (c >= 'A' && c <= 'Z') {
-                sb.append((char) ('A' + rng.nextInt(26)));
+                sb.append((char) ('A' + rng.below(26)));
             } else if (c >= '0' && c <= '9') {
-                sb.append((char) ('0' + rng.nextInt(10)));
+                sb.append((char) ('0' + rng.below(10)));
             } else if (Character.isLetter(c)) {
-                sb.append(Character.isUpperCase(c) ? (char) ('A' + rng.nextInt(26)) : (char) ('a' + rng.nextInt(26)));
+                sb.append(Character.isUpperCase(c) ? (char) ('A' + rng.below(26)) : (char) ('a' + rng.below(26)));
             } else {
                 sb.append(c);
             }
         }
         return sb.toString();
+    }
+
+    /** A random (version 4) UUID drawn from the seed. */
+    private static UUID randomUuid(byte[] seed) {
+        byte[] b = new Draws(seed, "uuid").next(16);
+        b[6] = (byte) ((b[6] & 0x0f) | 0x40);
+        b[8] = (byte) ((b[8] & 0x3f) | 0x80);
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(b);
+        return new UUID(buf.getLong(), buf.getLong());
+    }
+
+    /** Random bytes from a seed and a label: HMAC-SHA256(seed, label, block number), block after block. */
+    private static final class Draws {
+        private final javax.crypto.Mac mac;
+        private final byte[] label;
+        private byte[] block = new byte[0];
+        private int used;
+        private int blocks;
+
+        Draws(byte[] seed, String label) {
+            try {
+                mac = javax.crypto.Mac.getInstance("HmacSHA256");
+                mac.init(new javax.crypto.spec.SecretKeySpec(seed, "HmacSHA256"));
+            } catch (java.security.GeneralSecurityException e) {
+                throw new IllegalStateException("HmacSHA256 is missing from this Java", e);
+            }
+            this.label = label.getBytes(StandardCharsets.UTF_8);
+        }
+
+        int nextByte() {
+            if (used == block.length) {
+                mac.update(label);
+                mac.update(new byte[]{0, (byte) (blocks >>> 24), (byte) (blocks >>> 16), (byte) (blocks >>> 8), (byte) blocks});
+                block = mac.doFinal();
+                blocks++;
+                used = 0;
+            }
+            return block[used++] & 0xff;
+        }
+
+        byte[] next(int n) {
+            byte[] out = new byte[n];
+            for (int i = 0; i < n; i++) {
+                out[i] = (byte) nextByte();
+            }
+            return out;
+        }
+
+        /** Uniform in [0, n) for n up to 256 (bytes past the last whole multiple of n are drawn again). */
+        int below(int n) {
+            int limit = 256 - 256 % n;
+            while (true) {
+                int b = nextByte();
+                if (b < limit) {
+                    return b % n;
+                }
+            }
+        }
     }
 
     /**

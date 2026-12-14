@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -864,6 +865,29 @@ public final class BackupStore implements AutoCloseable {
     }
 
     /**
+     * Ends a hold without committing: everything written since it began is undone (an edit
+     * that failed part way through what must be done whole). Regions it named anew are
+     * forgotten too.
+     */
+    public void abandonHeld() {
+        if (!holdCommits) {
+            return;
+        }
+        holdCommits = false;
+        try {
+            conn.rollback();
+            pendingWrites = 0;
+            synchronized (regionIds) {
+                regionIds.clear();
+                regionPaths.clear();
+            }
+            loadRegions();
+        } catch (SQLException e) {
+            throw new StoreException("Cannot undo what was written", e);
+        }
+    }
+
+    /**
      * The store's identity, a random UUID set when it is made or first written to by a
      * version that records one; a private part has its store's (PrivateData.open). Null if
      * none (a store last written by an older version, or a private part not yet opened by it).
@@ -1461,6 +1485,30 @@ public final class BackupStore implements AutoCloseable {
         } catch (SQLException e) {
             throw new StoreException("Cannot list stored file parts", e);
         }
+    }
+
+    /**
+     * Deletes the file parts no stored version names (an edit cut short after replacing the
+     * versions that named them); returns how many.
+     */
+    public long deletePartsNotInUse() {
+        java.util.Set<java.nio.ByteBuffer> used = partKeysInUse();
+        List<byte[]> unused = new ArrayList<>();
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT key FROM file_parts")) {
+            while (rs.next()) {
+                byte[] key = rs.getBytes(1);
+                if (!used.contains(java.nio.ByteBuffer.wrap(key))) {
+                    unused.add(key);
+                }
+            }
+        } catch (SQLException e) {
+            throw new StoreException("Cannot list stored file parts", e);
+        }
+        for (byte[] key : unused) {
+            deletePart(key);
+        }
+        flush();
+        return unused.size();
     }
 
     public void deletePart(byte[] key) {
@@ -2281,9 +2329,122 @@ public final class BackupStore implements AutoCloseable {
         return manifestFiles().get(version);
     }
 
+    /**
+     * The next snapshot's number: after every snapshot there is, and every one the store holds
+     * (SNAPSHOTS_KEY: one whose manifest went missing keeps its number, so a backup never
+     * writes its rows under it), and every number deleted snapshots had.
+     */
     public int nextVersion() {
         TreeMap<Integer, Path> files = manifestFiles();
-        return Math.max(files.isEmpty() ? 0 : files.lastKey() + 1, storedNextVersion());
+        TreeSet<Integer> held = heldSnapshots();
+        int next = Math.max(files.isEmpty() ? 0 : files.lastKey() + 1, storedNextVersion());
+        return held.isEmpty() ? next : Math.max(next, held.last() + 1);
+    }
+
+    /**
+     * store_meta: the snapshots the store holds, as numbers and ranges ("0-5,7,9-12"). A
+     * backup adds its snapshot once its manifest is written, and a delete takes its snapshots
+     * out before it deletes their manifests; so a snapshot it names whose manifest is not
+     * there (missingSnapshots) was not deleted by Dragon Backup: its manifest was lost, deleted
+     * by hand, or left behind when the store was copied, and its rows are still in the store.
+     */
+    public static final String SNAPSHOTS_KEY = "snapshots";
+
+    /**
+     * The snapshots the store holds (SNAPSHOTS_KEY). A store that records none yet (made by an
+     * earlier version) holds those it has manifests for.
+     */
+    public TreeSet<Integer> heldSnapshots() {
+        String held = meta(SNAPSHOTS_KEY);
+        return held == null ? new TreeSet<>(manifestFiles().keySet()) : parseRanges(held);
+    }
+
+    /**
+     * The snapshots the store holds whose manifest is missing (SNAPSHOTS_KEY): their rows are
+     * still in the store, and only they may name some of them, so editing the store refuses
+     * to go on while there are any (EditGuard), and mirrors keep their copies of the files.
+     */
+    public TreeSet<Integer> missingSnapshots() {
+        String held = meta(SNAPSHOTS_KEY);
+        TreeSet<Integer> missing = held == null ? new TreeSet<>() : parseRanges(held);
+        missing.removeAll(manifestFiles().keySet());
+        return missing;
+    }
+
+    /**
+     * Records that the store holds these snapshots too (their manifests written), and every
+     * one it has a manifest for (one a run cut short wrote but did not record), committed with
+     * the next flush.
+     */
+    public void holdSnapshots(java.util.Collection<Integer> versions) {
+        TreeSet<Integer> held = heldSnapshots();
+        boolean more = held.addAll(versions);
+        more |= held.addAll(manifestFiles().keySet());
+        if (more || meta(SNAPSHOTS_KEY) == null) {
+            setMeta(SNAPSHOTS_KEY, formatRanges(held));
+        }
+    }
+
+    /** Records that the store no longer holds these snapshots (before their manifests are deleted). */
+    public void releaseSnapshots(java.util.Collection<Integer> versions) {
+        TreeSet<Integer> held = heldSnapshots();
+        if (held.removeAll(versions) || meta(SNAPSHOTS_KEY) == null) {
+            setMeta(SNAPSHOTS_KEY, formatRanges(held));
+        }
+    }
+
+    /** "0-5,7,9-12" for {0..5, 7, 9..12}; "" for none. */
+    public static String formatRanges(java.util.SortedSet<Integer> versions) {
+        StringBuilder sb = new StringBuilder();
+        Integer from = null;
+        Integer to = null;
+        for (int v : versions) {
+            if (to != null && v == to + 1) {
+                to = v;
+                continue;
+            }
+            if (from != null) {
+                appendRange(sb, from, to);
+            }
+            from = v;
+            to = v;
+        }
+        if (from != null) {
+            appendRange(sb, from, to);
+        }
+        return sb.toString();
+    }
+
+    private static void appendRange(StringBuilder sb, int from, int to) {
+        if (sb.length() > 0) {
+            sb.append(',');
+        }
+        sb.append(from);
+        if (to > from) {
+            sb.append('-').append(to);
+        }
+    }
+
+    /** The numbers formatRanges wrote (what does not read as one is left out). */
+    public static TreeSet<Integer> parseRanges(String text) {
+        TreeSet<Integer> out = new TreeSet<>();
+        for (String part : text.split(",")) {
+            String p = part.trim();
+            if (p.isEmpty()) {
+                continue;
+            }
+            try {
+                int dash = p.indexOf('-', 1);
+                int from = Integer.parseInt(dash < 0 ? p : p.substring(0, dash));
+                int to = dash < 0 ? from : Integer.parseInt(p.substring(dash + 1));
+                for (int v = from; v <= to && v >= 0; v++) {
+                    out.add(v);
+                }
+            } catch (NumberFormatException ignored) {
+                // not a number: left out
+            }
+        }
+        return out;
     }
 
     public Path newManifestPath(int version) {

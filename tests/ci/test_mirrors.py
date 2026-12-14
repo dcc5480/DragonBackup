@@ -261,12 +261,18 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
     mirror checked recently is not checked again, and a damaged one (a stored chunk's bytes
     changed in the mirror alone) is reported as damaged at its next check, with the store's
     copy found sound; the next sync then compares it whole and copies the store's rows over
-    the damage, and the check after passes. The store is not touched."""
+    the damage, and the check after passes. The logs, which record no hash, are compared byte
+    for byte: a failed run's status file changed in the mirror alone is copied again. The
+    store is not touched."""
     import json
+    import os
     world = tmp_path / 'World'
     write_world(world, 0)
     store, mirrors = tmp_path / 'backups' / 'World', tmp_path / 'mirrors'
     backup(store, world, [])
+    failed = store / 'private' / 'logs' / 'notify' / 'dragonbackup_notify_1.json'
+    failed.parent.mkdir(parents=True, exist_ok=True)
+    failed.write_text('{"status": "backup_failed", "message": "disk full"}')
     notify = tmp_path / 'notify.json'
 
     def mod_mirror():
@@ -294,6 +300,10 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
                     damaged = name
                     break
         assert damaged, 'no stored data to damage'
+        copy = mirrors / 'World' / 'private' / 'logs' / 'notify' / failed.name
+        st = copy.stat()
+        copy.write_text('{"status": "backup_failed", "message": "disk fall"}')  # same size and time, other bytes
+        os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
         state = json.loads(conn.execute("SELECT value FROM store_meta WHERE key = 'mirror_verified'").fetchone()[0])
         state['at'] = '2020-01-01T00:00:00Z'
         conn.execute("UPDATE store_meta SET value = ? WHERE key = 'mirror_verified'", (json.dumps(state),))
@@ -302,6 +312,8 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
         conn.close()
     third = mod_mirror()
     assert third.get('verified') is False and "the store's copy is undamaged" in third.get('damaged', ''), third
+    assert 'notify/dragonbackup_notify_1.json: differed from the store\'s, copied again' in third.get('files', ''), third
+    assert copy.read_bytes() == failed.read_bytes()
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     repair = mod_mirror()
     assert 'verified' not in repair, repair  # reported at the next check, not at every sync

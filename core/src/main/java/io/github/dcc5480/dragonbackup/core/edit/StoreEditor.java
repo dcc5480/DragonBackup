@@ -100,11 +100,12 @@ public final class StoreEditor {
     }
 
     /**
-     * remove, with the store's write lock held: in both parts. Not a dry run, another edit cut
-     * short is finished first (this same one is finished by this run), and this one is
+     * remove, with the store's write lock held: in both parts; refused while snapshots are
+     * missing (EditGuard). Not a dry run, another edit cut short is finished first (this same one is finished by this run), and this one is
      * recorded until it is done (UnfinishedEdit).
      */
     Result removeAll(boolean dryRun) throws IOException {
+        EditGuard.refuse(store, "remove");
         boolean recorded = !dryRun && UnfinishedEdit.recorded(store);
         String finished = null;
         if (recorded) {

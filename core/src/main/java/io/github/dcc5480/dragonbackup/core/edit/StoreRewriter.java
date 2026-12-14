@@ -48,6 +48,13 @@ import java.util.TreeSet;
  * backup reads their chunks again. The old bytes are overwritten (secure_delete) and the
  * write-ahead log emptied. Version numbers stay, so a later backup diffs against the
  * rewritten versions.
+ *
+ * <p>The rows are stored again in one transaction per part (a version's diff is only right
+ * with the base it was made against, so none is committed alone), and what changed goes
+ * into the edit's record (UnfinishedEdit) before it is committed. Cut short, the rewrite is
+ * finished by the next backup or edit, or by running it again: the rows not yet rewritten
+ * are found again, and the snapshots' notes name what either run changed. A random
+ * replacement is drawn from the seed the record keeps, so finished later it is the same.
  */
 public final class StoreRewriter {
     public static final class Result {
@@ -88,8 +95,16 @@ public final class StoreRewriter {
     }
 
     private final BackupStore store;
-    private final Replacement replacement;
+    private Replacement replacement;
     private final String note;
+    /** What was asked, as UnfinishedEdit records it; null for a private part's, which its store's record covers. */
+    private Map<String, Object> asked;
+    /** The store whose record this part's changes go into (the main part's root), or null when not recorded. */
+    private Path recordRoot;
+    /** Which part this is, in the record: "main" or "private". */
+    private String part = "main";
+    /** When the snapshots' edit notes say the rewrite was made: its record's, so a finished one names the same edit once. */
+    private String noteAt;
     private final boolean compact;
     /** Told how far the edit has got (the command line's progress meter). */
     public EditProgress progress = EditProgress.NONE;
@@ -116,6 +131,46 @@ public final class StoreRewriter {
     public StoreRewriter(BackupStore store, String from, String to, boolean regex, boolean ignoreCase, boolean random, String note,
                          boolean compact, int threads) {
         this(store, Replacement.of(from, to, regex, ignoreCase, random), note, compact, threads);
+        asked = new LinkedHashMap<>();
+        asked.put("command", UnfinishedEdit.REWRITE);
+        asked.put("from", from);
+        asked.put("to", to);
+        asked.put("regex", regex);
+        asked.put("ignore_case", ignoreCase);
+        asked.put("random", random || "random".equals(to));
+        if (this.note != null) {
+            asked.put("note", this.note);
+        }
+        asked.put("compact", compact);
+        if (replacement.seed != null) {
+            asked.put("seed", hex(replacement.seed));
+        }
+    }
+
+    /** The rewrite a record asks for (UnfinishedEdit), with its seed. */
+    static StoreRewriter of(BackupStore store, Map<String, Object> edit, int threads) {
+        String seed = UnfinishedEdit.text(edit, "seed");
+        StoreRewriter r = new StoreRewriter(store, Replacement.of(UnfinishedEdit.text(edit, "from"), UnfinishedEdit.text(edit, "to"),
+                UnfinishedEdit.flag(edit, "regex"), UnfinishedEdit.flag(edit, "ignore_case"), UnfinishedEdit.flag(edit, "random"),
+                seed == null ? null : unhex(seed)), UnfinishedEdit.text(edit, "note"), UnfinishedEdit.flag(edit, "compact"), threads);
+        r.asked = new LinkedHashMap<>(edit);
+        return r;
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) {
+            sb.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] unhex(String hex) {
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return out;
     }
 
     /** With a replacement already made: the private part's, so random replacements are the same in both. */
@@ -129,21 +184,100 @@ public final class StoreRewriter {
 
     /** Rewrites the store, then its private part with the same replacement (each random one the same). */
     public Result rewrite(boolean dryRun) throws IOException {
-        Result result;
         try (Closeable lock = store.writeLock(false)) {
             if (lock == null) {
                 throw new IOException("A backup is writing to the store: rewrite once it is done");
             }
-            String finished = dryRun ? null : UnfinishedEdit.finishLocked(store);
-            result = rewriteLocked(dryRun);
-            if (finished != null) {
-                result.warnings.add(0, finished);
+            return rewriteAll(dryRun);
+        }
+    }
+
+    /**
+     * rewrite, with the store's write lock held: refused while snapshots are missing
+     * (EditGuard); not a dry run, another edit cut short is finished first, this same one cut
+     * short is gone on with (its seed, and what it changed), and it is recorded until it is
+     * done. The private part is rewritten under the store's lock too, so no backup comes between.
+     */
+    Result rewriteAll(boolean dryRun) throws IOException {
+        EditGuard.refuse(store, "rewrite");
+        boolean recorded = !dryRun && asked != null && UnfinishedEdit.recorded(store);
+        boolean continuing = false;
+        String finished = null;
+        if (recorded) {
+            Map<String, Object> record = asked;
+            Map<String, Object> pending = UnfinishedEdit.read(store.root);
+            if (pending != null && UnfinishedEdit.same(pending, asked)) {
+                continuing = true;
+                record = pending;  // this rewrite, cut short: its seed, when it began, what it changed
+                String seed = UnfinishedEdit.text(pending, "seed");
+                replacement = Replacement.of(UnfinishedEdit.text(pending, "from"), UnfinishedEdit.text(pending, "to"),
+                        UnfinishedEdit.flag(pending, "regex"), UnfinishedEdit.flag(pending, "ignore_case"),
+                        UnfinishedEdit.flag(pending, "random"), seed == null ? null : unhex(seed));
+            } else if (pending != null) {
+                finished = UnfinishedEdit.finishLocked(store);
+            }
+            record = new LinkedHashMap<>(record);
+            record.putIfAbsent("note_at", PayloadEdits.note("rewritten", null).get("at"));
+            UnfinishedEdit.begin(store, record);
+            noteAt = (String) record.get("note_at");
+            recordRoot = store.root;
+        }
+        Result result;
+        try {
+            result = rewriteBoth(dryRun);
+        } catch (IOException | RuntimeException e) {
+            // Refused, or failed, before its rows were committed in either part (they are
+            // rolled back): nothing changed, so there is nothing to finish, and a record kept
+            // would have every later backup and edit fail on it again.
+            if (recorded && !continuing && !changedAny(UnfinishedEdit.read(store.root))) {
+                UnfinishedEdit.end(store);
+            }
+            throw e;
+        }
+        if (finished != null) {
+            result.warnings.add(0, finished);
+        }
+        if (recorded) {
+            UnfinishedEdit.end(store);
+        }
+        return result;
+    }
+
+    /** Whether a rewrite's record says it committed changes (changed_main, changed_private). */
+    private static boolean changedAny(Map<String, Object> record) {
+        if (record == null) {
+            return false;
+        }
+        for (String part : new String[]{"main", "private"}) {
+            Object changed = record.get("changed_" + part);
+            if (changed instanceof Map) {
+                for (Object v : ((Map<?, ?>) changed).values()) {
+                    if (v instanceof java.util.Collection && !((java.util.Collection<?>) v).isEmpty()
+                            || v instanceof Map && !((Map<?, ?>) v).isEmpty()) {
+                        return true;
+                    }
+                }
             }
         }
+        return false;
+    }
+
+    /** The store, then its private part. */
+    private Result rewriteBoth(boolean dryRun) throws IOException {
+        Result result = rewriteLocked(dryRun);
         java.nio.file.Path privateStore = io.github.dcc5480.dragonbackup.core.store.PrivateData.store(store.root);
         if (java.nio.file.Files.isDirectory(privateStore)) {
-            try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.open(store)) {
-                Result r = new StoreRewriter(priv, replacement, note, compact, threads).rewrite(dryRun);
+            try (BackupStore priv = io.github.dcc5480.dragonbackup.core.store.PrivateData.open(store);
+                 Closeable privateLock = priv.writeLock(false)) {
+                if (privateLock == null) {
+                    throw new IOException("Another edit is writing to the store's private part: rewrite once it is done");
+                }
+                StoreRewriter inPart = new StoreRewriter(priv, replacement, note, compact, threads);
+                inPart.recordRoot = recordRoot;
+                inPart.part = "private";
+                inPart.noteAt = noteAt;
+                inPart.progress = progress;
+                Result r = inPart.rewriteLocked(dryRun);
                 result.chunkVersionsRewritten += r.chunkVersionsRewritten;
                 result.fileVersionsRewritten += r.fileVersionsRewritten;
                 result.filesRenamed += r.filesRenamed;
@@ -160,6 +294,17 @@ public final class StoreRewriter {
             }
         }
         return result;
+    }
+
+    /** What an earlier run of this rewrite recorded it changed in this part (UnfinishedEdit), or null. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> recordedChanges() {
+        if (recordRoot == null) {
+            return null;
+        }
+        Map<String, Object> record = UnfinishedEdit.read(recordRoot);
+        Object changed = record == null ? null : record.get("changed_" + part);
+        return changed instanceof Map ? (Map<String, Object>) changed : null;
     }
 
     private Result rewriteLocked(boolean dryRun) throws IOException {
@@ -227,7 +372,72 @@ public final class StoreRewriter {
             return result;
         }
 
+        // What an earlier run of it changed (its rows committed): named in the notes as well.
+        Map<String, Object> before = recordedChanges();
+        if (before != null) {
+            for (Object c : listOf(before.get("chunks"))) {
+                changedChunks.add(String.valueOf(c));
+            }
+            for (Object f : listOf(before.get("files"))) {
+                changedFiles.add(String.valueOf(f));
+            }
+            if (before.get("renames") instanceof Map) {
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) before.get("renames")).entrySet()) {
+                    newNames.putIfAbsent(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                }
+            }
+        }
+
         store.secureDelete();
+        // The rows, in one transaction: a later version's diff is only right with the base it
+        // was made against, so none may be committed without the others.
+        store.flush();
+        store.holdCommits(true);
+        try {
+            rewriteRows(chunks, files, rowsByPath, newNames, result);
+            if (recordRoot != null) {
+                Map<String, Object> changes = new LinkedHashMap<>();
+                changes.put("chunks", new ArrayList<Object>(new TreeSet<>(changedChunks)));
+                changes.put("files", new ArrayList<Object>(new TreeSet<>(changedFiles)));
+                changes.put("renames", new LinkedHashMap<String, Object>(newNames));
+                UnfinishedEdit.update(recordRoot, "changed_" + part, changes);  // before the rows are committed
+            }
+            store.holdCommits(false);
+        } catch (IOException | RuntimeException e) {
+            store.abandonHeld();
+            throw e;
+        }
+        if (!replacedParts.isEmpty()) {
+            replacedParts.removeAll(store.partKeysInUse());
+            for (java.nio.ByteBuffer p : replacedParts) {
+                store.deletePart(p.array());
+            }
+        }
+        if (before != null) {
+            store.deletePartsNotInUse();  // an earlier run's replaced parts, if it was cut short before deleting them
+        }
+        if (!changedFiles.isEmpty()) {
+            try {
+                io.github.dcc5480.dragonbackup.core.store.JarGroups.collect(store);  // a replaced jar's entries go
+            } catch (IOException e) {
+                io.github.dcc5480.dragonbackup.core.util.Log.warning("Jar entries no longer needed were left in the store: " + e.getMessage());
+            }
+        }
+        store.flush();
+        result.storedWhole = storedWhole;
+        payloadPhase(manifests, newNames, result);
+        EditFinish.finish(store, compact, result.warnings, progress);
+        result.sizeAfter = storeSize();
+        return result;
+    }
+
+    private static List<?> listOf(Object o) {
+        return o instanceof List ? (List<?>) o : Collections.emptyList();
+    }
+
+    /** Stores again the versions that hold it (and those built on them), and renames files; in the caller's transaction. */
+    private void rewriteRows(Map<String, Map<Integer, TreeSet<Integer>>> chunks, Map<String, TreeSet<Integer>> files,
+                             Map<String, List<Object[]>> rowsByPath, Map<String, String> newNames, Result result) throws IOException {
         for (Map.Entry<String, Map<Integer, TreeSet<Integer>>> r : chunks.entrySet()) {
             for (Map.Entry<Integer, TreeSet<Integer>> c : r.getValue().entrySet()) {
                 result.chunkVersionsRewritten += rewriteChunk(r.getKey(), c.getKey(), c.getValue());
@@ -258,28 +468,18 @@ public final class StoreRewriter {
                 store.setRawFileData((String) ref[0], (Integer) ref[1], (Integer) raw[1] == FileEncoding.SAME_AS
                         ? FileEncoding.encodeSameAs(renamed, (Integer) ref[3]) : FileEncoding.withAppendBasePath(data, renamed));
             }
+            Set<String> stored = new HashSet<>(store.filePathList());
             for (Map.Entry<String, String> e : newNames.entrySet()) {
-                store.renameFile(e.getKey(), e.getValue());
-            }
-            result.filesRenamed = newNames.size();
-        }
-        if (!replacedParts.isEmpty()) {
-            replacedParts.removeAll(store.partKeysInUse());
-            for (java.nio.ByteBuffer part : replacedParts) {
-                store.deletePart(part.array());
+                if (stored.contains(e.getKey())) {  // an earlier run may have renamed it already
+                    store.renameFile(e.getKey(), e.getValue());
+                    result.filesRenamed++;
+                }
             }
         }
-        if (!changedFiles.isEmpty()) {
-            try {
-                io.github.dcc5480.dragonbackup.core.store.JarGroups.collect(store);  // a replaced jar's entries go
-            } catch (IOException e) {
-                io.github.dcc5480.dragonbackup.core.util.Log.warning("Jar entries no longer needed were left in the store: " + e.getMessage());
-            }
-        }
-        store.flush();
-        result.storedWhole = storedWhole;
+    }
 
-        // Snapshots: renamed keys, region hashes of changed regions dropped, edit notes.
+    /** Snapshots: renamed keys, region hashes of changed regions dropped, edit notes. */
+    private void payloadPhase(TreeMap<Integer, Path> manifests, Map<String, String> newNames, Result result) throws IOException {
         Set<String> changedFileNames = changedFiles;
         Set<String> changedChunkNames = changedChunks;
         Map<String, String> renamedKeys = newNames;
@@ -302,9 +502,6 @@ public final class StoreRewriter {
                 applyToPayload(regions, payloadFiles, changedChunkNames, renamedKeys);
             }, notes::get, null);
         }
-        EditFinish.finish(store, compact, result.warnings, progress);
-        result.sizeAfter = storeSize();
-        return result;
     }
 
     /** Versions that were diffs and are now stored whole (no exact diff of their base). */
@@ -769,6 +966,9 @@ public final class StoreRewriter {
             return null;
         }
         Map<String, Object> edit = PayloadEdits.note("rewritten", note);
+        if (noteAt != null) {
+            edit.put("at", noteAt);  // the edit's own time: finished later, it is named once
+        }
         edit.put("files", changedList);
         edit.put("chunks", chunkMap);
         return edit;
