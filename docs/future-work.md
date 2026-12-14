@@ -213,6 +213,15 @@ done: the command-line tool's `remove` and `delete` ([command line](command-line
   could each compute a chunk's new rows, with one thread writing them, since the store
   has one writer; each chunk would stay one transaction. Same results, no extra space.
 
+- **Finishing an edit cut short from the commands that only read.** Today the next backup or
+  edit finishes it, and `list`, `restore`, `verify`, `validate` and the like only say it was
+  cut short, as they run without the write lock (so alongside a backup), on stores they must
+  not change (a mirror, read-only media), and at times that may be urgent (a restore). Those
+  that run long anyway (`restore`, `verify`, `validate`) could finish it first when they can
+  take the write lock on a writable store that is not a mirror, or behind an option. An erase
+  of one snapshot or path on a 2.8 GB store of 40 snapshots took 13 to 23 seconds (deleting 37
+  of them at once, two minutes).
+
 `remove`, `rewrite` and `delete` stay command-line only (decided 2026-10-12): they are the
 most dangerous operations, so there is no mod command for them.
 

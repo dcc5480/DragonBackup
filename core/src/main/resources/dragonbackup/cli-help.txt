@@ -111,7 +111,8 @@ but not their names.
 A version a snapshot you did not choose still names is kept. Back up the store first if
 you might want the data back, and run "find" afterwards to check that nothing is left.
 The store's logs (in private/logs) still name the removed paths. Backups of the store
-wait until removing is done.
+wait until removing is done. Afterwards its mirrors are brought up to date (see --mirror),
+so the data removed does not stay in them.
 
 Patterns (as in a rules file or .gitignore), matched against paths in the world or game
 folder; a folder always takes everything inside it:
@@ -135,6 +136,11 @@ Options:
   --no-compact     Do not rebuild the database afterwards (which gives the freed space
                    back to the disk; it needs free space about the store's size, and is
                    skipped with a warning without it)
+  --mirror DIR     Afterwards, also bring the store's mirror in DIR up to date (as
+                   backup --mirror lays it out; repeatable). The mirrors the
+                   settings of the store's game list (mirrorFolders) are brought up
+                   to date without it, if they exist
+  --no-mirror      Bring no mirror up to date: they catch up at the next backup
   --json           Print the result as JSON
 
 Examples:
@@ -195,6 +201,8 @@ Options:
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only show what would be moved
   --no-compact     Do not rebuild the part moved from afterwards (see remove)
+  --mirror DIR     Also bring the mirror in DIR up to date afterwards (see remove)
+  --no-mirror      Bring no mirror up to date (see remove)
   --json           Print the result as JSON
 
 Examples:
@@ -232,6 +240,8 @@ Options:
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only show what would be moved
   --no-compact     Do not rebuild the parts moved from afterwards (see remove)
+  --mirror DIR     Also bring the mirror in DIR up to date afterwards (see remove)
+  --no-mirror      Bring no mirror up to date (see remove)
   --json           Print both moves' results as JSON
 
 Examples:
@@ -267,6 +277,8 @@ Options:
   --note TEXT      Why, recorded with each changed snapshot
   --dry-run        Only count what would be rewritten
   --no-compact     Do not rebuild the database afterwards (see remove)
+  --mirror DIR     Also bring the mirror in DIR up to date afterwards (see remove)
+  --no-mirror      Bring no mirror up to date (see remove)
   --json           Print the result as JSON (with the UUID chosen for "random")
 
 Examples:
@@ -290,6 +302,8 @@ Options:
   --force          Delete environment snapshots that world snapshots link to
   --dry-run        Only show what would be deleted
   --no-compact     Do not rebuild the database afterwards (see remove)
+  --mirror DIR     Also bring the mirror in DIR up to date afterwards (see remove)
+  --no-mirror      Bring no mirror up to date (see remove)
   --json           Print the result as JSON
 
 Examples:

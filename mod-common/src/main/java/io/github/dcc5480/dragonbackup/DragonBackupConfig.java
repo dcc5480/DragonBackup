@@ -575,8 +575,10 @@ public class DragonBackupConfig {
         if (mirrorFolders != null) {
             for (String folder : mirrorFolders) {
                 if (folder != null && !folder.trim().isEmpty()) {
+                    java.nio.file.Path mirror = StoreLocation.mirror(folder.trim()).toAbsolutePath();
+                    StoreLocation.claimMirror(mirror);
                     out.add("--mirror");
-                    out.add(StoreLocation.mirror(folder.trim()).toAbsolutePath().toString());
+                    out.add(mirror.toString());
                 }
             }
         }

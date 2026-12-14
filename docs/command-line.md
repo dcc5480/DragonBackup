@@ -263,6 +263,17 @@ edit.
 While a snapshot the store holds is missing its manifest, the editing commands refuse to run
 ([a snapshot whose manifest is missing](#a-snapshot-whose-manifest-is-missing)).
 
+Once an edit is done, the store's [mirrors](storage.md#mirrors) are brought up to date, so
+what it erased does not stay in them: those the settings of the store's game list
+(`mirrorFolders` in `config/dragonbackup/dragonbackup.json`, `plugins/DragonBackup/` on a
+Bukkit server, for a store in that game's backup folder), if they are there already (the next
+backup makes a new one), and each `--mirror DIR` given, laid out as for `backup --mirror`.
+`--no-mirror` brings none up to date; they then catch up at the next backup. A mirror that
+cannot be brought up to date is a warning: the edit is still done. A mirror is a store, and
+can be edited itself (the command warns), but the next sync from its store makes it the same
+as that store again; to keep it apart, back up into it first, which makes it a store of its
+own.
+
 ### Removing files from backups
 
 ```bash

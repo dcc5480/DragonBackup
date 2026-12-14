@@ -129,14 +129,22 @@ backups and restores that failed, are there to find out what happened if the sto
   the mirror up.
 - **It is checked.** Once a day (`mirrorVerifyHours`), and right after it is made, the
   mirror is checked whole: every chunk and file rebuilt and compared with the hash recorded
-  when it was backed up, and the logs, status files and copy index compared with the
-  store's (one that differs is copied again). A damaged mirror is a warning in chat, and the next sync copies the
+  when it was backed up, and its snapshot files, logs, status files and copy index compared
+  with the store's: a copy that no longer reads is replaced by the one that does, and one that
+  differs while both read is reported and left as it is on both sides, as nothing says which
+  is sound. A damaged mirror is a warning in chat, and the next sync copies the
   store's data over the damage, but only data that passes the store's own check, so damage
   in the store never replaces a sound copy in the mirror. Damage found in the store is a
   warning too: restore from the mirror (`--store <folder>/<world>`), or move the damaged store
   aside and copy the mirror in its place.
 - **After an edit** of the store on the command line (`remove`, `rewrite`, `delete` and the
-  like), the next backup compares the whole mirror with the store, reading the mirror once.
+  like), its mirrors are brought up to date right away, comparing the whole mirror with the
+  store (reading the mirror once): those the game's settings list, if they are there already,
+  and any given with `--mirror` ([command line](command-line.md#editing-a-store)). With
+  `--no-mirror`, or if one cannot be reached then, the next backup does it, and until then the
+  mirror still holds what the edit erased. An edit cut short in the store is cut short in the
+  mirror too, which says so, until it is finished. A mirror edited itself is made the same as
+  its store again at the next sync.
 - **A snapshot whose manifest is missing** from the store (its file in `snapshots/` deleted
   by hand or lost in a copy) is kept in the mirror: while the store misses one, a sync
   removes no snapshot from the mirror, and says so. Copy the file back from the mirror

@@ -181,6 +181,66 @@ def test_the_logs_and_the_copy_index_are_mirrored_too(tmp_path):
     same_store(store, mirror)
 
 
+def snapshot_numbers(store):
+    return sorted(int(p.stem.rsplit('_', 1)[1]) for p in (store / 'snapshots').glob('*.json'))
+
+
+def test_an_edit_brings_the_mirrors_up_to_date(tmp_path):
+    """An edit syncs the mirrors given (--mirror) and those the store's game lists
+    (mirrorFolders in config/dragonbackup/dragonbackup.json, whose store-location.json names
+    the store's folder): one in the game folder, one in a folder elsewhere (in a folder named
+    after the game's); one listed but not made yet is left for the next backup. --no-mirror
+    syncs none. An edit of a mirror itself is undone by the next sync, which compares it
+    whole. An edit cut short in the store is carried into the mirror until it is finished."""
+    import json
+    game = tmp_path / 'Pack'
+    world = game / 'saves' / 'World'
+    store = game / 'dragon_backups' / 'World'
+    config = game / 'config' / 'dragonbackup'
+    config.mkdir(parents=True)
+    elsewhere = tmp_path / 'elsewhere'
+    (config / 'dragonbackup.json').write_text(json.dumps({'mirrorFolders': ['mirrors', str(elsewhere), 'not-yet']}))
+    (config / 'store-location.json').write_text(json.dumps({'in_use': str(game / 'dragon_backups')}))
+    inside, outside, manual = game / 'mirrors', elsewhere / 'Pack', tmp_path / 'manual'
+    for step in range(5):
+        write_world(world, step)
+        backup(store, world, [inside, outside, manual])
+    for m in (inside, outside, manual):
+        same_store(store, m / 'World')
+
+    # Both the game's mirrors follow; the one only given to backups does not, unless given.
+    assert cli('--store', str(store), 'delete', '1').returncode == 0
+    for m in (inside, outside):
+        same_store(store, m / 'World')
+    assert 1 in snapshot_numbers(manual / 'World')
+    assert not (game / 'not-yet').exists()
+    assert cli('--store', str(store), 'delete', '2', '--mirror', str(manual)).returncode == 0
+    for m in (inside, outside, manual):
+        same_store(store, m / 'World')
+    proc = cli('--store', str(store), 'remove', '--path', 'logs/*', '--no-mirror')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert tables(inside / 'World' / 'store.db') != tables(store / 'store.db')
+
+    # Edited itself, a mirror says what the next sync does, and the sync makes it the store's again.
+    proc = cli('--store', str(inside / 'World'), 'delete', '0', '--no-mirror')
+    assert proc.returncode == 0 and 'this store is a mirror' in proc.stderr, proc.stdout + proc.stderr
+    assert 0 not in snapshot_numbers(inside / 'World')
+    proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(inside))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    same_store(store, inside / 'World')
+
+    # An edit cut short: its record goes with the rows, and goes when the store's does.
+    record = store / 'private' / 'unfinished-edit.json'
+    record.write_text(json.dumps({'command': 'remove', 'snapshots': [3], 'paths': ['no/such/file'], 'compact': False}))
+    assert cli('mod-mirror', '--store-path', str(store), '--mirror', str(inside)).returncode == 0
+    assert (inside / 'World' / 'private' / 'unfinished-edit.json').read_bytes() == record.read_bytes()
+    proc = cli('--store', str(inside / 'World'), 'list')
+    assert 'was cut short' in proc.stderr, proc.stderr
+    record.unlink()
+    assert cli('mod-mirror', '--store-path', str(store), '--mirror', str(inside)).returncode == 0
+    assert not (inside / 'World' / 'private' / 'unfinished-edit.json').exists()
+
+
 def test_a_folder_that_is_not_this_stores_mirror_is_refused(tmp_path):
     world = tmp_path / 'world'
     world.mkdir()
@@ -262,8 +322,9 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
     changed in the mirror alone) is reported as damaged at its next check, with the store's
     copy found sound; the next sync then compares it whole and copies the store's rows over
     the damage, and the check after passes. The logs, which record no hash, are compared byte
-    for byte: a failed run's status file changed in the mirror alone is copied again. The
-    store is not touched."""
+    for byte: a failed run's status file that no longer reads in the mirror is copied again;
+    one that differs while both read is reported and left on both sides, as nothing says
+    which is sound. The store is not touched."""
     import json
     import os
     world = tmp_path / 'World'
@@ -273,6 +334,8 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
     failed = store / 'private' / 'logs' / 'notify' / 'dragonbackup_notify_1.json'
     failed.parent.mkdir(parents=True, exist_ok=True)
     failed.write_text('{"status": "backup_failed", "message": "disk full"}')
+    other = failed.with_name('dragonbackup_notify_2.json')
+    other.write_text('{"status": "restore_failed", "message": "no room"}')
     notify = tmp_path / 'notify.json'
 
     def mod_mirror():
@@ -304,6 +367,10 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
         st = copy.stat()
         copy.write_text('{"status": "backup_failed", "message": "disk fall"}')  # same size and time, other bytes
         os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+        broken = copy.with_name(other.name)
+        st = broken.stat()
+        broken.write_text('{"status": "restore_failed", "message": "no room"]')  # same size and time, no longer JSON
+        os.utime(broken, ns=(st.st_atime_ns, st.st_mtime_ns))
         state = json.loads(conn.execute("SELECT value FROM store_meta WHERE key = 'mirror_verified'").fetchone()[0])
         state['at'] = '2020-01-01T00:00:00Z'
         conn.execute("UPDATE store_meta SET value = ? WHERE key = 'mirror_verified'", (json.dumps(state),))
@@ -312,8 +379,11 @@ def test_mod_mirror_checks_each_mirror_whole_once_in_a_while(tmp_path):
         conn.close()
     third = mod_mirror()
     assert third.get('verified') is False and "the store's copy is undamaged" in third.get('damaged', ''), third
-    assert 'notify/dragonbackup_notify_1.json: differed from the store\'s, copied again' in third.get('files', ''), third
-    assert copy.read_bytes() == failed.read_bytes()
+    assert 'notify/dragonbackup_notify_2.json: damaged in the mirror, replaced by the store\'s' in third.get('files', ''), third
+    assert broken.read_bytes() == other.read_bytes()
+    assert 'notify/dragonbackup_notify_1.json: differs from the store\'s, and both read cleanly: left as it is on both sides' \
+        in third.get('files', ''), third
+    assert b'disk fall' in copy.read_bytes() and b'disk full' in failed.read_bytes()
     assert cli('--store', str(store), 'verify', 'all', '--deep').returncode == 0
     repair = mod_mirror()
     assert 'verified' not in repair, repair  # reported at the next check, not at every sync

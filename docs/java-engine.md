@@ -1227,6 +1227,28 @@ whole, and one the store no longer has (a month's log compressed into its `.gz`)
 removed. Neither is needed to restore, and a failure to copy them is reported in the
 sync's line without failing it. What users see: [storage.md](storage.md#mirrors).
 
+The snapshots the store holds (`store_meta` `snapshots`, [missing manifests](#missing-manifests))
+reach the mirror in two steps: with the rows, only those both hold (a new mirror starts with
+none); after the snapshot files are copied and removed, the store's. So a sync cut short
+never leaves the mirror holding a snapshot whose manifest it lacks, which it would take as
+lost. The store's record of an edit cut short (`private/unfinished-edit.json`) is copied
+before anything else and removed after everything else: a mirror whose rows are part-way
+through an edit says so (as the store does), and finishes it if it is ever used as the store.
+
+**After an edit.** The command-line edits (`Main.syncMirrorsAfterEdit`) sync, once done and
+not a dry run (and not with `--no-mirror`), each `--mirror DIR` (as `backup --mirror` lays it
+out: `_environments/` for a store whose latest snapshot is an environment's) and the mirrors
+the store's game lists (`GameMirrors`): its backup folder is the store's parent (above
+`_environments/`); its game folder the one that folder names in
+`dragonbackup-game-folder.txt` (a backup folder outside the game folder), or one of the four
+folders above it whose settings (`config/dragonbackup/dragonbackup.json`, or
+`plugins/DragonBackup/` on Bukkit) keep their backups there (`store-location.json`'s
+`in_use`, else `backupStore` resolved as the mods resolve it). Each `mirrorFolders` entry is
+placed as the mods place it (`StoreLocation.mirror`, kept the same; `StoreMoveTest` checks
+they agree), and only a mirror that exists is synced: a new one is made by the next backup.
+The mods record their game folder in a mirror folder's folder for it once a sync has made it,
+as for `backupStore`, so two game folders of the same name get folders of their own.
+
 **What a sync copies.** A store records a new `change_mark` in `store_meta` before it first
 deletes or changes a row in place, or compacts (`VACUUM INTO` may number rows anew), in the
 same transaction (`BackupStore.markChanged`; `recover` sets one too). A backup only adds
@@ -1236,7 +1258,10 @@ format the same), the rows numbered above the highest then are all that is new, 
 those are read and copied. Otherwise (after an edit, a compaction, a cut-off backup's rows
 deleted, or a sync cut short before it recorded its state) every table is compared row by
 row in key order, data included: what the mirror lacks or holds otherwise is copied, what
-the store no longer has deleted. That reads the whole mirror, once after each edit.
+the store no longer has deleted. That reads the whole mirror, once after each edit. A
+mirror is a store and can be edited itself: its `change_mark` is then set as any store's,
+and its `mirror_state` removed in the same transaction, so the next sync compares it whole
+and makes it the store's again (the editing commands warn that it will).
 
 **Without the store's write lock.** The store is opened read-only: its snapshot files are
 listed first, then its rows read in one read transaction (a new mirror is the store copied
@@ -1280,9 +1305,12 @@ end) and top-level manifests JSON (parsed): if only the store's reads, it replac
 mirror's; if only the mirror's, the store's damage is reported and the mirror keeps its
 copy; if both read (a damaged note or time in a manifest, which no hash covers) or neither
 does, both are left as they are and it is reported. The logs, the failed runs' status
-files and the copy index, which record no hash, are compared the same way, and where they
-differ the mirror's is made the store's again unless only the mirror's reads cleanly. A
-mirror that fails the check has its
+files and the copy index, which record no hash, are compared the same way (`compareLocal`):
+a mirror's copy that no longer reads (a status file's JSON, a `.gz` log's CRC) is replaced by
+the store's that does, and one that differs while both read is reported and left on both
+sides, as nothing says which is sound; the user compares them. A sync, not the check, copies
+a file the store changed other than by adding to it whole, as it cannot tell such a change
+from damage. A mirror that fails the check has its
 sync state cleared, so the next sync compares it whole, and the first failing snapshot is
 checked in the store to say whether the store's copy is sound. Nothing here writes the
 store: a store damaged where its mirror is sound is reported, and is restored from the

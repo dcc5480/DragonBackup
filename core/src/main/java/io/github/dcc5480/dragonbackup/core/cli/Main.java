@@ -167,7 +167,7 @@ public final class Main {
     private static final List<String> FLAG_OPTIONS = Arrays.asList(
             "--allow-partial", "--blocks", "--confirm", "--deep", "--defer-if-busy", "--disable-diffs", "--dry-run", "--force",
             "--full-validate", "--ignore-case", "--json", "--keep-cut-off", "--last-backup-rules", "--leave-copies", "--missing-snapshots", "--no-compact",
-            "--no-environment", "--no-partial", "--no-related", "--no-validate", "--validate", "--quiet", "-q", "--random",
+            "--no-environment", "--no-mirror", "--no-partial", "--no-related", "--no-validate", "--validate", "--quiet", "-q", "--random",
             "--read-all", "--regex", "--restore-check", "--restore-environment", "--skip-unreadable", "--undo", "--verbose", "-v",
             "--help", "-h", "--version");
     /** Options whose values become rules (ScanPolicy.commandPatternProblem). */
@@ -298,7 +298,98 @@ public final class Main {
                 noteMissingSnapshots();
             }
         }
+        if (EDIT_COMMANDS.contains(command)) {
+            noteEditingAMirror();
+        }
         ModCommands mod = new ModCommands(out, err, quiet, threads);
+        int code = run(a, mod);
+        if (code == 0 && EDIT_COMMANDS.contains(command) && !a.flag("--dry-run") && !a.flag("--no-mirror")) {
+            syncMirrorsAfterEdit(a.all("--mirror"), a.flag("--json") ? err : out);
+        }
+        return code;
+    }
+
+    /** Commands that edit a store: the mirrors given (--mirror) and those its game's settings list are synced after them. */
+    private static final List<String> EDIT_COMMANDS = Arrays.asList("remove", "move-private", "move-main", "apply-private-rules",
+            "rewrite", "delete");
+
+    /**
+     * After an edit: each mirror given (--mirror DIR, laid out as for backup --mirror) and each
+     * that the settings of the store's game list (store.GameMirrors; only one that exists: a new
+     * one is made by the next backup) brought up to date, as the next backup would, so that what
+     * the edit erased does not stay in them until then. One that cannot be is a warning; the
+     * edit itself is done.
+     */
+    private void syncMirrorsAfterEdit(List<String> dirs, PrintStream info) {
+        List<Path> mirrors = new ArrayList<>();
+        boolean environment = isEnvironmentStore(storePath);
+        for (String dir : dirs) {
+            Path folder = Paths.get(dir).toAbsolutePath().normalize();
+            mirrors.add(environment ? folder.resolve("_environments").resolve(storePath.getFileName().toString())
+                    : folder.resolve(storePath.getFileName().toString()));
+        }
+        io.github.dcc5480.dragonbackup.core.store.GameMirrors.Found found = io.github.dcc5480.dragonbackup.core.store.GameMirrors.find(storePath);
+        if (found != null) {
+            for (Path mirror : found.mirrors) {
+                if (mirrors.contains(mirror)) {
+                    continue;
+                }
+                if (Files.isRegularFile(mirror.resolve(BackupStore.DB_FILENAME))) {
+                    mirrors.add(mirror);
+                } else if (!quiet) {
+                    info.println("Mirror " + mirror + " (from " + found.settings + ") is not there yet: the next backup makes it");
+                }
+            }
+        }
+        for (Path mirror : mirrors) {
+            Map<String, Object> m = syncMirror(storePath, mirror, 0, threads, "the edit itself is done");
+            if (Boolean.TRUE.equals(m.get("ok"))) {
+                if (!quiet) {
+                    info.println("Mirror " + mirror + ": " + m.get("message"));
+                }
+            } else {
+                err.println("Warning: mirror " + mirror + " not updated: " + m.get("message"));
+            }
+            for (String key : new String[]{"storeDamaged", "storeMissing"}) {
+                if (m.containsKey(key)) {
+                    err.println("Warning: mirror " + mirror + ": " + m.get(key));
+                }
+            }
+        }
+    }
+
+    /** Whether a store holds a game folder's backups (its latest snapshot's kind), as backup --mirror places those in _environments/. */
+    private static boolean isEnvironmentStore(Path root) {
+        try (BackupStore store = BackupStore.openReadOnly(root)) {
+            java.util.TreeMap<Integer, Path> manifests = store.manifestFiles();
+            if (!manifests.isEmpty()) {
+                return "environment".equals(io.github.dcc5480.dragonbackup.core.snapshot.Manifests.loadMain(store, manifests.lastKey())
+                        .get("snapshot_kind"));
+            }
+        } catch (IOException | RuntimeException e) {
+            // unreadable: as its folder says
+        }
+        return root.getParent() != null && root.getParent().getFileName() != null
+                && root.getParent().getFileName().toString().equals("_environments");
+    }
+
+    /**
+     * Says, before an edit of a mirror (a store a sync writes: MirrorSync.OF_KEY), that the
+     * next sync from its store makes it the same as that store again, undoing the edit.
+     */
+    private void noteEditingAMirror() {
+        try (BackupStore store = BackupStore.openReadOnly(storePath)) {
+            if (store.meta(MirrorSync.OF_KEY) != null) {
+                err.println("Warning: this store is a mirror: the next sync from the store it mirrors makes it the same as"
+                        + " that store again, undoing this edit. Edit the store instead (its mirrors follow), or, to keep this"
+                        + " one apart from it, back up into it first: it is then a store of its own.");
+            }
+        } catch (IOException | RuntimeException e) {
+            // a store that cannot be opened: the command says why
+        }
+    }
+
+    private int run(Args a, ModCommands mod) throws IOException {
         switch (command) {
             case "mod-backup":
                 return mod.modBackup(a);
@@ -727,6 +818,10 @@ public final class Main {
     }
 
     private static Map<String, Object> syncMirror(Path store, Path mirror, double verifyEveryHours, int threads) {
+        return syncMirror(store, mirror, verifyEveryHours, threads, "the backup itself is done");
+    }
+
+    private static Map<String, Object> syncMirror(Path store, Path mirror, double verifyEveryHours, int threads, String done) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("path", mirror.toString());
         try {
@@ -750,7 +845,7 @@ public final class Main {
             }
         } catch (IOException | RuntimeException e) {
             m.put("ok", false);
-            m.put("message", e.getMessage() + " (the backup itself is done; the next backup brings the mirror up to date)");
+            m.put("message", e.getMessage() + " (" + done + "; the next backup brings the mirror up to date)");
             Log.warning("Mirror " + mirror + " not updated: " + m.get("message"));
             return m;
         }

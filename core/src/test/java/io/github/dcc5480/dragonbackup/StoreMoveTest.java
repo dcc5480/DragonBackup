@@ -131,6 +131,30 @@ class StoreMoveTest {
     }
 
     @Test
+    void aMirrorFolderElsewhereIsClaimedOnceMadeAndTheEngineFindsItTheSame() throws IOException {
+        Path game = StoreLocation.gameDirectory();
+        Path shared = dir.resolve("mirrors");
+        DragonBackupConfig config = DragonBackupConfig.load();
+        config.mirrorFolders = new ArrayList<>(java.util.Arrays.asList(shared.toString(), "inside-mirrors"));
+        Path mine = StoreLocation.mirror(shared.toString());
+        assertEquals(shared.resolve(StoreLocation.packName(game)), mine);
+        assertEquals(java.util.Arrays.asList("--mirror", mine.toString(), "--mirror", game.resolve("inside-mirrors").toString()),
+            config.mirrorArguments());
+        assertFalse(Files.exists(mine), "not made before a sync makes it (a drive may not be connected)");
+        Files.createDirectories(mine);  // the first sync
+        config.mirrorArguments();
+        assertEquals(game, StoreLocation.owner(mine), "claimed once made");
+        assertFalse(Files.exists(game.resolve("inside-mirrors").resolve(StoreLocation.GAME_FOLDER_FILE)), "not in the game folder");
+        // Another game folder of the same name, which still exists: the next name, in the mods and the engine alike.
+        Path otherGame = Files.createDirectories(dir.resolve("other").resolve(game.getFileName()));
+        assertEquals(shared.resolve(StoreLocation.packName(game) + " (2)"), StoreLocation.packFolder(shared, otherGame));
+        assertEquals(StoreLocation.packFolder(shared, otherGame),
+            io.github.dcc5480.dragonbackup.core.store.GameMirrors.mirrorFolder(shared.toString(), otherGame));
+        assertEquals(mine, io.github.dcc5480.dragonbackup.core.store.GameMirrors.mirrorFolder(shared.toString(), game));
+        assertEquals(game.resolve("inside-mirrors"), io.github.dcc5480.dragonbackup.core.store.GameMirrors.mirrorFolder("inside-mirrors", game));
+    }
+
+    @Test
     void aMultiMcOrPrismInstanceIsNamedAfterTheInstance() throws IOException {
         Path instance = dir.resolve("instances/My Pack 1.20");
         Files.createDirectories(instance.resolve(".minecraft"));

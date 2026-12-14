@@ -47,12 +47,18 @@ import java.util.TreeMap;
  * the interrupted one was). The private part (private/store) is synced
  * the same way as a store of its own, and private/snapshots with it. While the store holds
  * snapshots whose manifests are missing (BackupStore.missingSnapshots: lost, never deleted),
- * no snapshot file is removed from the mirror, which keeps theirs. Last, the store's logs
- * (private/logs, for troubleshooting if the store is lost: the status files of runs that
- * failed with them, not those of runs that succeeded) and its copy index: a log only
- * added to since the last sync gets the bytes added, any other file changed is copied whole;
- * neither is needed to restore, so neither is checked, and a failure to copy them is reported
- * without failing the sync.
+ * no snapshot file is removed from the mirror, which keeps theirs. The snapshots the store
+ * holds (BackupStore.SNAPSHOTS_KEY) reach the mirror in two steps: with the rows, only those
+ * both hold (none for a new mirror); after the snapshot files, all of them. So a mirror never
+ * holds a snapshot whose manifest it lacks, which it would take as lost. An edit of the store
+ * cut short (private/unfinished-edit.json) is copied before anything else and removed after
+ * everything else, so a mirror whose rows are part-way through an edit says so, and the edit
+ * is finished in it if it is ever used as the store. Last, the store's logs (private/logs,
+ * for troubleshooting if the store is lost: the status files of runs that failed with them,
+ * not those of runs that succeeded) and its copy index: a log only added to since the last
+ * sync gets the bytes added, any other file changed is copied whole; neither is needed to
+ * restore, and a failure to copy them is reported without failing the sync. A mirror's check
+ * (compareFiles) compares them too.
  */
 public final class MirrorSync {
     /** In a store: set anew before rows are deleted or changed in place. */
@@ -161,6 +167,8 @@ public final class MirrorSync {
         try (BackupStore store = BackupStore.openReadOnly(root)) {
             refuseOther(store.storeId(), target);
         }
+        // An edit cut short, first: the rows copied next may be part-way through it.
+        syncRecord(root, target, true);
         // The private part first: a snapshot the main part's manifest lists names its private
         // snapshot, which must be in the mirror by then.
         Result result = new Result();
@@ -180,8 +188,36 @@ public final class MirrorSync {
         } catch (IOException | RuntimeException e) {
             result.localProblem = e.getMessage() != null ? e.getMessage() : e.toString();
         }
+        // Last: the mirror's record of an edit cut short goes once the store has none.
+        syncRecord(root, target, false);
         return result;
     }
+
+    /**
+     * The store's record of an edit cut short (private/unfinished-edit.json, edit.UnfinishedEdit),
+     * in the mirror: copied if the store has one (first), removed if it has none (last).
+     */
+    private static void syncRecord(Path root, Path mirror, boolean first) throws IOException {
+        Path record = PrivateData.dir(root).resolve(UNFINISHED_EDIT);
+        Path theirs = PrivateData.dir(mirror).resolve(UNFINISHED_EDIT);
+        if (Files.isRegularFile(record)) {
+            if (first) {
+                Files.createDirectories(theirs.getParent());
+                Path tmp = theirs.resolveSibling(".mirror-" + UNFINISHED_EDIT + ".tmp");
+                try {
+                    Files.copy(record, tmp, StandardCopyOption.REPLACE_EXISTING);
+                } catch (java.nio.file.NoSuchFileException e) {
+                    return;  // the edit finished meanwhile
+                }
+                move(tmp, theirs);
+            }
+        } else if (!first) {
+            Files.deleteIfExists(theirs);
+        }
+    }
+
+    /** edit.UnfinishedEdit.FILE, in private/. */
+    static final String UNFINISHED_EDIT = "unfinished-edit.json";
 
     /**
      * The store's logs (the files of private/logs, and of the status files under it those of
@@ -384,6 +420,7 @@ public final class MirrorSync {
                             : mirror + " mirrors another store (" + of + "), not this one (" + id + ")");
                 }
                 Connection dst = m.connection();
+                java.util.TreeSet<Integer> mirrorHeld = m.heldSnapshots();
                 Map<String, Object> state = state(m.meta(STATE_KEY));
                 Object stateRowids = state.get("rowids");
                 boolean whole = stateRowids == null || !String.valueOf(store.meta(CHANGE_KEY)).equals(String.valueOf(state.get("change")))
@@ -395,6 +432,10 @@ public final class MirrorSync {
                 }
                 result.whole = whole;
                 copyMeta(src, dst, id);
+                // Until the snapshot files are copied and removed: only those both hold.
+                java.util.TreeSet<Integer> both = store.heldSnapshots();
+                both.retainAll(mirrorHeld);
+                setMeta(dst, BackupStore.SNAPSHOTS_KEY, BackupStore.formatRanges(both));
                 Map<String, Long> highest = new LinkedHashMap<>();
                 List<Runnable> deletes = new ArrayList<>();
                 for (Table t : tables) {
@@ -413,6 +454,7 @@ public final class MirrorSync {
                 for (Runnable d : deletes) {
                     d.run();
                 }
+                setMeta(dst, BackupStore.SNAPSHOTS_KEY, store.meta(BackupStore.SNAPSHOTS_KEY));
                 setMeta(dst, STATE_KEY, stateJson(store, highest));
                 dst.commit();
             } catch (SQLException e) {
@@ -463,6 +505,8 @@ public final class MirrorSync {
             try (Connection c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + tmp)) {
                 setMeta(c, OF_KEY, id);
                 setMeta(c, STATE_KEY, state);
+                // None held until the sync has copied the snapshot files (and then the store's).
+                setMeta(c, BackupStore.SNAPSHOTS_KEY, "");
             }
             long size = Files.size(tmp);
             move(tmp, db);
@@ -939,9 +983,8 @@ public final class MirrorSync {
      * that does not is replaced by the store's that does; a store's that does not is
      * reported, and the mirror keeps its own (a sync never writes the store); both readable
      * yet different, or both unreadable, are reported and left alone. The logs (with the
-     * status files of runs that failed) and the copy index too, which record no hash: where
-     * they differ the mirror's is made the store's again, unless only the mirror's reads
-     * cleanly. Returns what it found, one line each; call it holding the mirror's write lock.
+     * status files of runs that failed) and the copy index the same way (compareLocal).
+     * Returns what it found, one line each; call it holding the mirror's write lock.
      */
     public static List<String> compareFiles(Path storeRoot, Path mirror) throws IOException {
         List<String> out = new ArrayList<>();
@@ -954,7 +997,12 @@ public final class MirrorSync {
         return out;
     }
 
-    /** compareFiles for the logs, the failed runs' status files and the copy index: the store's copy wins unless only the mirror's reads. */
+    /**
+     * compareFiles for the logs, the failed runs' status files and the copy index, which record
+     * no hash: a mirror's copy that does not read cleanly is replaced by the store's that does;
+     * one that differs while both read (or neither does) is reported and left as it is on
+     * both sides, as nothing says which is sound.
+     */
     private static void compareLocal(Path storeRoot, Path mirror, List<String> out) throws IOException {
         Path logs = PrivateData.logsDir(storeRoot);
         Path mirrorLogs = PrivateData.logsDir(mirror);
@@ -972,14 +1020,19 @@ public final class MirrorSync {
             if (source.size != have.size || source.seconds != have.seconds || sameBytes(source.path, have.path)) {
                 continue;  // changed since the last sync (the next copies it), or the same
             }
-            if (readsCleanly(source.path) || !readsCleanly(have.path)) {
+            boolean storeReads = readsCleanly(source.path);
+            boolean mirrorReads = readsCleanly(have.path);
+            if (storeReads && !mirrorReads) {
                 Path tmp = have.path.resolveSibling(".mirror-" + have.path.getFileName() + ".tmp");
                 Files.copy(source.path, tmp, StandardCopyOption.REPLACE_EXISTING);
                 Files.setLastModifiedTime(tmp, Files.getLastModifiedTime(source.path));
                 move(tmp, have.path);
-                out.add(e.getKey() + ": differed from the store's, copied again");
-            } else {
+                out.add(e.getKey() + ": damaged in the mirror, replaced by the store's");
+            } else if (!storeReads && mirrorReads) {
                 out.add(e.getKey() + ": damaged in the store (the mirror keeps its sound copy)");
+            } else {
+                out.add(e.getKey() + ": differs from the store's, and " + (storeReads ? "both read" : "neither reads")
+                        + " cleanly: left as it is on both sides");
             }
         }
     }

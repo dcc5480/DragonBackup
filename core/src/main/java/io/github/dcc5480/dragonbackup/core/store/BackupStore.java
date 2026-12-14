@@ -624,6 +624,17 @@ public final class BackupStore implements AutoCloseable {
         } catch (SQLException e) {
             throw new StoreException("Could not record a change", e);
         }
+        if (meta(MirrorSync.OF_KEY) != null) {
+            // A mirror edited itself: the next sync compares it whole (MirrorSync), making it
+            // the store's again, as the rows it last synced up to no longer say what it holds.
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM store_meta WHERE key = ?")) {
+                ps.setString(1, MirrorSync.STATE_KEY);
+                ps.executeUpdate();
+                afterWrite();
+            } catch (SQLException e) {
+                throw new StoreException("Could not record a change", e);
+            }
+        }
         changeMarked = true;
     }
 

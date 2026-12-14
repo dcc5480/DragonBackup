@@ -135,6 +135,23 @@ final class StoreLocation {
         Files.write(store.resolve(GAME_FOLDER_FILE), (game.toString() + "\n").getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Records this game folder in its folder in a mirror folder outside the game folder, as
+     * claim does for backupStore's, so another game folder of the same name gets "name (2)"
+     * (packFolder). Only once a sync has made it: a folder on a drive that is not connected is
+     * never created here.
+     */
+    static void claimMirror(Path folder) {
+        if (!Files.isDirectory(folder)) {
+            return;
+        }
+        try {
+            claim(folder);
+        } catch (IOException e) {
+            Log.warn("Could not record the game folder in {}: {}", folder, e.getMessage());
+        }
+    }
+
     private static Path recordFile() {
         return DragonBackupConfig.getModDirectory().resolve(FILE);
     }

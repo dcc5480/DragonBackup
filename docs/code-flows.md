@@ -154,13 +154,16 @@ flowchart TD
     lockj -- "yes" --> replace["the group replaced in one transaction"] --> group
     mm["mod-mirror (MirrorSync.sync), each mirror"] --> refuse{"the folder is this store's<br>mirror, or empty?"}
     refuse -- "no: refused, reported" --> done
-    refuse -- "yes" --> privpart["the private part first, as a store of its own"]
+    refuse -- "yes" --> rec["an edit cut short: the store's record copied first"]
+    rec --> privpart["the private part first, as a store of its own"]
     privpart --> mark{"the store's change_mark<br>as at the last sync?"}
     mark -- "yes" --> newer["only rows numbered above the last highest"]
     mark -- "no (an edit)" --> whole["every row compared: one that fails its check<br>is not copied over the mirror's"]
-    newer --> sfiles["snapshot files copied, then old ones removed"]
-    whole --> sfiles
-    sfiles --> local["the logs (only the bytes added), failed runs' status files<br>and the copy index"]
+    newer --> held["snapshots held: only those both hold"]
+    whole --> held
+    held --> sfiles["snapshot files copied, then old ones removed<br>(none while the store is missing a manifest)"]
+    sfiles --> heldall["snapshots held: the store's"]
+    heldall --> local["the logs (only the bytes added), failed runs' status files<br>and the copy index; the record removed if the store has none"]
     local --> verify{"checked whole within<br>mirrorVerifyHours?"}
     verify -- "no" --> deep["every chunk and file rebuilt and checked<br>(compareFiles too)"] --> done
     verify -- "yes" --> done(["each mirror's result in the notify file"])
@@ -191,7 +194,10 @@ flowchart TD
     compact -- "no" --> vacuum["VACUUM INTO a new file, which replaces the store"]
     compact -- "yes" --> done(["done"])
     vacuum --> done
-    done --> unrecord(["the record deleted (UnfinishedEdit.end),<br>once the private part is done too"])
+    done --> unrecord["the record deleted (UnfinishedEdit.end),<br>once the private part is done too"]
+    unrecord --> mirrors{"--dry-run or --no-mirror?"}
+    mirrors -- "no" --> sync(["each --mirror DIR, and each existing mirror the game's<br>settings list (GameMirrors), synced (MirrorSync.sync)"])
+    mirrors -- "yes" --> left(["mirrors left to the next backup"])
 ```
 
 Cut short anywhere, the store is consistent and every snapshot it lists restores; running
