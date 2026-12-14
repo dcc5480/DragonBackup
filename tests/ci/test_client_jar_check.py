@@ -14,7 +14,9 @@ def test_changed_added_and_deleted_jars_are_listed(tmp_path):
     (libraries / 'forge-client.jar').write_bytes(b'a' * 100)
     (libraries / 'notes.txt').write_text('not a jar')
     (mods / 'gone.jar').write_bytes(b'b')
-    launched = time.time()
+    # A second back: Linux stamps files from a clock that ticks every few milliseconds, so a
+    # file written just after time.time() may still read as written a moment before it.
+    launched = time.time() - 1
     before = jar_states([tmp_path / 'libraries', mods, tmp_path / 'missing'])
     assert set(map(os.path.basename, before)) == {'forge-client.jar', 'gone.jar'}
     assert jar_changes(before, jar_states([tmp_path / 'libraries', mods]), launched) == []

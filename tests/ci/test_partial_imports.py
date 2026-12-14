@@ -26,6 +26,12 @@ def world(root, side, played, extra=b''):
     if extra:
         (root / 'data' / 'big.bin').write_bytes(extra)
     _set_last_played(root, played)
+    # Files saved when the world was last played, as a game leaves them: two worlds written a
+    # moment apart could otherwise share a size and a time to the nanosecond (Linux stamps
+    # files from a clock that ticks every few milliseconds), and a file the same size with the
+    # same time is taken as unchanged, as a backup of the same world would rightly take it.
+    for p in root.rglob('*'):
+        os.utime(p, (played / 1000, played / 1000))
     return root
 
 
