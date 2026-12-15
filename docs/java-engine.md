@@ -1297,9 +1297,29 @@ fails is reported (`storeDamaged`), and the mirror keeps its own. Rows the store
 deleted from the mirror, except at the first sync after a `recover`, whose change mark is
 also its `recovered_mark`: then they are rows the store lost, and the mirror keeps them.
 
-**The daily check** (`mod-mirror --verify-every-hours`, `mirrorVerifyHours`) deep-verifies
-the mirror holding its lock, then compares its snapshot files with the store's
-(`MirrorSync.compareFiles`): a file both have and a sync takes as the same (size and time)
+**The rolling check** (`mod-mirror --verify-every-hours H`, `mirrorVerifyHours`;
+`MirrorCheck`) checks a share of the mirror after each sync, holding its lock, so that all of
+it is checked about once every H hours in pieces, as the rolling read spreads a world's full
+read over backups. Three cursors go through it, kept in the mirror's `mirror_check`: the
+stored data (`RollingCheck`: every stored version of a slice of the region files and files,
+in path order, rebuilt through its diff chain and checked against its recorded hash as
+`verify --deep` checks it, and each region's timestamp tables and re-saved chunks' rows read;
+no manifests needed, as each row records its own hash), the private part's the same way, and
+the snapshots (the reference check: every version a snapshot names is there, `Verifier` not
+deep, which reads its manifest; on a world of 486,000 chunks about a second a snapshot, so it
+rolls too). Each slice takes the share the time since the last one calls for (over H), at most
+a quarter of the mirror (`dragonbackup.mirrorCheckMaxShare`), so a sync after a long pause
+does not check it all at once; the stored data is measured in stored bytes
+(`BackupStore.storedBytes`: a region's rows, a file's versions with a large file's parts and
+a jar's share of its jar groups, each once) against the database's used bytes, and the
+snapshots by number. A slice checks whole region files and files: what it checks beyond its
+share is taken from the next slices, and what it checks short of it is added to them, so the
+pace holds on average. New and changed data needs no list of its own: rows a sync adds, or an
+edit changes in place, are in some region file or file, which is checked whenever its cursor
+reaches it again, within about a pass; a new snapshot is checked when the snapshot cursor
+reaches it. A cursor that reaches the end waits for the others; then the pass has ended
+(`mirror_verified`: when, and what it found), and the next slice starts a new one by comparing
+the snapshot files with the store's (`MirrorSync.compareFiles`): a file both have and a sync takes as the same (size and time)
 but whose bytes differ was damaged on one side. Payloads are gzip (their CRC checked to the
 end) and top-level manifests JSON (parsed): if only the store's reads, it replaces the
 mirror's; if only the mirror's, the store's damage is reported and the mirror keeps its
@@ -1310,9 +1330,12 @@ a mirror's copy that no longer reads (a status file's JSON, a `.gz` log's CRC) i
 the store's that does, and one that differs while both read is reported and left on both
 sides, as nothing says which is sound; the user compares them. A sync, not the check, copies
 a file the store changed other than by adding to it whole, as it cannot tell such a change
-from damage. A mirror that fails the check has its
-sync state cleared, so the next sync compares it whole, and the first failing snapshot is
-checked in the store to say whether the store's copy is sound. Nothing here writes the
+from damage. A slice that finds damage clears the mirror's
+sync state, so the next sync compares it whole, and the first failing version or snapshot is
+checked in the store to say whether the store's copy is sound; the slice after that sync
+checks the damaged region files, files and snapshots again first, once, so a repair is
+confirmed at once and damage the store shares is not reported at every sync. On a 2.6 GB
+mirror a whole pass took 9.4 s against 6.8 s for `verify all --deep`, a quarter about 6 s. Nothing here writes the
 store: a store damaged where its mirror is sound is reported, and is restored from the
 mirror, or replaced by it, by hand ([future-work.md](future-work.md)). Tests:
 `test_mirrors.py`.

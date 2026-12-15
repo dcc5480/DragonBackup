@@ -27,6 +27,7 @@ import argparse
 import collections
 import random
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -208,6 +209,19 @@ def pregenerate(command, center_block: tuple, radius: int, in_flight: int = 8, s
     return total
 
 
+def heap_info(server: TestServer) -> None:
+    """The stuck server's heap (jcmd GC.heap_info beside its java) into harness-heap.txt."""
+    try:
+        java = Path(server.java())
+        jcmd = next((j for j in (java.parent / name for name in ('jcmd', 'jcmd.exe')) if j.exists()), None)
+        if jcmd is None or server.process is None or server.process.poll() is not None:
+            return
+        p = subprocess.run([str(jcmd), str(server.process.pid), 'GC.heap_info'], capture_output=True, text=True, timeout=60)
+        (server.root / 'harness-heap.txt').write_text(p.stdout + p.stderr, encoding='utf-8', errors='replace')
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        pass
+
+
 def snapshot(server: TestServer, profile: Profile, dest: Path):
     server.command('save-off')
     server.command('save-all' + profile.flush_arg)
@@ -232,8 +246,11 @@ def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server:
         # unloading chunks: a pregeneration ran out of memory so. Older versions ignore the key.
         props = {'level-seed': str(seed), 'spawn-protection': '0', 'pause-when-empty-seconds': '0',
                  **(extra_properties or {})}
+        # A pregeneration logs the server's garbage collections: a run that stalls then shows
+        # whether its heap was full (Java 9+ servers; older ones have no -Xlog).
+        gc_log = ['-Xlog:gc:file=harness-gc.log:uptime'] if radius and profile.minor >= 17 else []
         server = TestServer(Path(tmp) / 'server', mc_version, loader='vanilla', properties=props,
-                            memory='4G' if radius else '2G')
+                            memory='4G' if radius else '2G', jvm_args=gc_log)
         with server:
             errors = []
             raw_command = server.command
@@ -255,7 +272,12 @@ def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server:
             center = (int(data.get('SpawnX', 0)), int(data.get('SpawnZ', 0)))
             surface_y = int(data.get('SpawnY', 70 if profile.minor < 18 else 72))
             if radius:
-                pregenerate(raw_command, center, radius)
+                try:
+                    pregenerate(raw_command, center, radius)
+                except (OSError, RuntimeError):  # a command not answered (TimeoutError), or a stall
+                    server.thread_dump()
+                    heap_info(server)
+                    raise
             if profile.has_forceload:
                 # Keep the whole edit area loaded (recent versions keep few spawn chunks).
                 reach = min(24 + snapshots * 8 + 4, 120)  # /forceload allows at most 256 chunks
@@ -275,6 +297,11 @@ def generate(mc_version: str, snapshots: int, name: str, seed: int, keep_server:
         if log.exists():
             shutil.copy2(log, out / 'failed-server.log')
             print(f'server log saved to {out / "failed-server.log"}')
+        for name in ('harness-threads.txt', 'harness-heap.txt', 'harness-gc.log'):
+            extra = Path(tmp) / 'server' / name
+            if extra.exists():
+                shutil.copy2(extra, out / f'failed-{name}')
+                print(f'saved {out / f"failed-{name}"}')
         raise
       if keep_server:
           shutil.copytree(Path(tmp) / 'server', out / 'server-dir', dirs_exist_ok=True)

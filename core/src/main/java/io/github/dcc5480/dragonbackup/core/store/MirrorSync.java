@@ -67,9 +67,11 @@ public final class MirrorSync {
     public static final String OF_KEY = "mirror_of";
     /** In a mirror: {"change": ..., "format": ..., "rowids": {table: highest}} after a whole sync. */
     public static final String STATE_KEY = "mirror_state";
-    /** In a mirror: {"at": ..., "ok": ..., "problems": n} after its last check (mod-mirror --verify-every-hours). */
+    /** In a mirror: {"at": ..., "ok": ..., "problems": n} when its rolling check last went through all of it (cli.MirrorCheck). */
     public static final String VERIFIED_KEY = "mirror_verified";
-    private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY, VERIFIED_KEY);
+    /** In a mirror: where its rolling check (mod-mirror --verify-every-hours) is, and how far ahead or behind its pace. */
+    public static final String CHECK_KEY = "mirror_check";
+    private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY, VERIFIED_KEY, CHECK_KEY);
     private static final int BATCH_ROWS = 2000;
     private static final long BATCH_BYTES = 64L << 20;
 
@@ -554,6 +556,7 @@ public final class MirrorSync {
         mirror.setMeta(OF_KEY, null);
         mirror.setMeta(STATE_KEY, null);
         mirror.setMeta(VERIFIED_KEY, null);
+        mirror.setMeta(CHECK_KEY, null);
         mirror.flush();
     }
 

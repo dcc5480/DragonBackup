@@ -28,9 +28,9 @@ import java.util.function.Consumer;
  * waits for a slow drive or share. One sync per store at a time: a backup that ends while its
  * store's mirrors are still syncing asks for one more sync after. The engine reads the store
  * without its write lock (MirrorSync), so the next backup goes on meanwhile. A mirror that cannot be updated is reported (problems); one
- * cut short (the game closed) is caught up by the next sync. Once a day (mirrorVerifyHours)
- * the same process then checks each mirror whole (mod-mirror --verify-every-hours), and a
- * damaged one is reported too.
+ * cut short (the game closed) is caught up by the next sync. After each sync the same process
+ * checks a share of each mirror (mod-mirror --verify-every-hours: the rolling check, all of
+ * it about once every mirrorVerifyHours), and a damaged one is reported too.
  */
 final class MirrorSyncs {
     /** Store pair -> whether another sync was asked for while one runs. */

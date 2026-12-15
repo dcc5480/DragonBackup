@@ -264,8 +264,9 @@ public class DragonBackupConfig {
     // relative to the game folder, or elsewhere in a folder per game as backupStore is. A mirror
     // that cannot be updated (a drive not connected) is a warning; the next backup catches up.
     public java.util.List<String> mirrorFolders = new java.util.ArrayList<String>();
-    // Every this many hours, a mirror is checked in the background after its sync (verify all
-    // --deep: every snapshot rebuilt and checked against its recorded hashes); 0: never.
+    // Each mirror is checked all through about once every this many hours, a share after each
+    // sync, in the background (as verify all --deep: every stored version rebuilt and checked
+    // against its recorded hash, and every snapshot's references); 0: never.
     public int mirrorVerifyHours = 24;
     // After a backup, in the background at low priority: the jar entries it kept as they are in
     // the jar (those the store had no older version of) are stored decompressed instead, about

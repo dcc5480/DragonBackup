@@ -384,7 +384,7 @@ names what does not. Beyond that:
 `mirrorFolders` and `backup --mirror` keep a second, complete copy of each store elsewhere,
 brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyond that:
 
-- **Repairing the store from its mirror.** The daily check (`mirrorVerifyHours`) repairs the
+- **Repairing the store from its mirror.** The rolling check (`mirrorVerifyHours`) repairs the
   mirror from the store, copying only what passes its check, and reports damage found in the
   store, which the mirror keeps a sound copy of; putting that copy back in the store is by
   hand (restore from the mirror, or use it as the store). A `recover --from-mirror` that
@@ -397,6 +397,23 @@ brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyon
 - **The private part left out** of a mirror in a synced folder, so player data and logs
   stay off the cloud (today the mirror holds the private part and the logs, as the store
   does).
+- **A store that remembers its mirror folders.** An edit on the command line syncs the
+  mirrors given with `--mirror` and those the store's game settings list (`GameMirrors`),
+  which covers stores the mods keep. A store backed up only from the command line has no
+  settings: an edit that forgets `--mirror` leaves its mirrors behind until the next backup
+  with `--mirror`. The store could list the folders its last syncs used (a `store_meta`
+  entry, no format change) and an edit sync them too. Against: hidden state that travels
+  with a copied store (a copy would sync the original's mirrors, or be refused by them), and
+  a folder that moved or a drive that is gone would need clearing by hand. A lighter step:
+  an edit warns that the mirrors last synced were not brought up to date.
+- **Logs and the copy index in a mirror, checked by a hash.** A sync copies a log only added
+  to by the bytes added, and any other change whole: the copy index is rewritten at every
+  backup, and without a hash a sync cannot tell that from damage to the store's copy, which
+  it would then copy over a sound one. The check compares them once per pass and keeps the
+  copy that reads (`compareLocal`), so this matters only for damage that still reads and
+  reaches the next sync first. Neither file is needed to restore (the copy index is rebuilt
+  by reading everything, the logs are for troubleshooting), so this is a low priority; a
+  hash written beside each when the store writes it would settle it.
 - **A store written from two computers**: a mirror is written only by its store's syncs
   (a mirror backed up into becomes a store of its own, which its store's syncs then refuse);
   two computers backing up into one store, each syncing its own mirrors, is unsupported.

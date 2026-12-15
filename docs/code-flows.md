@@ -164,9 +164,9 @@ flowchart TD
     held --> sfiles["snapshot files copied, then old ones removed<br>(none while the store is missing a manifest)"]
     sfiles --> heldall["snapshots held: the store's"]
     heldall --> local["the logs (only the bytes added), failed runs' status files<br>and the copy index; the record removed if the store has none"]
-    local --> verify{"checked whole within<br>mirrorVerifyHours?"}
-    verify -- "no" --> deep["every chunk and file rebuilt and checked<br>(compareFiles too)"] --> done
-    verify -- "yes" --> done(["each mirror's result in the notify file"])
+    local --> verify{"--verify-every-hours set?<br>(mirrorVerifyHours)"}
+    verify -- "yes" --> deep["MirrorCheck.run: its share of the pass, by time since the last<br>(rows: RollingCheck.check; snapshots: Verifier, not deep;<br>compareFiles as a pass starts)"] --> done
+    verify -- "no" --> done(["each mirror's result in the notify file"])
 ```
 
 Tests: `test_jar_storage.py`, `test_mirrors.py`, `test_mirror_singleplayer.py`.
@@ -218,7 +218,7 @@ flowchart LR
     diff["each diff, before it is stored:<br>rebuilt in memory, else stored whole"] --> write["the store"]
     write --> validate["the check after each backup<br>(Validator): read back from the store"]
     write --> verify["verify --deep (Verifier),<br>when asked"]
-    write --> daily["mirrors: every chunk and file<br>rebuilt once a day (mod-mirror)"]
+    write --> daily["mirrors: every chunk and file rebuilt<br>about once a day, a share per sync (mod-mirror)"]
 ```
 
 Tests: `test_end_to_end.py`, `test_chunk_hashes.py`, `test_mirrors.py`.

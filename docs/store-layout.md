@@ -203,7 +203,8 @@ sync. The world and environment stores of one backup name each other in their sn
 | `recovered_mark` | ✓ |  | ✓ | ✓ | recover | The change mark the last recover set, while it is the current one: rows the store lacks are ones the recover lost, which its mirrors keep. |
 | `mirror_of` |  |  |  | ✓ |  | A mirror's: the store_id of the store it mirrors. |
 | `mirror_state` |  |  |  | ✓ |  | A mirror's: what its last whole sync reached (change mark, format, highest rowid of each table). |
-| `mirror_verified` |  |  |  | ✓ |  | A mirror's: when it was last checked whole, and what the check found. |
+| `mirror_verified` |  |  |  | ✓ |  | A mirror's: when its rolling check last ended a pass through all of it, and what the pass found. |
+| `mirror_check` |  |  |  | ✓ |  | A mirror's: where its rolling check is (the region file or file, and the snapshot, each cursor last checked), how far ahead of or behind its pace each is, the keys to check again after a sync repaired them, and the pass's start and problems so far. |
 
 ### Snapshot summaries
 

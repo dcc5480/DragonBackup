@@ -127,10 +127,13 @@ backups and restores that failed, are there to find out what happened if the sto
   backups since added. One that cannot be brought up to date (a drive not connected, a share
   that is down) is a warning in chat; the backup still succeeds, and the next backup catches
   the mirror up.
-- **It is checked.** Once a day (`mirrorVerifyHours`), and right after it is made, the
-  mirror is checked whole: every chunk and file rebuilt and compared with the hash recorded
-  when it was backed up, and its snapshot files, logs, status files and copy index compared
-  with the store's: a copy that no longer reads is replaced by the one that does, and one that
+- **It is checked**, a little after each sync, so that all of it is checked about once a
+  day (`mirrorVerifyHours`) without one long check: every stored chunk and file version
+  rebuilt and compared with the hash recorded when it was backed up, every snapshot's
+  references looked up, and, once per round, its snapshot files, logs, status files and copy
+  index compared with the store's. A sync after a long pause checks at most a quarter of the
+  mirror; data added or changed since is checked when the round reaches it, within about a
+  day. A copy that no longer reads is replaced by the one that does, and one that
   differs while both read is reported and left as it is on both sides, as nothing says which
   is sound. A damaged mirror is a warning in chat, and the next sync copies the
   store's data over the damage, but only data that passes the store's own check, so damage

@@ -2300,6 +2300,99 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /**
+     * About the bytes the database holds for a region's rows (its chunk versions, timestamp
+     * tables and re-saved chunks' rows) or for a file's versions (key as stored): their rows,
+     * a large file's parts and a jar's share of the jar groups its entries are in, each part
+     * and entry counted once. A mirror's rolling check paces itself by these (cli.MirrorCheck).
+     */
+    public long storedBytes(String key, boolean region) {
+        try {
+            long total = 0;
+            if (region) {
+                int id = regionId(key, false);
+                if (id < 0) {
+                    return 0;
+                }
+                for (String table : new String[]{"chunks", "region_timestamps", "chunk_volatile"}) {
+                    try (PreparedStatement ps = conn.prepareStatement("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM " + table + " WHERE region_id = ?")) {
+                        ps.setInt(1, id);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            total += rs.next() ? rs.getLong(1) : 0;
+                        }
+                    }
+                }
+                return total;
+            }
+            java.util.Set<java.nio.ByteBuffer> parts = new java.util.HashSet<>();
+            Map<Integer, java.util.Set<Integer>> entries = new TreeMap<>();
+            try (PreparedStatement ps = conn.prepareStatement("SELECT LENGTH(data), CASE WHEN parts = 1 OR encoding = " + FileEncoding.JAR
+                    + " THEN data END, parts FROM files WHERE path = ?")) {
+                ps.setString(1, key);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        total += rs.getLong(1);
+                        byte[] data = rs.getBytes(2);
+                        if (data == null) {
+                            continue;
+                        }
+                        if (rs.getInt(3) != 0) {
+                            for (int at = 0; at + 16 <= data.length; at += 16) {
+                                parts.add(java.nio.ByteBuffer.wrap(Arrays.copyOfRange(data, at, at + 16)));
+                            }
+                            continue;
+                        }
+                        try {
+                            JarLayout.Recipe recipe = JarLayout.readRecipe(data);
+                            for (long ref : recipe.refs) {
+                                entries.computeIfAbsent(JarGroups.group(ref), g -> new java.util.HashSet<>()).add(JarGroups.index(ref));
+                            }
+                            entries.computeIfAbsent(JarGroups.group(recipe.skeleton), g -> new java.util.HashSet<>()).add(JarGroups.index(recipe.skeleton));
+                        } catch (IOException e) {
+                            // a damaged recipe: the check that reads it says so
+                        }
+                    }
+                }
+            }
+            if (!parts.isEmpty()) {
+                try (PreparedStatement ps = conn.prepareStatement("SELECT LENGTH(data) FROM file_parts WHERE key = ?")) {
+                    for (java.nio.ByteBuffer part : parts) {
+                        ps.setBytes(1, part.array());
+                        try (ResultSet rs = ps.executeQuery()) {
+                            total += rs.next() ? rs.getLong(1) : 0;
+                        }
+                    }
+                }
+            }
+            if (!entries.isEmpty()) {
+                try (PreparedStatement ps = conn.prepareStatement("SELECT meta, LENGTH(data) FROM jar_groups WHERE id = ?")) {
+                    for (Map.Entry<Integer, java.util.Set<Integer>> e : entries.entrySet()) {
+                        ps.setInt(1, e.getKey());
+                        try (ResultSet rs = ps.executeQuery()) {
+                            if (!rs.next()) {
+                                continue;
+                            }
+                            JarGroups.Meta meta;
+                            try {
+                                meta = JarGroups.Meta.decode(rs.getBytes(1));
+                            } catch (IOException | RuntimeException damaged) {
+                                continue;
+                            }
+                            long held = 0;
+                            for (int index : e.getValue()) {
+                                held += index < meta.count ? meta.heldSize[index] : 0;
+                            }
+                            total += meta.heldTotal <= 0 ? 0 : (long) ((double) rs.getLong(2) * Math.min(held, meta.heldTotal) / meta.heldTotal);
+                        }
+                    }
+                }
+            }
+            return total;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the size of " + key, e);
+        }
+    }
+
     public int regionCount() {
         return regionIds.size();
     }

@@ -796,10 +796,10 @@ public final class Main {
     }
 
     /**
-     * As above; then each mirror synced whose last check (MirrorSync.VERIFIED_KEY) is
-     * verifyEveryHours old or more (0: never) is deep-verified (verify all --deep: every
-     * stored chunk and file rebuilt and checked against its recorded hash), with threads.
-     * A damaged mirror adds "damaged" (what was found) to its result.
+     * As above; then each mirror synced gets a slice of its rolling check (MirrorCheck: all of
+     * it checked about once every verifyEveryHours, as verify all --deep checks a store; 0:
+     * never), with threads. What the slice checked is "checked" in its result, damage it found
+     * "damaged", and "verified" says how a pass that ended went.
      */
     static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore,
                                                  double verifyEveryHours, int threads) {
@@ -851,22 +851,30 @@ public final class Main {
         }
         if (verifyEveryHours > 0) {
             try {
-                List<String> fileNotes = new ArrayList<>();
-                List<String> problems = verifyMirrorIfDue(store, mirror, verifyEveryHours, threads, fileNotes);
-                if (!fileNotes.isEmpty()) {
-                    m.put("files", fileNotes.size() + " file" + (fileNotes.size() == 1 ? "" : "s") + " differed from the store's: "
-                            + String.join("; ", fileNotes.subList(0, Math.min(3, fileNotes.size()))) + (fileNotes.size() > 3 ? "; and more" : ""));
-                    Log.warning("Mirror " + mirror + ": " + m.get("files"));
-                }
-                if (problems != null) {
-                    m.put("verified", problems.isEmpty());
+                MirrorCheck.Outcome c = MirrorCheck.run(store, mirror, verifyEveryHours, threads);
+                if (c != null) {
+                    List<String> fileNotes = c.fileNotes;
+                    if (!fileNotes.isEmpty()) {
+                        m.put("files", fileNotes.size() + " file" + (fileNotes.size() == 1 ? "" : "s") + " differed from the store's: "
+                                + String.join("; ", fileNotes.subList(0, Math.min(3, fileNotes.size()))) + (fileNotes.size() > 3 ? "; and more" : ""));
+                        Log.warning("Mirror " + mirror + ": " + m.get("files"));
+                    }
+                    if (c.checked != null) {
+                        m.put("checked", c.checked);
+                        Log.info("Mirror " + mirror + ": " + c.checked);
+                    }
+                    if (c.verified != null) {
+                        m.put("verified", c.verified);
+                    }
+                    List<String> problems = c.problems;
                     if (!problems.isEmpty()) {
                         String verdict = problems.remove(problems.size() - 1);
-                        m.put("damaged", problems.size() + " snapshot" + (problems.size() == 1 ? "" : "s") + " damaged or incomplete ("
-                                + problems.get(0) + (problems.size() > 1 ? "; and more" : "") + "): " + verdict);
+                        m.put("damaged", problems.size() + " stored version" + (problems.size() == 1 ? "" : "s") + " or snapshot"
+                                + (problems.size() == 1 ? "" : "s") + " damaged or incomplete (" + problems.get(0)
+                                + (problems.size() > 1 ? "; and more" : "") + "): " + verdict);
                         Log.warning("Mirror " + mirror + " is damaged: " + m.get("damaged"));
-                    } else {
-                        Log.info("Mirror " + mirror + " verified: every snapshot complete and undamaged");
+                    } else if (Boolean.TRUE.equals(c.verified)) {
+                        Log.info("Mirror " + mirror + " verified: every stored version and snapshot checked in the last pass, all complete and undamaged");
                     }
                 }
             } catch (IOException | RuntimeException e) {
@@ -874,98 +882,6 @@ public final class Main {
             }
         }
         return m;
-    }
-
-    /**
-     * The mirror deep-verified if its last check is verifyEveryHours old or more (a new mirror
-     * is checked at its first sync after it is made): one line per snapshot that fails, then
-     * what was done about it, empty if all pass; null if not due, or another sync or check
-     * holds the mirror. When one fails, the mirror's sync state is cleared, so the next sync
-     * compares it whole and copies each store row that passes its check (RowCheck) over what
-     * differs; the first snapshot that fails is checked in the store too, to say whether the
-     * store's copy is sound. The check's time and outcome go into the mirror's store_meta, so a damaged mirror is reported again at the next check,
-     * not at every sync.
-     */
-    private static List<String> verifyMirrorIfDue(Path store, Path mirror, double verifyEveryHours, int threads,
-                                                  List<String> fileNotes) throws IOException {
-        try (java.io.Closeable lock = BackupStore.writeLock(mirror, false)) {
-            if (lock == null) {
-                return null;
-            }
-            List<String> problems = new ArrayList<>();
-            int firstBad = -1;
-            try (BackupStore m = BackupStore.openReadOnly(mirror)) {
-                String last = m.meta(MirrorSync.VERIFIED_KEY);
-                if (last != null) {
-                    Object at = Json.parseObject(last).get("at");
-                    if (at instanceof String && java.time.Duration.between(java.time.Instant.parse((String) at), java.time.Instant.now())
-                            .toMillis() < verifyEveryHours * 3_600_000) {
-                        return null;
-                    }
-                }
-                Verifier verifier = new Verifier(m, threads);
-                try {
-                    for (int v : m.snapshotVersions()) {
-                        Verifier.Result r = verifier.verify(v, true);
-                        if (!r.valid()) {
-                            String first = !r.mismatches.isEmpty() ? "damaged: " + r.mismatches.get(0)
-                                    : !r.missing.isEmpty() ? "missing: " + r.missing.get(0) : "incomplete";
-                            problems.add("snapshot " + v + " " + first);
-                            if (firstBad < 0) {
-                                firstBad = v;
-                            }
-                        }
-                    }
-                } finally {
-                    verifier.close();
-                }
-            } catch (IOException | RuntimeException e) {
-                problems.add(e.getMessage() == null ? e.toString() : e.getMessage());
-            }
-            // Its snapshot files against the store's (the rows are checked by their hashes above).
-            List<String> files;
-            try {
-                files = MirrorSync.compareFiles(store, mirror);
-            } catch (IOException | RuntimeException e) {
-                files = new ArrayList<>();
-                files.add("its snapshot files could not be compared with the store's: " + e.getMessage());
-            }
-            fileNotes.addAll(files);
-            Boolean storeSound = null;
-            if (firstBad >= 0) {
-                try (BackupStore s = BackupStore.openReadOnly(store)) {
-                    Verifier verifier = new Verifier(s, threads);
-                    try {
-                        storeSound = s.snapshotVersions().contains(firstBad) && verifier.verify(firstBad, true).valid();
-                    } finally {
-                        verifier.close();
-                    }
-                } catch (IOException | RuntimeException e) {
-                    storeSound = false;
-                }
-            }
-            Map<String, Object> state = new LinkedHashMap<>();
-            state.put("at", java.time.Instant.now().toString());
-            state.put("ok", problems.isEmpty());
-            state.put("problems", problems.size());
-            try (BackupStore m = BackupStore.open(mirror)) {
-                m.setMeta(MirrorSync.VERIFIED_KEY, Json.write(state, false));
-                if (!problems.isEmpty()) {
-                    // The next sync compares it whole: what the store holds soundly (each row it
-                    // would copy over the mirror's checked first) is copied over the damage.
-                    m.setMeta(MirrorSync.STATE_KEY, null);
-                }
-                m.flush();
-            }
-            if (!problems.isEmpty()) {
-                problems.add(Boolean.TRUE.equals(storeSound)
-                        ? "the store's copy is undamaged, and the next sync copies it over what differs (the next check says if that was all)"
-                        : storeSound == null ? "see verify all --deep on the mirror; the next sync compares it whole with the store"
-                        : "the store is damaged there too (see verify all --deep on the store); the next sync copies over the mirror's"
-                        + " damage only what the store holds soundly");
-            }
-            return problems;
-        }
     }
 
     /**
