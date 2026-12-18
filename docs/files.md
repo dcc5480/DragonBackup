@@ -1,7 +1,7 @@
 # Files and folders
 
-Where Dragon Backup keeps its settings, rules, backups and logs, for anyone looking for a
-file, moving an install or cleaning up. Paths are relative to the **game folder**: for
+This page shows where Dragon Backup keeps its settings, rules, backups and logs, for when you
+are looking for a file, moving an install or cleaning up. Paths are relative to the **game folder**: for
 singleplayer the folder that holds `saves/` and `mods/` (`.minecraft`, or an instance's
 folder in a launcher such as Prism or the CurseForge app), and for a server the server
 folder. An **environment** backup, restore or store is that of the game folder itself (mods,

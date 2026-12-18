@@ -34,7 +34,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Command-line interface: {@code java -jar dragonbackup.jar --store STORE <command> ...}.
+ * Command-line interface: {@code java -jar dragonbackup.jar --store FOLDER <command> ...}.
  * Works on stores without running Minecraft (command-line.md).
  */
 public final class Main {
@@ -159,7 +159,7 @@ public final class Main {
             "--state-file", "--wait-pid", "--temp-base", "--path", "--sources-file", "--world", "--sort", "--report",
             "--environment-sources-file", "--note", "--initiated-by", "--initiated-by-name", "--initiated-by-uuid", "--snapshots",
             "--swap-into", "--private", "--environment-private", "--outside-links", "--rules", "--keep-free", "--copied-at", "--carried",
-            "--mirror", "--verify-every-hours", "--priority");
+            "--mirror", "--check-every", "--priority");
     /**
      * Options without a value. Any other option is refused, so that a mistyped one (say
      * --keepfree 5GB) is not taken as a flag nothing reads. --validate is the mods' default.
@@ -796,32 +796,32 @@ public final class Main {
     }
 
     /**
-     * As above; then each mirror synced gets a slice of its rolling check (MirrorCheck: all of
-     * it checked about once every verifyEveryHours, as verify all --deep checks a store; 0:
-     * never), with threads. What the slice checked is "checked" in its result, damage it found
+     * As above; then each mirror synced gets a slice of its rolling check (MirrorCheck: a
+     * checkEvery-th of it each time, so all of it once every checkEvery syncs, as verify all
+     * --deep checks a store; 0: never), with threads. What the slice checked is "checked" in its result, damage it found
      * "damaged", and "verified" says how a pass that ended went.
      */
     static List<Map<String, Object>> syncMirrors(List<String> dirs, Path store, Path environmentStore,
-                                                 double verifyEveryHours, int threads) {
+                                                 int checkEvery, int threads) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (String dir : dirs) {
             Path mirrors = Paths.get(dir).toAbsolutePath().normalize();
             if (store != null) {
-                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString()), verifyEveryHours, threads));
+                out.add(syncMirror(store, mirrors.resolve(store.getFileName().toString()), checkEvery, threads));
             }
             if (environmentStore != null) {
                 out.add(syncMirror(environmentStore, mirrors.resolve("_environments").resolve(environmentStore.getFileName().toString()),
-                        verifyEveryHours, threads));
+                        checkEvery, threads));
             }
         }
         return out;
     }
 
-    private static Map<String, Object> syncMirror(Path store, Path mirror, double verifyEveryHours, int threads) {
-        return syncMirror(store, mirror, verifyEveryHours, threads, "the backup itself is done");
+    private static Map<String, Object> syncMirror(Path store, Path mirror, int checkEvery, int threads) {
+        return syncMirror(store, mirror, checkEvery, threads, "the backup itself is done");
     }
 
-    private static Map<String, Object> syncMirror(Path store, Path mirror, double verifyEveryHours, int threads, String done) {
+    private static Map<String, Object> syncMirror(Path store, Path mirror, int checkEvery, int threads, String done) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("path", mirror.toString());
         try {
@@ -849,9 +849,9 @@ public final class Main {
             Log.warning("Mirror " + mirror + " not updated: " + m.get("message"));
             return m;
         }
-        if (verifyEveryHours > 0) {
+        if (checkEvery > 0) {
             try {
-                MirrorCheck.Outcome c = MirrorCheck.run(store, mirror, verifyEveryHours, threads);
+                MirrorCheck.Outcome c = MirrorCheck.run(store, mirror, checkEvery, threads);
                 if (c != null) {
                     List<String> fileNotes = c.fileNotes;
                     if (!fileNotes.isEmpty()) {
@@ -869,12 +869,12 @@ public final class Main {
                     List<String> problems = c.problems;
                     if (!problems.isEmpty()) {
                         String verdict = problems.remove(problems.size() - 1);
-                        m.put("damaged", problems.size() + " stored version" + (problems.size() == 1 ? "" : "s") + " or snapshot"
-                                + (problems.size() == 1 ? "" : "s") + " damaged or incomplete (" + problems.get(0)
+                        m.put("damaged", problems.size() + " stored version" + (problems.size() == 1 ? "" : "s")
+                                + " damaged or missing (" + problems.get(0)
                                 + (problems.size() > 1 ? "; and more" : "") + "): " + verdict);
                         Log.warning("Mirror " + mirror + " is damaged: " + m.get("damaged"));
                     } else if (Boolean.TRUE.equals(c.verified)) {
-                        Log.info("Mirror " + mirror + " verified: every stored version and snapshot checked in the last pass, all complete and undamaged");
+                        Log.info("Mirror " + mirror + " verified: every stored version checked in the last pass, none damaged or missing");
                     }
                 }
             } catch (IOException | RuntimeException e) {

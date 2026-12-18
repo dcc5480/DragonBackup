@@ -1,31 +1,9 @@
 # Versions
 
-Which jar runs on which Minecraft version and loader, and how each is tested. For players
-choosing a jar ([install](install.md) shows how to find your version) and for developers
-adding one.
-
-The CI matrix in `.github/workflows/build.yml` is the source of these tables. Every jar
-declares its range in its mod metadata (`minecraft_range`, and for Forge and NeoForge the
-oldest loader build, `loader_min`). The server and singleplayer tests run each jar at both
-ends of its range (`tested_versions`; see [testing](testing.md)), and
-`tests/ci/test_harness_versions.py` checks that the matrix entries agree with each other.
-In the tables, "Also tested on" lists the versions tested besides the one the jar was built
-for. `<version>` in a jar's name is the mod's version, such as `1.0.0`.
-
-## World formats
-
-Whichever jar runs it, the backup engine stores Java Edition worlds this way:
-
-- **Region files**, Anvil (`.mca`, Minecraft 1.2 and later) and McRegion (`.mcr`, Beta 1.3
-  to 1.1), are stored chunk by chunk, as diffs of each chunk's previous version.
-- **Older worlds** (Alpha to Beta 1.2) keep each chunk in a file of its own, and are stored
-  as files, each as a diff of its previous version.
-- **Everything else** in a world or game folder is stored as files.
-
-Tested: chunks saved by Minecraft itself, from 1.5.2 to 26.3, in the CI tests, and McRegion
-and Alpha worlds converted from real 1.7.10 chunks (no official server exists before 1.2.5
-to make them): McRegion in the CI tests, Alpha in the size benchmarks. Bedrock Edition worlds
-are not supported.
+This page lists which Dragon Backup jar to use for each Minecraft version and mod loader.
+To find your Minecraft version and loader, see [installing](install.md). In the tables,
+"Also tested on" lists the versions each jar is tested on besides the one it was built for,
+and `<version>` in a jar's name is Dragon Backup's own version, such as `1.0.0`.
 
 ## Fabric (Fabric Loader + Fabric API)
 
@@ -107,4 +85,28 @@ none and does not wait for the disk (see [mod architecture](mod-architecture.md#
 
 Every jar is also the [command-line tool](command-line.md) (`java -jar` on any mod jar),
 which needs only Java 8 or newer. It backs up, restores, imports and validates worlds of the
-formats above without a running game, including worlds of versions no jar runs on.
+formats below without a running game, including worlds of versions no jar runs on.
+
+## World formats
+
+Whichever jar runs it, the backup engine stores Java Edition worlds this way:
+
+- **Region files**, Anvil (`.mca`, Minecraft 1.2 and later) and McRegion (`.mcr`, Beta 1.3
+  to 1.1), are stored chunk by chunk, as diffs of each chunk's previous version.
+- **Older worlds** (Alpha to Beta 1.2) keep each chunk in a file of its own, and are stored
+  as files, each as a diff of its previous version.
+- **Everything else** in a world or game folder is stored as files.
+
+Tested: chunks saved by Minecraft itself, from 1.5.2 to 26.3, in the CI tests, and McRegion
+and Alpha worlds converted from real 1.7.10 chunks (no official server exists before 1.2.5
+to make them): McRegion in the CI tests, Alpha in the size benchmarks. Bedrock Edition worlds
+are not supported.
+
+## How the versions are tested
+
+For developers adding a version: the CI matrix in `.github/workflows/build.yml` is the
+source of these tables. Every jar declares its range in its mod metadata (`minecraft_range`,
+and for Forge and NeoForge the oldest loader build, `loader_min`). The server and
+singleplayer tests run each jar at both ends of its range (`tested_versions`; see
+[testing](testing.md)), and `tests/ci/test_harness_versions.py` checks that the matrix
+entries agree with each other.

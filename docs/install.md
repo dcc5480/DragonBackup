@@ -76,7 +76,8 @@ from then on; `/dragonbackup start` backs it up now. See [using Dragon Backup](g
 
 The first start creates Dragon Backup's settings file, `config/dragonbackup/dragonbackup.json`
 in the game folder (on Bukkit, `plugins/DragonBackup/dragonbackup.json`), with every setting
-at its default. Nearly everything can be changed there: where backups go, how often they run,
-who may use them, how much of the computer they use. See [settings](settings.md).
+at its default. You can change nearly everything there: where backups are kept, how often
+they run, who may use them, and how much processing power and memory they use. See
+[settings](settings.md).
 
 If `/dragonbackup` does not appear, see [troubleshooting](troubleshooting.md).

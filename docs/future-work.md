@@ -384,7 +384,7 @@ names what does not. Beyond that:
 `mirrorFolders` and `backup --mirror` keep a second, complete copy of each store elsewhere,
 brought up to date after each backup (guide.md "Mirrors", java-engine.md). Beyond that:
 
-- **Repairing the store from its mirror.** The rolling check (`mirrorVerifyHours`) repairs the
+- **Repairing the store from its mirror.** The rolling check (`mirrorCheckEvery`) repairs the
   mirror from the store, copying only what passes its check, and reports damage found in the
   store, which the mirror keeps a sound copy of; putting that copy back in the store is by
   hand (restore from the mirror, or use it as the store). A `recover --from-mirror` that

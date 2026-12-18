@@ -1,8 +1,9 @@
 # What is backed up
 
-What Dragon Backup backs up and leaves out, how to change that with rules, what stays out
-of sight in a store's private part, and what to think about before sharing backups or
-restoring someone else's.
+This page explains what Dragon Backup backs up and what it leaves out, and how to change
+that with rules. It also covers the private part of your backups, which keeps personal
+details out of sight, and what to think about before you share your backups or restore
+someone else's.
 
 ## Worlds and the game folder
 

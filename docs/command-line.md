@@ -21,16 +21,16 @@ explained in the [guide](guide.md#words-used-here).
 
 | Option | What it does |
 |---|---|
-| `--store STORE` | The store to use (default: `./dragon_backups`) |
-| `-q`, `--quiet` | Print only results, warnings and errors. Errors are printed even then. |
+| `--store FOLDER` | The folder holding the backups to use, called a store (default: `./dragon_backups`) |
+| `-q`, `--quiet` | Leave out progress lines and informational messages. Results, warnings and errors are still printed. |
 | `--threads N` | Worker threads (default: the number of CPU cores, at most 8) |
-| `--priority P` | `normal`, `below-normal` or `lowest`: the priority of the engine's threads, where the system honors Java's thread priorities (Windows; elsewhere, start the tool under `nice`) |
+| `--priority P` | `normal`, `below-normal` or `lowest`: the priority of the engine's threads. Only Windows uses it; Linux and macOS ignore it, so there, start the tool with `nice` instead (`nice -n 19 dragonbackup ...`). |
 
-In a terminal, commands that take a while show a progress line: the share done and, after a
-few seconds, the time left. Commands that edit a store show one line per stage, such as
+In a terminal, commands that take a while show a progress line: how far along they are (as
+a percentage) and, after a few seconds, the time left. Commands that edit a store show one line per stage, such as
 `Searching`, `Deleting` and `Compacting`. The line is not written when the output goes to a
 file or another program. An option the command does not know is refused (exit status 2), so a
-mistyped one never goes unnoticed.
+mistyped option never goes unnoticed.
 
 ## Stores
 
@@ -43,7 +43,7 @@ A store is the folder holding one world's backups: `store.db` (the stored data) 
 [Files and folders](files.md) shows the rest of the layout.
 
 Commands that only look at a store or restore from it (`list`, `info`, `stats`, `verify`,
-`validate`, `find` and the restores) never change it. A store from an older version is read
+`validate`, `find`, `restore`, `restore-files` and `restore-chunks`) never change it. A store from an older version is read
 as it is, not upgraded, and a store on read-only media can be read. The one exception:
 `restore` writes its lines into the store's log, if the store has a log folder.
 

@@ -1,8 +1,8 @@
 # Where backups are kept
 
-Where Dragon Backup keeps backups, how much space they take, how to keep a second copy,
-and what happens when a disk is nearly full. [Files and folders](files.md) lists every file
-Dragon Backup writes.
+This page explains where Dragon Backup keeps your backups, how much space they take, how to
+keep a second copy on another drive, and what happens when a disk is nearly full. The
+[files and folders](files.md) page lists every file Dragon Backup makes.
 
 ## Where backups are kept
 
@@ -127,13 +127,13 @@ backups and restores that failed, are there to find out what happened if the sto
   backups since added. One that cannot be brought up to date (a drive not connected, a share
   that is down) is a warning in chat; the backup still succeeds, and the next backup catches
   the mirror up.
-- **It is checked**, a little after each sync, so that all of it is checked about once a
-  day (`mirrorVerifyHours`) without one long check: every stored chunk and file version
-  rebuilt and compared with the hash recorded when it was backed up, every snapshot's
-  references looked up, and, once per round, its snapshot files, logs, status files and copy
-  index compared with the store's. A sync after a long pause checks at most a quarter of the
-  mirror; data added or changed since is checked when the round reaches it, within about a
-  day. A copy that no longer reads is replaced by the one that does, and one that
+- **It is checked**, a part after each sync, so that all of it is checked once every 24
+  backups (`mirrorCheckEvery`) without one long check: every stored chunk and file version
+  rebuilt and compared with the hash recorded when it was backed up, the versions it holds
+  compared with the store's so that none is missing, and, once per round, its snapshot
+  files, logs, status files and copy index compared with the store's. Each part is the same
+  size however long since the last; data added or changed since is checked when the round
+  reaches it, within one round. A copy that no longer reads is replaced by the one that does, and one that
   differs while both read is reported and left as it is on both sides, as nothing says which
   is sound. A damaged mirror is a warning in chat, and the next sync copies the
   store's data over the damage, but only data that passes the store's own check, so damage

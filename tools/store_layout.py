@@ -128,7 +128,7 @@ META = {
     'mirror_of': "A mirror's: the store_id of the store it mirrors.",
     'mirror_state': "A mirror's: what its last whole sync reached (change mark, format, highest rowid of each table).",
     'mirror_verified': "A mirror's: when its rolling check last ended a pass through all of it, and what the pass found.",
-    'mirror_check': "A mirror's: where its rolling check is (the region file or file, and the snapshot, each cursor last checked), how far ahead of or behind its pace each is, the keys to check again after a sync repaired them, and the pass's start and problems so far.",
+    'mirror_check': "A mirror's: where its rolling check is (the region file or file each cursor last checked, the main part's and the private part's), the keys to check again after a sync repaired them, and the pass's start and problems so far.",
 }
 # Paths in the backup folder and the mirror, with names made general (see general()).
 PATHS = {
@@ -440,9 +440,9 @@ def make_stores(work: Path) -> dict:
             run('--store', backups / 'world', 'note', '1', 'A note')
             run('--store', backups / 'world', 'delete', '1', '--confirm')
         if step == 2:
-            mirror_args += ['--verify-every-hours', '24']
-        # All of the mirror checked in one sync: a pass ends, so mirror_verified is written too.
-        run(*mirror_args, jvm=('-Ddragonbackup.mirrorCheckMaxShare=1',))
+            # All of the mirror checked in one sync: a pass ends, so mirror_verified is written too.
+            mirror_args += ['--check-every', '1']
+        run(*mirror_args)
     shutil.rmtree(work / 'copy')
     world_store, env_store = backups / 'world', backups / '_environments' / 'server'
     # PATHS says each mirror is its store but for some status files: so it must be.

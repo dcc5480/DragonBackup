@@ -15,34 +15,8 @@ from make_store_fixture import UUID, write_world
 from test_private_store import bytes_tree
 
 OWN_KEYS = ('mirror_of', 'mirror_state', 'mirror_verified', 'mirror_check')
-# The rolling mirror check takes all of a mirror in one sync (it takes at most a quarter by default).
-WHOLE = ('-Ddragonbackup.mirrorCheckMaxShare=1',)
-
-
-def check_from_the_start(mirror):
-    """The mirror's rolling check starts a new pass at its next sync (as for a new mirror)."""
-    conn = sqlite3.connect(mirror / 'store.db')
-    try:
-        conn.execute("DELETE FROM store_meta WHERE key IN ('mirror_check', 'mirror_verified')")
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def a_day_later(mirror):
-    """As if the mirror's last check slice was a day ago, and checked no more than its share:
-    its next one takes all a slice may (at least one region file or file)."""
-    import json
-    conn = sqlite3.connect(mirror / 'store.db')
-    try:
-        state = json.loads(conn.execute("SELECT value FROM store_meta WHERE key = 'mirror_check'").fetchone()[0])
-        state['at'] = '2020-01-01T00:00:00Z'
-        for cursor in ('rows', 'private_rows', 'snapshots'):
-            state.get(cursor, {}).pop('credit', None)
-        conn.execute("UPDATE store_meta SET value = ? WHERE key = 'mirror_check'", (json.dumps(state),))
-        conn.commit()
-    finally:
-        conn.close()
+# The rolling mirror check takes all of a mirror at each sync (a 24th by default).
+WHOLE = ('--check-every', '1')
 
 
 def backup(store, world, mirrors, *extra):
@@ -344,10 +318,9 @@ def test_mod_mirror_syncs_the_stores_a_mod_names(tmp_path):
     same_store(env, tmp_path / 'mirrors' / '_environments' / 'pack')
 
 
-def test_mod_mirror_checks_each_mirror_once_in_a_while(tmp_path):
-    """mod-mirror --verify-every-hours: each sync checks a share of the mirror (here all of it
-    at once: WHOLE), a new mirror's first sync too; a sync right after the last checks nothing
-    (its share is the time since over 24 hours). A damaged mirror (a stored chunk's bytes
+def test_mod_mirror_checks_each_mirror(tmp_path):
+    """mod-mirror --check-every N: each sync checks an Nth of the mirror (here all of it at
+    once: WHOLE), a new mirror's first sync too. A damaged mirror (a stored chunk's bytes
     changed in the mirror alone) is reported as damaged by the check that reaches it, with
     the store's copy found sound; the next sync then compares it whole, copies the store's
     rows over the damage and checks what was damaged again: sound. The logs, which record no
@@ -368,8 +341,8 @@ def test_mod_mirror_checks_each_mirror_once_in_a_while(tmp_path):
     notify = tmp_path / 'notify.json'
 
     def mod_mirror():
-        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--verify-every-hours', '24',
-                   '--notify-failure-path', str(notify), jvm_args=WHOLE)
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), *WHOLE,
+                   '--notify-failure-path', str(notify))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         [m] = json.loads(notify.read_text())['mirrors']
         assert m['ok'], m
@@ -377,8 +350,6 @@ def test_mod_mirror_checks_each_mirror_once_in_a_while(tmp_path):
 
     first = mod_mirror()
     assert first.get('verified') is True and 'damaged' not in first and 'pass through the whole mirror ended' in first['checked'], first
-    again = mod_mirror()
-    assert 'verified' not in again and 'damaged' not in again, again
     mirror_db = mirrors / 'World' / 'store.db'
     conn = sqlite3.connect(mirror_db)
     try:
@@ -396,7 +367,6 @@ def test_mod_mirror_checks_each_mirror_once_in_a_while(tmp_path):
         conn.commit()
     finally:
         conn.close()
-    check_from_the_start(mirrors / 'World')
     third = mod_mirror()
     assert third.get('verified') is False and "the store's copy is undamaged" in third.get('damaged', ''), third
     assert 'notify/dragonbackup_notify_2.json: damaged in the mirror, replaced by the store\'s' in third.get('files', ''), third
@@ -412,13 +382,12 @@ def test_mod_mirror_checks_each_mirror_once_in_a_while(tmp_path):
     same_store(store, mirrors / 'World')
 
 
-def test_the_mirror_check_goes_through_the_mirror_a_share_at_a_time(tmp_path):
-    """With at most 0.1% of the mirror per sync (so one region file or file: a store's
-    database has pages of 64 KiB, more than this one's data), and each sync a day after the last (so each takes all a sync
-    may), a pass through the mirror takes several syncs, each saying what it checked, and
-    ends verified. Data a backup adds after that is checked by the next
-    pass: a new chunk version damaged in the mirror alone is found within one pass, and the
-    sync after repairs it."""
+def test_the_mirror_check_goes_through_the_mirror_a_part_at_a_time(tmp_path):
+    """With a thousandth of the mirror per sync (so one region file or file: a store's
+    database has pages of 64 KiB, more than this one's data), a pass through the mirror takes
+    several syncs, each saying what it checked, and ends verified. Data a backup adds after
+    that is checked by the next pass: a new chunk version damaged in the mirror alone is found
+    within one pass, and the sync after repairs it."""
     import json
     world = tmp_path / 'World'
     write_world(world, 0)
@@ -428,10 +397,8 @@ def test_the_mirror_check_goes_through_the_mirror_a_share_at_a_time(tmp_path):
     notify = tmp_path / 'notify.json'
 
     def mod_mirror():
-        if (mirror / 'store.db').exists():
-            a_day_later(mirror)
-        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--verify-every-hours', '24',
-                   '--notify-failure-path', str(notify), jvm_args=('-Ddragonbackup.mirrorCheckMaxShare=0.001',))
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--check-every', '1000',
+                   '--notify-failure-path', str(notify))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         [m] = json.loads(notify.read_text())['mirrors']
         assert m['ok'], m
@@ -462,6 +429,45 @@ def test_the_mirror_check_goes_through_the_mirror_a_share_at_a_time(tmp_path):
     assert "the store's copy is undamaged" in found.get('damaged', ''), found
     repair = mod_mirror()
     assert 'compared whole' in repair['message'] and 'damaged' not in repair, repair
+    assert cli('--store', str(mirror), 'verify', 'all', '--deep').returncode == 0
+    same_store(store, mirror)
+
+
+def test_the_mirror_check_finds_versions_missing_from_the_mirror(tmp_path):
+    """Rows the mirror lacks fail no hash (nothing is there to rebuild): the check compares
+    each region file's and file's index with the store's and reports a version the store
+    holds that the mirror is missing, or records otherwise; the next sync compares the mirror
+    whole and copies it back, and the check after finds nothing."""
+    import json
+    world = tmp_path / 'World'
+    write_world(world, 0)
+    store, mirrors = tmp_path / 'backups' / 'World', tmp_path / 'mirrors'
+    mirror = mirrors / 'World'
+    backup(store, world, [])
+    notify = tmp_path / 'notify.json'
+
+    def mod_mirror():
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), *WHOLE,
+                   '--notify-failure-path', str(notify))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        [m] = json.loads(notify.read_text())['mirrors']
+        assert m['ok'], m
+        return m
+
+    assert mod_mirror().get('verified') is True
+    conn = sqlite3.connect(mirror / 'store.db')
+    try:
+        # A full version no diff is based on: nothing else fails with it.
+        conn.execute('DELETE FROM chunks WHERE rowid = (SELECT max(rowid) FROM chunks)')
+        conn.commit()
+    finally:
+        conn.close()
+    found = mod_mirror()
+    damaged = found.get('damaged', '')
+    assert found.get('verified') is False and damaged.startswith('1 stored version damaged or missing (chunk '), found
+    assert 'missing (the store has it)' in damaged and "the store's copy is undamaged" in damaged, found
+    repair = mod_mirror()
+    assert 'compared whole' in repair['message'] and 'damaged' not in repair and repair.get('verified') is True, repair
     assert cli('--store', str(mirror), 'verify', 'all', '--deep').returncode == 0
     same_store(store, mirror)
 
@@ -523,11 +529,10 @@ def test_the_check_compares_snapshot_files_and_keeps_the_sound_copy(tmp_path):
     mirror = mirrors / 'World'
 
     def check():
-        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), '--verify-every-hours', '24',
-                   '--notify-failure-path', str(notify), jvm_args=WHOLE)
+        proc = cli('mod-mirror', '--store-path', str(store), '--mirror', str(mirrors), *WHOLE,
+                   '--notify-failure-path', str(notify))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         [m] = json.loads(notify.read_text())['mirrors']
-        check_from_the_start(mirror)  # a new pass, which compares the files first, next time
         return m
 
     def damage(path, at, new=None):

@@ -940,11 +940,11 @@ final class ModCommands {
     // ------------------------------------------------------------------------------
 
     /**
-     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--verify-every-hours H]
+     * mod-mirror --store-path STORE [--environment-store-path STORE] --mirror DIR... [--check-every N]
      * [--notify-failure-path FILE]: brings the mirrors of a world's stores (or an environment
      * store's alone, without --store-path) up to date, after a backup and apart from it (the
-     * mods run it in the background, at low priority), then checks a share of each (MirrorCheck:
-     * all of it about once every H hours). Writes {"status": "success", "mirrors": [{path, ok,
+     * mods run it in the background, at low priority), then checks an Nth of each (MirrorCheck:
+     * all of it once every N syncs). Writes {"status": "success", "mirrors": [{path, ok,
      * message, checked?, verified?, damaged?}]} to the notification file; exits 0 even if a
      * mirror fails (each says why).
      */
@@ -957,8 +957,8 @@ final class ModCommands {
             throw new Main.UsageException("mod-mirror needs --store-path or --environment-store-path");
         }
         Log.setup(logStore, "mod-mirror");
-        double verifyEveryHours = a.one("--verify-every-hours") != null ? Double.parseDouble(a.one("--verify-every-hours")) : 0;
-        List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore, verifyEveryHours, threads);
+        int checkEvery = a.one("--check-every") != null ? Integer.parseInt(a.one("--check-every")) : 0;
+        List<Map<String, Object>> mirrors = Main.syncMirrors(a.all("--mirror"), store, environmentStore, checkEvery, threads);
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("status", "success");
         n.put("timestamp", Orphans.now());

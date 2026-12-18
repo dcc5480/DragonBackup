@@ -264,10 +264,10 @@ public class DragonBackupConfig {
     // relative to the game folder, or elsewhere in a folder per game as backupStore is. A mirror
     // that cannot be updated (a drive not connected) is a warning; the next backup catches up.
     public java.util.List<String> mirrorFolders = new java.util.ArrayList<String>();
-    // Each mirror is checked all through about once every this many hours, a share after each
-    // sync, in the background (as verify all --deep: every stored version rebuilt and checked
-    // against its recorded hash, and every snapshot's references); 0: never.
-    public int mirrorVerifyHours = 24;
+    // Each mirror is checked all through once every this many backups, a part after each
+    // (with 24, a 24th), in the background: every stored version rebuilt and checked against
+    // its recorded hash, as verify all --deep does, and none the store holds missing; 0: never.
+    public int mirrorCheckEvery = 24;
     // After a backup, in the background at low priority: the jar entries it kept as they are in
     // the jar (those the store had no older version of) are stored decompressed instead, about
     // 15% less space for a large modpack's game folder; restoring those jars then takes longer

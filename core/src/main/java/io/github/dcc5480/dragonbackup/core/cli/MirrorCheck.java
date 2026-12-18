@@ -1,7 +1,6 @@
 package io.github.dcc5480.dragonbackup.core.cli;
 
 import io.github.dcc5480.dragonbackup.core.snapshot.RollingCheck;
-import io.github.dcc5480.dragonbackup.core.snapshot.Verifier;
 import io.github.dcc5480.dragonbackup.core.store.BackupStore;
 import io.github.dcc5480.dragonbackup.core.store.MirrorSync;
 import io.github.dcc5480.dragonbackup.core.store.PrivateData;
@@ -12,7 +11,6 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -20,43 +18,27 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A mirror's rolling check (mod-mirror --verify-every-hours H), after each sync: a share of
- * the mirror checked each time, so that it is all checked about once every H hours of syncs,
- * in pieces. Three cursors go through it, each its own share of the pass:
- * <ul>
- * <li>the stored data (RollingCheck: every stored version of a slice of the region files and
- * files rebuilt and checked against its recorded hash; no manifests needed), by stored bytes;
- * <li>the private part's stored data, the same way;
- * <li>the snapshots, by number: every version each one names is there (Verifier, not deep:
- * the reference check, which reads the snapshot's manifest).
- * </ul>
- * The share is the time since the last slice over H, at most {@link #maxShare} (a sync after a
- * long pause checks no more than that); what a slice checks beyond its share (it checks whole
- * region files and files) is taken from the next ones, what it checks short of it is added to
- * the next. New data is checked as its cursor reaches it, as is data changed in place: within
- * about a pass. A cursor that reaches the end waits for the others; then the pass is done
- * ({@link MirrorSync#VERIFIED_KEY}), and the next slice starts a new one by comparing the
- * snapshot files, logs and copy index with the store's (MirrorSync.compareFiles).
+ * A mirror's rolling check (mod-mirror --check-every N), after each sync: an Nth of the mirror
+ * checked each time, so that it is all checked once every N syncs, as the rolling read reads
+ * a world's files again an Nth at each backup. Two cursors go through it, each its own Nth of
+ * the pass: the stored data, and the private part's. Each slice (RollingCheck) takes whole
+ * region files and files, by stored bytes: every stored version rebuilt and checked against
+ * its recorded hash, and the index compared with the store's, so that a version the store
+ * holds is neither missing nor recorded otherwise (no manifests needed). New data is checked
+ * as its cursor reaches it, as is data changed in place: within a pass. A cursor that reaches
+ * the end waits for the other; then the pass is done ({@link MirrorSync#VERIFIED_KEY}), and
+ * the next slice starts a new one by comparing the snapshot files, logs and copy index with
+ * the store's (MirrorSync.compareFiles).
  *
  * <p>A slice that finds damage clears the mirror's sync state, so the next sync compares it
- * whole and copies the store's sound rows over it; the slice after that checks those keys and
- * snapshots again first, once. The first failing version is checked in the store too, to say
- * whether the store's copy is sound. State: {@link MirrorSync#CHECK_KEY} in the mirror.
+ * whole and copies the store's sound rows over it (each checked by its hash first); the slice
+ * after that checks those keys again first, once. The first failing version is checked in the
+ * store too, to say whether the store's copy is sound. State: {@link MirrorSync#CHECK_KEY} in
+ * the mirror.
  */
 final class MirrorCheck {
-    /** The most of the mirror one slice checks (system property dragonbackup.mirrorCheckMaxShare, 0.25 by default). */
-    static double maxShare() {
-        try {
-            double v = Double.parseDouble(System.getProperty("dragonbackup.mirrorCheckMaxShare", "0.25"));
-            return v > 0 && v <= 1 ? v : 0.25;
-        } catch (NumberFormatException e) {
-            return 0.25;
-        }
-    }
-
     private static final String ROWS = "rows";
     private static final String PRIVATE_ROWS = "private_rows";
-    private static final String SNAPSHOTS = "snapshots";
     private static final String PASS = "pass";
     private static final String RECHECK = "recheck";
 
@@ -75,8 +57,8 @@ final class MirrorCheck {
     private MirrorCheck() {
     }
 
-    /** One slice of the mirror's check; null if another sync or check holds it. */
-    static Outcome run(Path store, Path mirror, double periodHours, int threads) throws IOException {
+    /** One slice of the mirror's check, an every-th of it; null if another sync or check holds it. */
+    static Outcome run(Path store, Path mirror, int every, int threads) throws IOException {
         try (Closeable lock = BackupStore.writeLock(mirror, false)) {
             if (lock == null) {
                 return null;
@@ -85,25 +67,21 @@ final class MirrorCheck {
             Instant now = Instant.now();
             Map<String, Object> state;
             List<String> problems = new ArrayList<>();
-            String[] firstBadRow = null;
-            boolean firstBadPrivate = false;
-            Integer firstBadSnapshot = null;
+            String[] firstBad = null;
+            Boolean storeSound = null;
             Map<String, Object> recheckNext = new LinkedHashMap<>();
             List<String> done = new ArrayList<>();
             long bytes = 0;
             int keys = 0;
-            int snapshots = 0;
-            try (BackupStore m = BackupStore.openReadOnly(mirror)) {
+            try (BackupStore m = BackupStore.openReadOnly(mirror); BackupStore s = BackupStore.openReadOnly(store)) {
                 state = parse(m.meta(MirrorSync.CHECK_KEY));
-                double share = share(state, now, periodHours);
                 if (!(state.get(PASS) instanceof Map)) {
                     Map<String, Object> pass = new LinkedHashMap<>();
                     pass.put("started", now.toString());
                     pass.put("problems", 0);
                     state.put(PASS, pass);
-                    for (String c : new String[]{ROWS, PRIVATE_ROWS, SNAPSHOTS}) {
-                        state.remove(c);
-                    }
+                    state.remove(ROWS);
+                    state.remove(PRIVATE_ROWS);
                     try {
                         out.fileNotes.addAll(MirrorSync.compareFiles(store, mirror));
                     } catch (IOException | RuntimeException e) {
@@ -116,7 +94,12 @@ final class MirrorCheck {
                     Map<String, Object> cursor = map(state.get(part));
                     state.put(part, cursor);
                     boolean isPrivate = part.equals(PRIVATE_ROWS);
-                    if (isPrivate && !Files.isDirectory(PrivateData.store(mirror))) {
+                    boolean mirrorHas = !isPrivate || Files.isDirectory(PrivateData.store(mirror));
+                    boolean storeHas = !isPrivate || Files.isDirectory(PrivateData.store(store));
+                    if (!mirrorHas) {
+                        if (storeHas && !Boolean.TRUE.equals(cursor.get("done"))) {
+                            problems.add("private: the mirror has no private part, and the store has one");
+                        }
                         cursor.put("done", true);
                         continue;
                     }
@@ -124,23 +107,22 @@ final class MirrorCheck {
                     if (Boolean.TRUE.equals(cursor.get("done")) && again.isEmpty()) {
                         continue;
                     }
-                    BackupStore s = isPrivate ? PrivateData.openReadOnly(m) : m;
+                    BackupStore mp = isPrivate ? PrivateData.openReadOnly(m) : m;
+                    BackupStore sp = null;
                     try {
-                        double budget = Boolean.TRUE.equals(cursor.get("done")) ? 0
-                                : budget(cursor, share, s.usedDatabaseBytes());
-                        if (budget <= 0 && again.isEmpty()) {
-                            cursor.put("credit", budget);  // ahead of its pace: nothing this time
-                            continue;
-                        }
-                        RollingCheck.Slice slice = RollingCheck.check(s, RollingCheck.keys(s), (String) cursor.get("after"), budget, again, threads);
+                        sp = !storeHas ? null : isPrivate ? PrivateData.openReadOnly(s) : s;
+                        // Compared with the rows the sync read of the store (a backup may have
+                        // added more since); not at all if the store has changed in place since.
+                        Map<String, Long> upTo = sp == null ? null : MirrorSync.syncedRowids(mp, sp);
+                        double budget = Boolean.TRUE.equals(cursor.get("done")) ? 0 : Math.ceil((double) mp.usedDatabaseBytes() / every);
+                        RollingCheck.Slice slice = RollingCheck.check(mp, upTo == null ? null : sp, upTo, RollingCheck.keys(mp, upTo == null ? null : sp),
+                                (String) cursor.get("after"), budget, again, threads);
                         if (!Boolean.TRUE.equals(cursor.get("done"))) {
                             if (slice.last != null) {
                                 cursor.put("after", slice.last);
                             }
-                            cursor.put("credit", budget - slice.bytes);
                             if (slice.reachedEnd) {
                                 cursor.put("done", true);
-                                cursor.remove("credit");
                             }
                         }
                         bytes += slice.bytes;
@@ -158,85 +140,22 @@ final class MirrorCheck {
                         if (!next.isEmpty()) {
                             recheckNext.put(part, next);
                         }
-                        if (firstBadRow == null && slice.first != null) {
-                            firstBadRow = slice.first;
-                            firstBadPrivate = isPrivate;
+                        if (firstBad == null && slice.first != null) {
+                            firstBad = slice.first;
+                            // Is the store's copy sound? (No store part: it has none.)
+                            try {
+                                storeSound = sp != null && RollingCheck.problemIn(sp, firstBad) == null;
+                            } catch (RuntimeException e) {
+                                storeSound = false;
+                            }
                         }
                     } finally {
                         if (isPrivate) {
-                            s.close();
-                        }
-                    }
-                }
-                // The snapshots' references.
-                Map<String, Object> cursor = map(state.get(SNAPSHOTS));
-                state.put(SNAPSHOTS, cursor);
-                List<Integer> again = new ArrayList<>();
-                for (Object v : list(recheck.get(SNAPSHOTS))) {
-                    if (v instanceof Number) {
-                        again.add(((Number) v).intValue());
-                    }
-                }
-                List<Integer> versions = m.snapshotVersions();
-                List<Integer> toCheck = new ArrayList<>();
-                for (int v : again) {
-                    if (versions.contains(v)) {
-                        toCheck.add(v);
-                    }
-                }
-                int fromAgain = toCheck.size();
-                double budget = 0;
-                if (!Boolean.TRUE.equals(cursor.get("done"))) {
-                    budget = budget(cursor, share, versions.size());
-                    Object after = cursor.get("after");
-                    int i = 0;
-                    while (i < versions.size() && after instanceof Number && versions.get(i) <= ((Number) after).intValue()) {
-                        i++;
-                    }
-                    int taken = 0;
-                    while (i < versions.size() && taken < budget) {
-                        toCheck.add(versions.get(i++));
-                        taken++;
-                    }
-                    if (taken > 0) {
-                        cursor.put("after", toCheck.get(toCheck.size() - 1));
-                    }
-                    cursor.put("credit", budget - taken);
-                    if (i >= versions.size()) {
-                        cursor.put("done", true);
-                        cursor.remove("credit");
-                    }
-                }
-                if (!toCheck.isEmpty()) {
-                    Verifier verifier = new Verifier(m, threads);
-                    List<Integer> next = new ArrayList<>();
-                    try {
-                        for (int n = 0; n < toCheck.size(); n++) {
-                            int v = toCheck.get(n);
-                            String problem;
-                            try {
-                                Verifier.Result r = verifier.verify(v, false);
-                                problem = r.valid() ? null : !r.mismatches.isEmpty() ? "damaged: " + r.mismatches.get(0)
-                                        : "missing: " + r.missing.get(0);
-                            } catch (IOException | RuntimeException e) {
-                                problem = e.getMessage() == null ? e.toString() : e.getMessage();
-                            }
-                            snapshots++;
-                            if (problem != null) {
-                                problems.add("snapshot " + v + " " + problem);
-                                if (firstBadSnapshot == null) {
-                                    firstBadSnapshot = v;
-                                }
-                                if (n >= fromAgain) {
-                                    next.add(v);
-                                }
+                            mp.close();
+                            if (sp != null) {
+                                sp.close();
                             }
                         }
-                    } finally {
-                        verifier.close();
-                    }
-                    if (!next.isEmpty()) {
-                        recheckNext.put(SNAPSHOTS, next);
                     }
                 }
             } catch (IOException | RuntimeException e) {
@@ -246,13 +165,10 @@ final class MirrorCheck {
             if (bytes > 0 || keys > 0) {
                 done.add(keys + " region file" + (keys == 1 ? "" : "s") + " and files (" + FileOps.formatBytes(bytes) + " stored)");
             }
-            if (snapshots > 0) {
-                done.add(snapshots + " snapshot" + (snapshots == 1 ? "'s" : "s'") + " references");
-            }
             Map<String, Object> pass = map(state.get(PASS));
             int passProblems = (pass.get("problems") instanceof Number ? ((Number) pass.get("problems")).intValue() : 0) + problems.size();
             pass.put("problems", passProblems);
-            boolean passEnded = state.containsKey(PASS) && isDone(state, ROWS) && isDone(state, PRIVATE_ROWS) && isDone(state, SNAPSHOTS);
+            boolean passEnded = state.containsKey(PASS) && isDone(state, ROWS) && isDone(state, PRIVATE_ROWS);
             if (!recheckNext.isEmpty()) {
                 state.put(RECHECK, recheckNext);
             }
@@ -265,29 +181,6 @@ final class MirrorCheck {
                 out.verified = false;
             }
             out.checked = done.isEmpty() ? null : "checked " + String.join(", ", done);
-            Boolean storeSound = null;
-            if (firstBadRow != null || firstBadSnapshot != null) {
-                try (BackupStore s = BackupStore.openReadOnly(store)) {
-                    if (firstBadRow != null) {
-                        if (firstBadPrivate) {
-                            try (BackupStore p = PrivateData.openReadOnly(s)) {
-                                storeSound = RollingCheck.problemIn(p, firstBadRow) == null;
-                            }
-                        } else {
-                            storeSound = RollingCheck.problemIn(s, firstBadRow) == null;
-                        }
-                    } else {
-                        Verifier verifier = new Verifier(s, threads);
-                        try {
-                            storeSound = s.snapshotVersions().contains(firstBadSnapshot) && verifier.verify(firstBadSnapshot, false).valid();
-                        } finally {
-                            verifier.close();
-                        }
-                    }
-                } catch (IOException | RuntimeException e) {
-                    storeSound = false;
-                }
-            }
             state.put("at", now.toString());
             try (BackupStore m = BackupStore.open(mirror)) {
                 m.setMeta(MirrorSync.CHECK_KEY, Json.write(state, false));
@@ -315,27 +208,6 @@ final class MirrorCheck {
             }
             return out;
         }
-    }
-
-    /** This slice's share of the pass: the time since the last slice over the period, at most maxShare (all of it for a new mirror's first). */
-    static double share(Map<String, Object> state, Instant now, double periodHours) {
-        double max = maxShare();
-        Object at = state.get("at");
-        if (!(at instanceof String)) {
-            return max;
-        }
-        try {
-            double hours = Duration.between(Instant.parse((String) at), now).toMillis() / 3_600_000.0;
-            return Math.max(0, Math.min(max, hours / periodHours));
-        } catch (RuntimeException e) {
-            return max;
-        }
-    }
-
-    /** What a cursor may check now: its share of total and what it carries, at most maxShare of total. */
-    private static double budget(Map<String, Object> cursor, double share, double total) {
-        double credit = cursor.get("credit") instanceof Number ? ((Number) cursor.get("credit")).doubleValue() : 0;
-        return Math.min(credit + share * total, maxShare() * total);
     }
 
     private static boolean isDone(Map<String, Object> state, String cursor) {

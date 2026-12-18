@@ -1,8 +1,9 @@
 # Settings
 
-Every setting Dragon Backup has, what it does and its default. The defaults suit most
-players; this page is for changing where backups go, how often they run, who may use them,
-and how much of the computer they use.
+The settings file lets you customize how Dragon Backup works. The defaults suit most
+players, but you can change where backups are kept, how often they run, who may use them,
+and how much processing power and memory they use. This page lists every setting with its
+default.
 
 ## The settings file
 
@@ -16,20 +17,21 @@ Some things are set with commands instead and kept elsewhere: a world's schedule
 (`/dragonbackup schedule`), quiet scheduled backups (`/dragonbackup quiet`), each player's
 progress bar (`/dragonbackup progress`) and permission levels (`/dragonbackup op`). What
 backups leave out is set with [rules](what-is-backed-up.md#leaving-more-out), in plain text
-files beside the settings. [Files and folders](files.md) lists every file.
+files in the same folder as the settings file. The [files and folders](files.md) page lists
+every file Dragon Backup makes.
 
 ## Backups
 
 | Setting | Default | What it does |
 |---|---|---|
 | `backupEnabled` | `true` | `false` turns every backup off, scheduled or asked for. |
-| `schedulerEnabled` | `true` | Whether worlds back up on a schedule unless a world has its own (`/dragonbackup schedule`). |
+| `schedulerEnabled` | `true` | Whether worlds back up on a schedule. `false`: no scheduled backups, except in worlds given a schedule of their own with `/dragonbackup schedule`, which always takes precedence over this setting. |
 | `schedulerIntervalHours` | `1` | Hours of play between scheduled backups, for worlds without a schedule of their own. |
 | `quietScheduledBackups` | `false` | `true`: scheduled backups say nothing when they start and finish; failures and warnings still show. `/dragonbackup quiet on` and `off` change it. |
 | `validate` | `true` | Check each backup against the world before it counts as done ([validation](validation.md)). Turning it off saves a little time and gives up that check. |
-| `readAllFiles` | `false` | `true`: read every file at every backup. By default a file whose size and modification time have not changed is not read again, except in turn: each backup reads the files read longest ago, about 1/24 of those files' bytes, so each is read again about once every 24 backups. Files modified just before the previous backup, and every file after a validation found a difference, are read anyway. |
-| `keepCutOffBackups` | `false` | A backup cut off before it finished (the game or computer stopped): `false` deletes what it wrote, at the next backup. `true` keeps it as a partial snapshot, restored only from the [command line](command-line.md) (`restore --allow-partial`). |
-| `allowBackupsInHardcore` | `false` | Hardcore worlds are not backed up, since a restore would undo a death. `true` allows it. |
+| `readAllFiles` | `false` | `true`: read every file at every backup. By default, a backup skips files whose size and modification time have not changed since the last one, which makes backups much faster. To be safe, every file is still read again about once every 24 backups, a small part at each backup. |
+| `keepCutOffBackups` | `false` | What to do with a backup that was cut off before it finished (because the game or computer stopped). `false`: delete what it wrote, when the next backup runs. `true`: keep it as a partial backup, which can only be restored from the [command line](command-line.md) (`restore --allow-partial`). A partial backup mixes files saved at two different times (from it and from the backup before it), so the world it restores may not be consistent: use it only to rescue something no complete backup has. |
+| `allowBackupsInHardcore` | `false` | Hardcore worlds (detected automatically) are not backed up, since a restore would undo a death. `true` allows it. |
 | `diffThreshold` | `0.5` | A changed chunk or file is stored as a diff only when the diff is smaller than this fraction of it; otherwise it is stored whole. |
 
 ## Where backups go
@@ -37,10 +39,10 @@ files beside the settings. [Files and folders](files.md) lists every file.
 | Setting | Default | What it does |
 |---|---|---|
 | `backupStore` | `"./dragon_backups"` | Where backups are kept, one folder per world. A relative path is inside the game or server folder; an absolute path (another drive, say) must be an existing folder, and each game folder gets a folder of its own in it. Changing it moves the backups the next time a world opens ([storage](storage.md#where-backups-are-kept)). |
-| `tempCopyBase` | `null` (`<backupStore>/.temp-copies`) | Where the world is copied at the start of each backup. On the world's own drive the copy is quicker; on APFS (macOS), Btrfs and XFS it is then instant and takes no space. Elsewhere it needs room for a copy of the world. |
-| `mirrorFolders` | `[]` | Folders that each keep a complete second copy of every store, brought up to date after each backup, in the background ([mirrors](storage.md#mirrors)). Example: `["E:/Backup mirror"]`. |
-| `mirrorVerifyHours` | `24` | Each mirror is checked all through about once every this many hours, a share after each sync: every stored chunk and file version rebuilt and checked against its hash, and every snapshot's references. `0`: never. |
-| `autoPruneTempCopies` | `true` | Delete what failed backups and restores leave behind (temporary copies, what a restore replaced, the old folder after `backupStore` changes) at later backups. `false`: keep it until `/dragonbackup prune orphaned`. |
+| `tempCopyBase` | `<backupStore>/.temp-copies` | Where the world is copied at the start of each backup. It is not in the file until you add it, such as `"tempCopyBase": "D:/temp"`. A copy on the same drive as the world is quicker. On APFS (macOS), Btrfs and XFS it is instant and takes no extra space, because these file systems can make a copy (a "clone") that shares the original's data until either one changes. Elsewhere it needs enough free space for a copy of the world. |
+| `mirrorFolders` | `[]` | Folders that each keep a complete second copy of all your backups, brought up to date in the background after each backup ([mirrors](storage.md#mirrors)). Example: `["E:/Backup mirror"]`. |
+| `mirrorCheckEvery` | `24` | How often each mirror is checked, in backups. The check makes sure the mirror's copy of every backup is complete and undamaged, and damage it finds is repaired from your backups at the next backup. A small part is checked after each backup, so with `24` and hourly backups, the whole mirror is checked once a day. `0`: never check. |
+| `autoPruneTempCopies` | `true` | Delete what failed backups and restores leave behind (temporary copies, what a restore replaced, the old folder after `backupStore` changes) when the next backup runs. `false`: keep it until `/dragonbackup prune orphaned`. |
 | `recompressJars` | `true` | After a backup, in the background, store new mod jars' contents decompressed: about 15% less space for a large modpack's game folder, and restoring those jars takes longer (one large pack: about 20 s instead of 3 s). `false`: keep them as they are; `recompress-jars --undo` on the [command line](command-line.md) reverses what was done. |
 
 ## Who can use it
@@ -52,9 +54,9 @@ See [who can use it](guide.md#who-can-use-it) for what each level allows.
 | `minecraftOpLevels` | `[2, 3, 3, 4, 4]` | The lowest Minecraft operator level that gives each Dragon Backup level, 0 to 4. `-1` or `5` means no operator level reaches that level (nor those above it), so only `/dragonbackup op` gives it. Not used in singleplayer. |
 | `lanGuestLevel` | `0` | The level of players who join a singleplayer world opened to LAN with cheats allowed (`-1`: none). Without cheats they have none. |
 | `notifyOpsOnly` | `true` | Send backup messages only to players with a Dragon Backup level; `false`: to everyone. |
-| `showInitiator` | `true` | `/dragonbackup info` names who asked for each backup. `false`: only whether it was a player, the console or the schedule. The name is recorded either way, in the store's private part. |
-| `chunkRangeBackupLimit` | `32` | The most chunks a side that a level 1 player may back up with `start chunks` (`-1`: no limit). |
-| `chunkRangeRestoreLimit` | `32` | The most chunks a side that a level 3 player may restore with `restore chunks` (`-1`: no limit). |
+| `showInitiator` | `true` | `/dragonbackup info` names who asked for each backup. `false`: only whether it was a player, the console or the schedule. The name is recorded either way, in the backups' [private part](what-is-backed-up.md#the-private-part). |
+| `chunkRangeBackupLimit` | `32` | The largest area a level 1 player may back up with `start chunks`, in chunks along each side: with `32`, up to 32 by 32 chunks. `-1`: no limit. |
+| `chunkRangeRestoreLimit` | `32` | The largest area a level 3 player may restore with `restore chunks`, in chunks along each side: with `32`, up to 32 by 32 chunks. `-1`: no limit. |
 
 ## Restores
 
@@ -62,23 +64,24 @@ See [who can use it](guide.md#who-can-use-it) for what each level allows.
 |---|---|---|
 | `reopenWorldAfterRestore` | `true` | Singleplayer: open the world again after a restore. `false`: stay on the title screen. |
 | `backupAllWorldsBeforeEnvironmentRestore` | `true` | Back up every world in `saves/` before the game folder is restored, in case the older mods change them. |
-| `restoreOutsideLinks` | `"off"` | Symbolic links in a backup that lead outside the restored folder. `"off"`: such a restore is refused, naming them. `"ignore"`: restored without them. `"on"`: made again too; only for your own backups ([links](what-is-backed-up.md#symbolic-links)). |
-| `linkedWorlds` | `"off"` | A world folder that is itself a link to a folder elsewhere. `"off"`: not backed up or restored. `"backup"`: backed up through the link. `"on"`: restored too, into the folder the link leads to. Only for links you made ([links](what-is-backed-up.md#symbolic-links)). |
-| `restoreThroughLinks` | `false` | Links that a `>` rule backs up through: `false` puts a folder of its own in the link's place; `true` restores what the link leads to and keeps the link ([links](what-is-backed-up.md#symbolic-links)). |
+| `restoreOutsideLinks` | `"off"` | What to do when a backup holds symbolic links that lead outside the folder being restored. `"off"`: refuse the restore, and name the links. `"ignore"`: restore everything but those links. `"on"`: restore the links too. Use `"on"` only for backups you made yourself: a link in a backup from someone else could lead the game to any file on your computer, which it would then write into ([links](what-is-backed-up.md#symbolic-links)). |
+| `linkedWorlds` | `"off"` | What to do with a world folder that is itself a link to a folder elsewhere. `"off"`: neither back it up nor restore it. `"backup"`: back it up through the link. `"on"`: also restore it, into the folder the link leads to. Use `"backup"` or `"on"` only for links you made yourself ([links](what-is-backed-up.md#symbolic-links)). |
+| `restoreThroughLinks` | `false` | How to restore a link that a [rule](what-is-backed-up.md#symbolic-links) told backups to follow (a rule starting with `>`). `false`: replace the link with an ordinary folder holding what was backed up. `true`: restore into the folder the link leads to, and keep the link. |
 
-## How much of the computer it uses
+## Performance
 
-Backups run in a separate Java process, the backup engine, started for each backup or
-restore and ended after it.
+Backups and restores are done by a separate Java program, the backup engine, which runs
+only while a backup or restore is in progress. These settings control how much processing
+power and memory it uses.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `backupThreads` | `0` | Threads the engine uses for backups. `0`: a quarter of the computer's cores, from 1 to 4 (1 below 6 cores, 2 with 6-9, 3 with 10-13, 4 with 14 or more), so the game keeps up. More make backups somewhat faster and the game slower while they run; `1` loads the computer least ([lag](troubleshooting.md#lag)). |
-| `restoreThreads` | `0` | Threads the engine uses for restores. `0`: half the cores, at most 8. Nobody plays during a restore, and more threads restore a much-changed world much faster (one test: 136 s with 1 thread, 70 s with 2, 22 s with 8). |
-| `engineMemoryMB` | `1024` | The engine's memory limit, separate from the game's. `0`: Java's default, a quarter of the computer's memory. Most worlds need far less than the default; the largest data file in the world matters more than the world's size (one 8.5 GB modded world backs up at full speed with 1 GB, slowly with 384 MB). A backup that runs out says so in chat and names this setting. |
+| `backupThreads` | `0` | How many threads (processor cores) the engine uses for backups. `0`: use a quarter of the computer's cores, at least 1 and at most 4 (1 below 6 cores, 2 with 6-9, 3 with 10-13, 4 with 14 or more), so the game keeps running smoothly. Using more threads makes backups somewhat faster, but the game may slow down while they run. `1` uses the least processing power ([lag](troubleshooting.md#lag)). |
+| `restoreThreads` | `0` | How many threads the engine uses for restores. `0`: use half the computer's cores, at most 8. Nobody plays during a restore, and more threads restore a much-changed world much faster. In one test on an Apple M3 Pro, restoring a 4.9 GB world in which 76,000 chunks had changed took 136 s with 1 thread, 70 s with 2 and 22 s with 8. |
+| `engineMemoryMB` | `1024` | The most memory the engine may use, in MB, separate from the game's. `0`: Java's default, a quarter of the computer's memory. Most worlds need far less than the default. The size of the world's largest file matters more than the size of the world: one 8.5 GB modded world backs up at full speed with 1024 MB, and slowly with 384 MB. If a backup runs out of memory, the chat message says so and suggests raising this setting. |
 | `verbose` | `true` | Write the engine's output to the game log. |
 
-## Kept by the mod
+## Set by Dragon Backup itself
 
 `storeLocationNoticeShown` records that the one-time note about backups inside the game
 folder has been shown. It is not meant to be edited.

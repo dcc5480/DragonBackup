@@ -5,7 +5,7 @@
 Dragon Backup command-line tool: look at, check and restore backup stores without
 running Minecraft, back up world folders, and import existing backups.
 
-Usage: PROG [--store STORE] [-q] [--threads N] [--priority P] COMMAND [ARGUMENTS]
+Usage: PROG [--store FOLDER] [-q] [--threads N] [--priority P] COMMAND [ARGUMENTS]
        PROG help [COMMAND]
        PROG --version
 

@@ -172,19 +172,19 @@ operators after the backup.
 After a backup succeeds, a mod with `mirrorFolders` set starts the engine again, in the
 background and at the lowest priority (Starting the engine), to bring the mirrors up to
 date (java-engine.md "Mirrors"): `mod-mirror --store-path STORE [--environment-store-path
-STORE] --mirror DIR [--mirror DIR ...] --verify-every-hours H --notify-failure-path FILE` (an
+STORE] --mirror DIR [--mirror DIR ...] --check-every N --notify-failure-path FILE` (an
 environment backup alone: `--environment-store-path` only). It reads the stores without their
 write lock, so the next backup does not wait for it; the mod runs one per store at a time, and
-once more if a backup ended meanwhile. After syncing, it checks a share of each mirror (the
-rolling check, java-engine.md "Mirrors": all of it about once every H hours,
-`mirrorVerifyHours`, 24 by default; 0 never): stored chunk and file versions rebuilt and
-checked against their recorded hashes, and snapshots' references, as `verify all --deep`,
+once more if a backup ended meanwhile. After syncing, it checks an Nth of each mirror (the
+rolling check, java-engine.md "Mirrors": all of it once every N syncs, `mirrorCheckEvery`,
+24 by default; 0 never): stored chunk and file versions rebuilt and checked against their
+recorded hashes as `verify all --deep` does, and none the store holds missing,
 holding the mirror's write lock and with the one engine thread the mod gives it; where it is
 goes in `mirror_check` in the mirror's `store_meta`. The notification file then holds
 `{"status": "success", "mirrors": [{"path", "ok", "message", "checked"?, "verified"?,
 "damaged"?, "files"?, "storeDamaged"?, "storeMissing"?}, ...]}`, one entry per mirror
-(`checked`: what this sync's share was; `verified`: how a pass through the whole mirror that
-ended went, or false when this share found damage; `files`: snapshot
+(`checked`: what this sync's part was; `verified`: how a pass through the whole mirror that
+ended went, or false when this part found damage; `files`: snapshot
 files that differed from the store's and what was done; `storeDamaged`: store rows a sync found
 failing their hash and did not copy; `storeMissing`: snapshots the store holds whose manifests
 are missing, so the mirror kept its files); it exits 0 even if a mirror failed, and the mod shows each failed one in

@@ -6,9 +6,9 @@ since the one before, usually a few hundred kilobytes for an hour of play on a l
 so you can back up often and keep everything.
 
 This guide covers the `/dragonbackup` command in singleplayer and on servers. Out of the box
-it backs up every hour of play; nearly all of that can be changed: where backups go, how
-often they run, who may use them, what they leave out, how much of the computer they use.
-See [settings](settings.md) and [what is backed up](what-is-backed-up.md). The
+it backs up every hour of play. You can change where backups are kept, how often they run,
+who may use them, what they leave out, and how much processing power and memory they use:
+see [settings](settings.md) and [what is backed up](what-is-backed-up.md). The
 [command-line tool](command-line.md) does more without the game: restoring single files,
 checking and editing backups, importing backups made with other tools.
 
@@ -67,9 +67,9 @@ Minecraft operator level (op level) unless `/dragonbackup op` gave them another:
 | Level | Allows | Needs, by default |
 |---|---|---|
 | 0 | `help`, `status`, `progress`, `list`, `info`, and backup messages in chat | op level 2 |
-| 1 | Backups of a range of chunks, at most 32 chunks a side | op level 3 |
+| 1 | Backups of a range of chunks, up to 32 by 32 chunks | op level 3 |
 | 2 | Backups of the world or the game folder, notes | op level 3 |
-| 3 | Restores of a range of chunks, at most 32 chunks a side; the schedule and quiet mode | op level 4 |
+| 3 | Restores of a range of chunks, up to 32 by 32 chunks; the schedule and quiet mode | op level 4 |
 | 4 | Restores of the world or the game folder, pruning | op level 4 |
 
 So "needs level 3" means Dragon Backup level 3, which by default is Minecraft op level 4.

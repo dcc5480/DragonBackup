@@ -5,8 +5,9 @@ and takes very little space after the first one. Each backup stores only the chu
 files that changed since the one before, mostly as small diffs, and any backup restores the
 world exactly as it was, byte for byte.
 
-For example, six and a half years of a modded 1.7.10 server, 431 backups of an 8.5 GiB
-world (2,380 GiB in all), fit in a 6.9 GiB store; an hourly backup of it takes 13 seconds
+To see what that means in practice, we imported six and a half years of copies of a modded
+1.7.10 server's world: 431 copies, 2,380 GiB in all. Dragon Backup holds every one of them
+in 6.9 GiB. Today the world is 8.5 GiB, and each hourly backup of it takes about 13 seconds
 and adds about 450 KiB ([details](docs/java-engine.md#six-years-of-a-modded-server)).
 
 ## Features
@@ -15,18 +16,21 @@ and adds about 450 KiB ([details](docs/java-engine.md#six-years-of-a-modded-serv
   running, so a paused game or a stopped server does not pile up identical backups. Each
   world can have its own schedule (`/dragonbackup schedule 2 30`: every 2 hours 30 minutes),
   and `/dragonbackup start` backs up at any time.
-- **No waiting.** Saving pauses for a moment while the world is copied, then you play on
-  while the backup runs.
+- **No waiting.** Dragon Backup saves the world and makes a quick copy of it, then backs up
+  the copy while you keep playing. The game never stops: while the copy is made, it only
+  holds off writing the world to disk.
 - **Backups that are checked.** Each backup is compared with the world before it counts as
-  done, so a backup that succeeded restores the world exactly.
-- **Restores of a whole world, part of it, or single files.** Put back a world, the game
-  folder (mods and configs), a rectangle of chunks (a griefed base, say) or one player's
-  inventory. Every restore first backs up what it replaces, so it can be undone.
-- **Mods and configs too.** The game or server folder is backed up beside the world.
-- **Yours to adjust.** Where backups go (another drive, a second copy elsewhere), how often
-  they run, who on a server may use them, what they leave out and how much of the computer
-  they use are all [settings](docs/settings.md), and a [command-line tool](docs/command-line.md)
-  works with backups outside the game.
+  done, so any backup that succeeded can restore the world exactly.
+- **Restores of a whole world, part of it, or single files.** You can recover the whole
+  world, the game folder (mods and configs), a rectangle of chunks (a griefed base, say) or
+  one player's inventory. Every restore first backs up what it replaces, so it can be undone.
+- **Backups include mods and configs.** The game or server folder is backed up along with
+  the world.
+- **Customizable.** You can change where backups are stored (another drive, with a second
+  copy elsewhere), how often they run, who on a server may use them, what they leave out,
+  and how much processing power and memory they use, all in the
+  [settings](docs/settings.md). A [command-line tool](docs/command-line.md) works with
+  backups outside the game.
 - **Fabric, NeoForge, Forge and Bukkit:** Fabric 1.14.1-26.3 (every release), NeoForge
   1.20.3-26.3, Forge 1.5.2-26.3 (most releases), Bukkit (Spigot, Paper) 1.8.8 and later
   ([version coverage](docs/versions.md)). Modded worlds included.
@@ -49,7 +53,7 @@ For players and server operators:
 
 - [Installing](docs/install.md): finding your version and loader, the right jar, `mods/`
 - [Using Dragon Backup](docs/guide.md): commands, backing up, scheduling, restoring
-- [Settings](docs/settings.md): every setting and its default
+- [Settings](docs/settings.md): what you can change, and the defaults
 - [What is backed up](docs/what-is-backed-up.md): rules, the private part, sharing backups
 - [Where backups are kept](docs/storage.md): space, other drives, mirrors, a full disk
 - [Troubleshooting](docs/troubleshooting.md)

@@ -2393,6 +2393,85 @@ public final class BackupStore implements AutoCloseable {
         }
     }
 
+    /** A region's chunk versions as {x, z, version}, by version, from the primary key's index alone (no row is read). */
+    public List<int[]> chunkVersions(String region) {
+        List<int[]> out = new ArrayList<>();
+        try {
+            int id = regionId(region, false);
+            if (id < 0) {
+                return out;
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT cx, cz, version FROM chunks WHERE region_id = ? ORDER BY version, cx, cz")) {
+                ps.setInt(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3)});
+                    }
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the index of " + region, e);
+        }
+    }
+
+    /**
+     * Each stored version of a region's rows or of a file (key as stored), from the primary
+     * key's index alone (no row is read, so it is quick however large the rows): a version's
+     * reference, {"chunk", region, x, z, version}, {"file", key, version} or {table, region,
+     * version}, joined by '\0'. A mirror's rolling check compares a mirror's with its store's
+     * (cli.MirrorCheck). upTo: per table, the highest rowid to include (rows written after,
+     * above it, are left out; a table not named, none of its rows), or null for all.
+     */
+    public java.util.Set<String> versionKeys(String key, boolean region, Map<String, Long> upTo) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try {
+            if (region) {
+                int id = regionId(key, false);
+                if (id < 0) {
+                    return out;
+                }
+                try (PreparedStatement ps = conn.prepareStatement("SELECT cx, cz, version FROM chunks WHERE region_id = ? AND rowid <= ?")) {
+                    ps.setInt(1, id);
+                    ps.setLong(2, highest(upTo, "chunks"));
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            out.add("chunk\0" + key + "\0" + rs.getInt(1) + "\0" + rs.getInt(2) + "\0" + rs.getInt(3));
+                        }
+                    }
+                }
+                for (String table : new String[]{"region_timestamps", "chunk_volatile"}) {
+                    try (PreparedStatement ps = conn.prepareStatement("SELECT version FROM " + table + " WHERE region_id = ? AND rowid <= ?")) {
+                        ps.setInt(1, id);
+                        ps.setLong(2, highest(upTo, table));
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                out.add(table + "\0" + key + "\0" + rs.getInt(1));
+                            }
+                        }
+                    }
+                }
+                return out;
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT version FROM files WHERE path = ? AND rowid <= ?")) {
+                ps.setString(1, key);
+                ps.setLong(2, highest(upTo, "files"));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add("file\0" + key + "\0" + rs.getInt(1));
+                    }
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new StoreException("Cannot read the index of " + key, e);
+        }
+    }
+
+    private static long highest(Map<String, Long> upTo, String table) {
+        return upTo == null ? Long.MAX_VALUE : upTo.getOrDefault(table, -1L);
+    }
+
     public int regionCount() {
         return regionIds.size();
     }

@@ -69,7 +69,7 @@ public final class MirrorSync {
     public static final String STATE_KEY = "mirror_state";
     /** In a mirror: {"at": ..., "ok": ..., "problems": n} when its rolling check last went through all of it (cli.MirrorCheck). */
     public static final String VERIFIED_KEY = "mirror_verified";
-    /** In a mirror: where its rolling check (mod-mirror --verify-every-hours) is, and how far ahead or behind its pace. */
+    /** In a mirror: where its rolling check (mod-mirror --check-every) is. */
     public static final String CHECK_KEY = "mirror_check";
     private static final List<String> OWN_KEYS = Arrays.asList(OF_KEY, STATE_KEY, VERIFIED_KEY, CHECK_KEY);
     private static final int BATCH_ROWS = 2000;
@@ -477,6 +477,25 @@ public final class MirrorSync {
             }
         }
         return result;
+    }
+
+    /**
+     * What the mirror's last whole sync read of the store, per table the highest rowid (rows
+     * above it came after), while the store has not changed in place since; else null (the
+     * mirror is no longer comparable with the store row for row until the next sync).
+     */
+    public static Map<String, Long> syncedRowids(BackupStore mirror, BackupStore store) {
+        Map<String, Object> state = state(mirror.meta(STATE_KEY));
+        if (!(state.get("rowids") instanceof Map) || !String.valueOf(store.meta(CHANGE_KEY)).equals(String.valueOf(state.get("change")))) {
+            return null;
+        }
+        Map<String, Long> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : ((Map<?, ?>) state.get("rowids")).entrySet()) {
+            if (e.getValue() instanceof Number) {
+                out.put(String.valueOf(e.getKey()), ((Number) e.getValue()).longValue());
+            }
+        }
+        return out;
     }
 
     private static String stateJson(BackupStore store, Map<String, Long> highest) {

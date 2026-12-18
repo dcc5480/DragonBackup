@@ -18,9 +18,12 @@ import java.util.concurrent.Future;
  * A slice of a store's stored data checked as verify --deep checks it, without manifests:
  * every stored version of some region files and files, each chunk and file version rebuilt
  * through its diff chain and checked against the hash recorded with it, and each region's
- * timestamp tables and re-saved chunks' rows read. Keys are {@link #REGION} + a region's
- * path and {@link #FILE} + a file's key, as stored; regions first, each kind by path. A
- * mirror's rolling check (cli.MirrorCheck) goes through them a slice at a time.
+ * timestamp tables and re-saved chunks' rows read. Given a reference (the store a mirror
+ * mirrors), each key's index is compared with the reference's too (BackupStore.versionKeys):
+ * every version the reference holds must be there, which finds rows that are missing
+ * (nothing else would: the rebuild checks only the rows there). Keys are {@link #REGION} + a region's path and {@link #FILE}
+ * + a file's key, as stored; regions first, each kind by path. A mirror's rolling check
+ * (cli.MirrorCheck) goes through them a slice at a time.
  */
 public final class RollingCheck {
     public static final String REGION = "r:";
@@ -51,26 +54,30 @@ public final class RollingCheck {
     private RollingCheck() {
     }
 
-    /** Every key of the store, in check order. */
-    public static List<String> keys(BackupStore store) {
-        List<String> out = new ArrayList<>();
-        for (String region : store.regionPathList()) {
-            out.add(REGION + region);
+    /** Every key of the store and of the reference (if not null), in check order. */
+    public static List<String> keys(BackupStore store, BackupStore reference) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (BackupStore s : reference == null ? new BackupStore[]{store} : new BackupStore[]{store, reference}) {
+            for (String region : s.regionPathList()) {
+                out.add(REGION + region);
+            }
+            for (String file : s.filePathList()) {
+                out.add(FILE + file);
+            }
         }
-        for (String file : store.filePathList()) {
-            out.add(FILE + file);
-        }
-        out.sort(ORDER);
-        return out;
+        List<String> sorted = new ArrayList<>(out);
+        sorted.sort(ORDER);
+        return sorted;
     }
 
     /**
      * Checks recheck's keys (those still in the store), then the keys after after (from the
      * first if null) until their stored bytes reach budget or the keys end: at least one if
-     * budget is above 0, none if not.
+     * budget is above 0, none if not. reference: the store whose index each key's is compared
+     * with, or null; upTo: the reference's rows to compare (BackupStore.versionKeys).
      */
-    public static Slice check(BackupStore store, List<String> keys, String after, double budget, Collection<String> recheck,
-                              int threads) throws IOException {
+    public static Slice check(BackupStore store, BackupStore reference, Map<String, Long> upTo, List<String> keys, String after,
+                              double budget, Collection<String> recheck, int threads) throws IOException {
         Slice slice = new Slice();
         ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, threads), r -> {
             Thread t = new Thread(r, "dragonbackup-mirror-check");
@@ -91,7 +98,7 @@ public final class RollingCheck {
         try {
             for (String key : recheck) {
                 if (Collections.binarySearch(keys, key, ORDER) >= 0) {
-                    checkKey(store, own, pool, threads, key, slice);
+                    checkKey(store, reference, upTo, own, pool, threads, key, slice);
                     slice.keys.add(key);
                 }
             }
@@ -101,7 +108,7 @@ public final class RollingCheck {
             }
             while (i < keys.size() && slice.bytes < budget) {
                 String key = keys.get(i++);
-                checkKey(store, own, pool, threads, key, slice);
+                checkKey(store, reference, upTo, own, pool, threads, key, slice);
                 slice.keys.add(key);
                 slice.last = key;
                 slice.bytes += store.storedBytes(key.substring(2), key.startsWith(REGION));
@@ -130,19 +137,30 @@ public final class RollingCheck {
         void run(BackupStore reader) throws IOException;
     }
 
-    /** One key's versions, spread over the pool (a region's chunk versions in a batch per thread, each file version on its own). */
-    private static void checkKey(BackupStore store, Reader reader, ExecutorService pool, int threads, String key, Slice slice) throws IOException {
+    /**
+     * One key's versions, spread over the pool (a region's chunk versions in a batch per
+     * thread, each file version on its own), and its index compared with the reference's.
+     */
+    private static void checkKey(BackupStore store, BackupStore reference, Map<String, Long> upTo, Reader reader, ExecutorService pool, int threads, String key,
+                                 Slice slice) throws IOException {
         String path = key.substring(2);
         int before = slice.problems.size();
+        if (reference != null) {
+            boolean region = key.startsWith(REGION);
+            java.util.Set<String> ours = store.versionKeys(path, region, null);
+            List<String> theirs = new ArrayList<>(reference.versionKeys(path, region, upTo));
+            Collections.sort(theirs);
+            for (String ref : theirs) {
+                if (!ours.contains(ref)) {
+                    String[] parts = ref.split("\0", -1);
+                    fail(slice, describe(parts) + ": missing (the store has it)", parts);
+                }
+            }
+        }
         List<Task> tasks = new ArrayList<>();
         if (key.startsWith(REGION)) {
             // The region's chunk versions in as many batches as threads.
-            List<int[]> versions = new ArrayList<>();
-            for (Map.Entry<Integer, List<BackupStore.VersionInfo>> chunk : store.regionIndex(path).entrySet()) {
-                for (BackupStore.VersionInfo v : chunk.getValue()) {
-                    versions.add(new int[]{chunk.getKey() >> 5, chunk.getKey() & 31, v.version});
-                }
-            }
+            List<int[]> versions = store.chunkVersions(path);
             int batches = Math.max(1, Math.min(threads, versions.size() / 64));
             for (int b = 0; b < batches; b++) {
                 List<int[]> batch = versions.subList(versions.size() * b / batches, versions.size() * (b + 1) / batches);
@@ -197,6 +215,19 @@ public final class RollingCheck {
         }
         if (slice.problems.size() > before) {
             slice.damagedKeys.add(key);
+        }
+    }
+
+    /** A version's reference (see {@link #problemIn}) as the problems name it. */
+    private static String describe(String[] ref) {
+        String v = " v" + ref[ref.length - 1];
+        switch (ref[0]) {
+            case "chunk":
+                return "chunk " + ref[1] + ":" + ref[2] + "," + ref[3] + v;
+            case "file":
+                return "file " + ref[1] + v;
+            default:
+                return ref[1] + ": " + (ref[0].equals("region_timestamps") ? "timestamp table" : "re-saved chunks' row") + v;
         }
     }
 
