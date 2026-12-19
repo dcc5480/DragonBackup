@@ -46,14 +46,18 @@ The first backup of a world stores all of it, and takes about as much space as t
 often somewhat less.
 After that, each backup stores only the chunks and files that changed, mostly as small
 diffs, so the space depends on how much of the world changes, not on how often you back up.
-An hour of play usually adds well under 1% of the world.
+An hour of play in places already explored often adds well under 1% of the world.
+Exploring adds every new chunk whole, and mods that change the world on their own can add
+more, so how much a backup adds varies widely.
 
-One example, a modded 1.7.10 server over six and a half years: 431 backups of an 8.5 GiB
-world, 2,380 GiB of world data in all, fit in a 6.9 GiB store, smaller than the world
-itself. The server's rsnapshot backups, which store each unchanged file only once, kept 82
-of these copies in 36 GiB, so each copy added about 0.34 GiB on top of the latest world.
-Most of the store (92%) is chunks stored the first time they appeared, as the world was
-explored; the changes in all 431 backups took 5%
+One example, a modded 1.7.10 server over six and a half years: 147 distinct copies of its
+world, which is now 8.5 GiB, fit in a 6.9 GiB store, smaller than the world itself. (The
+import found 431 copies, 2,380 GiB in all, but the others were repeats, which take no extra
+space.) The server's rsnapshot backups, which store each unchanged file only once, kept 82
+of these copies in 36 GiB: on average, each added about 0.34 GiB on top of the latest world,
+though some copies were hours apart and others weeks. Most of the store (92%) is chunks
+stored the first time they appeared, as the world was explored; the changes across all the
+copies took 5%
 ([details](java-engine.md#six-years-of-a-modded-server)).
 
 `/dragonbackup start` shows how much each backup added and the store's total, and `stats` in

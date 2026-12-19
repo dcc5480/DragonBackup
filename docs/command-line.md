@@ -605,7 +605,8 @@ is for the first; links to follow go in a rule file).
 `import` turns backups you already have (folders of world copies, zip and other archives, or
 links to them) into one store, oldest first. Every snapshot is checked against its source
 before the next one starts, and the store takes a fraction of the space of the copies. In one
-real import, 431 copies of a modded server's world (2,380 GiB in all) became a 6.9 GiB store
+real import, 147 distinct copies of a modded server's world, found among 431 copies (2,380 GiB
+in all), became a 6.9 GiB store
 ([details](java-engine.md#six-years-of-a-modded-server)).
 
 ```bash

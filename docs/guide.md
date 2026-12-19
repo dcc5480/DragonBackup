@@ -2,8 +2,9 @@
 
 Dragon Backup backs up your Minecraft worlds while you play, keeps every backup, and can
 restore any of them to exactly the state it was in. Each backup stores only what changed
-since the one before, usually a few hundred kilobytes for an hour of play on a large world,
-so you can back up often and keep everything.
+since the one before. On a large world, an hour of play where little changed can add only a
+few hundred kilobytes; exploring adds more, as every new chunk is stored whole. So you can
+back up often and keep everything.
 
 This guide covers the `/dragonbackup` command in singleplayer and on servers. Out of the box
 it backs up every hour of play. You can change where backups are kept, how often they run,

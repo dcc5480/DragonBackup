@@ -1443,11 +1443,11 @@ machine.
 |---|---|
 | Sources found | 543: 218 world folders and 325 zips |
 | Unreadable (skipped) | 112 zips cut off while they were copied: 4 archives, each in many copies |
-| Imported | 431 worlds of 3.1-8.6 GiB, 2,380 GiB in all; 315 identical to the one before |
+| Imported | 431 worlds of 3.1-8.6 GiB, 2,380 GiB in all; 315 identical to the one before. Of the sources, 147 are distinct copies (82 world folders, 57 zips from a backup mod, 8 others); the rest repeat them, so their snapshots store nothing new |
 | World store | 6.9 GiB (1.7 million stored chunk versions) |
 | World and environment stores together | 7.6 GiB |
-| The server's rsnapshot backups of the world, for comparison (each unchanged file stored once, measured with `du -sch`) | 36 GiB for its 82 copies of the world folder: about 0.34 GiB per copy beyond the latest world's 8.6 GiB. Copies of the zips a backup mod made are left out, as rsnapshot stores each new zip whole. |
-| Hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added |
+| The server's rsnapshot backups of the world, for comparison (each unchanged file stored once, measured with `du -sch`) | 36 GiB for its 82 copies of the world folder: about 0.34 GiB per copy beyond the latest world's 8.6 GiB, an average over copies made hours to weeks apart. Copies of the zips a backup mod made are left out, as rsnapshot stores each new zip whole. |
+| Hourly backups of the 8.5 GiB world (last day) | 13 s each, about 450 KiB added, in hours when little changed: a rough baseline, not a bound. Exploring stores every new chunk whole, and mods that change the world on their own add more. |
 | Unchanged copies | 2.7 s each, 2-3 KiB of manifest |
 | Total time | 6 h: extracting zips 1.9 h, backups 1.6 h, validation 0.5 h, restore checks 0.6 h, `verify all --deep` 1 h |
 
@@ -1464,7 +1464,7 @@ bytes went (6.5 GiB stored in all):
 | Snapshot lists (manifests and payloads) | 0.03 GiB | 0.5% |
 
 So the store grew with the world, not with the number of backups: changes to chunks already
-stored, across 431 copies, took 5% of it, and almost all the rest is terrain explored for
+stored, across all the copies, took 5% of it, and almost all the rest is terrain explored for
 the first time, which any backup keeps once. The 88 server folders went into a game folder
 store. Replayed as 45 snapshots of mods, configs and logs that grow and rotate, the ways of
 keeping files described under [Files](#files) took that store from 1,737 MB (each changed

@@ -5,12 +5,17 @@ and takes very little space after the first one. Each backup stores only the chu
 files that changed since the one before, mostly as small diffs, and any backup restores the
 world exactly as it was, byte for byte.
 
-To see what that means in practice, we imported six and a half years of copies of a modded
-1.7.10 server's world: 431 copies, 2,380 GiB in all. Dragon Backup holds every one of them
-in 6.9 GiB, less than the world itself takes today. For comparison, the server's rsnapshot
-backups, which store each unchanged file only once, kept 82 of these copies in 36 GiB: each
-copy added about 0.34 GiB on top of the latest world. Today the world is 8.5 GiB, and each
-hourly backup of it takes about 13 seconds and adds about 450 KiB
+To see what that means in practice, we imported six and a half years of a modded 1.7.10
+server's backups of its world: 147 distinct copies, plus repeats of them that take no extra
+space. Dragon Backup holds them all in 6.9 GiB, less than the world itself takes today. For
+comparison, the server's rsnapshot backups, which store each unchanged file only once, kept
+82 of these copies in 36 GiB: on average, each added about 0.34 GiB on top of the latest
+world, though some copies were hours apart and others weeks.
+
+Today the world is 8.5 GiB. An hourly backup of it takes about 13 seconds and, in an hour
+when little changed, adds about 450 KiB. Exploring or traveling adds more, since every new
+chunk is stored whole, and so can mods that change the world on their own. Treat these
+numbers as a rough baseline, not a promise
 ([details](docs/java-engine.md#six-years-of-a-modded-server)).
 
 ## Features
